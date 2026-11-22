@@ -1,0 +1,179 @@
+package com.example.data
+
+import com.squareup.moshi.Json
+import com.squareup.moshi.JsonClass
+
+enum class WaitlistStatus(val raw: String, val labelFa: String) {
+    NONE("none", "ثبت‌نام نشده"),
+    INVITED("invited", "دعوت‌شده"),
+    AWAITING_CONTACT("awaiting_contact", "منتظر شماره"),
+    AWAITING_OTP("awaiting_otp", "منتظر کد"),
+    VERIFIED("verified", "تأییدشده"),
+    DECLINED("declined", "انصراف");
+
+    companion object {
+        fun fromRaw(value: String?): WaitlistStatus =
+            entries.firstOrNull { it.raw == value } ?: NONE
+    }
+}
+
+enum class MedalId(
+    val key: String,
+    val titleFa: String,
+    val storyFa: String,
+    val defaultHintFa: String,
+) {
+    MEMBER(
+        key = "member",
+        titleFa = "عضو کاسپیر",
+        storyFa = "همین که اینجایی، اولین مدالت رو گرفتی. خوش اومدی به جمع اولین‌ها 💙",
+        defaultHintFa = "ورودت رو با کد تلگرام تأیید کن",
+    ),
+    PIONEER(
+        key = "pioneer",
+        titleFa = "پیش‌قدم",
+        storyFa = "تو جزو ۱۰۰ نفر اولی هستی که به کاسپیر اعتماد کردن؛ این مدال یادگاری همیشگیه 🌱",
+        defaultHintFa = "مخصوص ۱۰۰ عضو اول لیست انتظار",
+    ),
+    EXPLORER(
+        key = "explorer",
+        titleFa = "کاشف",
+        storyFa = "کنجکاو بودی و کدِ دعوتت رو کشف کردی. کاشف‌ها همیشه یه قدم جلوترن 🗝",
+        defaultHintFa = "توی لیست انتظار دکمه‌ی کشف کد دعوت رو بزن",
+    ),
+    COMPANION(
+        key = "companion",
+        titleFa = "همراه",
+        storyFa = "اولین دوستی که با کد تو اومد؛ ممنون که راه رو برای دیگران باز کردی 🤝",
+        defaultHintFa = "اولین دوستت رو با لینک اختصاصیت دعوت کن",
+    ),
+    BRIGHT(
+        key = "bright",
+        titleFa = "درخشان",
+        storyFa = "۵ نفر رو به کاسپیر آوردی؛ تو واقعاً می‌درخشی ✨",
+        defaultHintFa = "۵ دوست رو به کاسپیر دعوت کن",
+    ),
+    STAR(
+        key = "star",
+        titleFa = "ستاره",
+        storyFa = "۱۰ نفر! تو ستاره‌ی کاسپیری 🌟",
+        defaultHintFa = "۱۰ دوست رو به کاسپیر دعوت کن",
+    ),
+}
+
+data class MedalInfo(
+    val id: MedalId,
+    val unlocked: Boolean,
+    val hintFa: String,
+)
+
+data class WaitlistState(
+    val telegramUserId: String,
+    val phoneNumber: String? = null,
+    val name: String,
+    val username: String? = null,
+    val status: WaitlistStatus = WaitlistStatus.NONE,
+    val position: Int = 0,
+    val totalVerified: Int = 0,
+    val referrals: Int = 0,
+    val nextMilestone: Int? = null,
+    val joinedIso: String? = null,
+    val inviteRevealed: Boolean = false,
+    val inviteCode: String = "",
+    val inviteLink: String? = null,
+    val siteUrl: String? = null,
+    val medals: List<MedalInfo> = emptyList(),
+)
+
+data class ConnectionConfigStatus(
+    val supabaseConfigured: Boolean,
+    val workerConfigured: Boolean,
+    val botTokenConfigured: Boolean,
+    val botUsername: String,
+    val supabaseHost: String?,
+    val workerHost: String?,
+)
+
+@JsonClass(generateAdapter = true)
+data class WaitlistRowDto(
+    @Json(name = "telegram_user_id") val telegramUserId: String,
+    @Json(name = "first_name") val firstName: String? = null,
+    @Json(name = "username") val username: String? = null,
+    @Json(name = "lang") val lang: String? = null,
+    @Json(name = "status") val status: String? = null,
+    @Json(name = "phone_number") val phoneNumber: String? = null,
+    @Json(name = "otp_hash") val otpHash: String? = null,
+    @Json(name = "otp_expires_at") val otpExpiresAt: String? = null,
+    @Json(name = "attempts") val attempts: Int? = null,
+    @Json(name = "referred_by") val referredBy: String? = null,
+    @Json(name = "consent_at") val consentAt: String? = null,
+    @Json(name = "verified_at") val verifiedAt: String? = null,
+    @Json(name = "created_at") val createdAt: String? = null,
+    @Json(name = "updated_at") val updatedAt: String? = null,
+)
+
+@JsonClass(generateAdapter = true)
+data class WaitlistOtpPatchDto(
+    @Json(name = "otp_hash") val otpHash: String?,
+    @Json(name = "otp_expires_at") val otpExpiresAt: String?,
+    @Json(name = "attempts") val attempts: Int,
+    @Json(name = "updated_at") val updatedAt: String,
+)
+
+@JsonClass(generateAdapter = true)
+data class WaitlistVerifyPatchDto(
+    @Json(name = "otp_hash") val otpHash: String? = null,
+    @Json(name = "otp_expires_at") val otpExpiresAt: String? = null,
+    @Json(name = "attempts") val attempts: Int = 0,
+    @Json(name = "status") val status: String = "verified",
+    @Json(name = "consent_at") val consentAt: String,
+    @Json(name = "verified_at") val verifiedAt: String,
+    @Json(name = "updated_at") val updatedAt: String,
+)
+
+@JsonClass(generateAdapter = true)
+data class WaitlistErasePatchDto(
+    @Json(name = "first_name") val firstName: String? = null,
+    @Json(name = "username") val username: String? = null,
+    @Json(name = "phone_number") val phoneNumber: String? = null,
+    @Json(name = "otp_hash") val otpHash: String? = null,
+    @Json(name = "otp_expires_at") val otpExpiresAt: String? = null,
+    @Json(name = "attempts") val attempts: Int = 0,
+    @Json(name = "consent_at") val consentAt: String? = null,
+    @Json(name = "verified_at") val verifiedAt: String? = null,
+    @Json(name = "status") val status: String = "declined",
+    @Json(name = "updated_at") val updatedAt: String,
+)
+
+fun Int.toPersianDigits(): String = toLong().toPersianDigits()
+
+fun Long.toPersianDigits(): String {
+    val formatted = java.text.NumberFormat.getIntegerInstance(java.util.Locale("fa", "IR")).format(this)
+    return formatted.toPersianDigits()
+}
+
+fun String.toPersianDigits(): String {
+    val map = charArrayOf('۰', '۱', '۲', '۳', '۴', '۵', '۶', '۷', '۸', '۹')
+    val sb = StringBuilder(length)
+    for (ch in this) {
+        if (ch in '0'..'9') sb.append(map[ch - '0']) else sb.append(ch)
+    }
+    return sb.toString()
+}
+
+fun String.toAsciiDigits(): String {
+    val sb = StringBuilder(length)
+    for (ch in this) {
+        when (ch) {
+            in '۰'..'۹' -> sb.append(('0'.code + (ch.code - '۰'.code)).toChar())
+            in '٠'..'٩' -> sb.append(('0'.code + (ch.code - '٠'.code)).toChar())
+            else -> sb.append(ch)
+        }
+    }
+    return sb.toString()
+}
+
+fun maskPhone(phone: String?): String {
+    if (phone.isNullOrBlank()) return ""
+    return if (phone.length < 7) "••••" else "${phone.take(4)}••••${phone.takeLast(3)}"
+}

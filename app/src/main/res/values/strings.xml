@@ -1,0 +1,7 @@
+<resources>
+    <string name="app_name">کاسپیر - Casper</string>
+    <string name="brand_casper">CASPIER</string>
+    <string name="tagline">Beyond what you know.</string>
+    <string name="secrets_hint">برای اتصال زنده، مقادیر SUPABASE_URL، SUPABASE_KEY، CASPER_BOT_USERNAME و CASPER_WORKER_URL (یا TELEGRAM_BOT_TOKEN) را در بخش Secrets وارد کنید.</string>
+    <string name="share_waitlist_text">من توی لیست انتظار کاسپیر هستم! اگه دوست داشتی، تو هم بیا:</string>
+</resources>

@@ -1,0 +1,6 @@
+{
+  "name": "کاسپیر - Casper",
+  "description": "اپلیکیشن اندرویدی مینی‌اپ و پنل مدیریت ربات کاسپیر (کارت انتظار، مدال‌های سه‌بعدی تعاملی و اتصال زنده به دیتابیس Supabase)",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

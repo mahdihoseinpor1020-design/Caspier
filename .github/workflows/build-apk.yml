@@ -1,0 +1,113 @@
+name: Build Casper Waitlist APK
+
+on:
+  push:
+    branches:
+      - main
+      - master
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-apk-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Test & Build Android APK
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Set up Gradle 9.3.1
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "9.3.1"
+
+      - name: Restore debug signing keystore
+        run: |
+          if [ ! -f debug.keystore ] && [ -f debug.keystore.base64 ]; then
+            tr -d '[:space:]' < debug.keystore.base64 | base64 -d > debug.keystore
+          fi
+
+      - name: Prepare .env from Repository Secrets
+        env:
+          SECRET_SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SECRET_SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
+          SECRET_CASPER_WORKER_URL: ${{ secrets.CASPER_WORKER_URL }}
+          SECRET_CASPER_BOT_USERNAME: ${{ secrets.CASPER_BOT_USERNAME }}
+          SECRET_TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+        run: |
+          clean_val() {
+            printf '%s' "$1" | tr -d '[:space:]'
+          }
+          S_URL="$(clean_val "$SECRET_SUPABASE_URL")"
+          S_KEY="$(clean_val "$SECRET_SUPABASE_KEY")"
+          S_WORKER="$(clean_val "$SECRET_CASPER_WORKER_URL")"
+          S_BOT="$(clean_val "$SECRET_CASPER_BOT_USERNAME")"
+          S_TOKEN="$(clean_val "$SECRET_TELEGRAM_BOT_TOKEN")"
+
+          {
+            printf 'SUPABASE_URL=%s\n' "${S_URL:-https://your-project.supabase.co}"
+            printf 'SUPABASE_KEY=%s\n' "${S_KEY:-your_supabase_secret_or_service_role_key}"
+            printf 'CASPER_WORKER_URL=%s\n' "${S_WORKER:-https://your-casper-worker.workers.dev}"
+            printf 'CASPER_BOT_USERNAME=%s\n' "${S_BOT:-CasperBot}"
+            printf 'TELEGRAM_BOT_TOKEN=%s\n' "${S_TOKEN:-your_telegram_bot_token}"
+          } > .env
+
+          {
+            echo "### Casper APK Build Configuration"
+            if [ -n "$SECRET_SUPABASE_URL" ] && [ -n "$SECRET_SUPABASE_KEY" ]; then
+              echo "- Supabase Secrets: Configured"
+            else
+              echo "- Warning: SUPABASE_URL or SUPABASE_KEY is missing in GitHub Repository Secrets."
+            fi
+            if [ -n "$SECRET_TELEGRAM_BOT_TOKEN" ] || [ -n "$SECRET_CASPER_WORKER_URL" ]; then
+              echo "- OTP Delivery Secrets: Configured"
+            else
+              echo "- Warning: Neither TELEGRAM_BOT_TOKEN nor CASPER_WORKER_URL is set in GitHub Repository Secrets."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Run unit tests & build APK
+        run: gradle :app:testDebugUnitTest :app:assembleDebug --no-daemon
+
+      - name: Stage APK for download
+        run: |
+          cp app/build/outputs/apk/debug/app-debug.apk Casper-Waitlist.apk
+          ls -lh Casper-Waitlist.apk
+
+      - name: Upload APK as GitHub Actions Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Casper-Waitlist-APK
+          path: Casper-Waitlist.apk
+          retention-days: 30
+
+      - name: Publish direct APK download to GitHub Releases
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest-apk
+          name: Casper Waitlist APK (Latest)
+          body: |
+            فایل نصبی آخرین نسخه اپلیکیشن لیست انتظار کاسپیر (Casper Waitlist).
+            مستقیماً فایل `Casper-Waitlist.apk` را از بخش Assets دانلود و روی گوشی اندرویدی خود نصب کنید.
+          files: Casper-Waitlist.apk
+          make_latest: true
+
+      - name: Cleanup temporary build secrets
+        if: always()
+        run: rm -f .env debug.keystore Casper-Waitlist.apk
