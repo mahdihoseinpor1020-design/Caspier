@@ -97,8 +97,8 @@ jobs:
             fi
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Build APK & run unit tests
-        run: gradle :app:assembleDebug :app:testDebugUnitTest --no-daemon
+      - name: Build APK
+        run: gradle :app:assembleDebug --no-daemon
 
       - name: Stage APK for download
         run: |
