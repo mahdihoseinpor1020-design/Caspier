@@ -1,17 +1,14 @@
 package com.example.data
 
 import com.squareup.moshi.Json
-import com.squareup.moshi.JsonClass
 import retrofit2.Response
 import retrofit2.http.Body
 import retrofit2.http.POST
 
-@JsonClass(generateAdapter = true)
 data class OtpSendRequest(
     @Json(name = "phone") val phone: String,
 )
 
-@JsonClass(generateAdapter = true)
 data class OtpSendResponse(
     @Json(name = "ok") val ok: Boolean = false,
     @Json(name = "sent") val sent: Boolean = false,
@@ -26,13 +23,11 @@ data class OtpSendResponse(
         get() = ok || sent || success || status.equals("sent", ignoreCase = true) || status.equals("ok", ignoreCase = true)
 }
 
-@JsonClass(generateAdapter = true)
 data class OtpVerifyRequest(
     @Json(name = "phone") val phone: String,
     @Json(name = "code") val code: String,
 )
 
-@JsonClass(generateAdapter = true)
 data class OtpVerifyResponse(
     @Json(name = "ok") val ok: Boolean = false,
     @Json(name = "verified") val verified: Boolean = false,

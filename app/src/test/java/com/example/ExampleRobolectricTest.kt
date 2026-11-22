@@ -71,5 +71,22 @@ class ExampleRobolectricTest {
             .let { okhttp3.Request.Builder().url(telegramUrl).build().url }
         assertEquals("api.telegram.org", parsedHttpUrl.host)
         assertEquals("/bot123456789:AAFake_Token-With_ColonPart/sendMessage", parsedHttpUrl.encodedPath)
+
+        val moshi = com.squareup.moshi.Moshi.Builder()
+            .addLast(com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory())
+            .build()
+        val rowAdapter = moshi.adapter(com.example.data.WaitlistRowDto::class.java)
+        val parsedRow = rowAdapter.fromJson(
+            """{"telegram_user_id":"12345","first_name":"Ali","status":"verified","phone_number":"+989123456789","attempts":2}"""
+        )
+        assertNotNull(parsedRow)
+        assertEquals("12345", parsedRow?.telegramUserId)
+        assertEquals("verified", parsedRow?.status)
+        assertEquals(2, parsedRow?.attempts)
+
+        val tgReqJson = moshi.adapter(com.example.data.TelegramSendMessageRequest::class.java)
+            .toJson(com.example.data.TelegramSendMessageRequest(chatId = "12345", text = "Hello"))
+        assertTrue(tgReqJson.contains("\"chat_id\":\"12345\""))
+        assertTrue(tgReqJson.contains("\"parse_mode\":\"HTML\""))
     }
 }

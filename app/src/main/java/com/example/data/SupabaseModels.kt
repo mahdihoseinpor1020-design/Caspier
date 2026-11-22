@@ -1,7 +1,6 @@
 package com.example.data
 
 import com.squareup.moshi.Json
-import com.squareup.moshi.JsonClass
 
 enum class WaitlistStatus(val raw: String, val labelFa: String) {
     NONE("none", "ثبت‌نام نشده"),
@@ -94,7 +93,6 @@ data class ConnectionConfigStatus(
     val workerHost: String?,
 )
 
-@JsonClass(generateAdapter = true)
 data class WaitlistRowDto(
     @Json(name = "telegram_user_id") val telegramUserId: String,
     @Json(name = "first_name") val firstName: String? = null,
@@ -112,7 +110,6 @@ data class WaitlistRowDto(
     @Json(name = "updated_at") val updatedAt: String? = null,
 )
 
-@JsonClass(generateAdapter = true)
 data class WaitlistOtpPatchDto(
     @Json(name = "otp_hash") val otpHash: String?,
     @Json(name = "otp_expires_at") val otpExpiresAt: String?,
@@ -120,7 +117,6 @@ data class WaitlistOtpPatchDto(
     @Json(name = "updated_at") val updatedAt: String,
 )
 
-@JsonClass(generateAdapter = true)
 data class WaitlistVerifyPatchDto(
     @Json(name = "otp_hash") val otpHash: String? = null,
     @Json(name = "otp_expires_at") val otpExpiresAt: String? = null,
@@ -131,7 +127,6 @@ data class WaitlistVerifyPatchDto(
     @Json(name = "updated_at") val updatedAt: String,
 )
 
-@JsonClass(generateAdapter = true)
 data class WaitlistErasePatchDto(
     @Json(name = "first_name") val firstName: String? = null,
     @Json(name = "username") val username: String? = null,
