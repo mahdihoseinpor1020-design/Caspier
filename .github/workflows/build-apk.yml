@@ -2,9 +2,6 @@ name: Build Casper Waitlist APK
 
 on:
   push:
-    branches:
-      - main
-      - master
   workflow_dispatch:
 
 permissions:
@@ -21,16 +18,31 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Set up JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: "17"
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+      - name: Configure Android SDK & accept licenses
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+
+          SDKMANAGER="$(command -v sdkmanager || true)"
+          if [ -z "$SDKMANAGER" ] && [ -x "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" ]; then
+            SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          fi
+
+          if [ -n "$SDKMANAGER" ]; then
+            yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses > /dev/null 2>&1 || true
+          else
+            mkdir -p "$SDK_ROOT/licenses"
+            printf '\n24333f8a63b6825ea9c5514f83c2829b004d1fee\n8933bad161af4178b1185d1a37fbf41ea5269c55\nd56f5187479451eabf01fb78af6dfcb131a6481e\n' > "$SDK_ROOT/licenses/android-sdk-license"
+          fi
 
       - name: Set up Gradle 9.3.1
         uses: gradle/actions/setup-gradle@v4
@@ -82,8 +94,8 @@ jobs:
             fi
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Run unit tests & build APK
-        run: gradle :app:testDebugUnitTest :app:assembleDebug --no-daemon
+      - name: Build APK & run unit tests
+        run: gradle :app:assembleDebug :app:testDebugUnitTest --no-daemon
 
       - name: Stage APK for download
         run: |
@@ -98,15 +110,17 @@ jobs:
           retention-days: 30
 
       - name: Publish direct APK download to GitHub Releases
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: latest-apk
-          name: Casper Waitlist APK (Latest)
-          body: |
-            فایل نصبی آخرین نسخه اپلیکیشن لیست انتظار کاسپیر (Casper Waitlist).
-            مستقیماً فایل `Casper-Waitlist.apk` را از بخش Assets دانلود و روی گوشی اندرویدی خود نصب کنید.
-          files: Casper-Waitlist.apk
-          make_latest: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view latest-apk >/dev/null 2>&1; then
+            gh release upload latest-apk Casper-Waitlist.apk --clobber
+          else
+            gh release create latest-apk Casper-Waitlist.apk \
+              --title "Casper Waitlist APK (Latest)" \
+              --notes "فایل نصبی آخرین نسخه اپلیکیشن لیست انتظار کاسپیر (Casper Waitlist). فایل Casper-Waitlist.apk را دانلود و نصب کنید." \
+              --latest
+          fi
 
       - name: Cleanup temporary build secrets
         if: always()
