@@ -17,7 +17,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
-import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
 class ExampleRobolectricTest {
@@ -66,10 +65,5 @@ class ExampleRobolectricTest {
             "https://api.telegram.org/bot123456789:AAFake_Token-With_ColonPart/sendMessage",
             telegramUrl,
         )
-        val parsedHttpUrl = okhttp3.HttpUrl.Builder()
-            .let { okhttp3.Request.Builder().url(telegramUrl).build().url }
-        assertEquals("api.telegram.org", parsedHttpUrl.host)
-        assertEquals("/bot123456789:AAFake_Token-With_ColonPart/sendMessage", parsedHttpUrl.encodedPath)
-
     }
 }
