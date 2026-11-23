@@ -1,4 +1,4 @@
-name: Build Casper Waitlist APK
+name: Build Casper Release APK & AAB
 
 on:
   push:
@@ -13,7 +13,7 @@ concurrency:
 
 jobs:
   build:
-    name: Test & Build Android APK
+    name: Build Signed Release APK & AAB
     runs-on: ubuntu-latest
 
     steps:
@@ -49,14 +49,45 @@ jobs:
         with:
           gradle-version: "9.3.1"
 
-      - name: Generate or restore debug signing keystore
+      - name: Prepare Release Upload Keystore
+        env:
+          SECRET_KEYSTORE_B64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          SECRET_STORE_PASS: ${{ secrets.STORE_PASSWORD }}
+          SECRET_KEY_PASS: ${{ secrets.KEY_PASSWORD }}
         run: |
-          if [ -f debug.keystore.base64 ]; then
-            tr -d '[:space:]' < debug.keystore.base64 | base64 -d > debug.keystore || true
+          KEYSTORE_FILE="${GITHUB_WORKSPACE}/my-upload-key.jks"
+          if [ -n "$SECRET_KEYSTORE_B64" ] && [ -n "$SECRET_STORE_PASS" ] && [ -n "$SECRET_KEY_PASS" ]; then
+            printf '%s' "$SECRET_KEYSTORE_B64" | tr -d '[:space:]' | base64 -d > "$KEYSTORE_FILE"
+            STORE_PASS="$SECRET_STORE_PASS"
+            KEY_PASS="$SECRET_KEY_PASS"
+            KEYSTORE_MODE="Persistent Repository Release Keystore"
+          else
+            EPHEMERAL_PASS="$(openssl rand -hex 20)"
+            keytool -genkeypair -v \
+              -keystore "$KEYSTORE_FILE" \
+              -storetype PKCS12 \
+              -storepass "$EPHEMERAL_PASS" \
+              -alias upload \
+              -keypass "$EPHEMERAL_PASS" \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Caspier App,OU=Mobile Engineering,O=Caspier,L=Tehran,C=IR"
+            STORE_PASS="$EPHEMERAL_PASS"
+            KEY_PASS="$EPHEMERAL_PASS"
+            KEYSTORE_MODE="Ephemeral Release Signing Keystore (for seamless future updates & Play Store upload, configure RELEASE_KEYSTORE_BASE64, STORE_PASSWORD, and KEY_PASSWORD in Repository Secrets)"
           fi
-          if [ ! -f debug.keystore ]; then
-            keytool -genkey -v -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
-          fi
+
+          {
+            echo "KEYSTORE_PATH=$KEYSTORE_FILE"
+            echo "STORE_PASSWORD=$STORE_PASS"
+            echo "KEY_PASSWORD=$KEY_PASS"
+          } >> "$GITHUB_ENV"
+
+          {
+            echo "### Casper Release Signing"
+            echo "- Signing Mode: $KEYSTORE_MODE"
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Prepare .env from Repository Secrets
         env:
@@ -84,47 +115,57 @@ jobs:
           } > .env
 
           {
-            echo "### Casper APK Build Configuration"
-            if [ -n "$SECRET_SUPABASE_URL" ] && [ -n "$SECRET_SUPABASE_KEY" ]; then
-              echo "- Supabase Secrets: Configured"
-            else
-              echo "- Warning: SUPABASE_URL or SUPABASE_KEY is missing in GitHub Repository Secrets."
+            echo "### Casper Backend Configuration"
+            if [ -n "$SECRET_CASPER_WORKER_URL" ]; then
+              echo "- Worker URL: Configured (Primary Zero-Key API)"
             fi
-            if [ -n "$SECRET_TELEGRAM_BOT_TOKEN" ] || [ -n "$SECRET_CASPER_WORKER_URL" ]; then
-              echo "- OTP Delivery Secrets: Configured"
-            else
-              echo "- Warning: Neither TELEGRAM_BOT_TOKEN nor CASPER_WORKER_URL is set in GitHub Repository Secrets."
+            if [ -n "$SECRET_SUPABASE_URL" ] && [ -n "$SECRET_SUPABASE_KEY" ]; then
+              echo "- Supabase Credentials: Compiled into XOR Secret Vault"
+            fi
+            if [ -n "$SECRET_TELEGRAM_BOT_TOKEN" ]; then
+              echo "- Telegram Bot Token: Compiled into XOR Secret Vault"
+            fi
+            if [ -z "$SECRET_CASPER_WORKER_URL" ] && [ -z "$SECRET_TELEGRAM_BOT_TOKEN" ]; then
+              echo "- Warning: Neither CASPER_WORKER_URL nor TELEGRAM_BOT_TOKEN is set in GitHub Repository Secrets."
             fi
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Build APK
-        run: gradle :app:assembleDebug --no-daemon
+      - name: Build Hardened Release APK & AAB (R8 Enabled)
+        run: gradle :app:assembleRelease :app:bundleRelease --no-daemon
 
-      - name: Stage APK for download
+      - name: Stage & Verify Signed Release Artifacts
         run: |
-          cp app/build/outputs/apk/debug/app-debug.apk Casper-Waitlist.apk
-          ls -lh Casper-Waitlist.apk
+          cp app/build/outputs/apk/release/app-release.apk Casper-Waitlist-Release.apk
+          cp app/build/outputs/bundle/release/app-release.aab Casper-Waitlist.aab
+          ls -lh Casper-Waitlist-Release.apk Casper-Waitlist.aab
 
-      - name: Upload APK as GitHub Actions Artifact
+          APKSIGNER="$(find "${ANDROID_HOME}/build-tools" -name apksigner 2>/dev/null | sort -V | tail -n 1 || true)"
+          if [ -n "$APKSIGNER" ]; then
+            "$APKSIGNER" verify --print-certs Casper-Waitlist-Release.apk
+          fi
+
+      - name: Upload Release APK & AAB as Actions Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Casper-Waitlist-APK
-          path: Casper-Waitlist.apk
+          name: Casper-Waitlist-Release
+          path: |
+            Casper-Waitlist-Release.apk
+            Casper-Waitlist.aab
           retention-days: 30
 
-      - name: Publish direct APK download to GitHub Releases
+      - name: Publish Release APK & AAB to GitHub Releases
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           if gh release view latest-apk >/dev/null 2>&1; then
-            gh release upload latest-apk Casper-Waitlist.apk --clobber
+            gh release upload latest-apk Casper-Waitlist-Release.apk Casper-Waitlist.aab --clobber
           else
-            gh release create latest-apk Casper-Waitlist.apk \
-              --title "Casper Waitlist APK (Latest)" \
-              --notes "فایل نصبی آخرین نسخه اپلیکیشن لیست انتظار کاسپیر (Casper Waitlist). فایل Casper-Waitlist.apk را دانلود و نصب کنید." \
+            gh release create latest-apk Casper-Waitlist-Release.apk Casper-Waitlist.aab \
+              --title "Casper Waitlist Release (Latest)" \
+              --notes "نسخهٔ نهایی (Release) امضاشده و مبهم‌سازی‌شده با R8 برای اپلیکیشن کاسپیر. فایل Casper-Waitlist-Release.apk را دانلود و نصب کنید." \
               --latest
           fi
 
-      - name: Cleanup temporary build secrets
+      - name: Cleanup temporary build secrets & keystores
         if: always()
-        run: rm -f .env debug.keystore Casper-Waitlist.apk
+        run: rm -f .env my-upload-key.jks debug.keystore Casper-Waitlist-Release.apk Casper-Waitlist.aab

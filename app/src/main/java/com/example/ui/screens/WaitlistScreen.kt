@@ -91,6 +91,7 @@ import com.example.ui.theme.CasperPanel
 import com.example.ui.theme.CasperPearl
 import com.example.ui.theme.CasperSapphire
 import com.example.ui.theme.CasperTextSecondary
+import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.SpaceGroteskFontFamily
 import com.example.util.TelegramConnector
 
@@ -133,7 +134,7 @@ fun WaitlistScreen(
                     border = BorderStroke(1.dp, CasperBorder),
                     shape = CircleShape,
                     colors = ButtonDefaults.outlinedButtonColors(
-                        containerColor = Color(0x0CFFFFFF),
+                        containerColor = Color(0x0EFFFFFF),
                         contentColor = CasperTextSecondary,
                     ),
                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
@@ -159,7 +160,7 @@ fun WaitlistScreen(
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Refresh,
-                        contentDescription = "به‌روزرسانی لیست انتظار",
+                        contentDescription = "به‌روزرسانی وضعیت فهرست انتظار",
                         tint = CasperMuted,
                     )
                 }
@@ -179,13 +180,13 @@ fun WaitlistScreen(
 
             InteractiveCasperLogo(
                 onTapBurst = onLogoTapBurst,
-                size = 215.dp,
+                size = 208.dp,
             )
 
             when (waitlistState) {
                 is WaitlistUiState.Loading -> {
                     Text(
-                        text = "در حال دریافت وضعیت لیست انتظار...",
+                        text = "در حال دریافت وضعیت فهرست انتظار...",
                         style = MaterialTheme.typography.headlineMedium,
                         color = CasperPearl,
                         textAlign = TextAlign.Center,
@@ -196,7 +197,7 @@ fun WaitlistScreen(
 
                 is WaitlistUiState.Error -> {
                     Text(
-                        text = "یه لحظه ارتباط قطع شد",
+                        text = "ارتباط با سرور برقرار نشد",
                         style = MaterialTheme.typography.headlineMedium,
                         color = CasperPearl,
                         textAlign = TextAlign.Center,
@@ -234,7 +235,7 @@ fun WaitlistScreen(
                         onCopyInvite = { text ->
                             val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                             cm.setPrimaryClip(ClipData.newPlainText("Casper Invite", text))
-                            onShowMessage("کد و لینک دعوت کپی شد ✓")
+                            onShowMessage("کد و پیوند دعوت در حافظه کپی شد.")
                         },
                         onShareInvite = { state ->
                             val link = state.inviteLink.orEmpty()
@@ -243,7 +244,7 @@ fun WaitlistScreen(
                                 type = "text/plain"
                                 putExtra(Intent.EXTRA_TEXT, shareMsg)
                             }
-                            context.startActivity(Intent.createChooser(intent, "دعوت از دوستان"))
+                            context.startActivity(Intent.createChooser(intent, "دعوت از همراهان"))
                         },
                         onOpenTelegramUrl = { tgUrl ->
                             TelegramConnector.openTelegramUrl(
@@ -267,9 +268,9 @@ fun WaitlistScreen(
                 text = stringResource(R.string.tagline),
                 style = MaterialTheme.typography.labelLarge.copy(
                     fontFamily = SpaceGroteskFontFamily,
-                    letterSpacing = 2.sp,
+                    letterSpacing = 2.4.sp,
                 ),
-                color = CasperMuted.copy(alpha = 0.70f),
+                color = CasperMuted.copy(alpha = 0.68f),
             )
             Spacer(modifier = Modifier.height(20.dp))
         }
@@ -288,9 +289,9 @@ fun WaitlistScreen(
             containerColor = CasperPanel,
             titleContentColor = CasperPearl,
             textContentColor = CasperTextSecondary,
-            title = { Text("انصراف و پاک‌سازی اطلاعات؟") },
+            title = { Text("لغو عضویت و پاک‌سازی اطلاعات؟") },
             text = {
-                Text("نام، شماره موبایل و نام کاربری شما از لیست انتظار پاک می‌شود و وضعیت به انصراف تغییر می‌کند.")
+                Text("نام، شمارهٔ همراه و شناسهٔ تلگرام شما از فهرست انتظار پاک خواهد شد و جایگاه فعلی لغو می‌شود.")
             },
             confirmButton = {
                 Button(
@@ -328,14 +329,14 @@ private fun WaitlistContent(
 ) {
     if (state.status != WaitlistStatus.VERIFIED) {
         Text(
-            text = "فقط یه قدم تا لیست انتظار مونده ${state.name} ✨",
+            text = "تکمیل نام‌نویسی — ${state.name}",
             style = MaterialTheme.typography.headlineMedium,
             color = CasperPearl,
             textAlign = TextAlign.Center,
         )
         Spacer(modifier = Modifier.height(6.dp))
         Text(
-            text = "وضعیت فعلی: ${state.status.labelFa}. برای تکمیل عضویت، ربات تلگرام را باز کن.",
+            text = "وضعیت فعلی: ${state.status.labelFa}. برای نهایی‌سازی عضویت، ربات تلگرام را باز کنید.",
             style = MaterialTheme.typography.bodyMedium,
             color = CasperTextSecondary,
             textAlign = TextAlign.Center,
@@ -358,15 +359,15 @@ private fun WaitlistContent(
     }
 
     val subtitle = when {
-        state.referrals == 0 -> "توی صف انتظار جا گرفتی؛ بقیه رو هم می‌تونی با لینک خودت بیاری"
-        state.referrals == 1 -> "یه نفر رو آوردی؛ کارت عالی بود 🌱"
-        state.referrals < 5 -> "${state.referrals.toPersianDigits()} نفر با دعوت تو اینجان ✨"
-        state.referrals < 10 -> "${state.referrals.toPersianDigits()} نفر با تو اومدن؛ فوق‌العاده‌ست 🔥"
-        else -> "${state.referrals.toPersianDigits()} نفر! تو از ستاره‌های کاسپیری 🌟"
+        state.referrals == 0 -> "جایگاه شما در صف انتظار ثبت شده است؛ می‌توانید با پیوند اختصاصی خود دیگران را دعوت کنید."
+        state.referrals == 1 -> "نخستین همراه با پیوند دعوت شما به جمع پیوست."
+        state.referrals < 5 -> "${state.referrals.toPersianDigits()} عضو جدید از طریق دعوت شما ثبت شده‌اند."
+        state.referrals < 10 -> "${state.referrals.toPersianDigits()} همراه تأییدشده با معرفی شما عضو فهرست شده‌اند."
+        else -> "${state.referrals.toPersianDigits()} عضو تأییدشده در حلقهٔ شما ثبت شده‌اند؛ بالاترین سطح نشان‌ها فعال شد."
     }
 
     Text(
-        text = "${state.name}، توی لیست انتظاری 💙",
+        text = "${state.name}، عضو تأییدشدهٔ کاسپیر",
         style = MaterialTheme.typography.headlineMedium,
         color = CasperPearl,
         textAlign = TextAlign.Center,
@@ -386,12 +387,12 @@ private fun WaitlistContent(
     }
     val posAnim by animateIntAsState(
         targetValue = if (animateTarget) state.position else 0,
-        animationSpec = tween(durationMillis = 850, easing = FastOutSlowInEasing),
+        animationSpec = tween(durationMillis = 820, easing = FastOutSlowInEasing),
         label = "waitlist_pos",
     )
     val refAnim by animateIntAsState(
         targetValue = if (animateTarget) state.referrals else 0,
-        animationSpec = tween(durationMillis = 850, easing = FastOutSlowInEasing),
+        animationSpec = tween(durationMillis = 820, easing = FastOutSlowInEasing),
         label = "waitlist_refs",
     )
 
@@ -405,19 +406,23 @@ private fun WaitlistContent(
                 modifier = Modifier.weight(1f),
             ) {
                 Text(
-                    text = "جایگاه تو",
+                    text = "جایگاه در صف",
                     style = MaterialTheme.typography.labelLarge,
                     color = CasperMuted,
                 )
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
                     text = "#${posAnim.toPersianDigits()}",
-                    style = MaterialTheme.typography.headlineLarge,
+                    style = MaterialTheme.typography.headlineLarge.copy(
+                        fontFeatureSettings = "tnum",
+                    ),
                     color = CasperPearl,
                 )
                 Text(
                     text = "از ${state.totalVerified.toPersianDigits()} عضو تأییدشده",
-                    style = MaterialTheme.typography.labelMedium,
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        fontFeatureSettings = "tnum",
+                    ),
                     color = CasperTextSecondary,
                 )
             }
@@ -434,31 +439,35 @@ private fun WaitlistContent(
                 modifier = Modifier.weight(1f),
             ) {
                 Text(
-                    text = "آدم‌هایی که آوردی",
+                    text = "دعوت‌های موفق",
                     style = MaterialTheme.typography.labelLarge,
                     color = CasperMuted,
                 )
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
                     text = refAnim.toPersianDigits(),
-                    style = MaterialTheme.typography.headlineLarge,
+                    style = MaterialTheme.typography.headlineLarge.copy(
+                        fontFeatureSettings = "tnum",
+                    ),
                     color = CasperIceBlue,
                 )
                 Text(
                     text = if (state.nextMilestone != null) {
                         val rem = (state.nextMilestone - state.referrals).coerceAtLeast(0)
-                        "${rem.toPersianDigits()} تا مدال بعدی (${state.nextMilestone.toPersianDigits()})"
+                        "${rem.toPersianDigits()} دعوت تا نشان بعدی (${state.nextMilestone.toPersianDigits()})"
                     } else {
-                        "همه‌ی پله‌ها باز شد ✨"
+                        "تمام سطوح دعوت تکمیل شد"
                     },
-                    style = MaterialTheme.typography.labelMedium,
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        fontFeatureSettings = "tnum",
+                    ),
                     color = CasperTextSecondary,
                 )
             }
         }
 
         state.nextMilestone?.let { nextTarget ->
-            Spacer(modifier = Modifier.height(12.dp))
+            Spacer(modifier = Modifier.height(14.dp))
             val progress = (state.referrals.toFloat() / nextTarget.toFloat()).coerceIn(0.04f, 1f)
             LinearProgressIndicator(
                 progress = { progress },
@@ -481,25 +490,27 @@ private fun WaitlistContent(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = "مدال‌های من",
+                text = "نشان‌ها و مدال‌ها",
                 style = MaterialTheme.typography.titleMedium,
                 color = CasperPearl,
             )
             val unlockedCount = state.medals.count { it.unlocked }
             Surface(
                 shape = CircleShape,
-                color = CasperSapphire.copy(alpha = 0.22f),
-                border = BorderStroke(1.dp, CasperIceBlue.copy(alpha = 0.5f)),
+                color = CasperSapphire.copy(alpha = 0.20f),
+                border = BorderStroke(1.dp, CasperIceBlue.copy(alpha = 0.45f)),
             ) {
                 Text(
                     text = "${unlockedCount.toPersianDigits()} از ${state.medals.size.toPersianDigits()}",
-                    style = MaterialTheme.typography.labelMedium,
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        fontFeatureSettings = "tnum",
+                    ),
                     color = CasperIceBlue,
                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
                 )
             }
         }
-        Spacer(modifier = Modifier.height(8.dp))
+        Spacer(modifier = Modifier.height(10.dp))
         val rows = state.medals.chunked(3)
         rows.forEachIndexed { rowIdx, rowMedals ->
             Row(
@@ -516,12 +527,12 @@ private fun WaitlistContent(
                 }
             }
             if (rowIdx < rows.lastIndex) {
-                Spacer(modifier = Modifier.height(6.dp))
+                Spacer(modifier = Modifier.height(8.dp))
             }
         }
-        Spacer(modifier = Modifier.height(4.dp))
+        Spacer(modifier = Modifier.height(6.dp))
         Text(
-            text = "روی هر مدال بزن تا به‌صورت سه‌بعدی بچرخونیش 👆",
+            text = "برای بررسی جزئیات و چرخش سه‌بعدی روی هر مدال بزنید",
             style = MaterialTheme.typography.labelMedium,
             color = CasperMuted,
             textAlign = TextAlign.Center,
@@ -546,7 +557,7 @@ private fun WaitlistContent(
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
-                    text = "یه راز کوچیک",
+                    text = "دسترسی و کد دعوت اختصاصی",
                     style = MaterialTheme.typography.titleMedium,
                     color = CasperPearl,
                 )
@@ -557,7 +568,7 @@ private fun WaitlistContent(
                     color = CasperEmerald.copy(alpha = 0.16f),
                 ) {
                     Text(
-                        text = "کشف شد ✓",
+                        text = "فعال شد",
                         style = MaterialTheme.typography.labelMedium,
                         color = CasperEmerald,
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
@@ -569,7 +580,7 @@ private fun WaitlistContent(
 
         if (!state.inviteRevealed) {
             Text(
-                text = "کد دعوتت زیر یه قفل کوچیکه؛ بزن تا پیداش کنی و مدال «کاشف» بگیری.",
+                text = "کد دعوت اختصاصی شما آمادهٔ نمایش است؛ با گشودن آن، نشان «کاشف» نیز فعال می‌شود.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = CasperTextSecondary,
             )
@@ -588,11 +599,11 @@ private fun WaitlistContent(
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Visibility,
-                    contentDescription = "کشف کد دعوت",
+                    contentDescription = "گشودن کد دعوت",
                     modifier = Modifier.size(18.dp),
                 )
                 Spacer(modifier = Modifier.width(8.dp))
-                Text("کشف کد دعوت 🔑")
+                Text("گشودن کد دعوت")
             }
         } else {
             AnimatedVisibility(
@@ -602,15 +613,16 @@ private fun WaitlistContent(
                 Column(modifier = Modifier.fillMaxWidth()) {
                     Surface(
                         shape = RoundedCornerShape(14.dp),
-                        color = CasperObsidian.copy(alpha = 0.72f),
-                        border = BorderStroke(1.dp, CasperSapphire.copy(alpha = 0.50f)),
+                        color = CasperObsidian.copy(alpha = 0.78f),
+                        border = BorderStroke(1.dp, CasperSapphire.copy(alpha = 0.48f)),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Text(
                             text = state.inviteCode,
                             style = MaterialTheme.typography.headlineMedium.copy(
-                                fontFamily = SpaceGroteskFontFamily,
-                                letterSpacing = 3.sp,
+                                fontFamily = JetBrainsMonoFontFamily,
+                                letterSpacing = 3.2.sp,
+                                fontWeight = FontWeight.Bold,
                             ),
                             color = CasperIceBlue,
                             textAlign = TextAlign.Center,
@@ -623,7 +635,9 @@ private fun WaitlistContent(
                         Spacer(modifier = Modifier.height(6.dp))
                         Text(
                             text = state.inviteLink,
-                            style = MaterialTheme.typography.labelMedium,
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontFamily = JetBrainsMonoFontFamily,
+                            ),
                             color = CasperIceBlue,
                             textAlign = TextAlign.Center,
                             modifier = Modifier
@@ -671,11 +685,11 @@ private fun WaitlistContent(
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.Share,
-                                contentDescription = "دعوت از دوستان",
+                                contentDescription = "دعوت از همراهان",
                                 modifier = Modifier.size(17.dp),
                             )
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("دعوت از دوستان")
+                            Text("دعوت از همراهان")
                         }
                     }
                 }
@@ -696,12 +710,12 @@ private fun WaitlistContent(
         ) {
             Icon(
                 imageVector = Icons.Rounded.OpenInBrowser,
-                contentDescription = "سایت کاسپیر",
+                contentDescription = "وب‌سایت کاسپیر",
                 tint = CasperPearl,
                 modifier = Modifier.size(18.dp),
             )
             Spacer(modifier = Modifier.width(6.dp))
-            Text("سایت کاسپیر", color = CasperPearl)
+            Text("وب‌سایت کاسپیر", color = CasperPearl)
         }
     }
 
@@ -720,7 +734,7 @@ private fun WaitlistContent(
             modifier = Modifier.size(17.dp),
         )
         Spacer(modifier = Modifier.width(6.dp))
-        Text("انصراف از لیست انتظار", color = CasperCoral)
+        Text("انصراف از فهرست انتظار", color = CasperCoral)
     }
 }
 
@@ -731,11 +745,11 @@ private fun GlassPanel(
 ) {
     Surface(
         shape = RoundedCornerShape(22.dp),
-        color = Color(0x0CFFFFFF),
+        color = Color(0xCC121722),
         border = BorderStroke(
             width = 1.dp,
             brush = Brush.linearGradient(
-                colors = listOf(Color(0x1FFFFFFF), Color(0x148DB2FF)),
+                colors = listOf(Color(0x28FFFFFF), Color(0x148DB2FF)),
             ),
         ),
         modifier = modifier.fillMaxWidth(),

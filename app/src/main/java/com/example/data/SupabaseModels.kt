@@ -8,7 +8,7 @@ enum class WaitlistStatus(val raw: String, val labelFa: String) {
     AWAITING_CONTACT("awaiting_contact", "منتظر شماره"),
     AWAITING_OTP("awaiting_otp", "منتظر کد"),
     VERIFIED("verified", "تأییدشده"),
-    DECLINED("declined", "انصراف");
+    DECLINED("declined", "لغوشده");
 
     companion object {
         fun fromRaw(value: String?): WaitlistStatus =
@@ -21,42 +21,49 @@ enum class MedalId(
     val titleFa: String,
     val storyFa: String,
     val defaultHintFa: String,
+    val editionCode: String,
 ) {
     MEMBER(
         key = "member",
         titleFa = "عضو کاسپیر",
-        storyFa = "همین که اینجایی، اولین مدالت رو گرفتی. خوش اومدی به جمع اولین‌ها 💙",
-        defaultHintFa = "ورودت رو با کد تلگرام تأیید کن",
+        storyFa = "هویت شما در شبکهٔ کاسپیر ثبت شد و این نشان اولیه به نام شما ضرب شده است.",
+        defaultHintFa = "تأیید شماره از طریق کد تلگرام",
+        editionCode = "SERIES 01",
     ),
     PIONEER(
         key = "pioneer",
-        titleFa = "پیش‌قدم",
-        storyFa = "تو جزو ۱۰۰ نفر اولی هستی که به کاسپیر اعتماد کردن؛ این مدال یادگاری همیشگیه 🌱",
-        defaultHintFa = "مخصوص ۱۰۰ عضو اول لیست انتظار",
+        titleFa = "پیش‌گام",
+        storyFa = "شما در میان ۱۰۰ عضو نخست فهرست انتظار قرار دارید؛ نشانی ماندگار برای آغازگران.",
+        defaultHintFa = "قرار گرفتن در ۱۰۰ جایگاه نخست صف انتظار",
+        editionCode = "TOP 100",
     ),
     EXPLORER(
         key = "explorer",
         titleFa = "کاشف",
-        storyFa = "کنجکاو بودی و کدِ دعوتت رو کشف کردی. کاشف‌ها همیشه یه قدم جلوترن 🗝",
-        defaultHintFa = "توی لیست انتظار دکمه‌ی کشف کد دعوت رو بزن",
+        storyFa = "رمز دعوت اختصاصی خود را گشودید و دسترسی مستقیم برای همراهان جدید فعال شد.",
+        defaultHintFa = "گشودن رمز دعوت در بخش دسترسی اختصاصی",
+        editionCode = "CIPHER",
     ),
     COMPANION(
         key = "companion",
-        titleFa = "همراه",
-        storyFa = "اولین دوستی که با کد تو اومد؛ ممنون که راه رو برای دیگران باز کردی 🤝",
-        defaultHintFa = "اولین دوستت رو با لینک اختصاصیت دعوت کن",
+        titleFa = "هم‌مسیر",
+        storyFa = "نخستین همراه با دعوت شما به جمع پیوست و حلقهٔ اولیه شکل گرفت.",
+        defaultHintFa = "دعوت نخستین همراه با پیوند اختصاصی",
+        editionCode = "ALLY I",
     ),
     BRIGHT(
         key = "bright",
-        titleFa = "درخشان",
-        storyFa = "۵ نفر رو به کاسپیر آوردی؛ تو واقعاً می‌درخشی ✨",
-        defaultHintFa = "۵ دوست رو به کاسپیر دعوت کن",
+        titleFa = "شاخص",
+        storyFa = "پنج عضو تأییدشده با دعوت شما وارد فهرست شدند و اعتبار حلقهٔ شما تثبیت شد.",
+        defaultHintFa = "دعوت ۵ عضو تأییدشده به کاسپیر",
+        editionCode = "TIER V",
     ),
     STAR(
         key = "star",
         titleFa = "ستاره",
-        storyFa = "۱۰ نفر! تو ستاره‌ی کاسپیری 🌟",
-        defaultHintFa = "۱۰ دوست رو به کاسپیر دعوت کن",
+        storyFa = "ده همراه تازه از مسیر شما به شبکه پیوستند؛ عالی‌ترین نشان طلایی فهرست انتظار.",
+        defaultHintFa = "دعوت ۱۰ عضو تأییدشده به کاسپیر",
+        editionCode = "APEX X",
     ),
 }
 

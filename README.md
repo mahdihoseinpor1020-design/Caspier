@@ -1,20 +1,14 @@
-# کاسپیر (CASPIER) — ساخت و دریافت خودکار APK از گیت‌هاب
+# کاسپیر (CASPIER) — ساخت و دریافت نسخهٔ نهایی APK / AAB از گیت‌هاب
 
-این پروژه دارای ورک‌فلو خودکار GitHub Actions است تا بدون نیاز به Android Studio یا کامپیوتر، فایل نصبی `.apk` را مستقیماً در گیت‌هاب بسازید و روی گوشی دانلود کنید.
+این پروژه دارای ورک‌فلو خودکار GitHub Actions است تا نسخهٔ نهایی (**Release**) امضاشده، مبهم‌سازی‌شده با R8 و بهینه‌سازی‌شدهٔ اپلیکیشن کاسپیر (`.apk` و `.aab`) را مستقیماً در گیت‌هاب بسازید.
 
-## مراحل دریافت فایل APK روی گوشی
+## مراحل دریافت فایل نصبی روی گوشی
 
-1. **انتقال پروژه به گیت‌هاب:** از منوی بالای محیط AI Studio گزینهٔ **Push to GitHub** (یا Export و آپلود در یک مخزن جدید گیت‌هاب) را بزنید.
-2. **ثبت کلیدها در گیت‌هاب (فقط یک‌بار):**
-   در صفحهٔ مخزن گیت‌هاب خود وارد مسیر زیر شوید:
-   `Settings → Secrets and variables → Actions → New repository secret`
-   و این ۵ کلید را دقیقاً با همین نام‌ها بسازید:
-   - `SUPABASE_URL`
-   - `SUPABASE_KEY`
-   - `CASPER_WORKER_URL`
+1. **انتقال پروژه به گیت‌هاب:** از منوی بالای محیط گزینهٔ **Push to GitHub** را بزنید.
+2. **ثبت کلیدهای ارتباطی در گیت‌هاب (`Settings → Secrets and variables → Actions`):**
+   - `CASPER_WORKER_URL` (پیشنهادی برای معماری بدون کلید روی کلاینت با مسیرهای `/api/otp/send`، `/api/otp/verify`، `/api/waitlist` و `/api/optout`)
    - `CASPER_BOT_USERNAME`
-   - `TELEGRAM_BOT_TOKEN`
-3. **اجرای ساخت APK:**
-   در تب **Actions** مخزن، گزینهٔ **Build Casper Waitlist APK** را باز کرده و دکمهٔ **Run workflow** را بزنید (حدود ۲ تا ۴ دقیقه طول می‌کشد).
-4. **دانلود مستقیم روی گوشی:**
-   پس از سبز شدن تیک بیلد، وارد بخش **Releases** در صفحهٔ اصلی مخزن گیت‌هاب شوید و فایل **`Casper-Waitlist.apk`** را با یک لمس دانلود و نصب کنید.
+   - در صورت استفاده از حالت مستقیم بدون Worker اختصاصی: `SUPABASE_URL`، `SUPABASE_KEY` و `TELEGRAM_BOT_TOKEN`
+   - *(اختیاری برای به‌روزرسانی یکپارچه و انتشار در گوگل‌پلی)*: `RELEASE_KEYSTORE_BASE64`، `STORE_PASSWORD` و `KEY_PASSWORD` (با alias برابر `upload`)
+3. **اجرای ساخت:** در تب **Actions** مخزن، ورک‌فلو **Build Casper Release APK & AAB** اجرا می‌شود و خروجی **`Casper-Waitlist-Release.apk`** (برای نصب مستقیم) و **`Casper-Waitlist.aab`** (برای Google Play Console) را تولید می‌کند.
+4. **دانلود مستقیم:** از بخش **Releases** در صفحهٔ مخزن گیت‌هاب، فایل **`Casper-Waitlist-Release.apk`** را دریافت و نصب کنید.

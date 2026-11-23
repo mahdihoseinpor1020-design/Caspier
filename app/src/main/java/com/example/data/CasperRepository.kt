@@ -1,6 +1,9 @@
 package com.example.data
 
+import android.content.Context
 import com.example.BuildConfig
+import com.example.security.CompiledSecrets
+import com.example.security.SecurityShield
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
 import kotlinx.coroutines.Dispatchers
@@ -31,6 +34,7 @@ data class OtpDispatchResult(
 
 class CasperRepository(
     private val prefs: UserPreferencesRepository,
+    private val appContext: Context? = null,
 ) {
     private val moshi: Moshi = Moshi.Builder()
         .addLast(KotlinJsonAdapterFactory())
@@ -38,25 +42,26 @@ class CasperRepository(
 
     private val sendErrorAdapter = moshi.adapter(OtpSendResponse::class.java)
     private val verifyErrorAdapter = moshi.adapter(OtpVerifyResponse::class.java)
+    private val waitlistErrorAdapter = moshi.adapter(CasperWorkerWaitlistResponse::class.java)
     private val secureRandom = SecureRandom()
 
     @Volatile
     private var lastOtpDispatchedViaWorker: Boolean = false
 
     private val supabaseUrl: String
-        get() = sanitizeOriginUrl(BuildConfig.SUPABASE_URL)
+        get() = sanitizeOriginUrl(CompiledSecrets.supabaseUrl())
 
     private val supabaseKey: String
-        get() = cleanSecret(BuildConfig.SUPABASE_KEY).replace(Regex("\\s+"), "")
+        get() = cleanSecret(CompiledSecrets.supabaseKey()).replace(Regex("\\s+"), "")
 
     val workerUrl: String
-        get() = sanitizeOriginUrl(BuildConfig.CASPER_WORKER_URL)
+        get() = sanitizeOriginUrl(CompiledSecrets.casperWorkerUrl())
 
     val botUsername: String
-        get() = cleanSecret(BuildConfig.CASPER_BOT_USERNAME).removePrefix("@").ifBlank { "CasperBot" }
+        get() = cleanSecret(CompiledSecrets.casperBotUsername()).removePrefix("@").ifBlank { "CasperBot" }
 
     private val telegramBotToken: String
-        get() = normalizeBotToken(BuildConfig.TELEGRAM_BOT_TOKEN)
+        get() = normalizeBotToken(CompiledSecrets.telegramBotToken())
 
     fun normalizeBotToken(raw: String?): String =
         cleanSecret(raw)
@@ -102,12 +107,7 @@ class CasperRepository(
     }
 
     private val sharedClient: OkHttpClient by lazy {
-        val logger = HttpLoggingInterceptor { message ->
-            android.util.Log.d("CasperHttp", message.replace(Regex("bot[0-9]+:[A-Za-z0-9_-]+"), "bot***"))
-        }.apply {
-            level = HttpLoggingInterceptor.Level.BASIC
-        }
-        OkHttpClient.Builder()
+        val builder = OkHttpClient.Builder()
             .addInterceptor { chain ->
                 chain.proceed(
                     chain.request().newBuilder()
@@ -116,10 +116,18 @@ class CasperRepository(
                         .build()
                 )
             }
-            .addInterceptor(logger)
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(20, TimeUnit.SECONDS)
-            .build()
+
+        if (BuildConfig.DEBUG) {
+            val logger = HttpLoggingInterceptor { message ->
+                android.util.Log.d("CasperHttp", SecurityShield.redactSensitive(message))
+            }.apply {
+                level = HttpLoggingInterceptor.Level.BASIC
+            }
+            builder.addInterceptor(logger)
+        }
+        builder.build()
     }
 
     private val supabaseApi: SupabaseApi? by lazy {
@@ -180,12 +188,26 @@ class CasperRepository(
     }
 
     private fun requireSupabase(): SupabaseApi =
-        supabaseApi ?: throw IllegalStateException("کلیدهای SUPABASE_URL و SUPABASE_KEY در Secrets تنظیم نشده‌اند.")
+        supabaseApi ?: throw IllegalStateException("اتصال به سرویس پایگاه‌داده برقرار نیست.")
+
+    private inline fun <T> runProtected(block: () -> T): Result<T> =
+        runCatching {
+            SecurityShield.assertSafeEnvironment(appContext)
+            block()
+        }.fold(
+            onSuccess = { Result.success(it) },
+            onFailure = { err ->
+                val cleanMsg = SecurityShield.redactSensitive(err.message).ifBlank {
+                    "خطای غیرمنتظره در برقراری ارتباط رخ داد."
+                }
+                Result.failure(IllegalStateException(cleanMsg))
+            },
+        )
 
     // ---------------- Telegram Bot OTP (Worker Primary + Supabase/BotAPI Fallback) ----------------
 
     suspend fun sendTelegramOtp(rawPhone: String): Result<OtpDispatchResult> = withContext(Dispatchers.IO) {
-        runCatching {
+        runProtected {
             val normalized = normalizePhone(rawPhone)
                 ?: throw IllegalArgumentException("شماره موبایل معتبر نیست (مثال: 09123456789)")
 
@@ -199,11 +221,13 @@ class CasperRepository(
                     val body = response.body()
                     if (response.isSuccessful && body?.isSucceeded == true) {
                         lastOtpDispatchedViaWorker = true
-                        return@runCatching OtpDispatchResult(
+                        return@runProtected OtpDispatchResult(
                             normalizedPhone = normalized,
                             expiresInSec = body.expiresInSec.coerceIn(30, 600),
                             botUsername = body.botUsername?.removePrefix("@")?.ifBlank { botUsername } ?: botUsername,
-                            message = body.message ?: "کد تایید به تلگرام شما ارسال شد.",
+                            message = SecurityShield.redactSensitive(body.message).ifBlank {
+                                "کد تأیید به تلگرام شما ارسال شد."
+                            },
                         )
                     }
                     val code = response.code()
@@ -211,38 +235,33 @@ class CasperRepository(
                     val parsedErr = errJson?.let { runCatching { sendErrorAdapter.fromJson(it)?.error }.getOrNull() }
                     val explicitWorkerBusinessReject = code == 400 || code == 429
 
-                    // Fall back whenever Worker OTP route is missing/protected (401/403/404/405/500/502/200-non-json)
                     if (canDirectFallback && !explicitWorkerBusinessReject) {
-                        return@runCatching sendOtpDirectlyViaSupabaseAndBot(normalized)
+                        return@runProtected sendOtpDirectlyViaSupabaseAndBot(normalized)
                     }
 
                     val workerErrorText = body?.error?.takeIf { it.isNotBlank() }
                     val diagnostic = when {
-                        !parsedErr.isNullOrBlank() -> parsedErr
-                        workerErrorText != null -> workerErrorText
+                        !parsedErr.isNullOrBlank() -> SecurityShield.redactSensitive(parsedErr)
+                        workerErrorText != null -> SecurityShield.redactSensitive(workerErrorText)
                         code in listOf(401, 403, 404, 405, 501) ->
-                            "مسیر /api/otp/send روی Worker در دسترس نیست (کد ${code.toPersianDigits()}). برای ارسال مستقیم توسط ربات، TELEGRAM_BOT_TOKEN را در Secrets وارد کنید."
+                            "مسیر ارسال کد روی سرور در دسترس نیست (کد ${code.toPersianDigits()})."
                         else ->
-                            "خطا در پاسخ سرور Worker (کد ${code.toPersianDigits()}). اگر از ربات مستقیم استفاده می‌کنید TELEGRAM_BOT_TOKEN را در Secrets اضافه کنید."
+                            "پاسخ معتبر از سرور دریافت نشد (کد ${code.toPersianDigits()})."
                     }
                     throw IllegalStateException(diagnostic)
                 } else {
                     if (canDirectFallback) {
-                        return@runCatching sendOtpDirectlyViaSupabaseAndBot(normalized)
+                        return@runProtected sendOtpDirectlyViaSupabaseAndBot(normalized)
                     }
                     throw IllegalStateException(
-                        "پاسخ معتبر از Worker دریافت نشد. آدرس CASPER_WORKER_URL را بررسی کنید یا TELEGRAM_BOT_TOKEN را در Secrets وارد کنید."
+                        "ارتباط با سرور ارسال کد برقرار نشد. وضعیت شبکه را بررسی کنید."
                     )
                 }
             }
 
             if (!canDirectFallback) {
-                val missing = buildList {
-                    if (!isSupabaseConfigured()) add("SUPABASE_URL و SUPABASE_KEY")
-                    if (!isWorkerConfigured() && !isBotTokenConfigured()) add("CASPER_WORKER_URL یا TELEGRAM_BOT_TOKEN")
-                }.joinToString(" و ")
                 throw IllegalStateException(
-                    "اتصال کامل نیست. لطفاً مقادیر $missing را در بخش Secrets تنظیم کنید."
+                    "پیکربندی ارتباط با سرور کامل نیست. لطفاً نسخهٔ متصل به سرور امن را دریافت کنید."
                 )
             }
 
@@ -254,12 +273,12 @@ class CasperRepository(
         val service = requireSupabase()
         val userRow = findUserByPhone(service, normalizedPhone)
             ?: throw IllegalStateException(
-                "این شماره هنوز در ربات تلگرام ثبت نشده. ابتدا دکمه «شروع ربات تلگرام» را بزنید و شماره‌تان را در ربات ثبت کنید."
+                "این شماره هنوز در ربات تلگرام ثبت نشده است. ابتدا در ربات Start بزنید و شماره‌تان را ارسال کنید."
             )
 
         if (WaitlistStatus.fromRaw(userRow.status) == WaitlistStatus.DECLINED) {
             throw IllegalStateException(
-                "عضویت این شماره قبلاً لغو شده است. برای شروع دوباره، ربات تلگرام را باز کنید و /start بزنید."
+                "عضویت این شماره پیش‌تر لغو شده است. برای نام‌نویسی تازه، ربات تلگرام را دوباره Start کنید."
             )
         }
 
@@ -278,13 +297,13 @@ class CasperRepository(
             ),
         )
         if (!patchRes.isSuccessful) {
-            throw IllegalStateException("خطا در ذخیره کد در دیتابیس (${patchRes.code().toPersianDigits()})")
+            throw IllegalStateException("ذخیرهٔ کد تأیید انجام نشد (${patchRes.code().toPersianDigits()})")
         }
 
         val messageText = buildString {
-            append("🔐 <b>کد ورود به لیست انتظار کاسپیر</b>\n\n")
-            append("کد تایید شما: <code>$otpCode</code>\n")
-            append("⏳ این کد تا ۳ دقیقه معتبر است.")
+            append("<b>کد ورود به فهرست انتظار کاسپیر</b>\n\n")
+            append("کد یک‌بارمصرف: <code>$otpCode</code>\n")
+            append("اعتبار این کد ۳ دقیقه است.")
         }
 
         val tgRes = telegramBotApi.sendMessage(
@@ -299,9 +318,9 @@ class CasperRepository(
             val desc = tgBody?.description.orEmpty()
             val friendly = when {
                 tgRes.code() == 401 || tgRes.code() == 404 ->
-                    "توکن ربات تلگرام (TELEGRAM_BOT_TOKEN) معتبر نیست."
+                    "احراز هویت ربات تلگرام با خطا روبه‌رو شد."
                 desc.contains("chat not found", ignoreCase = true) || desc.contains("blocked", ignoreCase = true) ->
-                    "ربات هنوز در تلگرام شما استارت نشده یا مسدود است. ابتدا ربات را در تلگرام باز و Start کنید."
+                    "ربات هنوز در تلگرام شما فعال نشده یا مسدود شده است. ابتدا ربات را در تلگرام Start کنید."
                 else -> "ارسال پیام توسط ربات تلگرام ناموفق بود (${tgRes.code().toPersianDigits()})."
             }
             throw IllegalStateException(friendly)
@@ -312,7 +331,7 @@ class CasperRepository(
             normalizedPhone = normalizedPhone,
             expiresInSec = 180,
             botUsername = botUsername,
-            message = "کد ۶ رقمی توسط ربات به تلگرام شما پیام شد ✨",
+            message = "کد ۶ رقمی توسط ربات به تلگرام شما ارسال شد.",
         )
     }
 
@@ -320,9 +339,9 @@ class CasperRepository(
         normalizedPhone: String,
         rawCode: String,
     ): Result<WaitlistState> = withContext(Dispatchers.IO) {
-        runCatching {
+        runProtected {
             val cleanCode = rawCode.toAsciiDigits().filter { it.isDigit() }
-            require(cleanCode.length == 6) { "کد تایید باید ۶ رقم باشد." }
+            require(cleanCode.length == 6) { "کد تأیید باید ۶ رقم باشد." }
 
             val canDirectFallback = isSupabaseConfigured()
             val worker = workerOtpApi
@@ -337,12 +356,23 @@ class CasperRepository(
                     if (response.isSuccessful && body?.isSucceeded == true) {
                         val resolvedId = body.telegramUserId?.trim()?.takeIf { it.isNotEmpty() }
                             ?: supabaseApi?.let { findUserByPhone(it, normalizedPhone)?.telegramUserId }
-                            ?: throw IllegalStateException("شناسه کاربری در جدول maz_waitlist پیدا نشد.")
-                        prefs.saveSession(telegramUserId = resolvedId, phoneNumber = normalizedPhone)
-                        return@runCatching if (isSupabaseConfigured()) {
-                            loadWaitlistState(resolvedId, normalizedPhone).getOrThrow()
-                        } else {
-                            fallbackWaitlistState(resolvedId, normalizedPhone, body.name)
+                            ?: throw IllegalStateException("شناسهٔ کاربری برای این شماره یافت نشد.")
+                        val token = body.sessionToken?.trim()?.takeIf { it.isNotEmpty() }
+                        prefs.saveSession(
+                            telegramUserId = resolvedId,
+                            phoneNumber = normalizedPhone,
+                            sessionToken = token,
+                        )
+                        return@runProtected when {
+                            !token.isNullOrBlank() -> loadWaitlistFromWorkerOrSupabase(
+                                worker = worker,
+                                sessionToken = token,
+                                telegramUserId = resolvedId,
+                                cachedPhone = normalizedPhone,
+                                fallbackName = body.name,
+                            )
+                            isSupabaseConfigured() -> loadWaitlistFromSupabase(resolvedId, normalizedPhone)
+                            else -> fallbackWaitlistState(resolvedId, normalizedPhone, body.name)
                         }
                     }
                     val code = response.code()
@@ -350,7 +380,11 @@ class CasperRepository(
                     if (!shouldFallback) {
                         val errJson = safeErrorJson(response.errorBody()?.string())
                         val parsedErr = errJson?.let { runCatching { verifyErrorAdapter.fromJson(it)?.error }.getOrNull() }
-                        throw IllegalStateException(parsedErr ?: body?.error ?: "کد واردشده نادرست یا منقضی شده است.")
+                        throw IllegalStateException(
+                            SecurityShield.redactSensitive(parsedErr ?: body?.error).ifBlank {
+                                "کد واردشده نادرست یا منقضی شده است."
+                            }
+                        )
                     }
                 } else if (!canDirectFallback) {
                     throw IllegalStateException("خطا در برقراری ارتباط برای بررسی کد.")
@@ -367,22 +401,22 @@ class CasperRepository(
     ): WaitlistState {
         val service = requireSupabase()
         val row = findUserByPhone(service, normalizedPhone)
-            ?: throw IllegalStateException("کاربری با این شماره در لیست انتظار پیدا نشد.")
+            ?: throw IllegalStateException("کاربری با این شماره در فهرست انتظار پیدا نشد.")
 
         val storedHash = row.otpHash
         val expiresRaw = row.otpExpiresAt
         if (storedHash.isNullOrBlank() || expiresRaw.isNullOrBlank()) {
-            throw IllegalStateException("کد فعالی برای این شماره وجود ندارد. لطفاً دوباره درخواست کد بدهید.")
+            throw IllegalStateException("کد فعالی برای این شماره ثبت نشده است. لطفاً درخواست کد جدید بدهید.")
         }
 
         val currentAttempts = row.attempts ?: 0
         if (currentAttempts >= 5) {
-            throw IllegalStateException("تعداد تلاش‌های اشتباه زیاد بوده است. لطفاً یک کد جدید دریافت کنید.")
+            throw IllegalStateException("تعداد تلاش‌های نادرست بیش از حد مجاز بوده است. لطفاً کد تازه‌ای بگیرید.")
         }
 
         val expiresMs = parseIsoMillis(expiresRaw)
         if (expiresMs == null || expiresMs < System.currentTimeMillis()) {
-            throw IllegalStateException("کد تایید منقضی شده است. لطفاً دکمه ارسال مجدد را بزنید.")
+            throw IllegalStateException("کد تأیید منقضی شده است. لطفاً دوباره درخواست کد بدهید.")
         }
 
         val expectedHash = hashOtp(row.telegramUserId, cleanCode)
@@ -414,11 +448,11 @@ class CasperRepository(
             ),
         )
         if (!verifyRes.isSuccessful) {
-            throw IllegalStateException("خطا در تایید نهایی عضویت (${verifyRes.code().toPersianDigits()})")
+            throw IllegalStateException("تأیید نهایی عضویت ناموفق بود (${verifyRes.code().toPersianDigits()})")
         }
 
-        prefs.saveSession(telegramUserId = row.telegramUserId, phoneNumber = normalizedPhone)
-        return loadWaitlistState(row.telegramUserId, normalizedPhone).getOrThrow()
+        prefs.saveSession(telegramUserId = row.telegramUserId, phoneNumber = normalizedPhone, sessionToken = null)
+        return loadWaitlistFromSupabase(row.telegramUserId, normalizedPhone)
     }
 
     private suspend fun findUserByPhone(service: SupabaseApi, normalizedPhone: String): WaitlistRowDto? {
@@ -434,9 +468,9 @@ class CasperRepository(
             val codeFa = res.code().toPersianDigits()
             throw IllegalStateException(
                 if (res.code() == 401 || res.code() == 403) {
-                    "کلید SUPABASE_KEY دسترسی خواندن جدول maz_waitlist را ندارد ($codeFa)."
+                    "دسترسی خواندن اطلاعات فهرست انتظار مجاز نیست ($codeFa)."
                 } else {
-                    "خطا در دسترسی به جدول لیست انتظار ($codeFa)"
+                    "خطا در دریافت اطلاعات از پایگاه‌داده ($codeFa)"
                 }
             )
         }
@@ -449,104 +483,186 @@ class CasperRepository(
         telegramUserId: String,
         cachedPhone: String? = null,
     ): Result<WaitlistState> = withContext(Dispatchers.IO) {
-        runCatching {
+        runProtected {
             val cleanId = telegramUserId.trim()
-            require(cleanId.isNotEmpty()) { "شناسه کاربر نامعتبر است." }
-            val service = requireSupabase()
-            val userRes = service.getWaitlistUsers(
-                select = "*",
-                telegramUserIdFilter = "eq.$cleanId",
-                limit = 1,
-            )
-            if (!userRes.isSuccessful) {
-                throw IllegalStateException("خطا در خواندن اطلاعات لیست انتظار (${userRes.code().toPersianDigits()})")
+            require(cleanId.isNotEmpty()) { "شناسهٔ کاربر نامعتبر است." }
+
+            val sessionToken = prefs.getSessionToken()
+            val worker = workerOtpApi
+            if (worker != null && !sessionToken.isNullOrBlank()) {
+                return@runProtected loadWaitlistFromWorkerOrSupabase(
+                    worker = worker,
+                    sessionToken = sessionToken,
+                    telegramUserId = cleanId,
+                    cachedPhone = cachedPhone,
+                    fallbackName = null,
+                )
             }
-            val row = userRes.body()?.firstOrNull()
-            val status = WaitlistStatus.fromRaw(row?.status)
-            val revealed = prefs.isInviteRevealed(cleanId)
-            val code = deterministicInviteCode(cleanId)
-            val link = "https://t.me/$botUsername?start=ref_$cleanId"
-            val site = workerUrl.takeIf { isWorkerConfigured() }
-            val phone = row?.phoneNumber ?: cachedPhone
 
-            if (row != null && status == WaitlistStatus.VERIFIED) {
-                val mine = row.verifiedAt ?: row.updatedAt ?: nowIso()
-                coroutineScope {
-                    val posDeferred = async {
-                        countRows(
-                            service.getWaitlistUsers(
-                                select = "telegram_user_id",
-                                statusFilter = "eq.verified",
-                                verifiedAtFilter = "lte.$mine",
-                                limit = 1,
-                                prefer = "count=exact",
-                            )
-                        )
-                    }
-                    val totalDeferred = async {
-                        countRows(
-                            service.getWaitlistUsers(
-                                select = "telegram_user_id",
-                                statusFilter = "eq.verified",
-                                limit = 1,
-                                prefer = "count=exact",
-                            )
-                        )
-                    }
-                    val refDeferred = async {
-                        countRows(
-                            service.getWaitlistUsers(
-                                select = "telegram_user_id",
-                                statusFilter = "eq.verified",
-                                referredByFilter = "eq.$cleanId",
-                                limit = 1,
-                                prefer = "count=exact",
-                            )
-                        )
-                    }
-                    val pos = posDeferred.await().coerceAtLeast(1)
-                    val total = totalDeferred.await().coerceAtLeast(pos)
-                    val refs = refDeferred.await().coerceAtLeast(0)
-                    val nextMilestone = listOf(1, 5, 10).firstOrNull { it > refs }
+            if (isSupabaseConfigured()) {
+                loadWaitlistFromSupabase(cleanId, cachedPhone)
+            } else {
+                fallbackWaitlistState(cleanId, cachedPhone.orEmpty(), null)
+            }
+        }
+    }
 
-                    WaitlistState(
-                        telegramUserId = cleanId,
-                        phoneNumber = phone,
-                        name = row.firstName?.trim()?.ifBlank { "دوست عزیز" } ?: "دوست عزیز",
-                        username = row.username,
-                        status = status,
-                        position = pos,
-                        totalVerified = total,
-                        referrals = refs,
-                        nextMilestone = nextMilestone,
-                        joinedIso = row.verifiedAt ?: row.createdAt,
-                        inviteRevealed = revealed,
-                        inviteCode = code,
-                        inviteLink = link,
-                        siteUrl = site,
-                        medals = buildMedals(status, pos, refs, revealed),
+    private suspend fun loadWaitlistFromWorkerOrSupabase(
+        worker: WorkerOtpApi,
+        sessionToken: String,
+        telegramUserId: String,
+        cachedPhone: String?,
+        fallbackName: String?,
+    ): WaitlistState {
+        val workerAttempt = runCatching { worker.getWaitlist("Bearer $sessionToken") }
+        val response = workerAttempt.getOrNull()
+        if (response != null) {
+            val body = response.body()
+            if (response.isSuccessful && body?.ok == true) {
+                val id = body.telegramUserId?.trim()?.ifBlank { telegramUserId } ?: telegramUserId
+                val status = WaitlistStatus.fromRaw(body.status ?: "verified")
+                val revealed = prefs.isInviteRevealed(id)
+                val pos = body.position.coerceAtLeast(if (status == WaitlistStatus.VERIFIED) 1 else 0)
+                val total = body.totalVerified.coerceAtLeast(pos)
+                val refs = body.referrals.coerceAtLeast(0)
+                val nextMilestone = body.nextMilestone ?: listOf(1, 5, 10).firstOrNull { it > refs }
+                val code = body.inviteCode?.takeIf { it.isNotBlank() } ?: deterministicInviteCode(id)
+                val link = body.inviteLink?.takeIf { it.isNotBlank() } ?: "https://t.me/$botUsername?start=ref_$id"
+                return WaitlistState(
+                    telegramUserId = id,
+                    phoneNumber = body.phoneNumber ?: cachedPhone,
+                    name = body.name?.trim()?.ifBlank { "عضو کاسپیر" } ?: "عضو کاسپیر",
+                    username = body.username,
+                    status = status,
+                    position = pos,
+                    totalVerified = total,
+                    referrals = refs,
+                    nextMilestone = nextMilestone,
+                    joinedIso = body.joinedIso,
+                    inviteRevealed = revealed,
+                    inviteCode = code,
+                    inviteLink = link,
+                    siteUrl = workerUrl.takeIf { isWorkerConfigured() },
+                    medals = buildMedals(status, pos, refs, revealed),
+                )
+            }
+            val code = response.code()
+            if (code == 401 && !isSupabaseConfigured()) {
+                val errJson = safeErrorJson(response.errorBody()?.string())
+                val parsedErr = errJson?.let { runCatching { waitlistErrorAdapter.fromJson(it)?.error }.getOrNull() }
+                throw IllegalStateException(
+                    SecurityShield.redactSensitive(parsedErr ?: body?.error).ifBlank {
+                        "نشست شما منقضی شده است؛ لطفاً دوباره وارد شوید."
+                    }
+                )
+            }
+        }
+
+        return if (isSupabaseConfigured()) {
+            loadWaitlistFromSupabase(telegramUserId, cachedPhone)
+        } else {
+            fallbackWaitlistState(telegramUserId, cachedPhone.orEmpty(), fallbackName)
+        }
+    }
+
+    private suspend fun loadWaitlistFromSupabase(
+        cleanId: String,
+        cachedPhone: String?,
+    ): WaitlistState {
+        val service = requireSupabase()
+        val userRes = service.getWaitlistUsers(
+            select = "*",
+            telegramUserIdFilter = "eq.$cleanId",
+            limit = 1,
+        )
+        if (!userRes.isSuccessful) {
+            throw IllegalStateException("خواندن اطلاعات فهرست انتظار ناموفق بود (${userRes.code().toPersianDigits()})")
+        }
+        val row = userRes.body()?.firstOrNull()
+        val status = WaitlistStatus.fromRaw(row?.status)
+        val revealed = prefs.isInviteRevealed(cleanId)
+        val code = deterministicInviteCode(cleanId)
+        val link = "https://t.me/$botUsername?start=ref_$cleanId"
+        val site = workerUrl.takeIf { isWorkerConfigured() }
+        val phone = row?.phoneNumber ?: cachedPhone
+
+        return if (row != null && status == WaitlistStatus.VERIFIED) {
+            val mine = row.verifiedAt ?: row.updatedAt ?: nowIso()
+            coroutineScope {
+                val posDeferred = async {
+                    countRows(
+                        service.getWaitlistUsers(
+                            select = "telegram_user_id",
+                            statusFilter = "eq.verified",
+                            verifiedAtFilter = "lte.$mine",
+                            limit = 1,
+                            prefer = "count=exact",
+                        )
                     )
                 }
-            } else {
+                val totalDeferred = async {
+                    countRows(
+                        service.getWaitlistUsers(
+                            select = "telegram_user_id",
+                            statusFilter = "eq.verified",
+                            limit = 1,
+                            prefer = "count=exact",
+                        )
+                    )
+                }
+                val refDeferred = async {
+                    countRows(
+                        service.getWaitlistUsers(
+                            select = "telegram_user_id",
+                            statusFilter = "eq.verified",
+                            referredByFilter = "eq.$cleanId",
+                            limit = 1,
+                            prefer = "count=exact",
+                        )
+                    )
+                }
+                val pos = posDeferred.await().coerceAtLeast(1)
+                val total = totalDeferred.await().coerceAtLeast(pos)
+                val refs = refDeferred.await().coerceAtLeast(0)
+                val nextMilestone = listOf(1, 5, 10).firstOrNull { it > refs }
+
                 WaitlistState(
                     telegramUserId = cleanId,
                     phoneNumber = phone,
-                    name = row?.firstName?.trim()?.ifBlank { "دوست عزیز" } ?: "دوست عزیز",
-                    username = row?.username,
+                    name = row.firstName?.trim()?.ifBlank { "عضو کاسپیر" } ?: "عضو کاسپیر",
+                    username = row.username,
                     status = status,
+                    position = pos,
+                    totalVerified = total,
+                    referrals = refs,
+                    nextMilestone = nextMilestone,
+                    joinedIso = row.verifiedAt ?: row.createdAt,
                     inviteRevealed = revealed,
                     inviteCode = code,
                     inviteLink = link,
                     siteUrl = site,
-                    medals = buildMedals(status, 0, 0, revealed),
+                    medals = buildMedals(status, pos, refs, revealed),
                 )
             }
+        } else {
+            WaitlistState(
+                telegramUserId = cleanId,
+                phoneNumber = phone,
+                name = row?.firstName?.trim()?.ifBlank { "عضو کاسپیر" } ?: "عضو کاسپیر",
+                username = row?.username,
+                status = status,
+                inviteRevealed = revealed,
+                inviteCode = code,
+                inviteLink = link,
+                siteUrl = site,
+                medals = buildMedals(status, 0, 0, revealed),
+            )
         }
     }
 
     suspend fun revealInviteCode(telegramUserId: String, phone: String?): Result<WaitlistState> =
         withContext(Dispatchers.IO) {
-            runCatching {
+            runProtected {
                 val cleanId = telegramUserId.trim()
                 prefs.markInviteRevealed(cleanId)
                 loadWaitlistState(cleanId, phone).getOrThrow()
@@ -554,15 +670,28 @@ class CasperRepository(
         }
 
     suspend fun optOutUser(telegramUserId: String): Result<Unit> = withContext(Dispatchers.IO) {
-        runCatching {
+        runProtected {
             val cleanId = telegramUserId.trim()
+            val sessionToken = prefs.getSessionToken()
+            val worker = workerOtpApi
+            if (worker != null && !sessionToken.isNullOrBlank()) {
+                val workerRes = runCatching { worker.optOut("Bearer $sessionToken") }.getOrNull()
+                if (workerRes != null && workerRes.isSuccessful && workerRes.body()?.ok == true) {
+                    prefs.clearSession()
+                    return@runProtected Unit
+                }
+                if (!isSupabaseConfigured()) {
+                    throw IllegalStateException("انصراف از فهرست انتظار انجام نشد.")
+                }
+            }
+
             val service = requireSupabase()
             val res = service.eraseWaitlistUser(
                 telegramUserIdFilter = "eq.$cleanId",
                 patch = WaitlistErasePatchDto(updatedAt = nowIso()),
             )
             if (!res.isSuccessful) {
-                throw IllegalStateException("خطا در انصراف از لیست انتظار (${res.code().toPersianDigits()})")
+                throw IllegalStateException("خطا در انصراف از فهرست انتظار (${res.code().toPersianDigits()})")
             }
             prefs.clearSession()
             Unit
@@ -584,7 +713,7 @@ class CasperRepository(
         return WaitlistState(
             telegramUserId = telegramUserId,
             phoneNumber = phone,
-            name = name?.trim()?.ifBlank { "دوست عزیز" } ?: "دوست عزیز",
+            name = name?.trim()?.ifBlank { "عضو کاسپیر" } ?: "عضو کاسپیر",
             status = WaitlistStatus.VERIFIED,
             position = 1,
             totalVerified = 1,
@@ -628,12 +757,12 @@ class CasperRepository(
             MedalInfo(
                 id = MedalId.BRIGHT,
                 unlocked = isVerified && referrals >= 5,
-                hintFa = if (referrals in 1..4) "${(5 - referrals).toPersianDigits()} دوستِ دیگه" else MedalId.BRIGHT.defaultHintFa,
+                hintFa = if (referrals in 1..4) "${(5 - referrals).toPersianDigits()} همراه دیگر باقی‌مانده" else MedalId.BRIGHT.defaultHintFa,
             ),
             MedalInfo(
                 id = MedalId.STAR,
                 unlocked = isVerified && referrals >= 10,
-                hintFa = if (referrals in 1..9) "${(10 - referrals).toPersianDigits()} دوستِ دیگه" else MedalId.STAR.defaultHintFa,
+                hintFa = if (referrals in 1..9) "${(10 - referrals).toPersianDigits()} همراه دیگر باقی‌مانده" else MedalId.STAR.defaultHintFa,
             ),
         )
     }

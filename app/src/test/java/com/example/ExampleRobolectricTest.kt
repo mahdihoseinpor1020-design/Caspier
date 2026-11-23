@@ -3,13 +3,20 @@ package com.example
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.CasperRepository
+import com.example.data.CasperWorkerWaitlistResponse
 import com.example.data.MedalId
+import com.example.data.OtpVerifyResponse
 import com.example.data.UserPreferencesRepository
 import com.example.data.WaitlistStatus
 import com.example.data.maskPhone
 import com.example.data.toAsciiDigits
 import com.example.data.toPersianDigits
+import com.example.security.CompiledSecrets
+import com.example.security.SecurityShield
+import com.squareup.moshi.Moshi
+import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -25,13 +32,45 @@ class ExampleRobolectricTest {
     fun `read app name from context`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val appName = context.getString(R.string.app_name)
-        assertEquals("کاسپیر - Casper", appName)
+        assertEquals("کاسپیر", appName)
+    }
+
+    @Test
+    fun `security shield redacts tokens and secrets`() {
+        val leaked = "Failed call to https://api.telegram.org/bot123456789:AAFakeSecretToken_123/sendMessage " +
+            "with sb_secret_abcd1234567890 and eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjMifQ.signature123"
+        val redacted = SecurityShield.redactSensitive(leaked)
+        assertFalse(redacted.contains("AAFakeSecretToken"))
+        assertFalse(redacted.contains("sb_secret_abcd"))
+        assertFalse(redacted.contains("eyJhbGci"))
+        assertTrue(redacted.contains("[REDACTED]"))
+        assertNotNull(CompiledSecrets.casperBotUsername())
+    }
+
+    @Test
+    fun `moshi serializes worker and otp dtos cleanly`() {
+        val moshi = Moshi.Builder().addLast(KotlinJsonAdapterFactory()).build()
+        val verifyAdapter = moshi.adapter(OtpVerifyResponse::class.java)
+        val parsedVerify = verifyAdapter.fromJson(
+            """{"ok":true,"telegram_user_id":"42","session_token":"tok_abc","name":"آرش"}"""
+        )
+        assertNotNull(parsedVerify)
+        assertTrue(parsedVerify!!.isSucceeded)
+        assertEquals("tok_abc", parsedVerify.sessionToken)
+
+        val waitlistAdapter = moshi.adapter(CasperWorkerWaitlistResponse::class.java)
+        val parsedWaitlist = waitlistAdapter.fromJson(
+            """{"ok":true,"telegram_user_id":"42","status":"verified","position":7,"total_verified":120,"referrals":3}"""
+        )
+        assertNotNull(parsedWaitlist)
+        assertEquals(7, parsedWaitlist!!.position)
+        assertEquals(3, parsedWaitlist.referrals)
     }
 
     @Test
     fun `persian digits, phone candidates, url sanitizer, iso dates, and otp hash work correctly`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
-        val repo = CasperRepository(UserPreferencesRepository(context))
+        val repo = CasperRepository(UserPreferencesRepository(context), context)
 
         assertEquals("۱۲۳", 123.toPersianDigits())
         assertEquals("09123456789", "۰۹۱۲۳۴۵۶۷۸۹".toAsciiDigits())

@@ -1,4 +1,6 @@
 import com.google.gms.googleservices.GoogleServicesPlugin.MissingGoogleServicesStrategy
+import java.security.SecureRandom
+import java.util.Properties
 
 plugins {
   alias(libs.plugins.android.application)
@@ -14,7 +16,7 @@ android {
   compileSdk { version = release(36) { minorApiLevel = 1 } }
 
   defaultConfig {
-    applicationId = "com.example"
+    applicationId = "com.aistudio.casper.kxmpzq"
     minSdk = 24
     targetSdk = 36
     versionCode = 1
@@ -44,7 +46,8 @@ android {
   buildTypes {
     release {
       isCrunchPngs = false
-      isMinifyEnabled = false
+      isMinifyEnabled = true
+      isShrinkResources = true
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
       // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
       // AI Studio.
@@ -77,6 +80,84 @@ secrets {
   propertiesFileName = ".env"
   defaultPropertiesFileName = ".env.example"
   ignoreList.add("FIREBASE_APPCHECK_DEBUG_TOKEN")
+  ignoreList.add("SUPABASE_URL")
+  ignoreList.add("SUPABASE_KEY")
+  ignoreList.add("CASPER_WORKER_URL")
+  ignoreList.add("CASPER_BOT_USERNAME")
+  ignoreList.add("TELEGRAM_BOT_TOKEN")
+}
+
+val casperVaultDir = layout.buildDirectory.dir("generated/source/casperVault/main/kotlin")
+
+val generateCasperSecretVault by tasks.registering {
+  val envFile = rootProject.file(".env")
+  val exampleFile = rootProject.file(".env.example")
+  val outDirProvider = casperVaultDir
+  if (exampleFile.exists()) inputs.file(exampleFile)
+  if (envFile.exists()) inputs.file(envFile)
+  outputs.dir(outDirProvider)
+
+  doLast {
+    val props = Properties()
+    if (exampleFile.exists()) {
+      exampleFile.inputStream().use { stream -> props.load(stream) }
+    }
+    if (envFile.exists()) {
+      envFile.inputStream().use { stream -> props.load(stream) }
+    }
+    fun resolveSecret(name: String): String {
+      val envVal = System.getenv(name)?.trim().orEmpty()
+      if (envVal.isNotEmpty()) return envVal
+      return props.getProperty(name, "").trim().trim('"', '\'')
+    }
+    val keys = listOf(
+      "SUPABASE_URL",
+      "SUPABASE_KEY",
+      "CASPER_WORKER_URL",
+      "CASPER_BOT_USERNAME",
+      "TELEGRAM_BOT_TOKEN",
+    )
+    val outDir = outDirProvider.get().asFile.resolve("com/example/security")
+    outDir.mkdirs()
+    val rng = SecureRandom()
+    val sb = StringBuilder()
+    sb.appendLine("package com.example.security")
+    sb.appendLine()
+    sb.appendLine("internal object CompiledSecrets {")
+    for (key in keys) {
+      val rawBytes = resolveSecret(key).toByteArray(Charsets.UTF_8)
+      val mask = ByteArray(rawBytes.size.coerceAtLeast(1))
+      rng.nextBytes(mask)
+      val encoded = IntArray(rawBytes.size) { i ->
+        val m = mask[i].toInt() and 0xFF
+        val salt = (i * 41 + 23) and 0xFF
+        ((rawBytes[i].toInt() and 0xFF) xor m xor salt) and 0xFF
+      }
+      val maskLiteral = mask.take(rawBytes.size.coerceAtLeast(1)).joinToString(", ") { "${it.toInt() and 0xFF}" }
+      val dataLiteral = encoded.joinToString(", ")
+      val fnName = key.lowercase().split("_").mapIndexed { idx, part ->
+        if (idx == 0) part else part.replaceFirstChar { it.uppercase() }
+      }.joinToString("")
+      sb.appendLine("    fun $fnName(): String {")
+      sb.appendLine("        val m = intArrayOf($maskLiteral)")
+      sb.appendLine("        val d = intArrayOf($dataLiteral)")
+      sb.appendLine("        if (d.isEmpty()) return \"\"")
+      sb.appendLine("        val out = ByteArray(d.size)")
+      sb.appendLine("        for (i in d.indices) {")
+      sb.appendLine("            val salt = (i * 41 + 23) and 0xFF")
+      sb.appendLine("            out[i] = ((d[i] xor m[i] xor salt) and 0xFF).toByte()")
+      sb.appendLine("        }")
+      sb.appendLine("        return String(out, Charsets.UTF_8)")
+      sb.appendLine("    }")
+    }
+    sb.appendLine("}")
+    outDir.resolve("CompiledSecrets.kt").writeText(sb.toString(), Charsets.UTF_8)
+  }
+}
+
+android.sourceSets.getByName("main").kotlin.directories.add("build/generated/source/casperVault/main/kotlin")
+tasks.named("preBuild") {
+  dependsOn(generateCasperSecretVault)
 }
 
 googleServices { missingGoogleServicesStrategy = MissingGoogleServicesStrategy.WARN }

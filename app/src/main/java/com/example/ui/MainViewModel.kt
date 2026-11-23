@@ -50,7 +50,7 @@ sealed interface AppSessionState {
 class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val prefs = UserPreferencesRepository(application.applicationContext)
-    val repository = CasperRepository(prefs)
+    val repository = CasperRepository(prefs, application.applicationContext)
 
     val connectionStatus: ConnectionConfigStatus = repository.getConnectionStatus()
 
@@ -136,7 +136,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val normalized = repository.normalizePhone(current.phoneInput)
         if (normalized == null) {
             _loginState.update {
-                it.copy(errorMessage = "شماره موبایل را درست وارد کنید (مثلاً 09123456789)")
+                it.copy(errorMessage = "شمارهٔ همراه را به‌صورت صحیح وارد کنید (مثال: 09123456789)")
             }
             return
         }
@@ -162,7 +162,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     _loginState.update {
                         it.copy(
                             isSendingOtp = false,
-                            errorMessage = e.message ?: "خطا در ارسال کد تایید",
+                            errorMessage = e.message ?: "ارسال کد تأیید انجام نشد.",
                         )
                     }
                 },
@@ -177,13 +177,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             _loginState.update { it.copy(isSendingOtp = true, errorMessage = null) }
             repository.sendTelegramOtp(phone).fold(
-                onSuccess = { dispatch ->
+                onSuccess = {
                     triggerSparkleBurst()
                     _loginState.update {
                         it.copy(
                             isSendingOtp = false,
                             otpInput = "",
-                            infoMessage = "کد جدید به تلگرام شما ارسال شد ✨",
+                            infoMessage = "کد جدید به تلگرام شما ارسال شد.",
                         )
                     }
                     startResendCountdown(60)
@@ -192,7 +192,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     _loginState.update {
                         it.copy(
                             isSendingOtp = false,
-                            errorMessage = e.message ?: "خطا در ارسال مجدد کد",
+                            errorMessage = e.message ?: "ارسال مجدد کد ناموفق بود.",
                         )
                     }
                 },
@@ -204,7 +204,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val current = _loginState.value
         if (current.isVerifyingOtp) return
         if (current.otpInput.length != 6) {
-            _loginState.update { it.copy(errorMessage = "لطفاً کد ۶ رقمی ارسال‌شده در تلگرام را وارد کنید.") }
+            _loginState.update { it.copy(errorMessage = "کد ۶ رقمی ارسال‌شده در تلگرام را وارد کنید.") }
             return
         }
         val phone = current.normalizedPhone.ifBlank {
@@ -234,7 +234,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     _loginState.update {
                         it.copy(
                             isVerifyingOtp = false,
-                            errorMessage = e.message ?: "کد تایید معتبر نیست.",
+                            errorMessage = e.message ?: "کد واردشده معتبر نیست.",
                         )
                     }
                 },
@@ -257,7 +257,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             },
             onFailure = { e ->
                 _waitlistState.value = WaitlistUiState.Error(
-                    e.message ?: "خطا در دریافت وضعیت لیست انتظار"
+                    e.message ?: "دریافت وضعیت فهرست انتظار با خطا روبه‌رو شد."
                 )
             },
         )
@@ -272,7 +272,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     triggerSparkleBurst()
                 },
                 onFailure = { e ->
-                    _toastMessage.value = e.message ?: "خطا در کشف کد دعوت"
+                    _toastMessage.value = e.message ?: "گشودن کد دعوت با خطا مواجه شد."
                 },
             )
         }
@@ -285,13 +285,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             repository.optOutUser(session.telegramUserId).fold(
                 onSuccess = {
                     _isMutating.value = false
-                    _toastMessage.value = "اطلاعات شما از لیست انتظار پاک شد 🤍"
+                    _toastMessage.value = "اطلاعات شما از فهرست انتظار پاک شد."
                     _loginState.value = LoginUiState(activeBotUsername = repository.botUsername)
                     _sessionState.value = AppSessionState.Unauthenticated
                 },
                 onFailure = { e ->
                     _isMutating.value = false
-                    _toastMessage.value = e.message ?: "خطا در انصراف از لیست انتظار"
+                    _toastMessage.value = e.message ?: "لغو عضویت انجام نشد."
                 },
             )
         }

@@ -14,6 +14,7 @@ private val Context.casperPrefsDataStore by preferencesDataStore(name = "casper_
 data class StoredSession(
     val telegramUserId: String? = null,
     val phoneNumber: String? = null,
+    val sessionToken: String? = null,
 )
 
 class UserPreferencesRepository(private val context: Context) {
@@ -21,6 +22,7 @@ class UserPreferencesRepository(private val context: Context) {
     private object Keys {
         val ACTIVE_TELEGRAM_USER_ID = stringPreferencesKey("active_telegram_user_id")
         val ACTIVE_PHONE_NUMBER = stringPreferencesKey("active_phone_number")
+        val WORKER_SESSION_TOKEN = stringPreferencesKey("worker_session_token")
         val REVEALED_INVITE_IDS = stringSetPreferencesKey("revealed_invite_ids")
     }
 
@@ -28,16 +30,29 @@ class UserPreferencesRepository(private val context: Context) {
         StoredSession(
             telegramUserId = prefs[Keys.ACTIVE_TELEGRAM_USER_ID]?.takeIf { it.isNotBlank() },
             phoneNumber = prefs[Keys.ACTIVE_PHONE_NUMBER]?.takeIf { it.isNotBlank() },
+            sessionToken = prefs[Keys.WORKER_SESSION_TOKEN]?.takeIf { it.isNotBlank() },
         )
     }
 
-    suspend fun saveSession(telegramUserId: String, phoneNumber: String?) {
+    suspend fun getSessionToken(): String? =
+        context.casperPrefsDataStore.data.first()[Keys.WORKER_SESSION_TOKEN]?.takeIf { it.isNotBlank() }
+
+    suspend fun saveSession(
+        telegramUserId: String,
+        phoneNumber: String?,
+        sessionToken: String? = null,
+    ) {
         context.casperPrefsDataStore.edit { prefs ->
             prefs[Keys.ACTIVE_TELEGRAM_USER_ID] = telegramUserId.trim()
             if (!phoneNumber.isNullOrBlank()) {
                 prefs[Keys.ACTIVE_PHONE_NUMBER] = phoneNumber.trim()
             } else {
                 prefs.remove(Keys.ACTIVE_PHONE_NUMBER)
+            }
+            if (!sessionToken.isNullOrBlank()) {
+                prefs[Keys.WORKER_SESSION_TOKEN] = sessionToken.trim()
+            } else {
+                prefs.remove(Keys.WORKER_SESSION_TOKEN)
             }
         }
     }
@@ -46,6 +61,7 @@ class UserPreferencesRepository(private val context: Context) {
         context.casperPrefsDataStore.edit { prefs ->
             prefs.remove(Keys.ACTIVE_TELEGRAM_USER_ID)
             prefs.remove(Keys.ACTIVE_PHONE_NUMBER)
+            prefs.remove(Keys.WORKER_SESSION_TOKEN)
         }
     }
 
