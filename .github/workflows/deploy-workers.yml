@@ -1,0 +1,104 @@
+name: Build & Deploy Caspier Cloudflare Workers
+
+on:
+  push:
+    paths:
+      - "cloudflare_workers/**"
+      - ".github/workflows/deploy-workers.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-workers-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-deploy:
+    name: Build & Deploy Bot + Mini App + Admin Workers
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Set up Node.js & Python
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Rebuild & Verify Worker bundles from _work sources
+        run: |
+          python3 cloudflare_workers/_work/build.py
+          node --check cloudflare_workers/2_bot_worker/index.js
+          node --check cloudflare_workers/3_admin_worker/admin.js
+          node --test cloudflare_workers/_work/worker.test.mjs
+
+      - name: Upload Ready-to-Deploy Worker Bundle Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Caspier-Cloudflare-Workers
+          path: cloudflare_workers/
+          retention-days: 30
+
+      - name: Deploy Bot & Admin Workers to Cloudflare
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_KEY }}
+          WEBHOOK_SECRET: ${{ secrets.WEBHOOK_SECRET }}
+          ADMIN_SESSION_SECRET: ${{ secrets.ADMIN_SESSION_SECRET }}
+          APP_SESSION_SECRET: ${{ secrets.APP_SESSION_SECRET }}
+          CASPER_OTP_PEPPER: ${{ secrets.CASPER_OTP_PEPPER }}
+          ADMIN_TELEGRAM_IDS: ${{ secrets.ADMIN_TELEGRAM_IDS }}
+          ADMIN_URL: ${{ secrets.ADMIN_URL }}
+          BOT_PUBLIC_URL: ${{ secrets.CASPER_WORKER_URL }}
+          SITE_URL: ${{ secrets.SITE_URL }}
+          CUSTOM_APP_URL: ${{ secrets.APP_DOWNLOAD_URL }}
+        run: |
+          if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; then
+            echo "::notice::CLOUDFLARE_API_TOKEN or CLOUDFLARE_ACCOUNT_ID is not set in Repository Secrets. Worker artifact was built and uploaded for manual deployment."
+            exit 0
+          fi
+
+          APP_DL="${CUSTOM_APP_URL:-https://github.com/${GITHUB_REPOSITORY}/releases/download/latest-apk/Casper-Waitlist-Release.apk}"
+
+          put_secret() {
+            local dir="$1"
+            local name="$2"
+            local val="$3"
+            if [ -n "$val" ]; then
+              printf '%s' "$val" | npx --yes wrangler@4 secret put "$name" --cwd "$dir"
+            fi
+          }
+
+          echo "Deploying Bot & Mini App Worker..."
+          npx --yes wrangler@4 deploy --cwd cloudflare_workers/2_bot_worker
+
+          put_secret cloudflare_workers/2_bot_worker TELEGRAM_BOT_TOKEN "$TELEGRAM_BOT_TOKEN"
+          put_secret cloudflare_workers/2_bot_worker SUPABASE_URL "$SUPABASE_URL"
+          put_secret cloudflare_workers/2_bot_worker SUPABASE_SECRET_KEY "$SUPABASE_SECRET_KEY"
+          put_secret cloudflare_workers/2_bot_worker WEBHOOK_SECRET "$WEBHOOK_SECRET"
+          put_secret cloudflare_workers/2_bot_worker ADMIN_SESSION_SECRET "$ADMIN_SESSION_SECRET"
+          put_secret cloudflare_workers/2_bot_worker APP_SESSION_SECRET "$APP_SESSION_SECRET"
+          put_secret cloudflare_workers/2_bot_worker CASPER_OTP_PEPPER "$CASPER_OTP_PEPPER"
+          put_secret cloudflare_workers/2_bot_worker ADMIN_TELEGRAM_IDS "$ADMIN_TELEGRAM_IDS"
+          put_secret cloudflare_workers/2_bot_worker ADMIN_URL "$ADMIN_URL"
+          put_secret cloudflare_workers/2_bot_worker SITE_URL "$SITE_URL"
+          put_secret cloudflare_workers/2_bot_worker APP_DOWNLOAD_URL "$APP_DL"
+          put_secret cloudflare_workers/2_bot_worker GITHUB_REPO "$GITHUB_REPOSITORY"
+          put_secret cloudflare_workers/2_bot_worker REQUIRED_CHANNEL "@yourcaspier"
+
+          echo "Deploying Admin Panel Worker..."
+          npx --yes wrangler@4 deploy --cwd cloudflare_workers/3_admin_worker
+
+          put_secret cloudflare_workers/3_admin_worker TELEGRAM_BOT_TOKEN "$TELEGRAM_BOT_TOKEN"
+          put_secret cloudflare_workers/3_admin_worker SUPABASE_URL "$SUPABASE_URL"
+          put_secret cloudflare_workers/3_admin_worker SUPABASE_SECRET_KEY "$SUPABASE_SECRET_KEY"
+          put_secret cloudflare_workers/3_admin_worker WEBHOOK_SECRET "$WEBHOOK_SECRET"
+          put_secret cloudflare_workers/3_admin_worker ADMIN_SESSION_SECRET "$ADMIN_SESSION_SECRET"
+          put_secret cloudflare_workers/3_admin_worker ADMIN_TELEGRAM_IDS "$ADMIN_TELEGRAM_IDS"
+          put_secret cloudflare_workers/3_admin_worker BOT_PUBLIC_URL "$BOT_PUBLIC_URL"
+          put_secret cloudflare_workers/3_admin_worker APP_DOWNLOAD_URL "$APP_DL"
+          put_secret cloudflare_workers/3_admin_worker GITHUB_REPO "$GITHUB_REPOSITORY"
+          put_secret cloudflare_workers/3_admin_worker REQUIRED_CHANNEL "@yourcaspier"

@@ -4,6 +4,7 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.CasperRepository
+import com.example.data.ChannelMembershipRequiredException
 import com.example.data.ConnectionConfigStatus
 import com.example.data.UserPreferencesRepository
 import com.example.data.WaitlistState
@@ -32,6 +33,7 @@ data class LoginUiState(
     val isVerifyingOtp: Boolean = false,
     val errorMessage: String? = null,
     val infoMessage: String? = null,
+    val requiredChannelUrl: String? = null,
     val activeBotUsername: String = "CasperBot",
 )
 
@@ -105,7 +107,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun onPhoneChanged(value: String) {
         val cleaned = value.toAsciiDigits().filter { it.isDigit() || it == '+' }.take(15)
-        _loginState.update { it.copy(phoneInput = cleaned, errorMessage = null) }
+        _loginState.update { it.copy(phoneInput = cleaned, errorMessage = null, requiredChannelUrl = null) }
     }
 
     fun onOtpChanged(value: String) {
@@ -126,6 +128,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 resendSecondsLeft = 0,
                 errorMessage = null,
                 infoMessage = null,
+                requiredChannelUrl = null,
             )
         }
     }
@@ -136,13 +139,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val normalized = repository.normalizePhone(current.phoneInput)
         if (normalized == null) {
             _loginState.update {
-                it.copy(errorMessage = "شمارهٔ همراه را به‌صورت صحیح وارد کنید (مثال: 09123456789)")
+                it.copy(
+                    errorMessage = "شمارهٔ همراه را به‌صورت صحیح وارد کنید (مثال: 09123456789)",
+                    requiredChannelUrl = null,
+                )
             }
             return
         }
 
         viewModelScope.launch {
-            _loginState.update { it.copy(isSendingOtp = true, errorMessage = null, infoMessage = null) }
+            _loginState.update {
+                it.copy(isSendingOtp = true, errorMessage = null, infoMessage = null, requiredChannelUrl = null)
+            }
             repository.sendTelegramOtp(normalized).fold(
                 onSuccess = { dispatch ->
                     triggerSparkleBurst()
@@ -154,15 +162,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             isSendingOtp = false,
                             activeBotUsername = dispatch.botUsername,
                             infoMessage = dispatch.message,
+                            requiredChannelUrl = null,
                         )
                     }
                     startResendCountdown(60)
                 },
                 onFailure = { e ->
+                    val chUrl = (e as? ChannelMembershipRequiredException)?.channelUrl
                     _loginState.update {
                         it.copy(
                             isSendingOtp = false,
                             errorMessage = e.message ?: "ارسال کد تأیید انجام نشد.",
+                            requiredChannelUrl = chUrl,
                         )
                     }
                 },
@@ -175,7 +186,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (current.resendSecondsLeft > 0 || current.isSendingOtp) return
         val phone = current.normalizedPhone.ifBlank { current.phoneInput }
         viewModelScope.launch {
-            _loginState.update { it.copy(isSendingOtp = true, errorMessage = null) }
+            _loginState.update { it.copy(isSendingOtp = true, errorMessage = null, requiredChannelUrl = null) }
             repository.sendTelegramOtp(phone).fold(
                 onSuccess = {
                     triggerSparkleBurst()
@@ -184,15 +195,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             isSendingOtp = false,
                             otpInput = "",
                             infoMessage = "کد جدید به تلگرام شما ارسال شد.",
+                            requiredChannelUrl = null,
                         )
                     }
                     startResendCountdown(60)
                 },
                 onFailure = { e ->
+                    val chUrl = (e as? ChannelMembershipRequiredException)?.channelUrl
                     _loginState.update {
                         it.copy(
                             isSendingOtp = false,
                             errorMessage = e.message ?: "ارسال مجدد کد ناموفق بود.",
+                            requiredChannelUrl = chUrl,
                         )
                     }
                 },
@@ -245,13 +259,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun refreshWaitlist() {
         val session = _sessionState.value as? AppSessionState.Authenticated ?: return
         viewModelScope.launch {
-            loadWaitlist(session.telegramUserId, session.phoneNumber)
+            loadWaitlist(session.telegramUserId, session.phoneNumber, forceChannelCheck = true)
         }
     }
 
-    private suspend fun loadWaitlist(telegramUserId: String, phone: String?) {
+    private suspend fun loadWaitlist(
+        telegramUserId: String,
+        phone: String?,
+        forceChannelCheck: Boolean = false,
+    ) {
         _waitlistState.value = WaitlistUiState.Loading
-        repository.loadWaitlistState(telegramUserId, phone).fold(
+        repository.loadWaitlistState(telegramUserId, phone, forceChannelCheck = forceChannelCheck).fold(
             onSuccess = { state ->
                 _waitlistState.value = WaitlistUiState.Success(state)
             },

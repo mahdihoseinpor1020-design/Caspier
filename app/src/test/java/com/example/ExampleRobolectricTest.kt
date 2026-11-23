@@ -58,12 +58,23 @@ class ExampleRobolectricTest {
         assertTrue(parsedVerify!!.isSucceeded)
         assertEquals("tok_abc", parsedVerify.sessionToken)
 
+        val sendAdapter = moshi.adapter(com.example.data.OtpSendResponse::class.java)
+        val parsedSendGate = sendAdapter.fromJson(
+            """{"error":"join first","channel_required":true,"channel_handle":"@yourcaspier","channel_url":"https://t.me/yourcaspier"}"""
+        )
+        assertNotNull(parsedSendGate)
+        assertTrue(parsedSendGate!!.channelRequired)
+        assertEquals("@yourcaspier", parsedSendGate.channelHandle)
+        assertEquals("https://t.me/yourcaspier", parsedSendGate.channelUrl)
+
         val waitlistAdapter = moshi.adapter(CasperWorkerWaitlistResponse::class.java)
         val parsedWaitlist = waitlistAdapter.fromJson(
-            """{"ok":true,"telegram_user_id":"42","status":"verified","position":7,"total_verified":120,"referrals":3}"""
+            """{"ok":true,"channel_required":true,"channel_handle":"@yourcaspier","channel_url":"https://t.me/yourcaspier","app_url":"https://github.com/org/repo/releases/download/latest-apk/Casper-Waitlist-Release.apk","telegram_user_id":"42","status":"verified","position":7,"total_verified":120,"referrals":3}"""
         )
         assertNotNull(parsedWaitlist)
-        assertEquals(7, parsedWaitlist!!.position)
+        assertTrue(parsedWaitlist!!.channelRequired)
+        assertEquals("https://t.me/yourcaspier", parsedWaitlist.channelUrl)
+        assertEquals(7, parsedWaitlist.position)
         assertEquals(3, parsedWaitlist.referrals)
     }
 
@@ -104,5 +115,9 @@ class ExampleRobolectricTest {
             "https://api.telegram.org/bot123456789:AAFake_Token-With_ColonPart/sendMessage",
             telegramUrl,
         )
+
+        // Parity with Telegram Bot inviteCode(id) = Number(id).toString(36).toUpperCase()
+        assertEquals("CSP-21I3TB", repo.deterministicInviteCode("123456719"))
+        assertEquals("21I3TB", repo.rawInviteSlug("123456719"))
     }
 }

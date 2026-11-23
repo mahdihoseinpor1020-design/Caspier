@@ -1,0 +1,20 @@
+const { chromium } = require('/opt/npm-tools/node_modules/playwright'); const fs = require('fs');
+const html = fs.readFileSync('/home/claude/build/app.built.html', 'utf8');
+(async () => {
+  const b = await chromium.launch({ args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'] });
+  const ctx = await b.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, locale: 'fa-IR' }); const p = await ctx.newPage();
+  p.on('pageerror', e => console.log('PAGEERROR:', e.message)); p.on('console', m => { if (m.type() === 'error') console.log('console.error:', m.text()); });
+  await p.route('https://casper.test/app*', r => r.fulfill({ contentType: 'text/html; charset=utf-8', body: html }));
+  await p.route('https://casper.test/api/me', r => r.fulfill({ json: { name: 'سارا', status: 'verified', position: 12, total: 350, referrals: 3, badges: ['early', 'companion'], next: 5, link: 'https://t.me/casper_bot?start=ref_1' } }));
+  await p.goto('https://casper.test/app#tgWebAppData=x'); await p.waitForTimeout(4500);
+  const box = await p.locator('#gl').boundingBox(); const clip = { x: box.x, y: box.y, width: box.width, height: box.height };
+  const cx = box.x + box.width / 2, cy = box.y + box.height / 2;
+  const snap = async n => p.screenshot({ path: `/home/claude/build/lg_${n}.png`, clip });
+  await snap('1_rest');
+  await p.mouse.move(cx, cy); await p.mouse.down(); await p.mouse.move(cx + 70, cy + 10, { steps: 8 }); await snap('2_dragging');
+  await p.mouse.move(cx + 140, cy + 24, { steps: 6 }); await p.mouse.up();
+  await p.waitForTimeout(120); await snap('3_inertia_a'); await p.waitForTimeout(250); await snap('4_inertia_b');
+  await p.waitForTimeout(3800); await snap('5_settled');
+  await p.mouse.move(cx - 90, cy - 70); await p.waitForTimeout(500); await snap('6_light_follows_cursor');
+  await b.close();
+})();

@@ -32,6 +32,12 @@ data class OtpDispatchResult(
     val message: String,
 )
 
+class ChannelMembershipRequiredException(
+    message: String,
+    val channelUrl: String,
+    val channelHandle: String = "@yourcaspier",
+) : IllegalStateException(message)
+
 class CasperRepository(
     private val prefs: UserPreferencesRepository,
     private val appContext: Context? = null,
@@ -200,7 +206,17 @@ class CasperRepository(
                 val cleanMsg = SecurityShield.redactSensitive(err.message).ifBlank {
                     "خطای غیرمنتظره در برقراری ارتباط رخ داد."
                 }
-                Result.failure(IllegalStateException(cleanMsg))
+                if (err is ChannelMembershipRequiredException) {
+                    Result.failure(
+                        ChannelMembershipRequiredException(
+                            message = cleanMsg,
+                            channelUrl = err.channelUrl,
+                            channelHandle = err.channelHandle,
+                        )
+                    )
+                } else {
+                    Result.failure(IllegalStateException(cleanMsg))
+                }
             },
         )
 
@@ -232,8 +248,16 @@ class CasperRepository(
                     }
                     val code = response.code()
                     val errJson = safeErrorJson(response.errorBody()?.string())
-                    val parsedErr = errJson?.let { runCatching { sendErrorAdapter.fromJson(it)?.error }.getOrNull() }
-                    val explicitWorkerBusinessReject = code == 400 || code == 429
+                    val parsedObj = errJson?.let { runCatching { sendErrorAdapter.fromJson(it) }.getOrNull() }
+                    val parsedErr = parsedObj?.error
+                    if (parsedObj?.channelRequired == true || (code == 403 && !parsedObj?.channelUrl.isNullOrBlank())) {
+                        val ch = parsedObj?.channelHandle?.takeIf { it.isNotBlank() } ?: "@yourcaspier"
+                        val url = parsedObj?.channelUrl?.takeIf { it.startsWith("https://") } ?: "https://t.me/yourcaspier"
+                        val msg = parsedErr?.takeIf { it.isNotBlank() }
+                            ?: "برای ورود به اپلیکیشن، ابتدا عضویت خود در کانال رسمی کاسپیر ($ch) را تکمیل کنید و دوباره امتحان کنید."
+                        throw ChannelMembershipRequiredException(msg, url, ch)
+                    }
+                    val explicitWorkerBusinessReject = code == 400 || code == 403 || code == 429
 
                     if (canDirectFallback && !explicitWorkerBusinessReject) {
                         return@runProtected sendOtpDirectlyViaSupabaseAndBot(normalized)
@@ -482,6 +506,7 @@ class CasperRepository(
     suspend fun loadWaitlistState(
         telegramUserId: String,
         cachedPhone: String? = null,
+        forceChannelCheck: Boolean = false,
     ): Result<WaitlistState> = withContext(Dispatchers.IO) {
         runProtected {
             val cleanId = telegramUserId.trim()
@@ -496,6 +521,7 @@ class CasperRepository(
                     telegramUserId = cleanId,
                     cachedPhone = cachedPhone,
                     fallbackName = null,
+                    forceChannelCheck = forceChannelCheck,
                 )
             }
 
@@ -513,13 +539,31 @@ class CasperRepository(
         telegramUserId: String,
         cachedPhone: String?,
         fallbackName: String?,
+        forceChannelCheck: Boolean = false,
     ): WaitlistState {
-        val workerAttempt = runCatching { worker.getWaitlist("Bearer $sessionToken") }
+        val checkParam = if (forceChannelCheck) "1" else null
+        val workerAttempt = runCatching { worker.getWaitlist("Bearer $sessionToken", checkParam) }
         val response = workerAttempt.getOrNull()
         if (response != null) {
             val body = response.body()
             if (response.isSuccessful && body?.ok == true) {
                 val id = body.telegramUserId?.trim()?.ifBlank { telegramUserId } ?: telegramUserId
+                val chHandle = body.channelHandle?.takeIf { it.isNotBlank() } ?: "@yourcaspier"
+                val chUrl = body.channelUrl?.takeIf { it.startsWith("https://") } ?: "https://t.me/yourcaspier"
+                if (body.channelRequired) {
+                    return WaitlistState(
+                        telegramUserId = id,
+                        phoneNumber = body.phoneNumber ?: cachedPhone,
+                        name = body.name?.trim()?.ifBlank { "عضو کاسپیر" } ?: "عضو کاسپیر",
+                        username = body.username,
+                        status = WaitlistStatus.fromRaw(body.status ?: "verified"),
+                        siteUrl = workerUrl.takeIf { isWorkerConfigured() },
+                        appUrl = body.appUrl,
+                        channelRequired = true,
+                        channelHandle = chHandle,
+                        channelUrl = chUrl,
+                    )
+                }
                 val status = WaitlistStatus.fromRaw(body.status ?: "verified")
                 val revealed = prefs.isInviteRevealed(id)
                 val pos = body.position.coerceAtLeast(if (status == WaitlistStatus.VERIFIED) 1 else 0)
@@ -527,7 +571,8 @@ class CasperRepository(
                 val refs = body.referrals.coerceAtLeast(0)
                 val nextMilestone = body.nextMilestone ?: listOf(1, 5, 10).firstOrNull { it > refs }
                 val code = body.inviteCode?.takeIf { it.isNotBlank() } ?: deterministicInviteCode(id)
-                val link = body.inviteLink?.takeIf { it.isNotBlank() } ?: "https://t.me/$botUsername?start=ref_$id"
+                val rawRef = rawInviteSlug(id)
+                val link = body.inviteLink?.takeIf { it.isNotBlank() } ?: "https://t.me/$botUsername?start=ref_$rawRef"
                 return WaitlistState(
                     telegramUserId = id,
                     phoneNumber = body.phoneNumber ?: cachedPhone,
@@ -543,6 +588,10 @@ class CasperRepository(
                     inviteCode = code,
                     inviteLink = link,
                     siteUrl = workerUrl.takeIf { isWorkerConfigured() },
+                    appUrl = body.appUrl,
+                    channelRequired = false,
+                    channelHandle = chHandle,
+                    channelUrl = chUrl,
                     medals = buildMedals(status, pos, refs, revealed),
                 )
             }
@@ -582,7 +631,8 @@ class CasperRepository(
         val status = WaitlistStatus.fromRaw(row?.status)
         val revealed = prefs.isInviteRevealed(cleanId)
         val code = deterministicInviteCode(cleanId)
-        val link = "https://t.me/$botUsername?start=ref_$cleanId"
+        val rawRef = rawInviteSlug(cleanId)
+        val link = "https://t.me/$botUsername?start=ref_$rawRef"
         val site = workerUrl.takeIf { isWorkerConfigured() }
         val phone = row?.phoneNumber ?: cachedPhone
 
@@ -720,7 +770,7 @@ class CasperRepository(
             referrals = 0,
             inviteRevealed = revealed,
             inviteCode = deterministicInviteCode(telegramUserId),
-            inviteLink = "https://t.me/$botUsername?start=ref_$telegramUserId",
+            inviteLink = "https://t.me/$botUsername?start=ref_${rawInviteSlug(telegramUserId)}",
             siteUrl = workerUrl.takeIf { isWorkerConfigured() },
             medals = buildMedals(WaitlistStatus.VERIFIED, 1, 0, revealed),
         )
@@ -784,15 +834,20 @@ class CasperRepository(
         return bytes.joinToString("") { "%02x".format(it) }
     }
 
-    private fun deterministicInviteCode(userId: String): String {
+    fun rawInviteSlug(userId: String): String {
+        val numeric = userId.trim().toLongOrNull()
+        if (numeric != null && numeric > 0L) {
+            return numeric.toString(36).uppercase(Locale.US)
+        }
         val digest = MessageDigest.getInstance("SHA-256").digest("casper:$userId".toByteArray())
         val alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
-        val suffix = (0 until 6).map { idx ->
+        return (0 until 6).map { idx ->
             val b = digest[idx].toInt() and 0xFF
             alphabet[b % alphabet.length]
         }.joinToString("")
-        return "CSPR-$suffix"
     }
+
+    fun deterministicInviteCode(userId: String): String = "CSP-${rawInviteSlug(userId)}"
 
     fun normalizePhone(raw: String?): String? {
         if (raw.isNullOrBlank()) return null

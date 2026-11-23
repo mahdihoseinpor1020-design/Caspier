@@ -1,0 +1,18 @@
+name = "casper-admin-worker"
+main = "admin.js"
+compatibility_date = "2026-01-01"
+
+[triggers]
+crons = ["* * * * *"]
+
+# Optional non-secret variables:
+# [vars]
+# BOT_PUBLIC_URL = "https://casper-bot-worker.<subdomain>.workers.dev"
+#
+# Required Secrets (configure via `wrangler secret put` or Cloudflare Dashboard -> Settings -> Variables and Secrets):
+# - SUPABASE_URL
+# - SUPABASE_SECRET_KEY (or SUPABASE_SERVICE_ROLE_KEY)
+# - TELEGRAM_BOT_TOKEN
+# - ADMIN_SESSION_SECRET (must match Bot Worker ADMIN_SESSION_SECRET, minimum 32 chars)
+# - WEBHOOK_SECRET (must match Bot Worker WEBHOOK_SECRET when configuring Telegram webhook)
+# - ADMIN_TELEGRAM_IDS (optional comma-separated numeric IDs for defense-in-depth verification)

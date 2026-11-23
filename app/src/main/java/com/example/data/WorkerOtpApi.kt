@@ -6,6 +6,7 @@ import retrofit2.http.Body
 import retrofit2.http.GET
 import retrofit2.http.Header
 import retrofit2.http.POST
+import retrofit2.http.Query
 
 data class OtpSendRequest(
     @Json(name = "phone") val phone: String,
@@ -18,6 +19,9 @@ data class OtpSendResponse(
     @Json(name = "status") val status: String? = null,
     @Json(name = "expires_in") val expiresInSec: Int = 180,
     @Json(name = "bot_username") val botUsername: String? = null,
+    @Json(name = "channel_required") val channelRequired: Boolean = false,
+    @Json(name = "channel_handle") val channelHandle: String? = null,
+    @Json(name = "channel_url") val channelUrl: String? = null,
     @Json(name = "message") val message: String? = null,
     @Json(name = "error") val error: String? = null,
 ) {
@@ -47,6 +51,9 @@ data class OtpVerifyResponse(
 
 data class CasperWorkerWaitlistResponse(
     @Json(name = "ok") val ok: Boolean = false,
+    @Json(name = "channel_required") val channelRequired: Boolean = false,
+    @Json(name = "channel_handle") val channelHandle: String? = null,
+    @Json(name = "channel_url") val channelUrl: String? = null,
     @Json(name = "telegram_user_id") val telegramUserId: String? = null,
     @Json(name = "phone_number") val phoneNumber: String? = null,
     @Json(name = "name") val name: String? = null,
@@ -59,6 +66,7 @@ data class CasperWorkerWaitlistResponse(
     @Json(name = "joined_iso") val joinedIso: String? = null,
     @Json(name = "invite_code") val inviteCode: String? = null,
     @Json(name = "invite_link") val inviteLink: String? = null,
+    @Json(name = "app_url") val appUrl: String? = null,
     @Json(name = "error") val error: String? = null,
 )
 
@@ -77,7 +85,10 @@ interface WorkerOtpApi {
     suspend fun verifyOtp(@Body body: OtpVerifyRequest): Response<OtpVerifyResponse>
 
     @GET("api/waitlist")
-    suspend fun getWaitlist(@Header("Authorization") authorization: String): Response<CasperWorkerWaitlistResponse>
+    suspend fun getWaitlist(
+        @Header("Authorization") authorization: String,
+        @Query("check") check: String? = null,
+    ): Response<CasperWorkerWaitlistResponse>
 
     @POST("api/optout")
     suspend fun optOut(@Header("Authorization") authorization: String): Response<CasperWorkerOptOutResponse>

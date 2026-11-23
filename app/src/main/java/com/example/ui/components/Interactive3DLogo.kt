@@ -124,6 +124,12 @@ fun InteractiveCasperLogo(
     var rotX by remember { mutableFloatStateOf(0.08f) }
     var velY by remember { mutableFloatStateOf(0f) }
     var velX by remember { mutableFloatStateOf(0f) }
+    var bottomRotY by remember { mutableFloatStateOf(0.24f) }
+    var bottomRotX by remember { mutableFloatStateOf(0.08f) }
+    var bottomVelY by remember { mutableFloatStateOf(0f) }
+    var bottomVelX by remember { mutableFloatStateOf(0f) }
+    var lightX by remember { mutableFloatStateOf(0.45f) }
+    var lightY by remember { mutableFloatStateOf(0.58f) }
     var scale by remember { mutableFloatStateOf(0.92f) }
     var scaleVel by remember { mutableFloatStateOf(0f) }
     var explode by remember { mutableFloatStateOf(0f) }
@@ -162,6 +168,16 @@ fun InteractiveCasperLogo(
                         rotX = (rotX + velX * dt).coerceIn(-1.15f, 1.15f)
                     }
                 }
+
+                bottomVelY += ((rotY - bottomRotY) * 140f - bottomVelY * 13f) * dt
+                bottomRotY += bottomVelY * dt
+                bottomVelX += ((rotX - bottomRotX) * 140f - bottomVelX * 13f) * dt
+                bottomRotX = (bottomRotX + bottomVelX * dt).coerceIn(-1.2f, 1.2f)
+
+                val targetLx = if (isPressed) (rotY * 0.4f).coerceIn(-1.2f, 1.2f) else (-0.42f + cos(idleTime * 0.5f) * 0.35f)
+                val targetLy = if (isPressed) (-rotX * 0.5f + 0.4f).coerceIn(-1.2f, 1.2f) else (0.58f + sin(idleTime * 0.4f) * 0.22f)
+                lightX += (targetLx - lightX) * (dt * 6f).coerceIn(0f, 1f)
+                lightY += (targetLy - lightY) * (dt * 6f).coerceIn(0f, 1f)
 
                 val targetScale = if (isPressed) 0.95f else 1f
                 scaleVel += ((targetScale - scale) * 95f - scaleVel * 10f) * dt
@@ -224,15 +240,56 @@ fun InteractiveCasperLogo(
             drawCircle(
                 brush = Brush.radialGradient(
                     colors = listOf(
-                        CasperSapphire.copy(alpha = if (isPressed) 0.36f else 0.22f),
+                        CasperSapphire.copy(alpha = if (isPressed) 0.38f else 0.22f),
                         Color.Transparent,
                     ),
                     center = center,
-                    radius = this.size.minDimension * 0.55f,
+                    radius = this.size.minDimension * 0.56f,
                 ),
                 center = center,
-                radius = this.size.minDimension * 0.55f,
+                radius = this.size.minDimension * 0.56f,
             )
+
+            // Architectural Swiss dial bezel matching the Mini App stage
+            val dialR = this.size.minDimension * 0.485f
+            val innerDialR = this.size.minDimension * 0.42f
+            drawCircle(
+                color = CasperIceBlue.copy(alpha = 0.14f),
+                radius = dialR,
+                center = center,
+                style = Stroke(width = 1.dp.toPx()),
+            )
+            drawCircle(
+                color = CasperTitaniumMid.copy(alpha = 0.18f),
+                radius = innerDialR,
+                center = center,
+                style = Stroke(width = 0.75.dp.toPx()),
+            )
+            val dialPhase = idleTime * 0.06f
+            for (i in 0 until 48) {
+                val angle = dialPhase + (i / 48.0 * 2.0 * PI).toFloat()
+                val isCardinal = i % 12 == 0
+                val isMajor = i % 4 == 0
+                val tickOuter = dialR
+                val tickInner = dialR - when {
+                    isCardinal -> 7.dp.toPx()
+                    isMajor -> 4.dp.toPx()
+                    else -> 2.2.dp.toPx()
+                }
+                val cosA = cos(angle)
+                val sinA = sin(angle)
+                drawLine(
+                    color = when {
+                        isCardinal -> CasperIceBlue.copy(alpha = 0.52f)
+                        isMajor -> CasperTitaniumBright.copy(alpha = 0.28f)
+                        else -> CasperTitaniumMid.copy(alpha = 0.16f)
+                    },
+                    start = Offset(center.x + cosA * tickInner, center.y + sinA * tickInner),
+                    end = Offset(center.x + cosA * tickOuter, center.y + sinA * tickOuter),
+                    strokeWidth = if (isCardinal) 1.5.dp.toPx() else 0.9.dp.toPx(),
+                    cap = StrokeCap.Round,
+                )
+            }
 
             val pieces = listOf(
                 LogoPieceRender(
@@ -255,23 +312,25 @@ fun InteractiveCasperLogo(
                     isBottomBowl = true,
                     centerDepth = rotate3D(
                         Vec3(0f, -0.34f - explode * 0.075f, -floatOffset - explode * 0.055f),
-                        rotY,
-                        rotX,
+                        bottomRotY,
+                        bottomRotX,
                     ).z,
                 ),
             ).sortedBy { it.centerDepth }
 
-            val keyLight = Vec3(0.45f, 0.58f, 0.68f)
-            val rimLight = Vec3(-0.62f, -0.30f, 0.72f)
-            val faceNormal = rotate3D(Vec3(0f, 0f, 1f), rotY, rotX)
-            val facingFront = faceNormal.z >= 0f
+            val keyLight = Vec3(lightX, lightY, 0.72f)
+            val rimLight = Vec3(-lightX * 0.9f, -lightY * 0.55f, 0.72f)
 
             for (piece in pieces) {
+                val pRotY = if (piece.isBottomBowl) bottomRotY else rotY
+                val pRotX = if (piece.isBottomBowl) bottomRotX else rotX
+                val faceNormal = rotate3D(Vec3(0f, 0f, 1f), pRotY, pRotX)
+                val facingFront = faceNormal.z >= 0f
                 drawMetallicLogoPiece(
                     piece = piece,
                     isCcw = if (piece.isBottomBowl) bottomIsCcw else topIsCcw,
-                    rotY = rotY,
-                    rotX = rotX,
+                    rotY = pRotY,
+                    rotX = pRotX,
                     center = center,
                     radiusScale = radiusScale,
                     keyLight = keyLight,

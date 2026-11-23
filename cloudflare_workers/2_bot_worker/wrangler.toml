@@ -1,0 +1,23 @@
+name = "casper-bot-worker"
+main = "index.js"
+compatibility_date = "2026-01-01"
+
+[triggers]
+crons = ["* * * * *"]
+
+# Non-secret optional variables (can be overridden in Cloudflare Dashboard -> Variables & Secrets):
+# [vars]
+# BOT_MODE = "poll"
+# SITE_URL = "https://your-site.example"
+# APP_DOWNLOAD_URL = "https://github.com/<owner>/<repo>/releases/download/latest-apk/Casper-Waitlist-Release.apk"
+# ADMIN_URL = "https://casper-admin-worker.<subdomain>.workers.dev"
+# ADMIN_TELEGRAM_IDS = "123456789"
+#
+# Required Secrets (configure via `wrangler secret put` or Cloudflare Dashboard -> Settings -> Variables and Secrets):
+# - TELEGRAM_BOT_TOKEN
+# - SUPABASE_URL
+# - SUPABASE_SECRET_KEY (or SUPABASE_SERVICE_ROLE_KEY)
+# - WEBHOOK_SECRET (minimum 32 chars)
+# - ADMIN_SESSION_SECRET (minimum 32 chars)
+# - APP_SESSION_SECRET (minimum 32 chars — used to sign revocable Android session tokens)
+# - CASPER_OTP_PEPPER (minimum 24 chars — server-side salt for OTP SHA-256 hashes)

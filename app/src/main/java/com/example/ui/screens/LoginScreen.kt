@@ -203,19 +203,30 @@ fun LoginScreen(
                         Spacer(modifier = Modifier.height(6.dp))
                         Surface(
                             shape = CircleShape,
-                            color = CasperSapphire.copy(alpha = 0.14f),
-                            border = BorderStroke(1.dp, CasperIceBlue.copy(alpha = 0.30f)),
+                            color = Color(0xCC0D121E),
+                            border = BorderStroke(1.dp, CasperIceBlue.copy(alpha = 0.26f)),
                         ) {
-                            Text(
-                                text = "WAITLIST",
-                                style = MaterialTheme.typography.labelMedium.copy(
-                                    fontFamily = SpaceGroteskFontFamily,
-                                    letterSpacing = 3.2.sp,
-                                    fontWeight = FontWeight.Bold,
-                                ),
-                                color = CasperIceBlue,
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
                                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp),
-                            )
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(6.dp)
+                                        .clip(CircleShape)
+                                        .background(CasperIceBlue),
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = "OBSIDIAN EDITION",
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        fontFamily = JetBrainsMonoFontFamily,
+                                        letterSpacing = 2.4.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                    ),
+                                    color = CasperIceBlue,
+                                )
+                            }
                         }
                     }
                 }
@@ -274,6 +285,13 @@ fun LoginScreen(
                                         TelegramConnector.openTelegramUrl(
                                             context = context,
                                             urlOrPath = "https://t.me/${state.activeBotUsername}",
+                                            onInfo = onShowMessage,
+                                        )
+                                    },
+                                    onOpenChannel = { chUrl ->
+                                        TelegramConnector.openTelegramUrl(
+                                            context = context,
+                                            urlOrPath = chUrl,
                                             onInfo = onShowMessage,
                                         )
                                     },
@@ -347,6 +365,7 @@ private fun PhoneStepContent(
     onPhoneChange: (String) -> Unit,
     onSendOtp: () -> Unit,
     onOpenBot: () -> Unit,
+    onOpenChannel: (String) -> Unit,
 ) {
     val bringIntoViewRequester = remember { BringIntoViewRequester() }
     val scope = rememberCoroutineScope()
@@ -356,14 +375,14 @@ private fun PhoneStepContent(
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Text(
-            text = "ورود به فهرست انتظار کاسپیر",
+            text = "گذرنامهٔ فهرست انتظار کاسپیر",
             style = MaterialTheme.typography.headlineMedium,
             color = CasperPearl,
             textAlign = TextAlign.Center,
         )
         Spacer(modifier = Modifier.height(6.dp))
         Text(
-            text = "شمارهٔ همراه ثبت‌شده در ربات تلگرام را وارد کنید تا کد ورود برایتان ارسال شود.",
+            text = "شمارهٔ همراه متصل به ربات را وارد کنید تا کلید ورود یک‌بارمصرف برایتان ارسال شود.",
             style = MaterialTheme.typography.bodyMedium,
             color = CasperTextSecondary,
             textAlign = TextAlign.Center,
@@ -446,6 +465,25 @@ private fun PhoneStepContent(
                     style = MaterialTheme.typography.bodyMedium,
                     color = CasperCoral,
                 )
+            }
+
+            if (!state.requiredChannelUrl.isNullOrBlank()) {
+                Spacer(modifier = Modifier.height(10.dp))
+                OutlinedButton(
+                    onClick = { onOpenChannel(state.requiredChannelUrl) },
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, CasperIceBlue.copy(alpha = 0.55f)),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        containerColor = CasperSapphire.copy(alpha = 0.14f),
+                        contentColor = CasperIceBlue,
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("login_channel_gate_button"),
+                ) {
+                    Text("✦ عضویت در کانال رسمی کاسپیر (@yourcaspier)")
+                }
             }
 
             Spacer(modifier = Modifier.height(14.dp))
@@ -810,11 +848,11 @@ private fun FrostedLoginCard(
 ) {
     Surface(
         shape = RoundedCornerShape(24.dp),
-        color = Color(0xCC121722),
+        color = Color(0xDC0E131E),
         border = BorderStroke(
             width = 1.dp,
-            brush = Brush.linearGradient(
-                colors = listOf(Color(0x2EFFFFFF), Color(0x168DB2FF)),
+            brush = Brush.verticalGradient(
+                colors = listOf(Color(0x33FFFFFF), Color(0x188DB2FF), Color(0x0EFFFFFF)),
             ),
         ),
         modifier = Modifier.fillMaxWidth(),

@@ -152,6 +152,33 @@ fun WaitlistScreen(
                     Text("خروج", style = MaterialTheme.typography.labelLarge)
                 }
 
+                Surface(
+                    shape = CircleShape,
+                    color = Color(0xCC0D121E),
+                    border = BorderStroke(1.dp, CasperIceBlue.copy(alpha = 0.24f)),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(CasperIceBlue),
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "OBSIDIAN",
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontFamily = JetBrainsMonoFontFamily,
+                                letterSpacing = 2.sp,
+                            ),
+                            color = CasperIceBlue,
+                        )
+                    }
+                }
+
                 IconButton(
                     onClick = onRefresh,
                     modifier = Modifier
@@ -232,6 +259,7 @@ fun WaitlistScreen(
                         botUsername = botUsername,
                         onMedalClick = { selectedMedal = it },
                         onRevealInvite = onRevealInvite,
+                        onVerifyChannel = onRefresh,
                         onCopyInvite = { text ->
                             val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                             cm.setPrimaryClip(ClipData.newPlainText("Casper Invite", text))
@@ -321,12 +349,71 @@ private fun WaitlistContent(
     botUsername: String,
     onMedalClick: (MedalInfo) -> Unit,
     onRevealInvite: () -> Unit,
+    onVerifyChannel: () -> Unit,
     onCopyInvite: (String) -> Unit,
     onShareInvite: (WaitlistState) -> Unit,
     onOpenTelegramUrl: (String) -> Unit,
     onOpenWebsite: (String) -> Unit,
     onRequestOptOut: () -> Unit,
 ) {
+    if (state.channelRequired) {
+        Text(
+            text = "عضویت در کانال رسمی کاسپیر",
+            style = MaterialTheme.typography.headlineMedium,
+            color = CasperPearl,
+            textAlign = TextAlign.Center,
+        )
+        Spacer(modifier = Modifier.height(6.dp))
+        Text(
+            text = "✦ برای حفظ اصالت حلقهٔ اولیه و نمایش کارت عضویت، نشان‌های فلزی و کلید دعوت، عضویت شما در ${state.channelHandle} بررسی می‌شود.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = CasperTextSecondary,
+            textAlign = TextAlign.Center,
+        )
+        Spacer(modifier = Modifier.height(16.dp))
+        GlassPanel {
+            Text(
+                text = "VERIFICATION GATE",
+                style = MaterialTheme.typography.labelMedium.copy(
+                    fontFamily = JetBrainsMonoFontFamily,
+                    letterSpacing = 1.6.sp,
+                ),
+                color = CasperIceBlue,
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(
+                text = "ابتدا در کانال ${state.channelHandle} عضو شوید و سپس دکمهٔ بررسی را لمس کنید.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = CasperTextSecondary,
+            )
+            Spacer(modifier = Modifier.height(14.dp))
+            Button(
+                onClick = { onOpenTelegramUrl(state.channelUrl) },
+                shape = RoundedCornerShape(14.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = CasperSapphire),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .testTag("channel_gate_join_button"),
+            ) {
+                Text("✦ عضویت در کانال (${state.channelHandle})")
+            }
+            Spacer(modifier = Modifier.height(10.dp))
+            OutlinedButton(
+                onClick = onVerifyChannel,
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(1.dp, CasperIceBlue.copy(alpha = 0.45f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .testTag("channel_gate_verify_button"),
+            ) {
+                Text("✓ عضو شدم · بررسی و ادامه", color = CasperPearl)
+            }
+        }
+        return
+    }
+
     if (state.status != WaitlistStatus.VERIFIED) {
         Text(
             text = "تکمیل نام‌نویسی — ${state.name}",
@@ -366,8 +453,19 @@ private fun WaitlistContent(
         else -> "${state.referrals.toPersianDigits()} عضو تأییدشده در حلقهٔ شما ثبت شده‌اند؛ بالاترین سطح نشان‌ها فعال شد."
     }
 
+    val tehranHour = remember {
+        java.util.Calendar.getInstance(java.util.TimeZone.getTimeZone("Asia/Tehran"))
+            .get(java.util.Calendar.HOUR_OF_DAY)
+    }
+    val tehranGreeting = when (tehranHour) {
+        in 5..11 -> "صبح بخیر"
+        in 12..16 -> "سلام"
+        in 17..20 -> "عصر بخیر"
+        else -> "شب بخیر"
+    }
+
     Text(
-        text = "${state.name}، عضو تأییدشدهٔ کاسپیر",
+        text = "$tehranGreeting ${state.name}، عضو تأییدشدهٔ کاسپیر",
         style = MaterialTheme.typography.headlineMedium,
         color = CasperPearl,
         textAlign = TextAlign.Center,
@@ -397,6 +495,26 @@ private fun WaitlistContent(
     )
 
     GlassPanel {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "گذرنامهٔ صف انتظار",
+                style = MaterialTheme.typography.labelLarge,
+                color = CasperMuted,
+            )
+            Text(
+                text = "RANK PASSPORT",
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontFamily = JetBrainsMonoFontFamily,
+                    letterSpacing = 1.4.sp,
+                ),
+                color = CasperIceBlue.copy(alpha = 0.72f),
+            )
+        }
+        Spacer(modifier = Modifier.height(12.dp))
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceEvenly,
@@ -551,16 +669,26 @@ private fun WaitlistContent(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(
                     imageVector = Icons.Rounded.Key,
-                    contentDescription = "کد دعوت اختصاصی",
+                    contentDescription = "کلید دعوت اختصاصی",
                     tint = CasperGold,
                     modifier = Modifier.size(20.dp),
                 )
                 Spacer(modifier = Modifier.width(8.dp))
-                Text(
-                    text = "دسترسی و کد دعوت اختصاصی",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = CasperPearl,
-                )
+                Column {
+                    Text(
+                        text = "کلید دعوت اختصاصی",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = CasperPearl,
+                    )
+                    Text(
+                        text = "CIPHER KEY",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontFamily = JetBrainsMonoFontFamily,
+                            letterSpacing = 1.4.sp,
+                        ),
+                        color = CasperMuted,
+                    )
+                }
             }
             if (state.inviteRevealed) {
                 Surface(
@@ -745,11 +873,11 @@ private fun GlassPanel(
 ) {
     Surface(
         shape = RoundedCornerShape(22.dp),
-        color = Color(0xCC121722),
+        color = Color(0xDC0E131E),
         border = BorderStroke(
             width = 1.dp,
-            brush = Brush.linearGradient(
-                colors = listOf(Color(0x28FFFFFF), Color(0x148DB2FF)),
+            brush = Brush.verticalGradient(
+                colors = listOf(Color(0x30FFFFFF), Color(0x168DB2FF), Color(0x0DFFFFFF)),
             ),
         ),
         modifier = modifier.fillMaxWidth(),

@@ -88,6 +88,10 @@ data class WaitlistState(
     val inviteCode: String = "",
     val inviteLink: String? = null,
     val siteUrl: String? = null,
+    val appUrl: String? = null,
+    val channelRequired: Boolean = false,
+    val channelHandle: String = "@yourcaspier",
+    val channelUrl: String = "https://t.me/yourcaspier",
     val medals: List<MedalInfo> = emptyList(),
 )
 
