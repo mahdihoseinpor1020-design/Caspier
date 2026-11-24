@@ -35,7 +35,7 @@ data class OtpDispatchResult(
 class ChannelMembershipRequiredException(
     message: String,
     val channelUrl: String,
-    val channelHandle: String = "@yourcaspier",
+    val channelHandle: String = "@CaspierChannel",
 ) : IllegalStateException(message)
 
 class CasperRepository(
@@ -251,8 +251,8 @@ class CasperRepository(
                     val parsedObj = errJson?.let { runCatching { sendErrorAdapter.fromJson(it) }.getOrNull() }
                     val parsedErr = parsedObj?.error
                     if (parsedObj?.channelRequired == true || (code == 403 && !parsedObj?.channelUrl.isNullOrBlank())) {
-                        val ch = parsedObj?.channelHandle?.takeIf { it.isNotBlank() } ?: "@yourcaspier"
-                        val url = parsedObj?.channelUrl?.takeIf { it.startsWith("https://") } ?: "https://t.me/yourcaspier"
+                        val ch = parsedObj?.channelHandle?.takeIf { it.isNotBlank() } ?: "@CaspierChannel"
+                        val url = parsedObj?.channelUrl?.takeIf { it.startsWith("https://") } ?: "https://t.me/CaspierChannel"
                         val msg = parsedErr?.takeIf { it.isNotBlank() }
                             ?: "برای ورود به اپلیکیشن، ابتدا عضویت خود در کانال رسمی کاسپیر ($ch) را تکمیل کنید و دوباره امتحان کنید."
                         throw ChannelMembershipRequiredException(msg, url, ch)
@@ -547,52 +547,10 @@ class CasperRepository(
         if (response != null) {
             val body = response.body()
             if (response.isSuccessful && body?.ok == true) {
-                val id = body.telegramUserId?.trim()?.ifBlank { telegramUserId } ?: telegramUserId
-                val chHandle = body.channelHandle?.takeIf { it.isNotBlank() } ?: "@yourcaspier"
-                val chUrl = body.channelUrl?.takeIf { it.startsWith("https://") } ?: "https://t.me/yourcaspier"
-                if (body.channelRequired) {
-                    return WaitlistState(
-                        telegramUserId = id,
-                        phoneNumber = body.phoneNumber ?: cachedPhone,
-                        name = body.name?.trim()?.ifBlank { "عضو کاسپیر" } ?: "عضو کاسپیر",
-                        username = body.username,
-                        status = WaitlistStatus.fromRaw(body.status ?: "verified"),
-                        siteUrl = workerUrl.takeIf { isWorkerConfigured() },
-                        appUrl = body.appUrl,
-                        channelRequired = true,
-                        channelHandle = chHandle,
-                        channelUrl = chUrl,
-                    )
-                }
-                val status = WaitlistStatus.fromRaw(body.status ?: "verified")
-                val revealed = prefs.isInviteRevealed(id)
-                val pos = body.position.coerceAtLeast(if (status == WaitlistStatus.VERIFIED) 1 else 0)
-                val total = body.totalVerified.coerceAtLeast(pos)
-                val refs = body.referrals.coerceAtLeast(0)
-                val nextMilestone = body.nextMilestone ?: listOf(1, 5, 10).firstOrNull { it > refs }
-                val code = body.inviteCode?.takeIf { it.isNotBlank() } ?: deterministicInviteCode(id)
-                val rawRef = rawInviteSlug(id)
-                val link = body.inviteLink?.takeIf { it.isNotBlank() } ?: "https://t.me/$botUsername?start=ref_$rawRef"
-                return WaitlistState(
-                    telegramUserId = id,
-                    phoneNumber = body.phoneNumber ?: cachedPhone,
-                    name = body.name?.trim()?.ifBlank { "عضو کاسپیر" } ?: "عضو کاسپیر",
-                    username = body.username,
-                    status = status,
-                    position = pos,
-                    totalVerified = total,
-                    referrals = refs,
-                    nextMilestone = nextMilestone,
-                    joinedIso = body.joinedIso,
-                    inviteRevealed = revealed,
-                    inviteCode = code,
-                    inviteLink = link,
-                    siteUrl = workerUrl.takeIf { isWorkerConfigured() },
-                    appUrl = body.appUrl,
-                    channelRequired = false,
-                    channelHandle = chHandle,
-                    channelUrl = chUrl,
-                    medals = buildMedals(status, pos, refs, revealed),
+                return mapWorkerResponseToWaitlistState(
+                    body = body,
+                    fallbackUserId = telegramUserId,
+                    cachedPhone = cachedPhone,
                 )
             }
             val code = response.code()
@@ -629,11 +587,15 @@ class CasperRepository(
         }
         val row = userRes.body()?.firstOrNull()
         val status = WaitlistStatus.fromRaw(row?.status)
-        val revealed = prefs.isInviteRevealed(cleanId)
+        val serverRevealed = !row?.inviteAt.isNullOrBlank()
+        if (serverRevealed) {
+            prefs.markInviteRevealed(cleanId)
+        }
+        val revealed = serverRevealed || prefs.isInviteRevealed(cleanId)
         val code = deterministicInviteCode(cleanId)
         val rawRef = rawInviteSlug(cleanId)
         val link = "https://t.me/$botUsername?start=ref_$rawRef"
-        val site = workerUrl.takeIf { isWorkerConfigured() }
+        val site: String? = null
         val phone = row?.phoneNumber ?: cachedPhone
 
         return if (row != null && status == WaitlistStatus.VERIFIED) {
@@ -714,7 +676,53 @@ class CasperRepository(
         withContext(Dispatchers.IO) {
             runProtected {
                 val cleanId = telegramUserId.trim()
+                val sessionToken = prefs.getSessionToken()
+                val worker = workerOtpApi
+                if (worker != null && !sessionToken.isNullOrBlank()) {
+                    val res = runCatching { worker.revealInvite("Bearer $sessionToken") }.getOrNull()
+                    val body = res?.body()
+                    if (res != null && res.isSuccessful && body?.ok == true) {
+                        prefs.markInviteRevealed(cleanId)
+                        return@runProtected mapWorkerResponseToWaitlistState(
+                            body = body,
+                            fallbackUserId = cleanId,
+                            cachedPhone = phone,
+                        )
+                    }
+                    if (res != null && res.code() == 403) {
+                        val errJson = safeErrorJson(res.errorBody()?.string())
+                        val parsedObj = errJson?.let { runCatching { waitlistErrorAdapter.fromJson(it) }.getOrNull() }
+                        if (parsedObj?.channelRequired == true) {
+                            val ch = parsedObj.channelHandle?.takeIf { it.isNotBlank() } ?: "@CaspierChannel"
+                            val url = parsedObj.channelUrl?.takeIf { it.startsWith("https://") } ?: "https://t.me/CaspierChannel"
+                            return@runProtected WaitlistState(
+                                telegramUserId = cleanId,
+                                phoneNumber = phone,
+                                name = "عضو کاسپیر",
+                                status = WaitlistStatus.VERIFIED,
+                                channelRequired = true,
+                                channelHandle = ch,
+                                channelUrl = url,
+                            )
+                        }
+                        throw IllegalStateException(
+                            SecurityShield.redactSensitive(parsedObj?.error).ifBlank {
+                                "گشودن کد دعوت مجاز نشد."
+                            }
+                        )
+                    }
+                }
+
                 prefs.markInviteRevealed(cleanId)
+                if (isSupabaseConfigured()) {
+                    val now = nowIso()
+                    runCatching {
+                        requireSupabase().patchWaitlistInvite(
+                            telegramUserIdFilter = "eq.$cleanId",
+                            patch = WaitlistInvitePatchDto(inviteAt = now, updatedAt = now),
+                        )
+                    }
+                }
                 loadWaitlistState(cleanId, phone).getOrThrow()
             }
         }
@@ -754,6 +762,77 @@ class CasperRepository(
 
     // ---------------- Helpers ----------------
 
+    private suspend fun mapWorkerResponseToWaitlistState(
+        body: CasperWorkerWaitlistResponse,
+        fallbackUserId: String,
+        cachedPhone: String?,
+    ): WaitlistState {
+        val id = body.telegramUserId?.trim()?.ifBlank { fallbackUserId } ?: fallbackUserId
+        val chHandle = body.channelHandle?.takeIf { it.isNotBlank() } ?: "@CaspierChannel"
+        val chUrl = body.channelUrl?.takeIf { it.startsWith("https://") } ?: "https://t.me/CaspierChannel"
+        val resolvedSiteUrl = body.siteUrl?.takeIf { it.startsWith("https://") }
+        if (body.channelRequired) {
+            return WaitlistState(
+                telegramUserId = id,
+                phoneNumber = body.phoneNumber ?: cachedPhone,
+                name = body.name?.trim()?.ifBlank { "عضو کاسپیر" } ?: "عضو کاسپیر",
+                username = body.username,
+                status = WaitlistStatus.fromRaw(body.status ?: "verified"),
+                siteUrl = resolvedSiteUrl,
+                appUrl = body.appUrl,
+                channelRequired = true,
+                channelHandle = chHandle,
+                channelUrl = chUrl,
+            )
+        }
+        val status = WaitlistStatus.fromRaw(body.status ?: "verified")
+        if (body.inviteRevealed) {
+            prefs.markInviteRevealed(id)
+        }
+        val revealed = body.inviteRevealed || prefs.isInviteRevealed(id)
+        val pos = body.position.coerceAtLeast(if (status == WaitlistStatus.VERIFIED) 1 else 0)
+        val total = body.totalVerified.coerceAtLeast(pos)
+        val refs = body.referrals.coerceAtLeast(0)
+        val nextMilestone = body.nextMilestone ?: listOf(1, 5, 10).firstOrNull { it > refs }
+        val code = body.inviteCode?.takeIf { it.isNotBlank() } ?: deterministicInviteCode(id)
+        val rawRef = rawInviteSlug(id)
+        val link = body.inviteLink?.takeIf { it.isNotBlank() } ?: "https://t.me/$botUsername?start=ref_$rawRef"
+        val localMedals = buildMedals(status, pos, refs, revealed)
+        val remoteByKey = body.medals.orEmpty().associateBy { it.id }
+        val mergedMedals = localMedals.map { m ->
+            val remote = remoteByKey[m.id.key]
+            if (remote != null) {
+                m.copy(
+                    unlocked = m.unlocked || remote.unlocked,
+                    hintFa = m.hintFa.ifBlank { remote.hint ?: m.id.defaultHintFa },
+                )
+            } else {
+                m
+            }
+        }
+        return WaitlistState(
+            telegramUserId = id,
+            phoneNumber = body.phoneNumber ?: cachedPhone,
+            name = body.name?.trim()?.ifBlank { "عضو کاسپیر" } ?: "عضو کاسپیر",
+            username = body.username,
+            status = status,
+            position = pos,
+            totalVerified = total,
+            referrals = refs,
+            nextMilestone = nextMilestone,
+            joinedIso = body.joinedIso,
+            inviteRevealed = revealed,
+            inviteCode = code,
+            inviteLink = link,
+            siteUrl = resolvedSiteUrl,
+            appUrl = body.appUrl,
+            channelRequired = false,
+            channelHandle = chHandle,
+            channelUrl = chUrl,
+            medals = mergedMedals,
+        )
+    }
+
     private suspend fun fallbackWaitlistState(
         telegramUserId: String,
         phone: String,
@@ -771,7 +850,7 @@ class CasperRepository(
             inviteRevealed = revealed,
             inviteCode = deterministicInviteCode(telegramUserId),
             inviteLink = "https://t.me/$botUsername?start=ref_${rawInviteSlug(telegramUserId)}",
-            siteUrl = workerUrl.takeIf { isWorkerConfigured() },
+            siteUrl = null,
             medals = buildMedals(WaitlistStatus.VERIFIED, 1, 0, revealed),
         )
     }

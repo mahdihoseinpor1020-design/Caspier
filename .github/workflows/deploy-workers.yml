@@ -87,7 +87,7 @@ jobs:
           put_secret cloudflare_workers/2_bot_worker SITE_URL "$SITE_URL"
           put_secret cloudflare_workers/2_bot_worker APP_DOWNLOAD_URL "$APP_DL"
           put_secret cloudflare_workers/2_bot_worker GITHUB_REPO "$GITHUB_REPOSITORY"
-          put_secret cloudflare_workers/2_bot_worker REQUIRED_CHANNEL "@yourcaspier"
+          put_secret cloudflare_workers/2_bot_worker REQUIRED_CHANNEL "@CaspierChannel"
 
           echo "Deploying Admin Panel Worker..."
           npx --yes wrangler@4 deploy --cwd cloudflare_workers/3_admin_worker
@@ -101,4 +101,4 @@ jobs:
           put_secret cloudflare_workers/3_admin_worker BOT_PUBLIC_URL "$BOT_PUBLIC_URL"
           put_secret cloudflare_workers/3_admin_worker APP_DOWNLOAD_URL "$APP_DL"
           put_secret cloudflare_workers/3_admin_worker GITHUB_REPO "$GITHUB_REPOSITORY"
-          put_secret cloudflare_workers/3_admin_worker REQUIRED_CHANNEL "@yourcaspier"
+          put_secret cloudflare_workers/3_admin_worker REQUIRED_CHANNEL "@CaspierChannel"

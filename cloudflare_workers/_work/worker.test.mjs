@@ -72,7 +72,7 @@ function makeMockBackend() {
     ADMIN_TELEGRAM_IDS: "123456719",
     ADMIN_URL: "https://admin.casper.test",
     BOT_PUBLIC_URL: "https://bot.casper.test",
-    REQUIRED_CHANNEL: "@yourcaspier",
+    REQUIRED_CHANNEL: "@CaspierChannel",
     POLL_RELAY_DELAY_MS: "0",
   };
 
@@ -105,11 +105,11 @@ function makeMockBackend() {
       }
       if (method === "getChat") {
         const cid = String(body.chat_id || "");
-        if (cid === "@yourcaspier" || cid === "-1001234567890") {
+        if (cid === "@CaspierChannel" || cid === "-1001234567890") {
           return new Response(
             JSON.stringify({
               ok: true,
-              result: { id: -1001234567890, title: "Caspier Official", username: "yourcaspier", type: "channel" },
+              result: { id: -1001234567890, title: "Caspier Official", username: "CaspierChannel", type: "channel" },
             }),
             { status: 200 }
           );
@@ -323,9 +323,29 @@ test("Android OTP lifecycle: send -> wrong code lock -> verify -> waitlist -> op
     assert.equal(wlRes.status, 200);
     const wlJson = await wlRes.json();
     assert.equal(wlJson.channel_required, false);
+    assert.equal(wlJson.channel_handle, "@CaspierChannel");
+    assert.equal(wlJson.channel_url, "https://t.me/CaspierChannel");
+    assert.equal(wlJson.invite_revealed, false);
     assert.equal(wlJson.invite_code, "CSP-21I3TB");
     assert.equal(wlJson.invite_link, "https://t.me/CasperBot?start=ref_21I3TB");
     assert.match(wlJson.app_url, /^https:\/\/.*Casper-Waitlist-Release\.apk$/);
+    assert.ok(Array.isArray(wlJson.medals) && wlJson.medals.length === 6);
+    assert.equal(wlJson.medals.find((m) => m.id === "explorer").unlocked, false);
+
+    // Reveal invite code via Android Bearer endpoint -> updates DB invite_at & syncs Explorer medal
+    const revRes = await bot.fetch(
+      new Request("https://bot.casper.test/api/invite", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${okJson.session_token}` },
+      }),
+      env,
+      { waitUntil() {} }
+    );
+    assert.equal(revRes.status, 200);
+    const revJson = await revRes.json();
+    assert.equal(revJson.invite_revealed, true);
+    assert.equal(revJson.medals.find((m) => m.id === "explorer").unlocked, true);
+    assert.ok(waitlist.get("123456719").invite_at);
 
     const optRes = await bot.fetch(
       new Request("https://bot.casper.test/api/optout", {
@@ -351,12 +371,12 @@ test("Android OTP lifecycle: send -> wrong code lock -> verify -> waitlist -> op
   }
 });
 
-test("Mandatory @yourcaspier channel gate blocks even verified users across Bot, Mini App, and Android", async () => {
+test("Mandatory @CaspierChannel channel gate blocks even verified users across Bot, Mini App, and Android", async () => {
   const { env, waitlist, channelMembers, sentMessages, mockFetch } = makeMockBackend();
   const prevFetch = globalThis.fetch;
   globalThis.fetch = mockFetch;
   try {
-    // Verified user gets OTP session while member, then leaves @yourcaspier
+    // Verified user gets OTP session while member, then leaves @CaspierChannel
     const send1 = await bot.fetch(
       new Request("https://bot.casper.test/api/otp/send", {
         method: "POST",
@@ -379,7 +399,7 @@ test("Mandatory @yourcaspier channel gate blocks even verified users across Bot,
     );
     const { session_token } = await ver1.json();
 
-    // Create a second verified user who is NOT in @yourcaspier
+    // Create a second verified user who is NOT in @CaspierChannel
     waitlist.set("555777999", {
       telegram_user_id: "555777999",
       first_name: "سارا",
@@ -399,7 +419,7 @@ test("Mandatory @yourcaspier channel gate blocks even verified users across Bot,
       updated_at: "2026-11-20T10:02:00Z",
     });
 
-    // 1. Bot /me for non-member verified user returns channel gate with @yourcaspier
+    // 1. Bot /me for non-member verified user returns channel gate with @CaspierChannel
     await bot.fetch(
       new Request("https://bot.casper.test/", {
         method: "POST",
@@ -412,7 +432,7 @@ test("Mandatory @yourcaspier channel gate blocks even verified users across Bot,
       { waitUntil() {} }
     );
     const gateMsg = sentMessages[sentMessages.length - 1];
-    assert.ok(gateMsg.text.includes("@yourcaspier"));
+    assert.ok(gateMsg.text.includes("@CaspierChannel"));
     assert.equal(gateMsg.reply_markup.inline_keyboard[1][0].callback_data, "maz_check_channel");
 
     // 2. Mini App /api/me?check=1 returns status: "channel_required" for non-member
@@ -425,7 +445,7 @@ test("Mandatory @yourcaspier channel gate blocks even verified users across Bot,
     assert.equal(meBlocked.status, 200);
     const meBlockedJson = await meBlocked.json();
     assert.equal(meBlockedJson.status, "channel_required");
-    assert.equal(meBlockedJson.channel_url, "https://t.me/yourcaspier");
+    assert.equal(meBlockedJson.channel_url, "https://t.me/CaspierChannel");
 
     // 3. Mini App /api/invite is blocked with 403
     const invBlocked = await bot.fetch(
@@ -632,7 +652,7 @@ test("Channel callback expiry falls back to visible gate message and 'عضو ش�
       { waitUntil() {} }
     );
     assert.equal(sentMessages.length, 1);
-    assert.ok(sentMessages[0].text.includes("@yourcaspier"));
+    assert.ok(sentMessages[0].text.includes("@CaspierChannel"));
 
     channelMembers.add("888111222");
     await bot.fetch(
@@ -681,13 +701,13 @@ test("Admin /api/bot/test-channel, required_channel normalization, and dual-work
       new Request("https://admin.casper.test/api/settings", {
         method: "POST",
         headers: { Cookie: cookiePair, "X-MAZ-Admin": "1", "Content-Type": "application/json" },
-        body: JSON.stringify({ required_channel: "https://t.me/yourcaspier/" }),
+        body: JSON.stringify({ required_channel: "https://t.me/CaspierChannel/" }),
       }),
       env,
       trackCtx
     );
     assert.equal(saveCh.status, 200);
-    assert.equal(kv.get("required_channel"), "@yourcaspier");
+    assert.equal(kv.get("required_channel"), "@CaspierChannel");
 
     const testCh = await admin.fetch(
       new Request("https://admin.casper.test/api/bot/test-channel", {
@@ -700,7 +720,7 @@ test("Admin /api/bot/test-channel, required_channel normalization, and dual-work
     assert.equal(testCh.status, 200);
     const testChJson = await testCh.json();
     assert.equal(testChJson.ok, true);
-    assert.equal(testChJson.channel, "@yourcaspier");
+    assert.equal(testChJson.channel, "@CaspierChannel");
     assert.equal(testChJson.bot_status, "administrator");
 
     pendingUpdates.push({

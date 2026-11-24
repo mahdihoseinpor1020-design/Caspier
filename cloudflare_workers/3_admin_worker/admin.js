@@ -928,10 +928,10 @@ async function apiSettingsSave(request, env, admin) {
     const rawCh = String(body.required_channel || "").trim();
     const normalized = rawCh ? normalizeChannelRef(rawCh) : "";
     if (rawCh && !normalized) {
-      return jsonErr("شناسه یا لینک کانال معتبر نیست (مثال: @yourcaspier).", 400);
+      return jsonErr("شناسه یا لینک کانال معتبر نیست (مثال: @CaspierChannel).", 400);
     }
     await kvSet(env, "required_channel", normalized);
-    await writeAudit(env, admin.label, "save_required_channel", null, { channel: normalized || "@yourcaspier" });
+    await writeAudit(env, admin.label, "save_required_channel", null, { channel: normalized || "@CaspierChannel" });
   }
   return J({ ok: true });
 }
@@ -1104,8 +1104,8 @@ function escapeHtml(s) {
 }
 
 function normalizeChannelRef(rawInput) {
-  let raw = String(rawInput || "@yourcaspier").trim();
-  if (!raw) return "@yourcaspier";
+  let raw = String(rawInput || "@CaspierChannel").trim();
+  if (!raw) return "@CaspierChannel";
   if (/^-?\d{5,20}$/.test(raw)) return raw;
   raw = raw.replace(/^https?:\/\/(?:www\.)?(?:t\.me|telegram\.me)\//i, "");
   raw = raw.replace(/^(?:t\.me|telegram\.me)\//i, "");
@@ -1115,8 +1115,10 @@ function normalizeChannelRef(rawInput) {
 }
 
 function channelHandle(env, kvOverride = null) {
-  const chosen = kvOverride && String(kvOverride).trim() ? kvOverride : env.REQUIRED_CHANNEL || "@yourcaspier";
-  return normalizeChannelRef(chosen) || "@yourcaspier";
+  const rawKv = kvOverride && String(kvOverride).trim() ? normalizeChannelRef(kvOverride) : "";
+  const cleanKv = rawKv && rawKv.toLowerCase() === "@yourcaspier" ? "" : rawKv;
+  const chosen = cleanKv || env.REQUIRED_CHANNEL || "@CaspierChannel";
+  return normalizeChannelRef(chosen) || "@CaspierChannel";
 }
 
 function validHttpsUrl(raw) {
@@ -1376,8 +1378,8 @@ details{margin:8px 0}summary{cursor:pointer;color:var(--mu)}
 <section class="v" id="v-set" hidden>
  <div class="card"><h2>✦ دریافت پیام‌های کاربران (بدون وب‌هوک)</h2><p class="mu" style="margin:0 0 10px">در حالت بدون webhook، دو ورکر بات و ادمین با همگام‌سازی خودکار حدود ۵۲ ثانیه در هر دقیقه پیام‌ها را زنده و سریع دریافت می‌کنند و با زدن دکمه‌ی پایین همگام‌سازی فوری اجرا می‌شود.</p>
   <div class="mu" id="bs"></div><div class="row" style="margin-top:10px"><button id="b1" class="p">فعال‌سازی و بررسی فوری بدون webhook</button><button id="b2">ثبت webhook (پیشرفته)</button></div></div>
- <div class="card"><h2>📣 کانال عضویت اجباری</h2><p class="mu" style="margin:0 0 10px">شناسه کانال (مانند @yourcaspier، لینک t.me یا شناسه عددی -100...) را ثبت کنید. برای استعلام دقیق عضویت، ربات باید ادمین کانال باشد.</p>
-  <div class="row"><input id="rch" class="mono" dir="ltr" placeholder="@yourcaspier" style="flex:1 1 200px"><button id="rchs">ذخیره کانال</button><button id="rcht" class="p">آزمایش اتصال کانال</button></div>
+ <div class="card"><h2>📣 کانال عضویت اجباری</h2><p class="mu" style="margin:0 0 10px">شناسه کانال (مانند @CaspierChannel، لینک t.me یا شناسه عددی -100...) را ثبت کنید. برای استعلام دقیق عضویت، ربات باید ادمین کانال باشد.</p>
+  <div class="row"><input id="rch" class="mono" dir="ltr" placeholder="@CaspierChannel" style="flex:1 1 200px"><button id="rchs">ذخیره کانال</button><button id="rcht" class="p">آزمایش اتصال کانال</button></div>
   <p class="mu" id="rchm" style="margin:8px 0 0"></p></div>
  <div class="card"><h2>📱 اپلیکیشن اندروید (APK · GitHub Releases)</h2><p class="mu" style="margin:0 0 10px">آدرس دانلود نسخه‌ی رسمی اندروید را از Releases گیت‌هاب یا لینک مستقیم ثبت کنید تا در چت ربات (/apk) و مینی‌اپ نمایش داده شود.</p>
   <div class="row" style="margin-bottom:8px"><input id="ghrepo" class="mono" dir="ltr" placeholder="owner/repo (مثال: myuser/casper-app)" style="flex:1 1 200px"><button id="ghfill">ساخت لینک GitHub Releases</button></div>
@@ -1475,9 +1477,9 @@ function bl(){api("/api/broadcasts").then(function(d){var l=$("#bl");l.textConte
 function settings(){api("/api/settings").then(function(d){var s=$("#bs");s.textContent="";function L2(t){s.appendChild(el("div","",t))}
  L2((d.bot_alive?"✓ ":"! ")+(d.bot_alive?"بات پیام‌ها را دریافت می‌کند ("+(d.bot_mode==="webhook"?"webhook":"بدون webhook")+")":"هنوز دریافت پیامی ثبت نشده. «فعال‌سازی و بررسی فوری بدون webhook» را بزنید."));
  L2((d.cron_alive?"✓ ":"! ")+(d.cron_alive?"Cron فعال است؛ ارسال‌ها حتی با بسته بودن این صفحه ادامه می‌یابند.":"Cron هنوز اجرا نشده. در Cloudflare برای این Worker یک Cron Trigger با * * * * * بسازید."));
- L2("📣 کانال عضویت اجباری: "+(d.required_channel||"@yourcaspier"));
+ L2("📣 کانال عضویت اجباری: "+(d.required_channel||"@CaspierChannel"));
  L2((d.public_url?"✓ آدرس مینی‌اپ: "+d.public_url:"! آدرس عمومی بات هنوز ثبت نشده؛ یک بار آدرس Worker بات را در مرورگر باز کنید."));
- $("#ac").value=d.admin_chat||"";$("#appu").value=d.app_download_url||"";$("#rch").value=d.required_channel||"@yourcaspier";if(d.github_repo)$("#ghrepo").value=d.github_repo}).catch(fail)}
+ $("#ac").value=d.admin_chat||"";$("#appu").value=d.app_download_url||"";$("#rch").value=d.required_channel||"@CaspierChannel";if(d.github_repo)$("#ghrepo").value=d.github_repo}).catch(fail)}
 function act(path,body,ok){return api(path,{json:body||{}}).then(function(d){toast(typeof ok==="function"?ok(d):(ok||"انجام شد ✓"));settings();return d}).catch(fail)}
 $("#b1").onclick=function(){act("/api/bot/polling",{},function(d){return d.synced?"بدون webhook فعال و همگام شد ("+fa(d.processed)+" پیام بررسی شد) ✓":"حالت بدون webhook فعال شد؛ دریافت سریع پیام‌ها فعال است ✓"})};
 $("#b2").onclick=function(){var u=prompt("آدرس کامل Worker بات (https://…):");if(u)act("/api/bot/webhook",{url:u.trim()},"webhook ثبت شد ✓")};
@@ -1496,6 +1498,8 @@ chips();go((location.hash||"#home").slice(1).replace(/[^a-z]/g,"")||"home");
 </script>
 </body>
 </html>
+
+
 
 
 

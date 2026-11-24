@@ -49,6 +49,12 @@ data class OtpVerifyResponse(
         get() = ok || verified || success || status.equals("verified", ignoreCase = true) || status.equals("ok", ignoreCase = true)
 }
 
+data class WorkerMedalDto(
+    @Json(name = "id") val id: String,
+    @Json(name = "unlocked") val unlocked: Boolean = false,
+    @Json(name = "hint") val hint: String? = null,
+)
+
 data class CasperWorkerWaitlistResponse(
     @Json(name = "ok") val ok: Boolean = false,
     @Json(name = "channel_required") val channelRequired: Boolean = false,
@@ -64,9 +70,12 @@ data class CasperWorkerWaitlistResponse(
     @Json(name = "referrals") val referrals: Int = 0,
     @Json(name = "next_milestone") val nextMilestone: Int? = null,
     @Json(name = "joined_iso") val joinedIso: String? = null,
+    @Json(name = "invite_revealed") val inviteRevealed: Boolean = false,
     @Json(name = "invite_code") val inviteCode: String? = null,
     @Json(name = "invite_link") val inviteLink: String? = null,
+    @Json(name = "site_url") val siteUrl: String? = null,
     @Json(name = "app_url") val appUrl: String? = null,
+    @Json(name = "medals") val medals: List<WorkerMedalDto>? = null,
     @Json(name = "error") val error: String? = null,
 )
 
@@ -89,6 +98,9 @@ interface WorkerOtpApi {
         @Header("Authorization") authorization: String,
         @Query("check") check: String? = null,
     ): Response<CasperWorkerWaitlistResponse>
+
+    @POST("api/invite")
+    suspend fun revealInvite(@Header("Authorization") authorization: String): Response<CasperWorkerWaitlistResponse>
 
     @POST("api/optout")
     suspend fun optOut(@Header("Authorization") authorization: String): Response<CasperWorkerOptOutResponse>

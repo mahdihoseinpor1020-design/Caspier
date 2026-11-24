@@ -1,5 +1,5 @@
 const TABLE = "maz_waitlist";
-const DEFAULT_CHANNEL = "@yourcaspier";
+const DEFAULT_CHANNEL = "@CaspierChannel";
 const SHARE_TEXT = "من جایگاهم را در فهرست انتظار کاسپیر ثبت کردم. از این مسیر مستقیم می‌توانی وارد شوی:";
 const SEC = {
   "Strict-Transport-Security": "max-age=31536000; includeSubDomains",
@@ -129,7 +129,8 @@ async function resolveChannelConfig(env) {
     chKvCache = kvVal;
     chKvCacheAt = now;
   }
-  const cleanKv = kvVal && String(kvVal).trim() ? normalizeChannelRef(kvVal) : null;
+  const rawKv = kvVal && String(kvVal).trim() ? normalizeChannelRef(kvVal) : null;
+  const cleanKv = rawKv && rawKv.toLowerCase() === "@yourcaspier" ? null : rawKv;
   const chatId = cleanKv || envVal || DEFAULT_CHANNEL;
   const isNumeric = /^-?\d+$/.test(chatId);
   const handle = isNumeric ? normalizeChannelRef(env.CHANNEL_HANDLE || env.REQUIRED_CHANNEL || DEFAULT_CHANNEL) : chatId;
@@ -138,7 +139,9 @@ async function resolveChannelConfig(env) {
 }
 
 function channelHandle(env) {
-  return normalizeChannelRef(chKvCache || env.REQUIRED_CHANNEL || DEFAULT_CHANNEL);
+  const rawKv = chKvCache && String(chKvCache).trim() ? normalizeChannelRef(chKvCache) : null;
+  const cleanKv = rawKv && rawKv.toLowerCase() === "@yourcaspier" ? null : rawKv;
+  return normalizeChannelRef(cleanKv || env.REQUIRED_CHANNEL || DEFAULT_CHANNEL);
 }
 
 function channelUrl(env) {
@@ -1301,6 +1304,53 @@ async function authenticateAppSession(request, env) {
   return row;
 }
 
+async function buildAppWaitlistPayload(env, row, member, appUrl) {
+  const id = String(row.telegram_user_id);
+  const status = row.status || "verified";
+  let pos = 0;
+  let total = 0;
+  let refs = 0;
+  if (status === "verified") {
+    const mine = encodeURIComponent(row.verified_at || row.updated_at || new Date().toISOString());
+    [pos, total, refs] = await Promise.all([
+      dbCount(env, `status=eq.verified&verified_at=lte.${mine}`),
+      dbCount(env, "status=eq.verified"),
+      dbCount(env, `referred_by=eq.${encodeURIComponent(id)}&status=eq.verified`),
+    ]);
+    pos = Math.max(1, pos);
+    total = Math.max(pos, total);
+  }
+
+  const invited = !!row.invite_at;
+  const code = inviteCode(id);
+  const bot = await botUsername(env).catch(() => null);
+  const nextMilestone = [1, 5, 10].find((x) => x > refs) || null;
+  const c = { verified: status === "verified", position: pos, referrals: refs, invited };
+
+  return {
+    ok: true,
+    channel_required: false,
+    channel_handle: member.channel,
+    channel_url: member.url,
+    telegram_user_id: id,
+    phone_number: row.phone_number || null,
+    name: row.first_name || "عضو کاسپیر",
+    username: row.username || null,
+    status,
+    position: pos,
+    total_verified: total,
+    referrals: refs,
+    next_milestone: nextMilestone,
+    joined_iso: row.verified_at || row.created_at || null,
+    invite_revealed: invited,
+    invite_code: `CSP-${code}`,
+    invite_link: bot ? `https://t.me/${bot}?start=ref_${code}` : null,
+    site_url: siteUrl(env),
+    app_url: appUrl,
+    medals: MEDALS.map((m) => ({ id: m.id, unlocked: !!m.test(c), hint: m.hint })),
+  };
+}
+
 async function handleAppWaitlist(request, env) {
   try {
     const row = await authenticateAppSession(request, env);
@@ -1326,48 +1376,12 @@ async function handleAppWaitlist(request, env) {
         name: row.first_name || "عضو کاسپیر",
         username: row.username || null,
         status: row.status || "verified",
+        site_url: siteUrl(env),
         app_url: appUrl,
       });
     }
 
-    const status = row.status || "verified";
-    let pos = 0;
-    let total = 0;
-    let refs = 0;
-    if (status === "verified") {
-      const mine = encodeURIComponent(row.verified_at || row.updated_at || new Date().toISOString());
-      [pos, total, refs] = await Promise.all([
-        dbCount(env, `status=eq.verified&verified_at=lte.${mine}`),
-        dbCount(env, "status=eq.verified"),
-        dbCount(env, `referred_by=eq.${encodeURIComponent(id)}&status=eq.verified`),
-      ]);
-      pos = Math.max(1, pos);
-      total = Math.max(pos, total);
-    }
-
-    const code = inviteCode(id);
-    const bot = await botUsername(env).catch(() => null);
-    const nextMilestone = [1, 5, 10].find((x) => x > refs) || null;
-
-    return J({
-      ok: true,
-      channel_required: false,
-      channel_handle: member.channel,
-      channel_url: member.url,
-      telegram_user_id: id,
-      phone_number: row.phone_number || null,
-      name: row.first_name || "عضو کاسپیر",
-      username: row.username || null,
-      status,
-      position: pos,
-      total_verified: total,
-      referrals: refs,
-      next_milestone: nextMilestone,
-      joined_iso: row.verified_at || row.created_at || null,
-      invite_code: `CSP-${code}`,
-      invite_link: bot ? `https://t.me/${bot}?start=ref_${code}` : null,
-      app_url: appUrl,
-    });
+    return J(await buildAppWaitlistPayload(env, row, member, appUrl));
   } catch (e) {
     console.error("api/waitlist error:", e?.message || "unknown");
     return J({ error: RETRY }, 500);
@@ -1421,7 +1435,7 @@ const MEDALS = [
   { id: "member", test: (c) => c.verified, hint: "عضو فهرست انتظار کاسپیر شوید" },
   { id: "pioneer", test: (c) => c.position > 0 && c.position <= 100, hint: "در میان ۱۰۰ جایگاه نخست صف قرار بگیرید" },
   { id: "explorer", test: (c) => c.invited, hint: "رمز دعوت اختصاصی خود را بگشایید" },
-  { id: "companion", test: (c) => c.referrals >= 1, hint: "نخستین همراه را با لینک اختصاصی دعوت کنید" },
+  { id: "companion", test: (c) => c.referrals >= 1, hint: "نخستین همراه را با پیوند اختصاصی دعوت کنید" },
   { id: "bright", test: (c) => c.referrals >= 5, hint: "۵ عضو تأییدشده را از مسیر خود بیاورید" },
   { id: "star", test: (c) => c.referrals >= 10, hint: "۱۰ عضو تأییدشده را به جمع کاسپیر دعوت کنید" },
 ];
@@ -1486,7 +1500,11 @@ async function dbCount(env, query) {
   const { url, key } = supabaseConfig(env);
   const headers = { apikey: key, Prefer: "count=exact" };
   if (!key.startsWith("sb_secret_")) headers.Authorization = `Bearer ${key}`;
-  const r = await fetch(`${url}/rest/v1/${TABLE}?select=telegram_user_id&${query}&limit=1`, { headers });
+  const sig = fetchTimeoutSignal(8000);
+  const r = await fetch(`${url}/rest/v1/${TABLE}?select=telegram_user_id&${query}&limit=1`, {
+    headers,
+    ...(sig ? { signal: sig } : {}),
+  });
   if (!r.ok) throw new Error(`Supabase returned HTTP ${r.status}`);
   return Number(r.headers.get("content-range")?.split("/")[1]) || 0;
 }
@@ -1566,14 +1584,29 @@ async function handleMe(request, env) {
 
 async function handleInvite(request, env) {
   try {
-    const user = await verifyInitData(env, await request.text());
-    if (!user?.id) return J({ error: EXPIRED }, 401);
-    if (limited(user.id)) return J({ error: RETRY }, 429);
-    const id = String(user.id);
+    const authHeader = request.headers.get("Authorization") || "";
+    const isAppBearer = authHeader.startsWith("Bearer ");
+    let id;
+    let user;
+    let row;
 
-    const [member, row] = await Promise.all([
+    if (isAppBearer) {
+      row = await authenticateAppSession(request, env);
+      if (!row) return J({ error: "نشست شما منقضی یا لغو شده است؛ لطفاً دوباره وارد شوید." }, 401);
+      id = String(row.telegram_user_id);
+      user = { id, first_name: row.first_name || "" };
+    } else {
+      user = await verifyInitData(env, await request.text());
+      if (!user?.id) return J({ error: EXPIRED }, 401);
+      id = String(user.id);
+      row = await dbGetUser(env, id);
+    }
+
+    if (limited(isAppBearer ? `app:${id}` : id)) return J({ error: RETRY }, 429);
+
+    const [member, appUrl] = await Promise.all([
       checkChannelMembership(env, id, true),
-      dbGetUser(env, id),
+      isAppBearer ? resolveAppUrl(env).catch(() => null) : Promise.resolve(null),
     ]);
     if (!member.ok) {
       return J(
@@ -1582,6 +1615,7 @@ async function handleInvite(request, env) {
           channel_required: true,
           channel_handle: member.channel,
           channel_url: member.url,
+          ...(member.apiError ? { channel_error: member.reason } : {}),
         },
         403
       );
@@ -1601,7 +1635,11 @@ async function handleInvite(request, env) {
         }
       );
     }
-    return J(await card(env, user, { ...row, invite_at: inviteAt }));
+    const updatedRow = { ...row, invite_at: inviteAt };
+    if (isAppBearer) {
+      return J(await buildAppWaitlistPayload(env, updatedRow, member, appUrl));
+    }
+    return J(await card(env, user, updatedRow));
   } catch (e) {
     console.error("invite error:", e?.message || "unknown");
     return J({ error: RETRY }, 500);

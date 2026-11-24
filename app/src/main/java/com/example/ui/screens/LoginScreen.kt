@@ -482,7 +482,7 @@ private fun PhoneStepContent(
                         .height(48.dp)
                         .testTag("login_channel_gate_button"),
                 ) {
-                    Text("✦ عضویت در کانال رسمی کاسپیر (@yourcaspier)")
+                    Text("✦ عضویت در کانال رسمی کاسپیر (${state.requiredChannelHandle})")
                 }
             }
 

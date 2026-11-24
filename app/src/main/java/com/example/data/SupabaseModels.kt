@@ -27,42 +27,42 @@ enum class MedalId(
         key = "member",
         titleFa = "عضو کاسپیر",
         storyFa = "هویت شما در شبکهٔ کاسپیر ثبت شد و این نشان اولیه به نام شما ضرب شده است.",
-        defaultHintFa = "تأیید شماره از طریق کد تلگرام",
+        defaultHintFa = "عضو فهرست انتظار کاسپیر شوید",
         editionCode = "SERIES 01",
     ),
     PIONEER(
         key = "pioneer",
         titleFa = "پیش‌گام",
         storyFa = "شما در میان ۱۰۰ عضو نخست فهرست انتظار قرار دارید؛ نشانی ماندگار برای آغازگران.",
-        defaultHintFa = "قرار گرفتن در ۱۰۰ جایگاه نخست صف انتظار",
+        defaultHintFa = "در میان ۱۰۰ جایگاه نخست صف قرار بگیرید",
         editionCode = "TOP 100",
     ),
     EXPLORER(
         key = "explorer",
         titleFa = "کاشف",
         storyFa = "رمز دعوت اختصاصی خود را گشودید و دسترسی مستقیم برای همراهان جدید فعال شد.",
-        defaultHintFa = "گشودن رمز دعوت در بخش دسترسی اختصاصی",
+        defaultHintFa = "رمز دعوت اختصاصی خود را بگشایید",
         editionCode = "CIPHER",
     ),
     COMPANION(
         key = "companion",
         titleFa = "هم‌مسیر",
         storyFa = "نخستین همراه با دعوت شما به جمع پیوست و حلقهٔ اولیه شکل گرفت.",
-        defaultHintFa = "دعوت نخستین همراه با پیوند اختصاصی",
+        defaultHintFa = "نخستین همراه را با پیوند اختصاصی دعوت کنید",
         editionCode = "ALLY I",
     ),
     BRIGHT(
         key = "bright",
         titleFa = "شاخص",
         storyFa = "پنج عضو تأییدشده با دعوت شما وارد فهرست شدند و اعتبار حلقهٔ شما تثبیت شد.",
-        defaultHintFa = "دعوت ۵ عضو تأییدشده به کاسپیر",
+        defaultHintFa = "۵ عضو تأییدشده را از مسیر خود بیاورید",
         editionCode = "TIER V",
     ),
     STAR(
         key = "star",
         titleFa = "ستاره",
         storyFa = "ده همراه تازه از مسیر شما به شبکه پیوستند؛ عالی‌ترین نشان طلایی فهرست انتظار.",
-        defaultHintFa = "دعوت ۱۰ عضو تأییدشده به کاسپیر",
+        defaultHintFa = "۱۰ عضو تأییدشده را به جمع کاسپیر دعوت کنید",
         editionCode = "APEX X",
     ),
 }
@@ -90,8 +90,8 @@ data class WaitlistState(
     val siteUrl: String? = null,
     val appUrl: String? = null,
     val channelRequired: Boolean = false,
-    val channelHandle: String = "@yourcaspier",
-    val channelUrl: String = "https://t.me/yourcaspier",
+    val channelHandle: String = "@CaspierChannel",
+    val channelUrl: String = "https://t.me/CaspierChannel",
     val medals: List<MedalInfo> = emptyList(),
 )
 
@@ -117,8 +117,14 @@ data class WaitlistRowDto(
     @Json(name = "referred_by") val referredBy: String? = null,
     @Json(name = "consent_at") val consentAt: String? = null,
     @Json(name = "verified_at") val verifiedAt: String? = null,
+    @Json(name = "invite_at") val inviteAt: String? = null,
     @Json(name = "created_at") val createdAt: String? = null,
     @Json(name = "updated_at") val updatedAt: String? = null,
+)
+
+data class WaitlistInvitePatchDto(
+    @Json(name = "invite_at") val inviteAt: String,
+    @Json(name = "updated_at") val updatedAt: String,
 )
 
 data class WaitlistOtpPatchDto(

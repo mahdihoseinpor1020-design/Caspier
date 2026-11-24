@@ -60,20 +60,24 @@ class ExampleRobolectricTest {
 
         val sendAdapter = moshi.adapter(com.example.data.OtpSendResponse::class.java)
         val parsedSendGate = sendAdapter.fromJson(
-            """{"error":"join first","channel_required":true,"channel_handle":"@yourcaspier","channel_url":"https://t.me/yourcaspier"}"""
+            """{"error":"join first","channel_required":true,"channel_handle":"@CaspierChannel","channel_url":"https://t.me/CaspierChannel"}"""
         )
         assertNotNull(parsedSendGate)
         assertTrue(parsedSendGate!!.channelRequired)
-        assertEquals("@yourcaspier", parsedSendGate.channelHandle)
-        assertEquals("https://t.me/yourcaspier", parsedSendGate.channelUrl)
+        assertEquals("@CaspierChannel", parsedSendGate.channelHandle)
+        assertEquals("https://t.me/CaspierChannel", parsedSendGate.channelUrl)
 
         val waitlistAdapter = moshi.adapter(CasperWorkerWaitlistResponse::class.java)
         val parsedWaitlist = waitlistAdapter.fromJson(
-            """{"ok":true,"channel_required":true,"channel_handle":"@yourcaspier","channel_url":"https://t.me/yourcaspier","app_url":"https://github.com/org/repo/releases/download/latest-apk/Casper-Waitlist-Release.apk","telegram_user_id":"42","status":"verified","position":7,"total_verified":120,"referrals":3}"""
+            """{"ok":true,"channel_required":false,"channel_handle":"@CaspierChannel","channel_url":"https://t.me/CaspierChannel","app_url":"https://github.com/org/repo/releases/download/latest-apk/Casper-Waitlist-Release.apk","site_url":"https://caspier.example.com","invite_revealed":true,"medals":[{"id":"member","unlocked":true},{"id":"explorer","unlocked":true}],"telegram_user_id":"42","status":"verified","position":7,"total_verified":120,"referrals":3}"""
         )
         assertNotNull(parsedWaitlist)
-        assertTrue(parsedWaitlist!!.channelRequired)
-        assertEquals("https://t.me/yourcaspier", parsedWaitlist.channelUrl)
+        assertFalse(parsedWaitlist!!.channelRequired)
+        assertEquals("https://t.me/CaspierChannel", parsedWaitlist.channelUrl)
+        assertEquals("@CaspierChannel", parsedWaitlist.channelHandle)
+        assertTrue(parsedWaitlist.inviteRevealed)
+        assertEquals("https://caspier.example.com", parsedWaitlist.siteUrl)
+        assertEquals(2, parsedWaitlist.medals?.size)
         assertEquals(7, parsedWaitlist.position)
         assertEquals(3, parsedWaitlist.referrals)
     }

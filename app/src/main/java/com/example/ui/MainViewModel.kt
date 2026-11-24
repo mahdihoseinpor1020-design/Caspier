@@ -34,6 +34,7 @@ data class LoginUiState(
     val errorMessage: String? = null,
     val infoMessage: String? = null,
     val requiredChannelUrl: String? = null,
+    val requiredChannelHandle: String = "@CaspierChannel",
     val activeBotUsername: String = "CasperBot",
 )
 
@@ -168,12 +169,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     startResendCountdown(60)
                 },
                 onFailure = { e ->
-                    val chUrl = (e as? ChannelMembershipRequiredException)?.channelUrl
+                    val chEx = e as? ChannelMembershipRequiredException
                     _loginState.update {
                         it.copy(
                             isSendingOtp = false,
                             errorMessage = e.message ?: "ارسال کد تأیید انجام نشد.",
-                            requiredChannelUrl = chUrl,
+                            requiredChannelUrl = chEx?.channelUrl,
+                            requiredChannelHandle = chEx?.channelHandle ?: "@CaspierChannel",
                         )
                     }
                 },
@@ -201,12 +203,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     startResendCountdown(60)
                 },
                 onFailure = { e ->
-                    val chUrl = (e as? ChannelMembershipRequiredException)?.channelUrl
+                    val chEx = e as? ChannelMembershipRequiredException
                     _loginState.update {
                         it.copy(
                             isSendingOtp = false,
                             errorMessage = e.message ?: "ارسال مجدد کد ناموفق بود.",
-                            requiredChannelUrl = chUrl,
+                            requiredChannelUrl = chEx?.channelUrl,
+                            requiredChannelHandle = chEx?.channelHandle ?: "@CaspierChannel",
                         )
                     }
                 },

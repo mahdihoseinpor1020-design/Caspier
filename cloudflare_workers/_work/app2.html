@@ -678,7 +678,7 @@ function show(d) {
     gc.appendChild(gh);
     gc.appendChild(E("h3", "", "پیوستن به جمع رسمی کاسپیر"));
     gc.appendChild(E("p", "", "اطلاعیه‌های گشایش دسترسی و نسخه‌های تازه منحصراً از همین کانال منتشر می‌شوند."));
-    gc.appendChild(E("div", "ch-handle", d.channel_handle || "@yourcaspier"));
+    gc.appendChild(E("div", "ch-handle", d.channel_handle || "@CaspierChannel"));
     if (d.channel_error) {
       var errNote = E("small", "", "استعلام عضویت با تاخیر موقت روبه‌رو شده است؛ چند ثانیه بعد دوباره دکمهٔ بررسی را بزنید.");
       errNote.style.color = "var(--gold)";
@@ -686,7 +686,7 @@ function show(d) {
       errNote.style.textAlign = "center";
       gc.appendChild(errNote);
     }
-    var jBtn = btn("✦ عضویت در کانال رسمی کاسپیر", "apk", function () { openTgChannel(d.channel_url || "https://t.me/yourcaspier"); });
+    var jBtn = btn("✦ عضویت در کانال رسمی کاسپیر", "apk", function () { openTgChannel(d.channel_url || "https://t.me/CaspierChannel"); });
     gc.appendChild(jBtn);
     var vBtn = btn("✓ عضو شدم · بررسی و ورود", "g", function () {
       vBtn.disabled = true; vBtn.textContent = "در حال بررسی عضویت…";

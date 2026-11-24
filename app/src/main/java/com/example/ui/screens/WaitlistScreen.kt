@@ -825,6 +825,19 @@ private fun WaitlistContent(
         }
     }
 
+    Spacer(modifier = Modifier.height(10.dp))
+    OutlinedButton(
+        onClick = { onOpenTelegramUrl(state.channelUrl) },
+        shape = RoundedCornerShape(14.dp),
+        border = BorderStroke(1.dp, CasperBorder),
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(48.dp)
+            .testTag("open_official_channel_button"),
+    ) {
+        Text("✦ کانال رسمی کاسپیر (${state.channelHandle})", color = CasperIceBlue)
+    }
+
     if (!state.siteUrl.isNullOrBlank()) {
         Spacer(modifier = Modifier.height(10.dp))
         OutlinedButton(
