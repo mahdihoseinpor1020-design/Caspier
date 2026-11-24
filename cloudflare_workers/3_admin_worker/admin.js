@@ -19,7 +19,7 @@ export default {
 
   async scheduled(event, env, ctx) {
     ctx.waitUntil(
-      runCron(env).catch((e) => console.error("admin cron error:", e?.message || "unknown"))
+      runCron(env, ctx).catch((e) => console.error("admin cron error:", e?.message || "unknown"))
     );
   },
 };
@@ -101,6 +101,7 @@ async function handleRequest(request, env) {
     if (method === "POST" && path === "/api/bot/menu") return apiBotMenu(env, admin);
     if (method === "POST" && path === "/api/bot/commands") return apiBotCommands(env, admin);
     if (method === "POST" && path === "/api/bot/texts") return apiBotTexts(env, admin);
+    if (method === "POST" && path === "/api/bot/test-channel") return apiBotTestChannel(env);
     if (method === "GET" && path === "/api/audit") return apiAudit(env);
 
     const userMatch = path.match(/^\/api\/users\/([^/]+)\/(message|reveal|erase)$/);
@@ -243,11 +244,12 @@ async function apiHealth(env) {
     hint: "اسکریپت RUN_THIS_IN_SUPABASE.sql را در SQL Editor دیتابیس Supabase اجرا کنید.",
   });
 
-  const [botMode, pollAt, cronAt] = await Promise.all([
-    kvGet(env, "bot_mode").catch(() => null),
-    kvGet(env, "bot_poll_at").catch(() => null),
-    kvGet(env, "admin_cron_at").catch(() => null),
-  ]);
+  const kv = await kvGetMany(env, ["bot_mode", "bot_poll_at", "admin_cron_at", "required_channel"]).catch(
+    () => ({})
+  );
+  const botMode = kv.bot_mode || null;
+  const pollAt = kv.bot_poll_at || null;
+  const cronAt = kv.admin_cron_at || null;
 
   const pollFresh = pollAt && Date.now() - Date.parse(pollAt) < 180_000;
   const botAlive = botMode === "webhook" || !!pollFresh;
@@ -264,17 +266,32 @@ async function apiHealth(env) {
     hint: "یک Cron Trigger با مقدار * * * * * برای ورکر پنل ادمین در Cloudflare بسازید.",
   });
 
-  const ch = channelHandle(env);
+  const ch = channelHandle(env, kv.required_channel);
   let chAdminOk = false;
+  let chDiag = "";
   try {
-    const me = await telegramCall(env, "getMe", {});
-    const cm = await telegramCall(env, "getChatMember", { chat_id: ch, user_id: me.id });
-    chAdminOk = cm?.status === "administrator" || cm?.status === "creator";
-  } catch {}
+    const meRes = await telegramRaw(env, "getMe", {});
+    if (!meRes.ok) {
+      chDiag = meRes.desc || `getMe HTTP ${meRes.code}`;
+    } else {
+      const cmRes = await telegramRaw(env, "getChatMember", { chat_id: ch, user_id: meRes.result.id });
+      if (!cmRes.ok) {
+        chDiag = cmRes.desc || `getChatMember HTTP ${cmRes.code}`;
+      } else {
+        const st = cmRes.result?.status || "";
+        chAdminOk = st === "administrator" || st === "creator";
+        if (!chAdminOk) chDiag = `وضعیت فعلی ربات در کانال: ${st || "نامشخص"}`;
+      }
+    }
+  } catch (e) {
+    chDiag = e?.message || "خطای ارتباط با تلگرام";
+  }
   checks.push({
     name: `ربات ادمین کانال رسمی (${ch}) است`,
     ok: chAdminOk,
-    hint: `ربات را در تنظیمات کانال ${ch} به عنوان Administrator اضافه کنید تا عضویت کاربران قابل بررسی باشد.`,
+    hint: chDiag
+      ? `جزئیات خطای تلگرام: ${chDiag} — مطمئن شوید ربات در کانال ${ch} به عنوان Administrator اضافه شده است.`
+      : `ربات را در تنظیمات کانال ${ch} به عنوان Administrator اضافه کنید تا عضویت کاربران قابل بررسی باشد.`,
   });
 
   return J({ checks });
@@ -799,7 +816,7 @@ async function apiBroadcastExport(env, bid) {
   });
 }
 
-async function runCron(env) {
+async function runCron(env, ctx) {
   await kvSet(env, "admin_cron_at", new Date().toISOString());
   const nowIso = new Date().toISOString();
   const due =
@@ -819,6 +836,31 @@ async function runCron(env) {
   for (const b of active) {
     await processBroadcastTick(env, b.id, 18);
   }
+
+  // Dual-worker relay: wake Bot Worker ~25s into the minute for 2nd-half webhook-free polling
+  if (!env.DISABLE_CRON_RELAY && env.ADMIN_SESSION_SECRET && env.ADMIN_SESSION_SECRET.length >= 24) {
+    const kv = await kvGetMany(env, ["bot_mode", "public_url"]).catch(() => ({}));
+    const mode = kv.bot_mode || env.BOT_MODE || "poll";
+    const botUrl = String(kv.public_url || env.BOT_PUBLIC_URL || "").trim();
+    if (mode !== "webhook" && botUrl.startsWith("https://")) {
+      const delayMs = Math.max(0, Math.min(27000, Number(env.POLL_RELAY_DELAY_MS ?? 25000)));
+      const relayJob = (async () => {
+        if (delayMs > 0) await new Promise((r) => setTimeout(r, delayMs));
+        const syncToken = await signToken(env.ADMIN_SESSION_SECRET, {
+          k: "admin_sync",
+          e: Math.floor(Date.now() / 1000) + 60,
+        });
+        const sig = typeof AbortSignal?.timeout === "function" ? AbortSignal.timeout(4500) : undefined;
+        await fetch(`${botUrl.replace(/\/$/, "")}/api/poll-now?async=1&budget=24500`, {
+          method: "POST",
+          headers: { "X-Admin-Sync": syncToken },
+          ...(sig ? { signal: sig } : {}),
+        }).catch(() => {});
+      })();
+      if (ctx?.waitUntil) ctx.waitUntil(relayJob);
+      else await relayJob;
+    }
+  }
 }
 
 // ============================================================================
@@ -826,14 +868,22 @@ async function runCron(env) {
 // ============================================================================
 
 async function apiSettingsGet(env) {
-  const [admin_chat, bot_mode, public_url, pollAt, cronAt, app_download_url] = await Promise.all([
-    kvGet(env, "admin_chat"),
-    kvGet(env, "bot_mode"),
-    kvGet(env, "public_url"),
-    kvGet(env, "bot_poll_at"),
-    kvGet(env, "admin_cron_at"),
-    kvGet(env, "app_download_url"),
+  const kv = await kvGetMany(env, [
+    "admin_chat",
+    "bot_mode",
+    "public_url",
+    "bot_poll_at",
+    "admin_cron_at",
+    "app_download_url",
+    "required_channel",
   ]);
+  const admin_chat = kv.admin_chat;
+  const bot_mode = kv.bot_mode;
+  const public_url = kv.public_url;
+  const pollAt = kv.bot_poll_at;
+  const cronAt = kv.admin_cron_at;
+  const app_download_url = kv.app_download_url;
+
   const resolvedPublicUrl = public_url || env.BOT_PUBLIC_URL || "";
   const repoClean = String(env.GITHUB_REPO || "").trim();
   const repoApk = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repoClean)
@@ -847,7 +897,7 @@ async function apiSettingsGet(env) {
     public_url: resolvedPublicUrl,
     app_download_url: app_download_url || env.APP_DOWNLOAD_URL || repoApk || "",
     github_repo: repoClean,
-    required_channel: channelHandle(env),
+    required_channel: channelHandle(env, kv.required_channel),
     cron_alive,
     bot_alive: bot_mode === "webhook" || pollFresh,
   });
@@ -874,7 +924,52 @@ async function apiSettingsSave(request, env, admin) {
     }
     await writeAudit(env, admin.label, "save_app_download_url", null, {});
   }
+  if (body.required_channel !== undefined) {
+    const rawCh = String(body.required_channel || "").trim();
+    const normalized = rawCh ? normalizeChannelRef(rawCh) : "";
+    if (rawCh && !normalized) {
+      return jsonErr("شناسه یا لینک کانال معتبر نیست (مثال: @yourcaspier).", 400);
+    }
+    await kvSet(env, "required_channel", normalized);
+    await writeAudit(env, admin.label, "save_required_channel", null, { channel: normalized || "@yourcaspier" });
+  }
   return J({ ok: true });
+}
+
+async function apiBotTestChannel(env) {
+  const kv = await kvGetMany(env, ["required_channel", "admin_chat"]).catch(() => ({}));
+  const ch = channelHandle(env, kv.required_channel);
+  const meRes = await telegramRaw(env, "getMe", {});
+  if (!meRes.ok) {
+    return jsonErr(`خطای getMe: ${meRes.desc || meRes.code}`, 502);
+  }
+  const chatRes = await telegramRaw(env, "getChat", { chat_id: ch });
+  if (!chatRes.ok) {
+    return jsonErr(
+      `کانال ${ch} پیدا نشد یا ربات به آن دسترسی ندارد (${chatRes.desc || chatRes.code}).`,
+      400
+    );
+  }
+  const botMember = await telegramRaw(env, "getChatMember", { chat_id: chatRes.result.id, user_id: meRes.result.id });
+  const botStatus = botMember.ok ? botMember.result?.status : `error: ${botMember.desc}`;
+  const isAdmin = botMember.ok && (botStatus === "administrator" || botStatus === "creator");
+  let adminJoinStatus = null;
+  if (kv.admin_chat) {
+    const am = await telegramRaw(env, "getChatMember", { chat_id: chatRes.result.id, user_id: Number(kv.admin_chat) || kv.admin_chat });
+    adminJoinStatus = am.ok ? am.result?.status : `error: ${am.desc}`;
+  }
+  return J({
+    ok: isAdmin,
+    channel: ch,
+    chat_id: chatRes.result.id,
+    chat_title: chatRes.result.title || ch,
+    bot_username: meRes.result.username,
+    bot_status: botStatus,
+    admin_member_status: adminJoinStatus,
+    message: isAdmin
+      ? `ربات (@${meRes.result.username}) ادمین کانال «${chatRes.result.title || ch}» است و استعلام عضویت به‌درستی کار می‌کند ✓`
+      : `ربات ادمین کانال نیست (وضعیت: ${botStatus}). ربات @${meRes.result.username} را در ${ch} ادمین کنید.`,
+  });
 }
 
 async function apiSettingsTest(env) {
@@ -1008,11 +1103,20 @@ function escapeHtml(s) {
   return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 }
 
-function channelHandle(env) {
-  const raw = String(env.REQUIRED_CHANNEL || "@yourcaspier").trim();
+function normalizeChannelRef(rawInput) {
+  let raw = String(rawInput || "@yourcaspier").trim();
   if (!raw) return "@yourcaspier";
-  if (raw.startsWith("https://t.me/")) return "@" + raw.slice("https://t.me/".length).split("/")[0];
+  if (/^-?\d{5,20}$/.test(raw)) return raw;
+  raw = raw.replace(/^https?:\/\/(?:www\.)?(?:t\.me|telegram\.me)\//i, "");
+  raw = raw.replace(/^(?:t\.me|telegram\.me)\//i, "");
+  raw = raw.split(/[?#]/)[0].split("/")[0].trim();
+  if (!raw || raw.startsWith("+")) return "";
   return raw.startsWith("@") ? raw : `@${raw}`;
+}
+
+function channelHandle(env, kvOverride = null) {
+  const chosen = kvOverride && String(kvOverride).trim() ? kvOverride : env.REQUIRED_CHANNEL || "@yourcaspier";
+  return normalizeChannelRef(chosen) || "@yourcaspier";
 }
 
 function validHttpsUrl(raw) {
@@ -1047,7 +1151,12 @@ async function dbRequest(env, path, options = {}) {
   const { url, key } = supabaseConfig(env);
   const headers = { apikey: key, "Content-Type": "application/json", ...(options.headers || {}) };
   if (!key.startsWith("sb_secret_")) headers.Authorization = `Bearer ${key}`;
-  const r = await fetch(`${url}/rest/v1/${path}`, { ...options, headers });
+  const sig = typeof AbortSignal?.timeout === "function" ? AbortSignal.timeout(9000) : undefined;
+  const r = await fetch(`${url}/rest/v1/${path}`, {
+    ...options,
+    headers,
+    ...(sig && !options.signal ? { signal: sig } : {}),
+  });
   if (!r.ok) {
     throw new Error(`Supabase HTTP ${r.status}`);
   }
@@ -1061,13 +1170,25 @@ async function dbCount(env, table, query = "") {
   const headers = { apikey: key, Prefer: "count=exact" };
   if (!key.startsWith("sb_secret_")) headers.Authorization = `Bearer ${key}`;
   const sep = query ? `&${query}` : "";
-  const r = await fetch(`${url}/rest/v1/${table}?select=*&limit=1${sep}`, { headers });
+  const sig = typeof AbortSignal?.timeout === "function" ? AbortSignal.timeout(9000) : undefined;
+  const r = await fetch(`${url}/rest/v1/${table}?select=*&limit=1${sep}`, {
+    headers,
+    ...(sig ? { signal: sig } : {}),
+  });
   if (!r.ok) throw new Error(`Supabase HTTP ${r.status}`);
   return Number(r.headers.get("content-range")?.split("/")[1]) || 0;
 }
 
 const kvGet = async (env, key) =>
   (await dbRequest(env, `maz_kv?key=eq.${encodeURIComponent(key)}&select=value`))?.[0]?.value ?? null;
+async function kvGetMany(env, keys) {
+  if (!keys.length) return {};
+  const list = keys.map((k) => encodeURIComponent(k)).join(",");
+  const rows = (await dbRequest(env, `maz_kv?key=in.(${list})&select=key,value`)) || [];
+  const out = {};
+  for (const r of rows) out[r.key] = r.value;
+  return out;
+}
 const kvSet = (env, key, value) =>
   dbRequest(env, "maz_kv?on_conflict=key", {
     method: "POST",
@@ -1253,8 +1374,11 @@ details{margin:8px 0}summary{cursor:pointer;color:var(--mu)}
 </section>
 
 <section class="v" id="v-set" hidden>
- <div class="card"><h2>✦ دریافت پیام‌های کاربران (بدون وب‌هوک)</h2><p class="mu" style="margin:0 0 10px">در حالت بدون webhook، ورکر بات هر دقیقه پیام‌ها را از تلگرام می‌گیرد و با زدن دکمه‌ی پایین بلافاصله همگام‌سازی زنده نیز اجرا می‌شود.</p>
+ <div class="card"><h2>✦ دریافت پیام‌های کاربران (بدون وب‌هوک)</h2><p class="mu" style="margin:0 0 10px">در حالت بدون webhook، دو ورکر بات و ادمین با همگام‌سازی خودکار حدود ۵۲ ثانیه در هر دقیقه پیام‌ها را زنده و سریع دریافت می‌کنند و با زدن دکمه‌ی پایین همگام‌سازی فوری اجرا می‌شود.</p>
   <div class="mu" id="bs"></div><div class="row" style="margin-top:10px"><button id="b1" class="p">فعال‌سازی و بررسی فوری بدون webhook</button><button id="b2">ثبت webhook (پیشرفته)</button></div></div>
+ <div class="card"><h2>📣 کانال عضویت اجباری</h2><p class="mu" style="margin:0 0 10px">شناسه کانال (مانند @yourcaspier، لینک t.me یا شناسه عددی -100...) را ثبت کنید. برای استعلام دقیق عضویت، ربات باید ادمین کانال باشد.</p>
+  <div class="row"><input id="rch" class="mono" dir="ltr" placeholder="@yourcaspier" style="flex:1 1 200px"><button id="rchs">ذخیره کانال</button><button id="rcht" class="p">آزمایش اتصال کانال</button></div>
+  <p class="mu" id="rchm" style="margin:8px 0 0"></p></div>
  <div class="card"><h2>📱 اپلیکیشن اندروید (APK · GitHub Releases)</h2><p class="mu" style="margin:0 0 10px">آدرس دانلود نسخه‌ی رسمی اندروید را از Releases گیت‌هاب یا لینک مستقیم ثبت کنید تا در چت ربات (/apk) و مینی‌اپ نمایش داده شود.</p>
   <div class="row" style="margin-bottom:8px"><input id="ghrepo" class="mono" dir="ltr" placeholder="owner/repo (مثال: myuser/casper-app)" style="flex:1 1 200px"><button id="ghfill">ساخت لینک GitHub Releases</button></div>
   <div class="row"><input id="appu" class="mono" dir="ltr" placeholder="https://github.com/OWNER/REPO/releases/download/latest-apk/Casper-Waitlist-Release.apk" style="flex:1 1 240px"><button id="appus" class="p">ذخیره لینک APK</button></div></div>
@@ -1353,10 +1477,12 @@ function settings(){api("/api/settings").then(function(d){var s=$("#bs");s.textC
  L2((d.cron_alive?"✓ ":"! ")+(d.cron_alive?"Cron فعال است؛ ارسال‌ها حتی با بسته بودن این صفحه ادامه می‌یابند.":"Cron هنوز اجرا نشده. در Cloudflare برای این Worker یک Cron Trigger با * * * * * بسازید."));
  L2("📣 کانال عضویت اجباری: "+(d.required_channel||"@yourcaspier"));
  L2((d.public_url?"✓ آدرس مینی‌اپ: "+d.public_url:"! آدرس عمومی بات هنوز ثبت نشده؛ یک بار آدرس Worker بات را در مرورگر باز کنید."));
- $("#ac").value=d.admin_chat||"";$("#appu").value=d.app_download_url||"";if(d.github_repo)$("#ghrepo").value=d.github_repo}).catch(fail)}
+ $("#ac").value=d.admin_chat||"";$("#appu").value=d.app_download_url||"";$("#rch").value=d.required_channel||"@yourcaspier";if(d.github_repo)$("#ghrepo").value=d.github_repo}).catch(fail)}
 function act(path,body,ok){return api(path,{json:body||{}}).then(function(d){toast(typeof ok==="function"?ok(d):(ok||"انجام شد ✓"));settings();return d}).catch(fail)}
-$("#b1").onclick=function(){act("/api/bot/polling",{},function(d){return d.synced?"بدون webhook فعال و همگام شد ("+fa(d.processed)+" پیام بررسی شد) ✓":"حالت بدون webhook فعال شد؛ تا یک دقیقهٔ دیگر پیام‌ها دریافت می‌شوند ✓"})};
+$("#b1").onclick=function(){act("/api/bot/polling",{},function(d){return d.synced?"بدون webhook فعال و همگام شد ("+fa(d.processed)+" پیام بررسی شد) ✓":"حالت بدون webhook فعال شد؛ دریافت سریع پیام‌ها فعال است ✓"})};
 $("#b2").onclick=function(){var u=prompt("آدرس کامل Worker بات (https://…):");if(u)act("/api/bot/webhook",{url:u.trim()},"webhook ثبت شد ✓")};
+$("#rchs").onclick=function(){act("/api/settings",{required_channel:$("#rch").value.trim()},"کانال عضویت اجباری ذخیره شد ✓")};
+$("#rcht").onclick=function(){var b=this,m=$("#rchm");b.disabled=true;m.style.color="var(--mu)";m.textContent="در حال بررسی اتصال ربات به کانال…";api("/api/bot/test-channel",{json:{}}).then(function(d){m.textContent=d.message||"بررسی انجام شد ✓";m.style.color=d.ok?"var(--ok)":"var(--bad)";toast(d.ok?"اتصال ربات به کانال تأیید شد ✓":"ربات هنوز دسترسی ادمین ندارد",!d.ok)}).catch(function(e){m.textContent=e.message||"بررسی ناموفق بود";m.style.color="var(--bad)";fail(e)}).then(function(){b.disabled=false})};
 $("#b3").onclick=function(){act("/api/bot/menu",{}).then(function(){return act("/api/bot/commands",{},"دکمه منو و دستورها تنظیم شد ✓")})};
 $("#b4").onclick=function(){act("/api/bot/texts",{},"متن معرفی بات تنظیم شد ✓")};
 $("#ghfill").onclick=function(){var v=($("#ghrepo").value||"").trim().replace(/^https?:\/\/github\.com\//i,"").replace(/\/+$/,"");if(!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(v)){toast("فرمت مخزن گیت‌هاب باید مانند user/repo باشد.",true);return}$("#appu").value="https://github.com/"+v+"/releases/download/latest-apk/Casper-Waitlist-Release.apk";toast("لینک Releases ساخته شد؛ برای نهایی‌شدن «ذخیره لینک APK» را بزنید.")};
@@ -1370,5 +1496,7 @@ chips();go((location.hash||"#home").slice(1).replace(/[^a-z]/g,"")||"home");
 </script>
 </body>
 </html>
+
+
 
 `;

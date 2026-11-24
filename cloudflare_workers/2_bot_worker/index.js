@@ -18,7 +18,7 @@ export default {
 
   async scheduled(event, env, ctx) {
     ctx.waitUntil(
-      pollLoop(env).catch((e) => console.error("poll error:", e?.message || "unknown"))
+      pollLoop(env, {}, ctx).catch((e) => console.error("poll error:", e?.message || "unknown"))
     );
   },
 };
@@ -52,7 +52,7 @@ async function route(request, env, ctx) {
   if (request.method === "POST" && url.pathname === "/api/otp/send") return handleOtpSend(request, env);
   if (request.method === "POST" && url.pathname === "/api/otp/verify") return handleOtpVerify(request, env);
   if (request.method === "POST" && url.pathname === "/api/optout") return handleAppOptOut(request, env);
-  if (request.method === "POST" && url.pathname === "/api/poll-now") return handlePollNow(request, env);
+  if (request.method === "POST" && url.pathname === "/api/poll-now") return handlePollNow(request, env, ctx, url);
 
   if (request.method !== "POST") {
     return new Response("Method not allowed", { status: 405 });
@@ -63,7 +63,7 @@ async function route(request, env, ctx) {
     return new Response("Unauthorized", { status: 401 });
   }
   try {
-    await handleUpdate(await request.json(), env);
+    await handleUpdate(await request.json(), env, ctx);
     return new Response("ok", { status: 200 });
   } catch (error) {
     console.error("webhook error:", error?.message || "unknown");
@@ -71,72 +71,183 @@ async function route(request, env, ctx) {
   }
 }
 
-async function tgRaw(env, method, payload) {
-  const r = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/${method}`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload),
-  });
-  const d = await r.json().catch(() => ({}));
-  return { ok: !!d.ok, code: d.error_code || r.status, result: d.result, desc: d.description || "" };
+function fetchTimeoutSignal(ms) {
+  try {
+    if (typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function") {
+      return AbortSignal.timeout(ms);
+    }
+  } catch {}
+  return undefined;
 }
 
-function channelHandle(env) {
-  const raw = String(env.REQUIRED_CHANNEL || DEFAULT_CHANNEL).trim();
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function tgRaw(env, method, payload, timeoutMs = 9500) {
+  if (!env.TELEGRAM_BOT_TOKEN) {
+    return { ok: false, code: 500, result: null, desc: "TELEGRAM_BOT_TOKEN missing", retry_after: 0 };
+  }
+  try {
+    const sig = fetchTimeoutSignal(timeoutMs);
+    const r = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/${method}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+      ...(sig ? { signal: sig } : {}),
+    });
+    const d = await r.json().catch(() => ({}));
+    return {
+      ok: !!d.ok,
+      code: d.error_code || r.status,
+      result: d.result,
+      desc: d.description || "",
+      retry_after: d.parameters?.retry_after || 0,
+    };
+  } catch (e) {
+    return { ok: false, code: 504, result: null, desc: e?.message || "telegram_timeout", retry_after: 0 };
+  }
+}
+
+function normalizeChannelRef(rawInput) {
+  let raw = String(rawInput || DEFAULT_CHANNEL).trim();
   if (!raw) return DEFAULT_CHANNEL;
-  if (raw.startsWith("https://t.me/")) return "@" + raw.slice("https://t.me/".length).split("/")[0];
+  if (/^-?\d{5,20}$/.test(raw)) return raw;
+  raw = raw.replace(/^https?:\/\/(?:www\.)?(?:t\.me|telegram\.me)\//i, "");
+  raw = raw.replace(/^(?:t\.me|telegram\.me)\//i, "");
+  raw = raw.split(/[?#]/)[0].split("/")[0].trim();
+  if (!raw || raw.startsWith("+")) return DEFAULT_CHANNEL;
   return raw.startsWith("@") ? raw : `@${raw}`;
 }
 
+let chKvCache = null;
+let chKvCacheAt = 0;
+async function resolveChannelConfig(env) {
+  const envVal = env.REQUIRED_CHANNEL ? normalizeChannelRef(env.REQUIRED_CHANNEL) : null;
+  let kvVal = chKvCache;
+  const now = Date.now();
+  if (now - chKvCacheAt >= 30_000) {
+    kvVal = await kvGet(env, "required_channel").catch(() => null);
+    chKvCache = kvVal;
+    chKvCacheAt = now;
+  }
+  const cleanKv = kvVal && String(kvVal).trim() ? normalizeChannelRef(kvVal) : null;
+  const chatId = cleanKv || envVal || DEFAULT_CHANNEL;
+  const isNumeric = /^-?\d+$/.test(chatId);
+  const handle = isNumeric ? normalizeChannelRef(env.CHANNEL_HANDLE || env.REQUIRED_CHANNEL || DEFAULT_CHANNEL) : chatId;
+  const url = validHttpsUrl(env.CHANNEL_URL) || `https://t.me/${handle.replace(/^@/, "")}`;
+  return { chatId, handle, url };
+}
+
+function channelHandle(env) {
+  return normalizeChannelRef(chKvCache || env.REQUIRED_CHANNEL || DEFAULT_CHANNEL);
+}
+
 function channelUrl(env) {
-  const handle = channelHandle(env).replace(/^@/, "");
-  return `https://t.me/${handle}`;
+  const h = channelHandle(env).replace(/^@/, "");
+  return validHttpsUrl(env.CHANNEL_URL) || `https://t.me/${h}`;
+}
+
+function isAdminUser(env, userId) {
+  const ids = (env.ADMIN_TELEGRAM_IDS || "").split(",").map((x) => x.trim()).filter(Boolean);
+  return ids.includes(String(userId));
 }
 
 const channelCache = new Map();
+const channelResolvedIdCache = new Map();
+
+function isActiveMemberStatus(result) {
+  const st = result?.status || "";
+  return (
+    st === "member" ||
+    st === "administrator" ||
+    st === "creator" ||
+    (st === "restricted" && result?.is_member !== false)
+  );
+}
+
 async function checkChannelMembership(env, userId, bypassCache = false) {
-  const ch = channelHandle(env);
-  const url = channelUrl(env);
-  const key = `${ch}:${String(userId)}`;
+  const cfg = await resolveChannelConfig(env);
+  const key = `${cfg.chatId}:${String(userId)}`;
   const now = Date.now();
   if (!bypassCache) {
     const cached = channelCache.get(key);
     if (cached && cached.exp > now) {
-      return { ok: true, status: cached.status, channel: ch, url };
+      return { ok: true, status: cached.status, channel: cfg.handle, url: cfg.url };
     }
   }
-  const r = await tgRaw(env, "getChatMember", { chat_id: ch, user_id: Number(userId) || String(userId) });
+
+  const uidArg = /^\d+$/.test(String(userId)) ? Number(userId) : String(userId);
+  let targetChat = channelResolvedIdCache.get(cfg.chatId) || cfg.chatId;
+  let r = await tgRaw(env, "getChatMember", { chat_id: targetChat, user_id: uidArg }, 8000);
+
+  if (!r.ok && r.code === 400 && /chat not found/i.test(r.desc || "") && targetChat === cfg.chatId) {
+    const chatInfo = await tgRaw(env, "getChat", { chat_id: cfg.chatId }, 6000);
+    if (chatInfo.ok && chatInfo.result?.id) {
+      targetChat = chatInfo.result.id;
+      channelResolvedIdCache.set(cfg.chatId, targetChat);
+      r = await tgRaw(env, "getChatMember", { chat_id: targetChat, user_id: uidArg }, 8000);
+    }
+  }
+
+  if (!r.ok && (bypassCache || r.code >= 500 || r.code === 429)) {
+    await sleep(r.code === 429 ? Math.min(800, Number(r.retry_after || 1) * 350) : 250);
+    r = await tgRaw(env, "getChatMember", { chat_id: targetChat, user_id: uidArg }, 8000);
+  }
+
   if (!r.ok) {
-    return { ok: false, status: "unknown", reason: r.desc || `tg_${r.code}`, channel: ch, url };
+    const configError =
+      r.code === 403 ||
+      /member list is inaccessible|chat not found|bot is not a member|not enough rights|CHANNEL_INVALID/i.test(
+        r.desc || ""
+      );
+    return {
+      ok: false,
+      status: "unknown",
+      apiError: true,
+      configError,
+      code: r.code,
+      reason: r.desc || `tg_${r.code}`,
+      channel: cfg.handle,
+      url: cfg.url,
+    };
   }
+
+  if (!isActiveMemberStatus(r.result) && bypassCache) {
+    await sleep(280);
+    const retry = await tgRaw(env, "getChatMember", { chat_id: targetChat, user_id: uidArg }, 8000);
+    if (retry.ok) r = retry;
+  }
+
   const st = r.result?.status || "";
-  const isMember =
-    st === "member" ||
-    st === "administrator" ||
-    st === "creator" ||
-    (st === "restricted" && r.result?.is_member === true);
-  if (isMember) {
+  if (isActiveMemberStatus(r.result)) {
     if (channelCache.size > 3000) channelCache.clear();
-    channelCache.set(key, { status: st, exp: now + 45_000 });
-    return { ok: true, status: st, channel: ch, url };
+    channelCache.set(key, { status: st, exp: Date.now() + 45_000 });
+    return { ok: true, status: st, channel: cfg.handle, url: cfg.url };
   }
+
   channelCache.delete(key);
-  return { ok: false, status: st || "left", channel: ch, url };
+  return { ok: false, apiError: false, status: st || "left", channel: cfg.handle, url: cfg.url };
 }
 
-async function sendChannelGate(env, chatId, name, customLead = "") {
-  const ch = channelHandle(env);
-  const url = channelUrl(env);
+async function sendChannelGate(env, chatId, name, customLead = "", memberResult = null, userId = null) {
+  const ch = memberResult?.channel || channelHandle(env);
+  const url = memberResult?.url || channelUrl(env);
   const lead =
     customLead ||
     `✦ ${name ? `${name}، ` : ""}پیش از ورود به فهرست انتظار کاسپیر`;
+  const diagNote =
+    memberResult?.apiError && userId && isAdminUser(env, userId)
+      ? `\n\n🛠 تشخیص خطای ادمین (${memberResult.code || "ERR"}): ${memberResult.reason}`
+      : memberResult?.apiError
+        ? "\n\n⚠️ استعلام وضعیت عضویت با تاخیر موقت روبه‌رو شده است؛ چند ثانیه بعد دوباره «بررسی و ادامه» را بزنید."
+        : "";
   return sendMessage(
     env,
     chatId,
     `${lead}\n\n` +
       `برای حفظ اصالت حلقهٔ اولیه و دریافت مستقیم اطلاعیه‌های انتشار و نسخهٔ اندروید، عضویت در کانال رسمی کاسپیر پیش‌نیاز ادامهٔ مسیر است:\n\n` +
       `📣 ${ch}\n\n` +
-      "پس از عضویت در کانال، دکمهٔ «عضو شدم · بررسی و ادامه» را بزنید تا بلافاصله ادامه دهیم.",
+      "پس از عضویت در کانال، دکمهٔ «عضو شدم · بررسی و ادامه» را بزنید تا بلافاصله ادامه دهیم." +
+      diagNote,
     {
       disable_web_page_preview: true,
       reply_markup: {
@@ -151,32 +262,41 @@ async function sendChannelGate(env, chatId, name, customLead = "") {
 
 async function handleHealth(env) {
   try {
-    const [kvMode, pollAt, offset, appUrl, pub] = await Promise.all([
-      kvGet(env, "bot_mode").catch(() => null),
-      kvGet(env, "bot_poll_at").catch(() => null),
-      kvGet(env, "tg_offset").catch(() => null),
-      resolveAppUrl(env).catch(() => null),
-      publicUrl(env).catch(() => ""),
-    ]);
-    const mode = kvMode || env.BOT_MODE || "poll";
+    const kv = await kvGetMany(env, [
+      "bot_mode",
+      "bot_poll_at",
+      "tg_offset",
+      "app_download_url",
+      "public_url",
+      "required_channel",
+    ]).catch(() => ({}));
+    if (kv.required_channel !== undefined) {
+      chKvCache = kv.required_channel;
+      chKvCacheAt = Date.now();
+    }
+    const mode = kv.bot_mode || env.BOT_MODE || "poll";
+    const pollAt = kv.bot_poll_at || null;
     const pollFresh = !!(pollAt && Date.now() - Date.parse(pollAt) < 180_000);
+    const cfg = await resolveChannelConfig(env);
+    const appUrl =
+      validHttpsUrl(kv.app_download_url) || (await resolveAppUrl(env).catch(() => null));
     return J({
       ok: true,
       mode,
       bot_alive: mode === "webhook" || pollFresh,
       poll_at: pollAt,
-      offset: Number(offset || 0),
-      required_channel: channelHandle(env),
-      channel_url: channelUrl(env),
+      offset: Number(kv.tg_offset || 0),
+      required_channel: cfg.handle,
+      channel_url: cfg.url,
       app_url: appUrl,
-      public_url: pub || null,
+      public_url: env.PUBLIC_URL || kv.public_url || urlCache || null,
     });
   } catch (e) {
     return J({ ok: false, error: e?.message || "health error" }, 500);
   }
 }
 
-async function handlePollNow(request, env) {
+async function handlePollNow(request, env, ctx, url) {
   try {
     const adminSyncToken = request.headers.get("X-Admin-Sync") || "";
     const webhookSecretHeader = request.headers.get("X-Telegram-Bot-Api-Secret-Token") || "";
@@ -202,9 +322,25 @@ async function handlePollNow(request, env) {
       return J({ error: "دسترسی مجاز نیست." }, 401);
     }
 
+    const isAsyncRelay = url?.searchParams?.get("async") === "1";
+    const reqBudget = Math.min(25000, Math.max(4000, Number(url?.searchParams?.get("budget") || 24500)));
+
+    if (isAsyncRelay) {
+      modeCacheVal = "poll";
+      modeCacheAt = Date.now();
+      const job = pollLoop(env, { budgetMs: reqBudget, forcePoll: true }, ctx).catch((e) =>
+        console.error("poll relay error:", e?.message || "unknown")
+      );
+      if (ctx?.waitUntil) ctx.waitUntil(job);
+      else await job;
+      return J({ ok: true, queued: true }, 202);
+    }
+
     await tgRaw(env, "deleteWebhook", { drop_pending_updates: false });
     await kvSet(env, "bot_mode", "poll");
-    const res = await pollLoop(env, { budgetMs: 8000, maxLoops: 1, timeoutSec: 0, forcePoll: true });
+    modeCacheVal = "poll";
+    modeCacheAt = Date.now();
+    const res = await pollLoop(env, { budgetMs: 8000, maxLoops: 2, timeoutSec: 0, forcePoll: true }, ctx);
     return J({ ok: true, ...res });
   } catch (e) {
     console.error("poll-now error:", e?.message || "unknown");
@@ -212,70 +348,153 @@ async function handlePollNow(request, env) {
   }
 }
 
-async function pollLoop(env, opts = {}) {
-  if (!env.TELEGRAM_BOT_TOKEN) return { processed: 0, offset: 0, skipped: "no_token" };
-  const budget = Number(opts.budgetMs || env.POLL_BUDGET_MS || 22000);
-  const maxLoops = Number(opts.maxLoops || 2);
-  const t0 = Date.now();
+let activePollPromise = null;
+let modeCacheVal = null;
+let modeCacheAt = 0;
 
-  const kvMode = await kvGet(env, "bot_mode").catch(() => null);
-  const mode = opts.forcePoll ? "poll" : kvMode || env.BOT_MODE || "poll";
-  if (mode === "webhook") return { processed: 0, offset: 0, skipped: "webhook" };
-
-  await kvSet(env, "bot_poll_at", new Date().toISOString()).catch(() => {});
-  let offset = Number(await kvGet(env, "tg_offset").catch(() => 0)) || 0;
-  let cleared = false;
-  let loops = 0;
-  let processed = 0;
-
-  while (loops < maxLoops && Date.now() - t0 < budget - 4000) {
-    loops++;
-    const remainSec = Math.floor((budget - (Date.now() - t0)) / 1000) - 5;
-    const secs =
-      opts.timeoutSec !== undefined
-        ? Math.max(0, Math.min(8, Number(opts.timeoutSec)))
-        : Math.max(0, Math.min(8, remainSec));
-
-    const r = await tgRaw(env, "getUpdates", {
-      offset,
-      timeout: secs,
-      limit: 25,
-      allowed_updates: ["message", "callback_query"],
-    });
-    if (!r.ok && r.code === 409 && !cleared) {
-      cleared = true;
-      await tgRaw(env, "deleteWebhook", { drop_pending_updates: false });
-      continue;
-    }
-    if (!r.ok) {
-      console.error("getUpdates failed:", r.code, r.desc);
-      return { processed, offset, error: r.desc || `tg_${r.code}` };
-    }
-    const ups = r.result || [];
-    if (!ups.length) {
-      if (secs === 0) break;
-      continue;
-    }
-    for (const u of ups) {
-      offset = Math.max(offset, u.update_id + 1);
-      try {
-        await handleUpdate(u, env);
-        processed++;
-      } catch (e) {
-        console.error("update failed:", e?.message || "unknown");
-      }
-    }
-    await kvSet(env, "tg_offset", offset).catch(() => {});
-    await kvSet(env, "bot_poll_at", new Date().toISOString()).catch(() => {});
+async function processUpdatesConcurrently(ups, env, ctx) {
+  const byUser = new Map();
+  for (const u of ups) {
+    const uid = String(u.message?.from?.id || u.callback_query?.from?.id || `u_${u.update_id}`);
+    if (!byUser.has(uid)) byUser.set(uid, []);
+    byUser.get(uid).push(u);
   }
-  return { processed, offset };
+  let count = 0;
+  await Promise.allSettled(
+    [...byUser.values()].map(async (userUps) => {
+      for (const u of userUps) {
+        try {
+          await handleUpdate(u, env, ctx);
+          count++;
+        } catch (e) {
+          console.error("update failed:", e?.message || "unknown");
+        }
+      }
+    })
+  );
+  return count;
 }
 
-async function handleUpdate(update, env) {
-  if (update.callback_query) return handleCallback(update.callback_query, env);
+async function pollLoop(env, opts = {}, ctx = null) {
+  if (!env.TELEGRAM_BOT_TOKEN) return { processed: 0, offset: 0, skipped: "no_token" };
+  if (activePollPromise) {
+    if (opts.forcePoll) {
+      await Promise.race([activePollPromise, sleep(1800)]).catch(() => {});
+    }
+    if (activePollPromise) return { processed: 0, offset: 0, skipped: "busy" };
+  }
+
+  const run = (async () => {
+    const budget = Number(opts.budgetMs || env.POLL_BUDGET_MS || 24500);
+    const maxLoops = Number(opts.maxLoops || 30);
+    const t0 = Date.now();
+    const deadline = t0 + budget;
+
+    const kv = await kvGetMany(env, [
+      "bot_mode",
+      "tg_offset",
+      "bot_poll_at",
+      "public_url",
+      "app_download_url",
+      "required_channel",
+    ]).catch(() => ({}));
+
+    if (kv.public_url && !env.PUBLIC_URL) urlCache = kv.public_url.replace(/\/$/, "");
+    if (kv.app_download_url !== undefined) {
+      appUrlCache = validHttpsUrl(kv.app_download_url);
+      appUrlCacheAt = t0;
+    }
+    if (kv.required_channel !== undefined) {
+      chKvCache = kv.required_channel;
+      chKvCacheAt = t0;
+    }
+
+    const kvMode = kv.bot_mode || null;
+    if (kvMode) {
+      modeCacheVal = kvMode;
+      modeCacheAt = t0;
+    }
+    const mode = opts.forcePoll ? "poll" : kvMode || env.BOT_MODE || "poll";
+    if (mode === "webhook") return { processed: 0, offset: 0, skipped: "webhook" };
+
+    let offset = Number(kv.tg_offset || 0) || 0;
+    const initialOffset = offset;
+    const lastPollMs = kv.bot_poll_at ? Date.parse(kv.bot_poll_at) : 0;
+    let pollMarked = false;
+    let cleared = false;
+    let loops = 0;
+    let processed = 0;
+
+    while (loops < maxLoops && Date.now() < deadline - 2200) {
+      loops++;
+      const remainSec = Math.floor((deadline - Date.now()) / 1000) - 2;
+      const secs =
+        opts.timeoutSec !== undefined
+          ? Math.max(0, Math.min(8, Number(opts.timeoutSec)))
+          : Math.max(0, Math.min(8, remainSec));
+
+      const r = await tgRaw(
+        env,
+        "getUpdates",
+        {
+          offset,
+          timeout: secs,
+          limit: 30,
+          allowed_updates: ["message", "callback_query"],
+        },
+        (secs + 5) * 1000
+      );
+
+      if (!r.ok && r.code === 409 && !cleared) {
+        cleared = true;
+        await tgRaw(env, "deleteWebhook", { drop_pending_updates: false }, 5000);
+        continue;
+      }
+      if (!r.ok) {
+        console.error("getUpdates failed:", r.code, r.desc);
+        return { processed, offset, error: r.desc || `tg_${r.code}` };
+      }
+
+      const ups = r.result || [];
+      if (!ups.length) {
+        if (secs <= 0) break;
+        continue;
+      }
+
+      for (const u of ups) {
+        offset = Math.max(offset, u.update_id + 1);
+      }
+
+      processed += await processUpdatesConcurrently(ups, env, ctx);
+      pollMarked = true;
+      await kvSetMany(env, {
+        tg_offset: offset,
+        bot_poll_at: new Date().toISOString(),
+      }).catch(() => {});
+    }
+
+    if (!pollMarked && (!lastPollMs || Date.now() - lastPollMs > 40_000 || offset !== initialOffset)) {
+      await kvSetMany(env, {
+        ...(offset !== initialOffset ? { tg_offset: offset } : {}),
+        bot_poll_at: new Date().toISOString(),
+      }).catch(() => {});
+    }
+    return { processed, offset };
+  })();
+
+  activePollPromise = run;
+  try {
+    return await run;
+  } finally {
+    if (activePollPromise === run) activePollPromise = null;
+  }
+}
+
+async function handleUpdate(update, env, ctx = null) {
+  if (update.callback_query) return handleCallback(update.callback_query, env, ctx);
   const message = update.message;
   if (!message?.chat?.id || !message.from) return;
-  const text = message.text || "";
+  const text = (message.text || "").trim();
   const cmd = (re) => re.test(text);
 
   if (message.chat.type !== "private") {
@@ -287,13 +506,14 @@ async function handleUpdate(update, env) {
 
   if (cmd(/^\/stop(?:@\w+)?(?:\s|$)/i)) return handleStop(message, env);
   if (cmd(/^\/panel(?:@\w+)?(?:\s|$)/i)) return handlePanel(message, env);
-  if (cmd(/^\/start(?:@\w+)?(?:\s|$)/i)) return handleStart(message, env);
+  if (cmd(/^\/start(?:@\w+)?(?:\s|$)/i)) return handleStart(message, env, ctx);
 
   const userId = String(message.from.id);
   const name = nameOf(message.from);
-  const member = await checkChannelMembership(env, userId);
+  const bypassCh = /^(?:عضو شدم|تایید|تأیید|بررسی|ادامه|check|verify)$/i.test(text);
+  const member = await checkChannelMembership(env, userId, bypassCh);
   if (!member.ok) {
-    return sendChannelGate(env, message.chat.id, name);
+    return sendChannelGate(env, message.chat.id, name, "", member, userId);
   }
 
   if (cmd(/^\/apk(?:@\w+)?(?:\s|$)/i) || cmd(/^\/app(?:@\w+)?(?:\s|$)/i)) {
@@ -315,7 +535,7 @@ async function handleUpdate(update, env) {
   if (cmd(/^\/(?:me|card)(?:@\w+)?(?:\s|$)/i)) {
     const u = await dbGetUser(env, userId);
     return u?.status === "verified"
-      ? sendHome(env, message.chat.id, u, "🎖️ کارت عضویت، جایگاه لحظه‌ای و نشان‌های فلزی شما آماده است:")
+      ? sendHome(env, message.chat.id, u, "🎖️ کارت عضویت، جایگاه لحظه‌ای و نشان‌های فلزی شما آماده است:", ctx)
       : sendMessage(env, message.chat.id, "برای دریافت کارت اختصاصی و جایگاه فهرست انتظار، ابتدا دستور /start را بزنید.");
   }
 
@@ -326,7 +546,21 @@ async function handleUpdate(update, env) {
       : sendMessage(env, message.chat.id, "🔑 کد دعوت اختصاصی بلافاصله پس از ثبت‌نام باز می‌شود. برای شروع /start را بزنید.");
   }
 
-  if (message.contact) return handleContact(message, env);
+  if (message.contact) return handleContact(message, env, ctx);
+
+  if (bypassCh) {
+    return handleStart(message, env, ctx, member);
+  }
+
+  return sendMessage(
+    env,
+    message.chat.id,
+    "✦ برای ادامه یکی از دستورهای سریع زیر را انتخاب کنید:\n\n" +
+      "• /start — شروع یا پیگیری ثبت‌نام\n" +
+      "• /me — مشاهده کارت و مدال‌های سه‌بعدی\n" +
+      "• /invite — دریافت کلید دعوت اختصاصی\n" +
+      "• /apk — دریافت اپلیکیشن اندروید کاسپیر"
+  );
 }
 
 async function sendApkCard(env, chatId) {
@@ -388,11 +622,15 @@ async function sendRequestContactPrompt(env, chatId, name) {
   );
 }
 
-async function handleStart(message, env) {
+async function handleStart(message, env, ctx = null, precheckedMember = null) {
   const chatId = message.chat.id;
   const userId = String(message.from.id);
   const name = nameOf(message.from);
-  const existing = await dbGetUser(env, userId);
+
+  const [existing, member] = await Promise.all([
+    dbGetUser(env, userId),
+    precheckedMember ? Promise.resolve(precheckedMember) : checkChannelMembership(env, userId),
+  ]);
 
   let referrer = null;
   const m = (message.text || "").match(/^\/start(?:@\w+)?\s+ref_([A-Za-z0-9]{1,16})/i);
@@ -404,40 +642,44 @@ async function handleStart(message, env) {
     }
   }
 
-  if (!existing || existing.status !== "verified") {
-    await dbUpsert(env, {
-      telegram_user_id: userId,
-      first_name: message.from.first_name || null,
-      username: message.from.username || null,
-      lang: (message.from.language_code || "").slice(0, 2).toLowerCase() || null,
-      status: existing?.status === "awaiting_contact" || existing?.status === "awaiting_otp" ? existing.status : "invited",
-      phone_number: existing?.phone_number || null,
-      ...(referrer ? { referred_by: referrer } : {}),
-      consent_at: existing?.consent_at || null,
-      verified_at: null,
-      updated_at: new Date().toISOString(),
-    });
-  }
+  const upsertPromise =
+    !existing || existing.status !== "verified"
+      ? dbUpsert(env, {
+          telegram_user_id: userId,
+          first_name: message.from.first_name || null,
+          username: message.from.username || null,
+          lang: (message.from.language_code || "").slice(0, 2).toLowerCase() || null,
+          status: existing?.status === "awaiting_contact" || existing?.status === "awaiting_otp" ? existing.status : "invited",
+          phone_number: existing?.phone_number || null,
+          ...(referrer ? { referred_by: referrer } : {}),
+          consent_at: existing?.consent_at || null,
+          verified_at: null,
+          updated_at: new Date().toISOString(),
+        })
+      : Promise.resolve();
 
   // Mandatory channel gate for ALL users (including previously verified members)
-  const member = await checkChannelMembership(env, userId);
   if (!member.ok) {
-    return sendChannelGate(env, chatId, name);
+    await upsertPromise;
+    return sendChannelGate(env, chatId, name, "", member, userId);
   }
+
+  await upsertPromise;
 
   if (existing?.status === "verified") {
     return sendHome(
       env,
       chatId,
       existing,
-      `✦ ${greeting()}، ${name}\n\nجایگاه شما در فهرست انتظار کاسپیر محفوظ است و نشان‌هایتان فعال مانده‌اند. به محض گشایش دسترسی عمومی، نخستین دعوت‌نامه مستقیماً برای شما می‌آید.`
+      `✦ ${greeting()}، ${name}\n\nجایگاه شما در فهرست انتظار کاسپیر محفوظ است و نشان‌هایتان فعال مانده‌اند. به محض گشایش دسترسی عمومی، نخستین دعوت‌نامه مستقیماً برای شما می‌آید.`,
+      ctx
     );
   }
 
   return sendWelcomeStep(env, chatId, name);
 }
 
-async function handleCallback(cb, env) {
+async function handleCallback(cb, env, ctx = null) {
   const chatId = cb.message?.chat?.id;
   const userId = String(cb.from.id);
   const name = nameOf(cb.from);
@@ -449,70 +691,87 @@ async function handleCallback(cb, env) {
   }
 
   if (data === "maz_check_channel") {
-    const member = await checkChannelMembership(env, userId, true);
+    const [member, u] = await Promise.all([
+      checkChannelMembership(env, userId, true),
+      dbGetUser(env, userId),
+    ]);
     if (!member.ok) {
-      await answerCallback(
-        env,
-        cb.id,
-        `هنوز عضویت شما در ${member.channel} دیده نشد. ابتدا روی دکمهٔ عضویت بزنید و پس از پیوستن دوباره بررسی کنید.`,
-        true
-      );
+      const msgText = member.apiError
+        ? isAdminUser(env, userId)
+          ? `خطای تلگرام (${member.channel}): ${member.reason}`
+          : "استعلام عضویت موقتاً با تاخیر روبه‌رو شد؛ چند ثانیه بعد دوباره بررسی را بزنید."
+        : `هنوز عضویت شما در ${member.channel} ثبت نشده است. ابتدا روی دکمهٔ عضویت بزنید و پس از پیوستن دوباره بررسی کنید.`;
+      const ans = await tgRaw(env, "answerCallbackQuery", {
+        callback_query_id: cb.id,
+        text: msgText.slice(0, 195),
+        show_alert: true,
+      });
+      if (!ans.ok) {
+        await sendChannelGate(env, chatId, name, "", member, userId);
+      }
       return;
     }
-    await answerCallback(env, cb.id, "عضویت شما تأیید شد ✓", false);
-    await editMessage(env, chatId, cb.message.message_id, `✓ عضویت شما در کانال رسمی کاسپیر (${member.channel}) تأیید شد.`);
 
-    const u = await dbGetUser(env, userId);
+    const ansPromise = answerCallback(env, cb.id, "عضویت شما تأیید شد ✓", false);
+    const editPromise = cb.message?.message_id
+      ? editMessage(env, chatId, cb.message.message_id, `✓ عضویت شما در کانال رسمی کاسپیر (${member.channel}) تأیید شد.`)
+      : Promise.resolve();
+
+    let nextStepPromise;
     if (u?.status === "verified") {
-      return sendHome(
+      nextStepPromise = sendHome(
         env,
         chatId,
         u,
-        `✦ ${greeting()}، ${name}\n\nخوش برگشتید! جایگاه شما در فهرست انتظار امن است و کارتتان آمادهٔ نمایش است.`
+        `✦ ${greeting()}، ${name}\n\nخوش برگشتید! جایگاه شما در فهرست انتظار امن است و کارتتان آمادهٔ نمایش است.`,
+        ctx
       );
-    }
-    if (u?.status === "awaiting_contact" || u?.status === "awaiting_otp") {
-      return sendRequestContactPrompt(env, chatId, name);
-    }
-    if (!u || u.status === "declined") {
-      await dbUpsert(env, {
-        telegram_user_id: userId,
-        first_name: cb.from.first_name || null,
-        username: cb.from.username || null,
-        lang: (cb.from.language_code || "").slice(0, 2).toLowerCase() || null,
-        status: "invited",
-        phone_number: null,
-        consent_at: null,
-        verified_at: null,
-        updated_at: new Date().toISOString(),
-      });
-    }
-    return sendWelcomeStep(env, chatId, name);
-  }
-
-  await answerCallback(env, cb.id);
-
-  if (data === "maz_decline") {
-    const changed = await dbRequest(
-      env,
-      `${TABLE}?telegram_user_id=eq.${encodeURIComponent(userId)}&status=in.(invited,awaiting_contact,awaiting_otp)`,
-      {
-        method: "PATCH",
-        headers: { Prefer: "return=representation" },
-        body: JSON.stringify({
+    } else if (u?.status === "awaiting_contact" || u?.status === "awaiting_otp") {
+      nextStepPromise = sendRequestContactPrompt(env, chatId, name);
+    } else {
+      if (!u || u.status === "declined") {
+        await dbUpsert(env, {
+          telegram_user_id: userId,
           first_name: cb.from.first_name || null,
           username: cb.from.username || null,
-          status: "declined",
+          lang: (cb.from.language_code || "").slice(0, 2).toLowerCase() || null,
+          status: "invited",
           phone_number: null,
-          otp_hash: null,
-          otp_expires_at: null,
-          attempts: 0,
           consent_at: null,
           verified_at: null,
           updated_at: new Date().toISOString(),
-        }),
+        });
       }
-    );
+      nextStepPromise = sendWelcomeStep(env, chatId, name);
+    }
+    await Promise.allSettled([ansPromise, editPromise, nextStepPromise]);
+    return;
+  }
+
+  if (data === "maz_decline") {
+    const [, changed] = await Promise.all([
+      answerCallback(env, cb.id),
+      dbRequest(
+        env,
+        `${TABLE}?telegram_user_id=eq.${encodeURIComponent(userId)}&status=in.(invited,awaiting_contact,awaiting_otp)`,
+        {
+          method: "PATCH",
+          headers: { Prefer: "return=representation" },
+          body: JSON.stringify({
+            first_name: cb.from.first_name || null,
+            username: cb.from.username || null,
+            status: "declined",
+            phone_number: null,
+            otp_hash: null,
+            otp_expires_at: null,
+            attempts: 0,
+            consent_at: null,
+            verified_at: null,
+            updated_at: new Date().toISOString(),
+          }),
+        }
+      ),
+    ]);
     if (!changed?.length) return;
     return editMessage(
       env,
@@ -522,9 +781,12 @@ async function handleCallback(cb, env) {
     );
   }
 
-  const member = await checkChannelMembership(env, userId);
+  const [, member] = await Promise.all([
+    answerCallback(env, cb.id),
+    checkChannelMembership(env, userId),
+  ]);
   if (!member.ok) {
-    return sendChannelGate(env, chatId, name);
+    return sendChannelGate(env, chatId, name, "", member, userId);
   }
 
   if (data === "maz_invite") {
@@ -551,21 +813,19 @@ async function handleCallback(cb, env) {
     if (!moved?.length) {
       return sendMessage(env, chatId, "این دکمه دیگر معتبر نیست. برای ادامه /start را بزنید.");
     }
-    await editMessage(env, chatId, cb.message.message_id, "✦ گام نخست ثبت شد.");
-    return sendRequestContactPrompt(env, chatId, name);
+    await Promise.allSettled([
+      editMessage(env, chatId, cb.message.message_id, "✦ گام نخست ثبت شد."),
+      sendRequestContactPrompt(env, chatId, name),
+    ]);
+    return;
   }
 }
 
-async function handleContact(message, env) {
+async function handleContact(message, env, ctx = null) {
   const chatId = message.chat.id;
   const userId = String(message.from.id);
   const name = nameOf(message.from);
   const contact = message.contact;
-
-  const member = await checkChannelMembership(env, userId);
-  if (!member.ok) {
-    return sendChannelGate(env, chatId, name);
-  }
 
   if (!contact.user_id || String(contact.user_id) !== userId) {
     return sendMessage(
@@ -576,7 +836,14 @@ async function handleContact(message, env) {
     );
   }
 
-  const row = await dbGetUser(env, userId);
+  const [member, row] = await Promise.all([
+    checkChannelMembership(env, userId, true),
+    dbGetUser(env, userId),
+  ]);
+  if (!member.ok) {
+    return sendChannelGate(env, chatId, name, "", member, userId);
+  }
+
   if (!row || !["awaiting_contact", "awaiting_otp"].includes(row.status)) {
     return sendMessage(env, chatId, "برای شروع ثبت‌نام، لطفاً دستور /start را ارسال کنید.", {
       reply_markup: { remove_keyboard: true },
@@ -629,9 +896,8 @@ async function handleContact(message, env) {
     { reply_markup: { remove_keyboard: true } }
   );
 
-  await sendHome(env, chatId, { ...done[0] }, "گذرنامهٔ صف انتظار، نشان‌های سه‌بعدی و نسخهٔ اندروید اینجاست:");
-
-  await sendMessage(
+  const homePromise = sendHome(env, chatId, { ...done[0] }, "گذرنامهٔ صف انتظار، نشان‌های سه‌بعدی و نسخهٔ اندروید اینجاست:", ctx);
+  const cipherPromise = sendMessage(
     env,
     chatId,
     "🔑 یک رمز اختصاصی در پشت صحنه به نام شما ثبت شده است\n\n" +
@@ -639,31 +905,33 @@ async function handleContact(message, env) {
       "کد اختصاصیتان را می‌بینید؟",
     { reply_markup: { inline_keyboard: [[{ text: "🔑 گشودن کد دعوت اختصاصی", callback_data: "maz_invite" }]] } }
   );
+  const refPromise = row.referred_by
+    ? (async () => {
+        const n = await dbCount(
+          env,
+          `referred_by=eq.${encodeURIComponent(row.referred_by)}&status=eq.verified`
+        ).catch(() => 0);
+        const MS = {
+          1: "🎖️ نشان «هم‌مسیر» در کلکسیون شما باز شد.",
+          5: "🎖️ نشان «شاخص» برای حلقهٔ ۵ نفرهٔ شما ضرب شد.",
+          10: "🎖️ عالی‌ترین نشان طلایی «ستاره» به نام شما ثبت شد.",
+        };
+        await sendMessage(
+          env,
+          row.referred_by,
+          `✦ خبر خوش: یکی از همراهانی که دعوت کردید هم‌اکنون در کاسپیر تأیید شد.\n` +
+            (n ? `تا اینجا ${fa(n)} عضو تأییدشده از مسیر شما پیوسته‌اند.` : "") +
+            (MS[n] ? `\n\n${MS[n]}` : "")
+        ).catch(() => null);
+      })()
+    : Promise.resolve();
 
-  if (row.referred_by) {
-    const n = await dbCount(
-      env,
-      `referred_by=eq.${encodeURIComponent(row.referred_by)}&status=eq.verified`
-    ).catch(() => 0);
-    const MS = {
-      1: "🎖️ نشان «هم‌مسیر» در کلکسیون شما باز شد.",
-      5: "🎖️ نشان «شاخص» برای حلقهٔ ۵ نفرهٔ شما ضرب شد.",
-      10: "🎖️ عالی‌ترین نشان طلایی «ستاره» به نام شما ثبت شد.",
-    };
-    await sendMessage(
-      env,
-      row.referred_by,
-      `✦ خبر خوش: یکی از همراهانی که دعوت کردید هم‌اکنون در کاسپیر تأیید شد.\n` +
-        (n ? `تا اینجا ${fa(n)} عضو تأییدشده از مسیر شما پیوسته‌اند.` : "") +
-        (MS[n] ? `\n\n${MS[n]}` : "")
-    ).catch(() => null);
-  }
+  await Promise.allSettled([homePromise, cipherPromise, refPromise]);
 }
 
 async function homeRows(env) {
-  const base = await publicUrl(env);
+  const [base, apk] = await Promise.all([publicUrl(env), resolveAppUrl(env)]);
   const site = siteUrl(env);
-  const apk = await resolveAppUrl(env);
   const rows = [];
   if (base.startsWith("https://")) {
     rows.push([{ text: "🎖️ کارت عضویت و مدال‌های سه‌بعدی", web_app: { url: `${base}/app` } }]);
@@ -677,14 +945,17 @@ async function homeRows(env) {
   return rows;
 }
 
-async function sendHome(env, chatId, row, text) {
-  const base = await publicUrl(env);
-  const rows = await homeRows(env);
-  if (base.startsWith("https://")) {
-    await telegramCall(env, "setChatMenuButton", {
+const menuSyncedUsers = new Set();
+async function sendHome(env, chatId, row, text, ctx = null) {
+  const [base, rows] = await Promise.all([publicUrl(env), homeRows(env)]);
+  if (base.startsWith("https://") && !menuSyncedUsers.has(String(chatId))) {
+    if (menuSyncedUsers.size > 4000) menuSyncedUsers.clear();
+    menuSyncedUsers.add(String(chatId));
+    const menuJob = telegramCall(env, "setChatMenuButton", {
       chat_id: chatId,
       menu_button: { type: "web_app", text: "کارت من", web_app: { url: `${base}/app` } },
     }).catch(() => null);
+    if (ctx?.waitUntil) ctx.waitUntil(menuJob);
   }
   if (!row.invite_at) rows.push([{ text: "🔑 گشودن کد دعوت اختصاصی", callback_data: "maz_invite" }]);
   return sendMessage(env, chatId, text, {
@@ -841,14 +1112,17 @@ async function handleOtpSend(request, env) {
     }
 
     // Channel gate enforced before issuing OTP too
-    const member = await checkChannelMembership(env, row.telegram_user_id);
+    const member = await checkChannelMembership(env, row.telegram_user_id, true);
     if (!member.ok) {
       return J(
         {
-          error: `برای ورود به اپلیکیشن، ابتدا عضویت خود در کانال رسمی کاسپیر (${member.channel}) را تکمیل کنید و دوباره امتحان کنید.`,
+          error: member.apiError
+            ? `استعلام عضویت در کانال ${member.channel} با خطای موقت روبه‌رو شد؛ لطفاً کمی بعد دوباره تلاش کنید.`
+            : `برای ورود به اپلیکیشن، ابتدا عضویت خود در کانال رسمی کاسپیر (${member.channel}) را تکمیل کنید و دوباره امتحان کنید.`,
           channel_required: true,
           channel_handle: member.channel,
           channel_url: member.url,
+          ...(member.apiError ? { channel_error: member.reason } : {}),
         },
         403
       );
@@ -1036,14 +1310,17 @@ async function handleAppWaitlist(request, env) {
     if (limited(`app:${id}`)) return J({ error: RETRY }, 429);
 
     const bypass = new URL(request.url).searchParams.get("check") === "1";
-    const member = await checkChannelMembership(env, id, bypass);
-    const appUrl = await resolveAppUrl(env);
+    const [member, appUrl] = await Promise.all([
+      checkChannelMembership(env, id, bypass),
+      resolveAppUrl(env).catch(() => null),
+    ]);
     if (!member.ok) {
       return J({
         ok: true,
         channel_required: true,
         channel_handle: member.channel,
         channel_url: member.url,
+        ...(member.apiError ? { channel_error: member.reason } : {}),
         telegram_user_id: id,
         phone_number: row.phone_number || null,
         name: row.first_name || "عضو کاسپیر",
@@ -1264,7 +1541,10 @@ async function handleMe(request, env) {
     if (limited(user.id)) return J({ error: RETRY }, 429);
 
     const bypass = new URL(request.url).searchParams.get("check") === "1";
-    const member = await checkChannelMembership(env, user.id, bypass);
+    const [member, row] = await Promise.all([
+      checkChannelMembership(env, user.id, bypass),
+      dbGetUser(env, String(user.id)),
+    ]);
     if (!member.ok) {
       const appUrl = await resolveAppUrl(env).catch(() => null);
       return J({
@@ -1272,11 +1552,12 @@ async function handleMe(request, env) {
         status: "channel_required",
         channel_handle: member.channel,
         channel_url: member.url,
+        ...(member.apiError ? { channel_error: member.reason } : {}),
         ...(appUrl ? { app_url: appUrl } : {}),
       });
     }
 
-    return J(await card(env, user, await dbGetUser(env, String(user.id))));
+    return J(await card(env, user, row));
   } catch (e) {
     console.error("me error:", e?.message || "unknown");
     return J({ error: RETRY }, 500);
@@ -1290,7 +1571,10 @@ async function handleInvite(request, env) {
     if (limited(user.id)) return J({ error: RETRY }, 429);
     const id = String(user.id);
 
-    const member = await checkChannelMembership(env, id);
+    const [member, row] = await Promise.all([
+      checkChannelMembership(env, id, true),
+      dbGetUser(env, id),
+    ]);
     if (!member.ok) {
       return J(
         {
@@ -1303,18 +1587,21 @@ async function handleInvite(request, env) {
       );
     }
 
-    const row = await dbGetUser(env, id);
     if (row?.status !== "verified") return J({ error: "کدِ دعوت بعد از ثبت‌نام باز می‌شه." }, 403);
-    await dbRequest(
-      env,
-      `${TABLE}?telegram_user_id=eq.${encodeURIComponent(id)}&status=eq.verified&invite_at=is.null`,
-      {
-        method: "PATCH",
-        headers: { Prefer: "return=minimal" },
-        body: JSON.stringify({ invite_at: new Date().toISOString() }),
-      }
-    );
-    return J(await card(env, user, await dbGetUser(env, id)));
+    let inviteAt = row.invite_at;
+    if (!inviteAt) {
+      inviteAt = new Date().toISOString();
+      await dbRequest(
+        env,
+        `${TABLE}?telegram_user_id=eq.${encodeURIComponent(id)}&status=eq.verified&invite_at=is.null`,
+        {
+          method: "PATCH",
+          headers: { Prefer: "return=minimal" },
+          body: JSON.stringify({ invite_at: inviteAt }),
+        }
+      );
+    }
+    return J(await card(env, user, { ...row, invite_at: inviteAt }));
   } catch (e) {
     console.error("invite error:", e?.message || "unknown");
     return J({ error: RETRY }, 500);
@@ -1503,15 +1790,9 @@ function constantTimeEqual(a, b) {
 }
 
 async function telegramCall(env, method, payload) {
-  if (!env.TELEGRAM_BOT_TOKEN) throw new Error("TELEGRAM_BOT_TOKEN is missing");
-  const response = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/${method}`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload),
-  });
-  const data = await response.json();
-  if (!response.ok || !data.ok) throw new Error(`Telegram API ${method} failed`);
-  return data.result;
+  const res = await tgRaw(env, method, payload, 9500);
+  if (!res.ok) throw new Error(res.desc || `Telegram API ${method} failed (${res.code})`);
+  return res.result;
 }
 
 const sendMessage = (env, chatId, text, extra = {}) =>
@@ -1540,7 +1821,12 @@ async function dbRequest(env, path, options = {}) {
   const { url, key } = supabaseConfig(env);
   const headers = { apikey: key, "Content-Type": "application/json", ...(options.headers || {}) };
   if (!key.startsWith("sb_secret_")) headers.Authorization = `Bearer ${key}`;
-  const response = await fetch(`${url}/rest/v1/${path}`, { ...options, headers });
+  const sig = fetchTimeoutSignal(9000);
+  const response = await fetch(`${url}/rest/v1/${path}`, {
+    ...options,
+    headers,
+    ...(sig && !options.signal ? { signal: sig } : {}),
+  });
   if (!response.ok) {
     console.error("Supabase request failed with HTTP", response.status);
     throw new Error(`Supabase returned HTTP ${response.status}`);
@@ -1562,12 +1848,34 @@ const dbUpsert = (env, row) =>
 const kvGet = async (env, key) =>
   (await dbRequest(env, `maz_kv?key=eq.${encodeURIComponent(key)}&select=value`, { method: "GET" }))?.[0]?.value ??
   null;
+async function kvGetMany(env, keys) {
+  if (!keys.length) return {};
+  const list = keys.map((k) => encodeURIComponent(k)).join(",");
+  const rows = (await dbRequest(env, `maz_kv?key=in.(${list})&select=key,value`, { method: "GET" })) || [];
+  const out = {};
+  for (const r of rows) out[r.key] = r.value;
+  return out;
+}
 const kvSet = (env, key, value) =>
   dbRequest(env, "maz_kv?on_conflict=key", {
     method: "POST",
     headers: { Prefer: "resolution=merge-duplicates,return=minimal" },
     body: JSON.stringify({ key, value: String(value), updated_at: new Date().toISOString() }),
   });
+async function kvSetMany(env, entries) {
+  const now = new Date().toISOString();
+  const body = Object.entries(entries).map(([key, value]) => ({
+    key,
+    value: String(value),
+    updated_at: now,
+  }));
+  if (!body.length) return;
+  return dbRequest(env, "maz_kv?on_conflict=key", {
+    method: "POST",
+    headers: { Prefer: "resolution=merge-duplicates,return=minimal" },
+    body: JSON.stringify(body),
+  });
+}
 
 const b64u = (u8) => btoa(String.fromCharCode(...u8)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 const b64uDecode = (s) => {
@@ -2290,6 +2598,13 @@ function show(d) {
     gc.appendChild(E("h3", "", "پیوستن به جمع رسمی کاسپیر"));
     gc.appendChild(E("p", "", "اطلاعیه‌های گشایش دسترسی و نسخه‌های تازه منحصراً از همین کانال منتشر می‌شوند."));
     gc.appendChild(E("div", "ch-handle", d.channel_handle || "@yourcaspier"));
+    if (d.channel_error) {
+      var errNote = E("small", "", "استعلام عضویت با تاخیر موقت روبه‌رو شده است؛ چند ثانیه بعد دوباره دکمهٔ بررسی را بزنید.");
+      errNote.style.color = "var(--gold)";
+      errNote.style.marginBottom = "10px";
+      errNote.style.textAlign = "center";
+      gc.appendChild(errNote);
+    }
     var jBtn = btn("✦ عضویت در کانال رسمی کاسپیر", "apk", function () { openTgChannel(d.channel_url || "https://t.me/yourcaspier"); });
     gc.appendChild(jBtn);
     var vBtn = btn("✓ عضو شدم · بررسی و ورود", "g", function () {

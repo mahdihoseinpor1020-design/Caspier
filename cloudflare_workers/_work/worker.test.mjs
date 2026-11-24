@@ -57,7 +57,9 @@ function makeMockBackend() {
   const channelMembers = new Set(["123456719", "999"]);
   const pendingUpdates = [];
   const sentMessages = [];
+  const answeredCallbacks = [];
   const auditLogs = [];
+  let failAnswerCallback = false;
 
   const env = {
     TELEGRAM_BOT_TOKEN: "123456:TEST_BOT_TOKEN_FOR_LOCAL_SUITE",
@@ -71,14 +73,28 @@ function makeMockBackend() {
     ADMIN_URL: "https://admin.casper.test",
     BOT_PUBLIC_URL: "https://bot.casper.test",
     REQUIRED_CHANNEL: "@yourcaspier",
+    POLL_RELAY_DELAY_MS: "0",
   };
+
+  const waitTasks = [];
+  const trackCtx = {
+    waitUntil(p) {
+      if (p) waitTasks.push(Promise.resolve(p));
+    },
+  };
+  async function drainWaitTasks() {
+    while (waitTasks.length) {
+      const batch = waitTasks.splice(0, waitTasks.length);
+      await Promise.allSettled(batch);
+    }
+  }
 
   async function mockFetch(input, init = {}) {
     const urlStr = typeof input === "string" ? input : input.url;
     const u = new URL(urlStr);
 
     if (u.hostname === "bot.casper.test" && u.pathname === "/api/poll-now") {
-      return bot.fetch(new Request(urlStr, init), env, { waitUntil() {} });
+      return bot.fetch(new Request(urlStr, init), env, trackCtx);
     }
 
     if (u.hostname === "api.telegram.org") {
@@ -87,6 +103,21 @@ function makeMockBackend() {
       if (method === "getMe") {
         return new Response(JSON.stringify({ ok: true, result: { id: 999, username: "CasperBot" } }), { status: 200 });
       }
+      if (method === "getChat") {
+        const cid = String(body.chat_id || "");
+        if (cid === "@yourcaspier" || cid === "-1001234567890") {
+          return new Response(
+            JSON.stringify({
+              ok: true,
+              result: { id: -1001234567890, title: "Caspier Official", username: "yourcaspier", type: "channel" },
+            }),
+            { status: 200 }
+          );
+        }
+        return new Response(JSON.stringify({ ok: false, error_code: 400, description: "Bad Request: chat not found" }), {
+          status: 400,
+        });
+      }
       if (method === "getChatMember") {
         const uid = String(body.user_id || "");
         if (uid === "999") {
@@ -94,6 +125,16 @@ function makeMockBackend() {
         }
         const status = channelMembers.has(uid) ? "member" : "left";
         return new Response(JSON.stringify({ ok: true, result: { status } }), { status: 200 });
+      }
+      if (method === "answerCallbackQuery") {
+        answeredCallbacks.push(body);
+        if (failAnswerCallback) {
+          return new Response(
+            JSON.stringify({ ok: false, error_code: 400, description: "Bad Request: query is too old" }),
+            { status: 400 }
+          );
+        }
+        return new Response(JSON.stringify({ ok: true, result: true }), { status: 200 });
       }
       if (method === "getUpdates") {
         const off = Number(body.offset || 0);
@@ -114,12 +155,29 @@ function makeMockBackend() {
 
       if (table === "maz_kv") {
         if (method === "GET") {
-          const k = u.searchParams.get("key")?.replace(/^eq\./, "");
+          const kParam = u.searchParams.get("key") || "";
+          if (kParam.startsWith("in.(") && kParam.endsWith(")")) {
+            const keys = kParam
+              .slice(4, -1)
+              .split(",")
+              .map((x) => decodeURIComponent(x.trim()))
+              .filter(Boolean);
+            const rows = [];
+            for (const keyName of keys) {
+              const val = kv.get(keyName);
+              if (val !== undefined) rows.push({ key: keyName, value: val });
+            }
+            return new Response(JSON.stringify(rows), { status: 200 });
+          }
+          const k = kParam.replace(/^eq\./, "");
           const val = kv.get(k);
           return new Response(JSON.stringify(val !== undefined ? [{ key: k, value: val }] : []), { status: 200 });
         }
         if (method === "POST") {
-          kv.set(body.key, body.value);
+          const items = Array.isArray(body) ? body : [body];
+          for (const item of items) {
+            if (item && item.key !== undefined) kv.set(item.key, String(item.value));
+          }
           return new Response(null, { status: 204 });
         }
       }
@@ -173,7 +231,22 @@ function makeMockBackend() {
     return new Response("Not mocked: " + urlStr, { status: 500 });
   }
 
-  return { env, waitlist, kv, channelMembers, pendingUpdates, sentMessages, auditLogs, mockFetch };
+  return {
+    env,
+    waitlist,
+    kv,
+    channelMembers,
+    pendingUpdates,
+    sentMessages,
+    answeredCallbacks,
+    auditLogs,
+    setFailAnswerCallback(v) {
+      failAnswerCallback = !!v;
+    },
+    trackCtx,
+    drainWaitTasks,
+    mockFetch,
+  };
 }
 
 test("Mini App and Admin HTML bundles contain no raw build placeholders and include Vazirmatn", () => {
@@ -532,6 +605,116 @@ test("Admin Worker enforces auth, single-use /panel link, CSRF header, and polli
     assert.equal(pollSyncJson.ok, true);
     assert.equal(pollSyncJson.synced, true);
   } finally {
+    globalThis.fetch = prevFetch;
+  }
+});
+
+test("Channel callback expiry falls back to visible gate message and 'عضو شدم' text unlocks flow", async () => {
+  const { env, channelMembers, sentMessages, setFailAnswerCallback, mockFetch } = makeMockBackend();
+  const prevFetch = globalThis.fetch;
+  globalThis.fetch = mockFetch;
+  try {
+    setFailAnswerCallback(true);
+    await bot.fetch(
+      new Request("https://bot.casper.test/", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Telegram-Bot-Api-Secret-Token": env.WEBHOOK_SECRET },
+        body: JSON.stringify({
+          callback_query: {
+            id: "cb_old_1",
+            from: { id: 888111222, first_name: "کیان" },
+            data: "maz_check_channel",
+            message: { message_id: 10, chat: { id: 888111222, type: "private" } },
+          },
+        }),
+      }),
+      env,
+      { waitUntil() {} }
+    );
+    assert.equal(sentMessages.length, 1);
+    assert.ok(sentMessages[0].text.includes("@yourcaspier"));
+
+    channelMembers.add("888111222");
+    await bot.fetch(
+      new Request("https://bot.casper.test/", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Telegram-Bot-Api-Secret-Token": env.WEBHOOK_SECRET },
+        body: JSON.stringify({
+          message: {
+            chat: { id: 888111222, type: "private" },
+            from: { id: 888111222, first_name: "کیان" },
+            text: "عضو شدم",
+          },
+        }),
+      }),
+      env,
+      { waitUntil() {} }
+    );
+    const welcome = sentMessages[sentMessages.length - 1];
+    assert.equal(welcome.reply_markup.inline_keyboard[0][0].callback_data, "maz_register");
+  } finally {
+    globalThis.fetch = prevFetch;
+  }
+});
+
+test("Admin /api/bot/test-channel, required_channel normalization, and dual-worker cron relay work seamlessly", async () => {
+  const { env, kv, pendingUpdates, sentMessages, trackCtx, drainWaitTasks, mockFetch } = makeMockBackend();
+  const prevFetch = globalThis.fetch;
+  globalThis.fetch = mockFetch;
+  try {
+    await bot.fetch(
+      new Request("https://bot.casper.test/", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Telegram-Bot-Api-Secret-Token": env.WEBHOOK_SECRET },
+        body: JSON.stringify({
+          message: { chat: { id: 123456719, type: "private" }, from: { id: 123456719, first_name: "Admin" }, text: "/panel" },
+        }),
+      }),
+      env,
+      trackCtx
+    );
+    const loginUrl = sentMessages[0].text.match(/https:\/\/admin\.casper\.test\/login\?t=([^\s]+)/)[0];
+    const loginRes = await admin.fetch(new Request(loginUrl), env, trackCtx);
+    const cookiePair = loginRes.headers.get("Set-Cookie").split(";")[0];
+
+    const saveCh = await admin.fetch(
+      new Request("https://admin.casper.test/api/settings", {
+        method: "POST",
+        headers: { Cookie: cookiePair, "X-MAZ-Admin": "1", "Content-Type": "application/json" },
+        body: JSON.stringify({ required_channel: "https://t.me/yourcaspier/" }),
+      }),
+      env,
+      trackCtx
+    );
+    assert.equal(saveCh.status, 200);
+    assert.equal(kv.get("required_channel"), "@yourcaspier");
+
+    const testCh = await admin.fetch(
+      new Request("https://admin.casper.test/api/bot/test-channel", {
+        method: "POST",
+        headers: { Cookie: cookiePair, "X-MAZ-Admin": "1" },
+      }),
+      env,
+      trackCtx
+    );
+    assert.equal(testCh.status, 200);
+    const testChJson = await testCh.json();
+    assert.equal(testChJson.ok, true);
+    assert.equal(testChJson.channel, "@yourcaspier");
+    assert.equal(testChJson.bot_status, "administrator");
+
+    pendingUpdates.push({
+      update_id: 9105,
+      message: { chat: { id: 123456719, type: "private" }, from: { id: 123456719, first_name: "آرش" }, text: "/apk" },
+    });
+
+    await admin.scheduled({}, env, trackCtx);
+    await drainWaitTasks();
+
+    assert.equal(kv.get("tg_offset"), "9106");
+    assert.ok(sentMessages.some((m) => m.reply_markup?.inline_keyboard?.[0]?.[0]?.url?.includes("Casper-Waitlist-Release.apk")));
+  } finally {
+    await drainWaitTasks();
     globalThis.fetch = prevFetch;
   }
 });

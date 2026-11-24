@@ -86,8 +86,11 @@ details{margin:8px 0}summary{cursor:pointer;color:var(--mu)}
 </section>
 
 <section class="v" id="v-set" hidden>
- <div class="card"><h2>✦ دریافت پیام‌های کاربران (بدون وب‌هوک)</h2><p class="mu" style="margin:0 0 10px">در حالت بدون webhook، ورکر بات هر دقیقه پیام‌ها را از تلگرام می‌گیرد و با زدن دکمه‌ی پایین بلافاصله همگام‌سازی زنده نیز اجرا می‌شود.</p>
+ <div class="card"><h2>✦ دریافت پیام‌های کاربران (بدون وب‌هوک)</h2><p class="mu" style="margin:0 0 10px">در حالت بدون webhook، دو ورکر بات و ادمین با همگام‌سازی خودکار حدود ۵۲ ثانیه در هر دقیقه پیام‌ها را زنده و سریع دریافت می‌کنند و با زدن دکمه‌ی پایین همگام‌سازی فوری اجرا می‌شود.</p>
   <div class="mu" id="bs"></div><div class="row" style="margin-top:10px"><button id="b1" class="p">فعال‌سازی و بررسی فوری بدون webhook</button><button id="b2">ثبت webhook (پیشرفته)</button></div></div>
+ <div class="card"><h2>📣 کانال عضویت اجباری</h2><p class="mu" style="margin:0 0 10px">شناسه کانال (مانند @yourcaspier، لینک t.me یا شناسه عددی -100...) را ثبت کنید. برای استعلام دقیق عضویت، ربات باید ادمین کانال باشد.</p>
+  <div class="row"><input id="rch" class="mono" dir="ltr" placeholder="@yourcaspier" style="flex:1 1 200px"><button id="rchs">ذخیره کانال</button><button id="rcht" class="p">آزمایش اتصال کانال</button></div>
+  <p class="mu" id="rchm" style="margin:8px 0 0"></p></div>
  <div class="card"><h2>📱 اپلیکیشن اندروید (APK · GitHub Releases)</h2><p class="mu" style="margin:0 0 10px">آدرس دانلود نسخه‌ی رسمی اندروید را از Releases گیت‌هاب یا لینک مستقیم ثبت کنید تا در چت ربات (/apk) و مینی‌اپ نمایش داده شود.</p>
   <div class="row" style="margin-bottom:8px"><input id="ghrepo" class="mono" dir="ltr" placeholder="owner/repo (مثال: myuser/casper-app)" style="flex:1 1 200px"><button id="ghfill">ساخت لینک GitHub Releases</button></div>
   <div class="row"><input id="appu" class="mono" dir="ltr" placeholder="https://github.com/OWNER/REPO/releases/download/latest-apk/Casper-Waitlist-Release.apk" style="flex:1 1 240px"><button id="appus" class="p">ذخیره لینک APK</button></div></div>
@@ -186,10 +189,12 @@ function settings(){api("/api/settings").then(function(d){var s=$("#bs");s.textC
  L2((d.cron_alive?"✓ ":"! ")+(d.cron_alive?"Cron فعال است؛ ارسال‌ها حتی با بسته بودن این صفحه ادامه می‌یابند.":"Cron هنوز اجرا نشده. در Cloudflare برای این Worker یک Cron Trigger با * * * * * بسازید."));
  L2("📣 کانال عضویت اجباری: "+(d.required_channel||"@yourcaspier"));
  L2((d.public_url?"✓ آدرس مینی‌اپ: "+d.public_url:"! آدرس عمومی بات هنوز ثبت نشده؛ یک بار آدرس Worker بات را در مرورگر باز کنید."));
- $("#ac").value=d.admin_chat||"";$("#appu").value=d.app_download_url||"";if(d.github_repo)$("#ghrepo").value=d.github_repo}).catch(fail)}
+ $("#ac").value=d.admin_chat||"";$("#appu").value=d.app_download_url||"";$("#rch").value=d.required_channel||"@yourcaspier";if(d.github_repo)$("#ghrepo").value=d.github_repo}).catch(fail)}
 function act(path,body,ok){return api(path,{json:body||{}}).then(function(d){toast(typeof ok==="function"?ok(d):(ok||"انجام شد ✓"));settings();return d}).catch(fail)}
-$("#b1").onclick=function(){act("/api/bot/polling",{},function(d){return d.synced?"بدون webhook فعال و همگام شد ("+fa(d.processed)+" پیام بررسی شد) ✓":"حالت بدون webhook فعال شد؛ تا یک دقیقهٔ دیگر پیام‌ها دریافت می‌شوند ✓"})};
+$("#b1").onclick=function(){act("/api/bot/polling",{},function(d){return d.synced?"بدون webhook فعال و همگام شد ("+fa(d.processed)+" پیام بررسی شد) ✓":"حالت بدون webhook فعال شد؛ دریافت سریع پیام‌ها فعال است ✓"})};
 $("#b2").onclick=function(){var u=prompt("آدرس کامل Worker بات (https://…):");if(u)act("/api/bot/webhook",{url:u.trim()},"webhook ثبت شد ✓")};
+$("#rchs").onclick=function(){act("/api/settings",{required_channel:$("#rch").value.trim()},"کانال عضویت اجباری ذخیره شد ✓")};
+$("#rcht").onclick=function(){var b=this,m=$("#rchm");b.disabled=true;m.style.color="var(--mu)";m.textContent="در حال بررسی اتصال ربات به کانال…";api("/api/bot/test-channel",{json:{}}).then(function(d){m.textContent=d.message||"بررسی انجام شد ✓";m.style.color=d.ok?"var(--ok)":"var(--bad)";toast(d.ok?"اتصال ربات به کانال تأیید شد ✓":"ربات هنوز دسترسی ادمین ندارد",!d.ok)}).catch(function(e){m.textContent=e.message||"بررسی ناموفق بود";m.style.color="var(--bad)";fail(e)}).then(function(){b.disabled=false})};
 $("#b3").onclick=function(){act("/api/bot/menu",{}).then(function(){return act("/api/bot/commands",{},"دکمه منو و دستورها تنظیم شد ✓")})};
 $("#b4").onclick=function(){act("/api/bot/texts",{},"متن معرفی بات تنظیم شد ✓")};
 $("#ghfill").onclick=function(){var v=($("#ghrepo").value||"").trim().replace(/^https?:\/\/github\.com\//i,"").replace(/\/+$/,"");if(!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(v)){toast("فرمت مخزن گیت‌هاب باید مانند user/repo باشد.",true);return}$("#appu").value="https://github.com/"+v+"/releases/download/latest-apk/Casper-Waitlist-Release.apk";toast("لینک Releases ساخته شد؛ برای نهایی‌شدن «ذخیره لینک APK» را بزنید.")};
