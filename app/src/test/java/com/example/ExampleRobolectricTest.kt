@@ -1,18 +1,28 @@
 package com.example
 
 import android.content.Context
+import androidx.compose.ui.graphics.Color
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.CasperRepository
 import com.example.data.CasperWorkerWaitlistResponse
 import com.example.data.MedalId
 import com.example.data.OtpVerifyResponse
+import com.example.data.PolicySignRequest
+import com.example.data.RelayMessageDto
+import com.example.data.ScreeningStage
+import com.example.data.ScreeningSubmitRequest
 import com.example.data.UserPreferencesRepository
+import com.example.data.WaitlistRowDto
 import com.example.data.WaitlistStatus
+import com.example.data.WorkspaceAnalyzeResponse
+import com.example.data.WorkspaceNotesResponse
 import com.example.data.maskPhone
 import com.example.data.toAsciiDigits
 import com.example.data.toPersianDigits
 import com.example.security.CompiledSecrets
 import com.example.security.SecurityShield
+import com.example.ui.theme.AppleDarkColors
+import com.example.ui.theme.AppleLightColors
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
 import org.junit.Assert.assertEquals
@@ -29,10 +39,31 @@ import org.robolectric.RobolectricTestRunner
 class ExampleRobolectricTest {
 
     @Test
-    fun `read app name from context`() {
+    fun `read app name and verify zero waitlist or ai boilerplate copy in strings`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val appName = context.getString(R.string.app_name)
+        val brand = context.getString(R.string.brand_casper)
+        val shareText = context.getString(R.string.share_admission_text)
+        val tagline = context.getString(R.string.tagline)
         assertEquals("کاسپیر", appName)
+        assertEquals("کاسپیر", brand)
+        assertFalse(shareText.contains("انتظار"))
+        assertFalse(tagline.contains("انتظار"))
+        assertFalse(tagline.contains("ENGINEERED", ignoreCase = true))
+        assertTrue(tagline.contains("کاسپیر"))
+    }
+
+    @Test
+    fun `apple light and dark palettes use porcelain midnight and cobalt without legacy brass`() {
+        assertEquals(Color(0xFFF5F5F7), AppleLightColors.canvas)
+        assertEquals(Color(0xFFFFFFFF), AppleLightColors.surface)
+        assertEquals(Color(0xFF0071E3), AppleLightColors.accent)
+        assertEquals(Color(0xFF0A0B0E), AppleDarkColors.canvas)
+        assertEquals(Color(0xFF16181D), AppleDarkColors.surface)
+        assertEquals(Color(0xFF2997FF), AppleDarkColors.accent)
+        val legacyBrass = Color(0xFFD9B370)
+        assertNotEquals(legacyBrass, AppleLightColors.accent)
+        assertNotEquals(legacyBrass, AppleDarkColors.accent)
     }
 
     @Test
@@ -48,7 +79,7 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun `moshi serializes worker and otp dtos cleanly`() {
+    fun `moshi serializes policy charter, verify_only phase, screening, workspace, relay, and otp dtos cleanly`() {
         val moshi = Moshi.Builder().addLast(KotlinJsonAdapterFactory()).build()
         val verifyAdapter = moshi.adapter(OtpVerifyResponse::class.java)
         val parsedVerify = verifyAdapter.fromJson(
@@ -67,23 +98,106 @@ class ExampleRobolectricTest {
         assertEquals("@CaspierChannel", parsedSendGate.channelHandle)
         assertEquals("https://t.me/CaspierChannel", parsedSendGate.channelUrl)
 
+        val policyReqAdapter = moshi.adapter(PolicySignRequest::class.java)
+        val policyReqJson = policyReqAdapter.toJson(PolicySignRequest(agreed = true, signature = "آرش رضایی"))
+        assertTrue(policyReqJson.contains("\"agreed\":true"))
+        assertTrue(policyReqJson.contains("آرش رضایی"))
+
         val waitlistAdapter = moshi.adapter(CasperWorkerWaitlistResponse::class.java)
-        val parsedWaitlist = waitlistAdapter.fromJson(
-            """{"ok":true,"channel_required":false,"channel_handle":"@CaspierChannel","channel_url":"https://t.me/CaspierChannel","app_url":"https://github.com/org/repo/releases/download/latest-apk/Casper-Waitlist-Release.apk","site_url":"https://caspier.example.com","invite_revealed":true,"medals":[{"id":"member","unlocked":true},{"id":"explorer","unlocked":true}],"telegram_user_id":"42","status":"verified","position":7,"total_verified":120,"referrals":3}"""
+        val parsedVerifyOnly = waitlistAdapter.fromJson(
+            """{
+                "ok":true,
+                "channel_required":false,
+                "telegram_user_id":"42",
+                "status":"verified",
+                "policy_version":"2026-11",
+                "policy_required_version":"2026-11",
+                "policy_accepted":true,
+                "policy_accepted_at":"2026-11-25T10:00:00Z",
+                "policy_signature":"آرش رضایی",
+                "intake_phase":"verify_only",
+                "screening_invited":false,
+                "screening_open":false,
+                "screening_stage":"not_started"
+            }"""
         )
-        assertNotNull(parsedWaitlist)
-        assertFalse(parsedWaitlist!!.channelRequired)
-        assertEquals("https://t.me/CaspierChannel", parsedWaitlist.channelUrl)
-        assertEquals("@CaspierChannel", parsedWaitlist.channelHandle)
-        assertTrue(parsedWaitlist.inviteRevealed)
-        assertEquals("https://caspier.example.com", parsedWaitlist.siteUrl)
-        assertEquals(2, parsedWaitlist.medals?.size)
-        assertEquals(7, parsedWaitlist.position)
-        assertEquals(3, parsedWaitlist.referrals)
+        assertNotNull(parsedVerifyOnly)
+        assertTrue(parsedVerifyOnly!!.policyAccepted)
+        assertEquals("آرش رضایی", parsedVerifyOnly.policySignature)
+        assertEquals("verify_only", parsedVerifyOnly.intakePhase)
+        assertFalse(parsedVerifyOnly.screeningInvited)
+        assertFalse(parsedVerifyOnly.screeningOpen)
+
+        val parsedMember = waitlistAdapter.fromJson(
+            """{
+                "ok":true,
+                "channel_required":false,
+                "channel_handle":"@CaspierChannel",
+                "channel_url":"https://t.me/CaspierChannel",
+                "telegram_user_id":"42",
+                "status":"verified",
+                "is_admin":true,
+                "release_mode":"pre_launch_curated",
+                "daily_cap":3,
+                "app_access_granted":true,
+                "main_app_unlocked":true,
+                "policy_version":"2026-11",
+                "policy_accepted":true,
+                "policy_signature":"آرش رضایی",
+                "intake_phase":"screening_open",
+                "screening_invited":true,
+                "screening_open":true,
+                "screening_stage":"admitted",
+                "screening_answers":{"goal":"Build","motivation":"Focus","evidence":"https://github.com/test","commitment":"10h"},
+                "signal_score":82,
+                "ai_score":88,
+                "ai_verdict":"strong",
+                "ai_summary":"پرونده دقیق است",
+                "total_score":85,
+                "invite_revealed":true,
+                "medals":[{"id":"member","unlocked":true},{"id":"explorer","unlocked":true}],
+                "position":7,
+                "total_verified":120,
+                "referrals":3
+            }"""
+        )
+        assertNotNull(parsedMember)
+        assertFalse(parsedMember!!.channelRequired)
+        assertTrue(parsedMember.isAdmin)
+        assertTrue(parsedMember.mainAppUnlocked)
+        assertTrue(parsedMember.policyAccepted)
+        assertTrue(parsedMember.screeningInvited)
+        assertTrue(parsedMember.screeningOpen)
+        assertEquals(ScreeningStage.ADMITTED, ScreeningStage.fromRaw(parsedMember.screeningStage))
+        assertEquals(85, parsedMember.totalScore)
+        assertEquals("https://github.com/test", parsedMember.screeningAnswers?.evidence)
+
+        val rowAdapter = moshi.adapter(WaitlistRowDto::class.java)
+        val parsedRow = rowAdapter.fromJson(
+            """{"telegram_user_id":"42","policy_version":"2026-11","policy_accepted_at":"2026-11-25T10:00:00Z","policy_signature":"آرش","screening_invited":true}"""
+        )
+        assertEquals("2026-11", parsedRow?.policyVersion)
+        assertEquals(true, parsedRow?.screeningInvited)
+
+        val screenReqAdapter = moshi.adapter(ScreeningSubmitRequest::class.java)
+        val screenJson = screenReqAdapter.toJson(ScreeningSubmitRequest("g", "m", "e", "c"))
+        assertTrue(screenJson.contains("\"commitment\":\"c\""))
+
+        val analyzeAdapter = moshi.adapter(WorkspaceAnalyzeResponse::class.java)
+        val parsedAnalyze = analyzeAdapter.fromJson("""{"ok":true,"mode":"gemini","analysis":"تحلیل سه مرحله‌ای"}""")
+        assertEquals("gemini", parsedAnalyze?.mode)
+
+        val notesAdapter = moshi.adapter(WorkspaceNotesResponse::class.java)
+        val parsedNotes = notesAdapter.fromJson("""{"ok":true,"notes":[{"id":9,"title":"گام ۱","body":"توضیح"}]}""")
+        assertEquals(1, parsedNotes?.notes?.size)
+
+        val relayAdapter = moshi.adapter(RelayMessageDto::class.java)
+        val parsedRelay = relayAdapter.fromJson("""{"id":3,"sender_role":"admin","body":"پاسخ تایید"}""")
+        assertEquals("admin", parsedRelay?.senderRole)
     }
 
     @Test
-    fun `persian digits, phone candidates, url sanitizer, iso dates, and otp hash work correctly`() {
+    fun `persian digits, phone candidates, url sanitizer, iso dates, screening stages, and otp hash work correctly`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val repo = CasperRepository(UserPreferencesRepository(context), context)
 
@@ -111,7 +225,16 @@ class ExampleRobolectricTest {
         assertNull(repo.normalizePhone("123"))
         assertEquals("+989••••789", maskPhone("+989123456789"))
         assertEquals(WaitlistStatus.VERIFIED, WaitlistStatus.fromRaw("verified"))
+        assertTrue(ScreeningStage.Q_GOAL.needsQuestionnaire)
+        assertTrue(ScreeningStage.NEEDS_EVIDENCE.needsQuestionnaire)
+        assertFalse(ScreeningStage.ADMITTED.needsQuestionnaire)
         assertEquals(6, MedalId.entries.size)
+        MedalId.entries.forEach { medal ->
+            assertFalse(medal.storyFa.contains("انتظار"))
+            assertFalse(medal.storyFa.contains("برنجی"))
+            assertFalse(medal.defaultHintFa.contains("انتظار"))
+            assertFalse(medal.editionCode.contains(Regex("[A-Z]{3,}")))
+        }
 
         val dirtyToken = "  bot123456789:AAFake_Token-With_Colon\nPart  "
         val telegramUrl = repo.buildTelegramSendMessageUrl(dirtyToken)
@@ -120,7 +243,6 @@ class ExampleRobolectricTest {
             telegramUrl,
         )
 
-        // Parity with Telegram Bot inviteCode(id) = Number(id).toString(36).toUpperCase()
         assertEquals("CSP-21I3TB", repo.deterministicInviteCode("123456719"))
         assertEquals("21I3TB", repo.rawInviteSlug("123456719"))
     }

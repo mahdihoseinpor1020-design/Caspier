@@ -45,6 +45,13 @@ interface SupabaseApi {
     ): Response<List<WaitlistRowDto>>
 
     @PATCH("rest/v1/maz_waitlist")
+    suspend fun patchWaitlistPolicy(
+        @Query("telegram_user_id") telegramUserIdFilter: String,
+        @Body patch: WaitlistPolicyPatchDto,
+        @Header("Prefer") prefer: String = "return=representation",
+    ): Response<List<WaitlistRowDto>>
+
+    @PATCH("rest/v1/maz_waitlist")
     suspend fun eraseWaitlistUser(
         @Query("telegram_user_id") telegramUserIdFilter: String,
         @Body patch: WaitlistErasePatchDto,

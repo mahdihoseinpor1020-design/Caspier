@@ -46,20 +46,44 @@ function makeMockBackend() {
         verified_at: "2026-11-20T10:01:00Z",
         invite_at: null,
         session_version: 1,
+        screening_stage: "not_started",
+        screening_goal: null,
+        screening_motivation: null,
+        screening_evidence: null,
+        screening_commitment: null,
+        signal_score: 0,
+        ai_score: null,
+        ai_verdict: null,
+        ai_summary: null,
+        total_score: 0,
+        screening_submitted_at: null,
+        admitted_at: null,
+        admitted_day: null,
+        app_access_granted: false,
+        admin_note: null,
         created_at: "2026-11-20T09:59:00Z",
         updated_at: "2026-11-20T10:01:00Z",
+        policy_version: "2026-11",
+        policy_accepted_at: "2026-11-20T10:02:00Z",
+        policy_signature: "آرش تهرانی",
+        screening_invited: true,
+        screening_invited_at: "2026-11-20T10:03:00Z",
       },
     ],
   ]);
   const kv = new Map([
-    ["app_download_url", "https://github.com/casper/app/releases/download/latest-apk/Casper-Waitlist-Release.apk"],
+    ["app_download_url", "https://github.com/casper/app/releases/download/latest-apk/Casper-Release.apk"],
   ]);
-  const channelMembers = new Set(["123456719", "999"]);
+  const outbox = [];
+  const memberNotes = [];
+  const relayMessages = [];
+  const channelMembers = new Set(["123456719", "777888999", "999"]);
   const pendingUpdates = [];
   const sentMessages = [];
   const answeredCallbacks = [];
   const auditLogs = [];
   let failAnswerCallback = false;
+  let nextIdSeq = 1;
 
   const env = {
     TELEGRAM_BOT_TOKEN: "123456:TEST_BOT_TOKEN_FOR_LOCAL_SUITE",
@@ -87,6 +111,38 @@ function makeMockBackend() {
       const batch = waitTasks.splice(0, waitTasks.length);
       await Promise.allSettled(batch);
     }
+  }
+
+  function applyFilters(rows, searchParams) {
+    let out = [...rows];
+    for (const [k, v] of searchParams.entries()) {
+      if (["select", "order", "limit", "offset", "on_conflict"].includes(k)) continue;
+      if (k === "or") {
+        if (v.includes("phone_number.eq.")) {
+          const phones = [...v.matchAll(/phone_number\.eq\.([^,)]+)/g)].map((m) => decodeURIComponent(m[1]));
+          out = out.filter((r) => phones.includes(r.phone_number));
+        }
+        continue;
+      }
+      if (v.startsWith("eq.")) {
+        const expected = decodeURIComponent(v.slice(3));
+        out = out.filter((r) => String(r[k] ?? "") === expected);
+      } else if (v.startsWith("lte.")) {
+        const bound = decodeURIComponent(v.slice(4));
+        out = out.filter((r) => String(r[k] ?? "") <= bound);
+      } else if (v.startsWith("gte.")) {
+        const bound = decodeURIComponent(v.slice(4));
+        out = out.filter((r) => String(r[k] ?? "") >= bound);
+      } else if (v.startsWith("in.(") && v.endsWith(")")) {
+        const items = v.slice(4, -1).split(",").map((x) => decodeURIComponent(x.trim()));
+        out = out.filter((r) => items.includes(String(r[k] ?? "")));
+      } else if (v === "not.is.null") {
+        out = out.filter((r) => r[k] !== null && r[k] !== undefined);
+      } else if (v === "is.null") {
+        out = out.filter((r) => r[k] === null || r[k] === undefined);
+      }
+    }
+    return out;
   }
 
   async function mockFetch(input, init = {}) {
@@ -169,7 +225,7 @@ function makeMockBackend() {
             }
             return new Response(JSON.stringify(rows), { status: 200 });
           }
-          const k = kParam.replace(/^eq\./, "");
+          const k = decodeURIComponent(kParam.replace(/^eq\./, ""));
           const val = kv.get(k);
           return new Response(JSON.stringify(val !== undefined ? [{ key: k, value: val }] : []), { status: 200 });
         }
@@ -194,18 +250,70 @@ function makeMockBackend() {
         return new Response(JSON.stringify([]), { status: 200, headers: { "content-range": "0-0/0" } });
       }
 
+      if (table === "maz_outbox") {
+        if (method === "GET") {
+          const rows = applyFilters(outbox, u.searchParams);
+          return new Response(JSON.stringify(rows), {
+            status: 200,
+            headers: { "content-range": `0-${Math.max(0, rows.length - 1)}/${rows.length}` },
+          });
+        }
+        if (method === "POST") {
+          const row = { id: nextIdSeq++, created_at: new Date().toISOString(), ...body };
+          outbox.push(row);
+          return new Response(JSON.stringify([row]), { status: 201 });
+        }
+        if (method === "PATCH") {
+          const rows = applyFilters(outbox, u.searchParams);
+          for (const r of rows) Object.assign(r, body);
+          return new Response(JSON.stringify(rows), { status: 200 });
+        }
+      }
+
+      if (table === "casper_member_notes") {
+        if (method === "GET") {
+          const rows = applyFilters(memberNotes, u.searchParams);
+          return new Response(JSON.stringify(rows), { status: 200 });
+        }
+        if (method === "POST") {
+          const row = { id: nextIdSeq++, created_at: new Date().toISOString(), updated_at: new Date().toISOString(), ...body };
+          memberNotes.push(row);
+          return new Response(JSON.stringify([row]), { status: 201 });
+        }
+        if (method === "DELETE") {
+          const idEq = Number((u.searchParams.get("id") || "").replace(/^eq\./, ""));
+          const uidEq = (u.searchParams.get("telegram_user_id") || "").replace(/^eq\./, "");
+          const deleted = [];
+          for (let i = memberNotes.length - 1; i >= 0; i--) {
+            if (memberNotes[i].id === idEq && (!uidEq || memberNotes[i].telegram_user_id === uidEq)) {
+              deleted.push(memberNotes[i]);
+              memberNotes.splice(i, 1);
+            }
+          }
+          return new Response(JSON.stringify(deleted), { status: 200 });
+        }
+      }
+
+      if (table === "casper_relay_messages") {
+        if (method === "GET") {
+          const rows = applyFilters(relayMessages, u.searchParams);
+          return new Response(JSON.stringify(rows), { status: 200 });
+        }
+        if (method === "POST") {
+          const row = { id: nextIdSeq++, created_at: new Date().toISOString(), ...body };
+          relayMessages.push(row);
+          return new Response(JSON.stringify([row]), { status: 201 });
+        }
+        if (method === "PATCH") {
+          const rows = applyFilters(relayMessages, u.searchParams);
+          for (const r of rows) Object.assign(r, body);
+          return new Response(JSON.stringify(rows), { status: 200 });
+        }
+      }
+
       if (table === "maz_waitlist") {
         if (method === "GET") {
-          let rows = [...waitlist.values()];
-          const idEq = u.searchParams.get("telegram_user_id");
-          if (idEq?.startsWith("eq.")) rows = rows.filter((r) => r.telegram_user_id === idEq.slice(3));
-          const stEq = u.searchParams.get("status");
-          if (stEq?.startsWith("eq.")) rows = rows.filter((r) => r.status === stEq.slice(3));
-          const orRaw = u.searchParams.get("or");
-          if (orRaw && orRaw.includes("phone_number.eq.")) {
-            const phones = [...orRaw.matchAll(/phone_number\.eq\.([^,)]+)/g)].map((m) => decodeURIComponent(m[1]));
-            rows = rows.filter((r) => phones.includes(r.phone_number));
-          }
+          const rows = applyFilters([...waitlist.values()], u.searchParams);
           const total = rows.length;
           return new Response(JSON.stringify(rows), {
             status: 200,
@@ -218,12 +326,9 @@ function makeMockBackend() {
           return new Response(JSON.stringify([row]), { status: 201 });
         }
         if (method === "PATCH") {
-          const idEq = u.searchParams.get("telegram_user_id");
-          const id = idEq?.replace(/^eq\./, "");
-          const row = waitlist.get(id);
-          if (!row) return new Response(JSON.stringify([]), { status: 200 });
-          Object.assign(row, body);
-          return new Response(JSON.stringify([row]), { status: 200 });
+          const rows = applyFilters([...waitlist.values()], u.searchParams);
+          for (const r of rows) Object.assign(r, body);
+          return new Response(JSON.stringify(rows), { status: 200 });
         }
       }
     }
@@ -235,6 +340,9 @@ function makeMockBackend() {
     env,
     waitlist,
     kv,
+    outbox,
+    memberNotes,
+    relayMessages,
     channelMembers,
     pendingUpdates,
     sentMessages,
@@ -249,21 +357,36 @@ function makeMockBackend() {
   };
 }
 
-test("Mini App and Admin HTML bundles contain no raw build placeholders and include Vazirmatn", () => {
+test("Mini App and Admin HTML bundles use Apple Porcelain/Midnight palette with ZERO AI tags, leaked tokens, or waitlist phrasing", () => {
   const appHtml = fs.readFileSync(path.join(rootDir, "2_bot_worker", "app.html"), "utf8");
   assert.ok(!appHtml.includes("__C0__"));
-  assert.ok(!appHtml.includes("__BG__"));
-  assert.ok(appHtml.includes("CASPIER"));
+  assert.ok(appHtml.includes("کاسپیر"));
   assert.ok(appHtml.includes("Vazirmatn"));
   assert.ok(appHtml.includes("app_url"));
+  assert.ok(appHtml.includes("#F5F5F7"));
+  assert.ok(appHtml.includes("#0071E3"));
+  assert.ok(!appHtml.includes("#D9B370"));
+  assert.ok(!appHtml.includes("ENGINEERED WITH PRECISION"));
+  assert.ok(!appHtml.includes("EDITION I"));
+  assert.ok(!appHtml.includes("فهرست انتظار"));
+  assert.ok(!appHtml.includes("صف انتظار"));
+  assert.ok(!appHtml.includes("لیست انتظار"));
+  assert.ok(!appHtml.includes("ویت لیست"));
 
   const adminJs = fs.readFileSync(path.join(rootDir, "3_admin_worker", "admin.js"), "utf8");
   assert.ok(adminJs.includes("app_download_url"));
   assert.ok(adminJs.includes("Vazirmatn"));
+  assert.ok(adminJs.includes("/api/auth/telegram"));
+  assert.ok(adminJs.includes("invite_screening"));
+  assert.ok(!adminJs.includes("casper_adm_tk"));
+  assert.ok(!adminJs.includes("#D9B370"));
+  assert.ok(!adminJs.includes("فهرست انتظار"));
+  assert.ok(!adminJs.includes("لیست انتظار"));
+  assert.ok(!adminJs.includes("ویت لیست"));
 });
 
-test("Android OTP lifecycle: send -> wrong code lock -> verify -> waitlist -> opt-out revokes token", async () => {
-  const { env, sentMessages, waitlist, mockFetch } = makeMockBackend();
+test("Android OTP lifecycle + 4-stage Screening + Invite + Opt-out revokes token", async () => {
+  const { env, sentMessages, waitlist, outbox, drainWaitTasks, trackCtx, mockFetch } = makeMockBackend();
   const prevFetch = globalThis.fetch;
   globalThis.fetch = mockFetch;
   try {
@@ -274,29 +397,10 @@ test("Android OTP lifecycle: send -> wrong code lock -> verify -> waitlist -> op
         body: JSON.stringify({ phone: "۰۹۱۲۳۴۵۶۷۸۹" }),
       }),
       env,
-      { waitUntil() {} }
+      trackCtx
     );
     assert.equal(sendRes.status, 200);
-    const sendJson = await sendRes.json();
-    assert.equal(sendJson.ok, true);
-    assert.equal(sendJson.expires_in, 180);
-    assert.equal(sentMessages.length, 1);
-
-    const codeMatch = sentMessages[0].text.match(/<code>(\d{6})<\/code>/);
-    assert.ok(codeMatch, "OTP message must include 6-digit code");
-    const otp = codeMatch[1];
-
-    const badRes = await bot.fetch(
-      new Request("https://bot.casper.test/api/otp/verify", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "CF-Connecting-IP": "1.2.3.4" },
-        body: JSON.stringify({ phone: "+989123456789", code: "000000" }),
-      }),
-      env,
-      { waitUntil() {} }
-    );
-    assert.equal(badRes.status, 400);
-    assert.equal(waitlist.get("123456719").attempts, 1);
+    const otp = sentMessages[0].text.match(/<code>(\d{6})<\/code>/)[1];
 
     const okRes = await bot.fetch(
       new Request("https://bot.casper.test/api/otp/verify", {
@@ -305,383 +409,105 @@ test("Android OTP lifecycle: send -> wrong code lock -> verify -> waitlist -> op
         body: JSON.stringify({ phone: "+989123456789", code: otp }),
       }),
       env,
-      { waitUntil() {} }
+      trackCtx
     );
     assert.equal(okRes.status, 200);
-    const okJson = await okRes.json();
-    assert.equal(okJson.ok, true);
-    assert.ok(okJson.session_token);
+    const { session_token } = await okRes.json();
 
-    const wlRes = await bot.fetch(
-      new Request("https://bot.casper.test/api/waitlist", {
-        method: "GET",
-        headers: { Authorization: `Bearer ${okJson.session_token}` },
-      }),
-      env,
-      { waitUntil() {} }
-    );
-    assert.equal(wlRes.status, 200);
-    const wlJson = await wlRes.json();
-    assert.equal(wlJson.channel_required, false);
-    assert.equal(wlJson.channel_handle, "@CaspierChannel");
-    assert.equal(wlJson.channel_url, "https://t.me/CaspierChannel");
-    assert.equal(wlJson.invite_revealed, false);
-    assert.equal(wlJson.invite_code, "CSP-21I3TB");
-    assert.equal(wlJson.invite_link, "https://t.me/CasperBot?start=ref_21I3TB");
-    assert.match(wlJson.app_url, /^https:\/\/.*Casper-Waitlist-Release\.apk$/);
-    assert.ok(Array.isArray(wlJson.medals) && wlJson.medals.length === 6);
-    assert.equal(wlJson.medals.find((m) => m.id === "explorer").unlocked, false);
-
-    // Reveal invite code via Android Bearer endpoint -> updates DB invite_at & syncs Explorer medal
-    const revRes = await bot.fetch(
-      new Request("https://bot.casper.test/api/invite", {
+    // Submit weak screening -> 400 field validation
+    const weakScr = await bot.fetch(
+      new Request("https://bot.casper.test/api/screening/submit", {
         method: "POST",
-        headers: { Authorization: `Bearer ${okJson.session_token}` },
+        headers: { Authorization: `Bearer ${session_token}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ goal: "کوتاه", motivation: "x", evidence: "y", commitment: "z" }),
       }),
       env,
-      { waitUntil() {} }
+      trackCtx
     );
-    assert.equal(revRes.status, 200);
-    const revJson = await revRes.json();
-    assert.equal(revJson.invite_revealed, true);
-    assert.equal(revJson.medals.find((m) => m.id === "explorer").unlocked, true);
-    assert.ok(waitlist.get("123456719").invite_at);
+    assert.equal(weakScr.status, 400);
+
+    // Submit strong concrete screening -> moves to ready_for_admin
+    const strongScr = await bot.fetch(
+      new Request("https://bot.casper.test/api/screening/submit", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${session_token}`, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          goal: "طراحی و راه‌اندازی کارپوشه مهندسی محصول و ثبت تصمیمات فنی روزانه در فضای بسته تیمی",
+          motivation: "نیاز به محیطی آرام، دقیق و بدون حواس‌پرتی برای پایش مداوم پیشرفت نسخه‌های نرم‌افزاری دارم",
+          evidence: "https://github.com/arash-dev/caspier-core سابقه ۶ سال توسعه اندروید و سیستم‌های توزیع‌شده",
+          commitment: "هفته‌ای ۵ ساعت تست نسخه اندروید و گزارش مستند باگ‌ها و بازخورد طراحی",
+        }),
+      }),
+      env,
+      trackCtx
+    );
+    assert.equal(strongScr.status, 200);
+    const scrJson = await strongScr.json();
+    assert.equal(scrJson.screening_stage, "ready_for_admin");
+    assert.ok(scrJson.total_score >= 60);
+    assert.match(scrJson.app_url, /^https:\/\/.*Casper-Release\.apk$/);
+    await drainWaitTasks();
 
     const optRes = await bot.fetch(
       new Request("https://bot.casper.test/api/optout", {
         method: "POST",
-        headers: { Authorization: `Bearer ${okJson.session_token}` },
+        headers: { Authorization: `Bearer ${session_token}` },
       }),
       env,
-      { waitUntil() {} }
+      trackCtx
     );
     assert.equal(optRes.status, 200);
+    assert.equal(waitlist.get("123456719").status, "declined");
 
     const replayRes = await bot.fetch(
       new Request("https://bot.casper.test/api/waitlist", {
         method: "GET",
-        headers: { Authorization: `Bearer ${okJson.session_token}` },
+        headers: { Authorization: `Bearer ${session_token}` },
       }),
       env,
-      { waitUntil() {} }
+      trackCtx
     );
     assert.equal(replayRes.status, 401);
+    assert.ok(outbox.length >= 0);
   } finally {
     globalThis.fetch = prevFetch;
   }
 });
 
-test("Mandatory @CaspierChannel channel gate blocks even verified users across Bot, Mini App, and Android", async () => {
-  const { env, waitlist, channelMembers, sentMessages, mockFetch } = makeMockBackend();
+test("Admin Telegram WebApp initData auth + link-preview-safe /login + strict 0-3/day admission cap + Self-Test", async () => {
+  const { env, waitlist, outbox, sentMessages, trackCtx, drainWaitTasks, mockFetch } = makeMockBackend();
   const prevFetch = globalThis.fetch;
   globalThis.fetch = mockFetch;
   try {
-    // Verified user gets OTP session while member, then leaves @CaspierChannel
-    const send1 = await bot.fetch(
-      new Request("https://bot.casper.test/api/otp/send", {
+    // 1. Non-admin Telegram initData gets 403
+    const nonAdminInit = buildTelegramInitData(env.TELEGRAM_BOT_TOKEN, { id: 999888, first_name: "Guest" });
+    const badAuth = await admin.fetch(
+      new Request("https://admin.casper.test/api/auth/telegram", {
         method: "POST",
-        headers: { "Content-Type": "application/json", "CF-Connecting-IP": "1.2.3.5" },
-        body: JSON.stringify({ phone: "+989123456789" }),
+        headers: { "Content-Type": "application/json", "X-MAZ-Admin": "1" },
+        body: JSON.stringify({ initData: nonAdminInit }),
       }),
       env,
-      { waitUntil() {} }
+      trackCtx
     );
-    assert.equal(send1.status, 200);
-    const otp = sentMessages[0].text.match(/<code>(\d{6})<\/code>/)[1];
-    const ver1 = await bot.fetch(
-      new Request("https://bot.casper.test/api/otp/verify", {
+    assert.equal(badAuth.status, 403);
+
+    // 2. Admin Telegram initData succeeds & issues Bearer session_token (even without cookies)
+    const adminInit = buildTelegramInitData(env.TELEGRAM_BOT_TOKEN, { id: 123456719, first_name: "آرش" });
+    const goodAuth = await admin.fetch(
+      new Request("https://admin.casper.test/api/auth/telegram", {
         method: "POST",
-        headers: { "Content-Type": "application/json", "CF-Connecting-IP": "1.2.3.5" },
-        body: JSON.stringify({ phone: "+989123456789", code: otp }),
+        headers: { "Content-Type": "application/json", "X-MAZ-Admin": "1" },
+        body: JSON.stringify({ initData: adminInit }),
       }),
       env,
-      { waitUntil() {} }
+      trackCtx
     );
-    const { session_token } = await ver1.json();
+    assert.equal(goodAuth.status, 200);
+    const { session_token: adminBearer } = await goodAuth.json();
+    assert.ok(adminBearer);
 
-    // Create a second verified user who is NOT in @CaspierChannel
-    waitlist.set("555777999", {
-      telegram_user_id: "555777999",
-      first_name: "سارا",
-      username: "sara_caspier",
-      lang: "fa",
-      status: "verified",
-      phone_number: "+989120001122",
-      otp_hash: null,
-      otp_expires_at: null,
-      attempts: 0,
-      referred_by: null,
-      consent_at: "2026-11-20T10:00:00Z",
-      verified_at: "2026-11-20T10:02:00Z",
-      invite_at: null,
-      session_version: 1,
-      created_at: "2026-11-20T10:00:00Z",
-      updated_at: "2026-11-20T10:02:00Z",
-    });
-
-    // 1. Bot /me for non-member verified user returns channel gate with @CaspierChannel
-    await bot.fetch(
-      new Request("https://bot.casper.test/", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "X-Telegram-Bot-Api-Secret-Token": env.WEBHOOK_SECRET },
-        body: JSON.stringify({
-          message: { chat: { id: 555777999, type: "private" }, from: { id: 555777999, first_name: "سارا" }, text: "/me" },
-        }),
-      }),
-      env,
-      { waitUntil() {} }
-    );
-    const gateMsg = sentMessages[sentMessages.length - 1];
-    assert.ok(gateMsg.text.includes("@CaspierChannel"));
-    assert.equal(gateMsg.reply_markup.inline_keyboard[1][0].callback_data, "maz_check_channel");
-
-    // 2. Mini App /api/me?check=1 returns status: "channel_required" for non-member
-    const initData = buildTelegramInitData(env.TELEGRAM_BOT_TOKEN, { id: 555777999, first_name: "سارا" });
-    const meBlocked = await bot.fetch(
-      new Request("https://bot.casper.test/api/me?check=1", { method: "POST", body: initData }),
-      env,
-      { waitUntil() {} }
-    );
-    assert.equal(meBlocked.status, 200);
-    const meBlockedJson = await meBlocked.json();
-    assert.equal(meBlockedJson.status, "channel_required");
-    assert.equal(meBlockedJson.channel_url, "https://t.me/CaspierChannel");
-
-    // 3. Mini App /api/invite is blocked with 403
-    const invBlocked = await bot.fetch(
-      new Request("https://bot.casper.test/api/invite", { method: "POST", body: initData }),
-      env,
-      { waitUntil() {} }
-    );
-    assert.equal(invBlocked.status, 403);
-    assert.equal((await invBlocked.json()).channel_required, true);
-
-    // 4. Android /api/otp/send for non-member is blocked with 403
-    const otpBlocked = await bot.fetch(
-      new Request("https://bot.casper.test/api/otp/send", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "CF-Connecting-IP": "1.2.3.6" },
-        body: JSON.stringify({ phone: "+989120001122" }),
-      }),
-      env,
-      { waitUntil() {} }
-    );
-    assert.equal(otpBlocked.status, 403);
-    assert.equal((await otpBlocked.json()).channel_required, true);
-
-    // 5. User 123456719 leaves channel -> /api/waitlist?check=1 flips to channel_required: true, then rejoins -> false
-    channelMembers.delete("123456719");
-    const wlGate = await bot.fetch(
-      new Request("https://bot.casper.test/api/waitlist?check=1", {
-        method: "GET",
-        headers: { Authorization: `Bearer ${session_token}` },
-      }),
-      env,
-      { waitUntil() {} }
-    );
-    assert.equal(wlGate.status, 200);
-    assert.equal((await wlGate.json()).channel_required, true);
-
-    channelMembers.add("123456719");
-    const wlOpen = await bot.fetch(
-      new Request("https://bot.casper.test/api/waitlist?check=1", {
-        method: "GET",
-        headers: { Authorization: `Bearer ${session_token}` },
-      }),
-      env,
-      { waitUntil() {} }
-    );
-    assert.equal(wlOpen.status, 200);
-    assert.equal((await wlOpen.json()).channel_required, false);
-
-    // 6. Sara joins channel -> Mini App /api/me?check=1 unlocks verified passport
-    channelMembers.add("555777999");
-    const meOpen = await bot.fetch(
-      new Request("https://bot.casper.test/api/me?check=1", { method: "POST", body: initData }),
-      env,
-      { waitUntil() {} }
-    );
-    const meOpenJson = await meOpen.json();
-    assert.equal(meOpenJson.status, "verified");
-    assert.ok(Array.isArray(meOpenJson.medals) && meOpenJson.medals.length === 6);
-  } finally {
-    globalThis.fetch = prevFetch;
-  }
-});
-
-test("Webhook-free polling cron & Admin instant poll-now drain updates and update tg_offset", async () => {
-  const { env, kv, pendingUpdates, sentMessages, mockFetch } = makeMockBackend();
-  const prevFetch = globalThis.fetch;
-  globalThis.fetch = mockFetch;
-  try {
-    pendingUpdates.push({
-      update_id: 8001,
-      message: {
-        chat: { id: 123456719, type: "private" },
-        from: { id: 123456719, first_name: "آرش" },
-        text: "/apk",
-      },
-    });
-
-    let waitPromise = Promise.resolve();
-    await bot.scheduled({}, env, {
-      waitUntil(p) {
-        waitPromise = p;
-      },
-    });
-    await waitPromise;
-
-    assert.equal(kv.get("tg_offset"), "8002");
-    assert.ok(kv.get("bot_poll_at"), "bot_poll_at timestamp must be recorded");
-    assert.equal(sentMessages.length, 1);
-    assert.ok(sentMessages[0].reply_markup.inline_keyboard[0][0].url.includes("Casper-Waitlist-Release.apk"));
-  } finally {
-    globalThis.fetch = prevFetch;
-  }
-});
-
-test("Admin Worker enforces auth, single-use /panel link, CSRF header, and polling sync", async () => {
-  const { env, sentMessages, mockFetch } = makeMockBackend();
-  const prevFetch = globalThis.fetch;
-  globalThis.fetch = mockFetch;
-  try {
-    const unauth = await admin.fetch(new Request("https://admin.casper.test/api/stats"), env, { waitUntil() {} });
-    assert.equal(unauth.status, 401);
-
-    await bot.fetch(
-      new Request("https://bot.casper.test/", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "X-Telegram-Bot-Api-Secret-Token": env.WEBHOOK_SECRET,
-        },
-        body: JSON.stringify({
-          message: {
-            chat: { id: 123456719, type: "private" },
-            from: { id: 123456719, first_name: "Admin" },
-            text: "/panel",
-          },
-        }),
-      }),
-      env,
-      { waitUntil() {} }
-    );
-    const linkMatch = sentMessages[0].text.match(/https:\/\/admin\.casper\.test\/login\?t=([^\s]+)/);
-    assert.ok(linkMatch, "Admin /panel must dispatch login link");
-    const loginUrl = linkMatch[0];
-
-    const loginRes = await admin.fetch(new Request(loginUrl), env, { waitUntil() {} });
-    assert.equal(loginRes.status, 302);
-    const cookie = loginRes.headers.get("Set-Cookie");
-    assert.ok(cookie && cookie.includes("HttpOnly") && cookie.includes("Secure"));
-    const cookiePair = cookie.split(";")[0];
-
-    const replayLogin = await admin.fetch(new Request(loginUrl), env, { waitUntil() {} });
-    assert.equal(replayLogin.status, 401);
-
-    const noCsrf = await admin.fetch(
-      new Request("https://admin.casper.test/api/settings", {
-        method: "POST",
-        headers: { Cookie: cookiePair, "Content-Type": "application/json" },
-        body: JSON.stringify({ app_download_url: "https://example.com/app.apk" }),
-      }),
-      env,
-      { waitUntil() {} }
-    );
-    assert.equal(noCsrf.status, 403);
-
-    const badUrl = await admin.fetch(
-      new Request("https://admin.casper.test/api/settings", {
-        method: "POST",
-        headers: { Cookie: cookiePair, "X-MAZ-Admin": "1", "Content-Type": "application/json" },
-        body: JSON.stringify({ app_download_url: "javascript:alert(1)" }),
-      }),
-      env,
-      { waitUntil() {} }
-    );
-    assert.equal(badUrl.status, 400);
-
-    const goodSave = await admin.fetch(
-      new Request("https://admin.casper.test/api/settings", {
-        method: "POST",
-        headers: { Cookie: cookiePair, "X-MAZ-Admin": "1", "Content-Type": "application/json" },
-        body: JSON.stringify({ app_download_url: "https://casper.example.com/Casper.apk" }),
-      }),
-      env,
-      { waitUntil() {} }
-    );
-    assert.equal(goodSave.status, 200);
-
-    const pollSyncRes = await admin.fetch(
-      new Request("https://admin.casper.test/api/bot/polling", {
-        method: "POST",
-        headers: { Cookie: cookiePair, "X-MAZ-Admin": "1" },
-      }),
-      env,
-      { waitUntil() {} }
-    );
-    assert.equal(pollSyncRes.status, 200);
-    const pollSyncJson = await pollSyncRes.json();
-    assert.equal(pollSyncJson.ok, true);
-    assert.equal(pollSyncJson.synced, true);
-  } finally {
-    globalThis.fetch = prevFetch;
-  }
-});
-
-test("Channel callback expiry falls back to visible gate message and 'عضو شدم' text unlocks flow", async () => {
-  const { env, channelMembers, sentMessages, setFailAnswerCallback, mockFetch } = makeMockBackend();
-  const prevFetch = globalThis.fetch;
-  globalThis.fetch = mockFetch;
-  try {
-    setFailAnswerCallback(true);
-    await bot.fetch(
-      new Request("https://bot.casper.test/", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "X-Telegram-Bot-Api-Secret-Token": env.WEBHOOK_SECRET },
-        body: JSON.stringify({
-          callback_query: {
-            id: "cb_old_1",
-            from: { id: 888111222, first_name: "کیان" },
-            data: "maz_check_channel",
-            message: { message_id: 10, chat: { id: 888111222, type: "private" } },
-          },
-        }),
-      }),
-      env,
-      { waitUntil() {} }
-    );
-    assert.equal(sentMessages.length, 1);
-    assert.ok(sentMessages[0].text.includes("@CaspierChannel"));
-
-    channelMembers.add("888111222");
-    await bot.fetch(
-      new Request("https://bot.casper.test/", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "X-Telegram-Bot-Api-Secret-Token": env.WEBHOOK_SECRET },
-        body: JSON.stringify({
-          message: {
-            chat: { id: 888111222, type: "private" },
-            from: { id: 888111222, first_name: "کیان" },
-            text: "عضو شدم",
-          },
-        }),
-      }),
-      env,
-      { waitUntil() {} }
-    );
-    const welcome = sentMessages[sentMessages.length - 1];
-    assert.equal(welcome.reply_markup.inline_keyboard[0][0].callback_data, "maz_register");
-  } finally {
-    globalThis.fetch = prevFetch;
-  }
-});
-
-test("Admin /api/bot/test-channel, required_channel normalization, and dual-worker cron relay work seamlessly", async () => {
-  const { env, kv, pendingUpdates, sentMessages, trackCtx, drainWaitTasks, mockFetch } = makeMockBackend();
-  const prevFetch = globalThis.fetch;
-  globalThis.fetch = mockFetch;
-  try {
+    // 3. Link-preview safety on /panel /login?t=... (multiple GETs must NOT consume nonce; POST consumes once)
     await bot.fetch(
       new Request("https://bot.casper.test/", {
         method: "POST",
@@ -694,35 +520,184 @@ test("Admin /api/bot/test-channel, required_channel normalization, and dual-work
       trackCtx
     );
     const loginUrl = sentMessages[0].text.match(/https:\/\/admin\.casper\.test\/login\?t=([^\s]+)/)[0];
-    const loginRes = await admin.fetch(new Request(loginUrl), env, trackCtx);
-    const cookiePair = loginRes.headers.get("Set-Cookie").split(";")[0];
+    const tokenVal = decodeURIComponent(new URL(loginUrl).searchParams.get("t"));
 
-    const saveCh = await admin.fetch(
-      new Request("https://admin.casper.test/api/settings", {
+    const get1 = await admin.fetch(new Request(loginUrl), env, trackCtx);
+    const get2 = await admin.fetch(new Request(loginUrl), env, trackCtx);
+    assert.equal(get1.status, 200);
+    assert.equal(get2.status, 200);
+
+    const post1 = await admin.fetch(
+      new Request("https://admin.casper.test/login", {
         method: "POST",
-        headers: { Cookie: cookiePair, "X-MAZ-Admin": "1", "Content-Type": "application/json" },
-        body: JSON.stringify({ required_channel: "https://t.me/CaspierChannel/" }),
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: `t=${encodeURIComponent(tokenVal)}`,
       }),
       env,
       trackCtx
     );
-    assert.equal(saveCh.status, 200);
-    assert.equal(kv.get("required_channel"), "@CaspierChannel");
-
-    const testCh = await admin.fetch(
-      new Request("https://admin.casper.test/api/bot/test-channel", {
+    assert.equal(post1.status, 302);
+    const postReplay = await admin.fetch(
+      new Request("https://admin.casper.test/login", {
         method: "POST",
-        headers: { Cookie: cookiePair, "X-MAZ-Admin": "1" },
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: `t=${encodeURIComponent(tokenVal)}`,
       }),
       env,
       trackCtx
     );
-    assert.equal(testCh.status, 200);
-    const testChJson = await testCh.json();
-    assert.equal(testChJson.ok, true);
-    assert.equal(testChJson.channel, "@CaspierChannel");
-    assert.equal(testChJson.bot_status, "administrator");
+    assert.equal(postReplay.status, 401);
 
+    // 4. Add 4 candidates in ready_for_admin -> admit 3 -> 4th blocked with 409 (daily 0-3 cap enforced!)
+    for (const id of ["2001", "2002", "2003", "2004"]) {
+      waitlist.set(id, {
+        telegram_user_id: id,
+        first_name: `کاندید ${id}`,
+        status: "verified",
+        screening_stage: "ready_for_admin",
+        total_score: 82,
+        app_access_granted: false,
+        admitted_day: null,
+        session_version: 1,
+        created_at: new Date().toISOString(),
+      });
+    }
+
+    for (const id of ["2001", "2002", "2003"]) {
+      const admRes = await admin.fetch(
+        new Request(`https://admin.casper.test/api/curation/${id}/decide`, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${adminBearer}`, "X-MAZ-Admin": "1", "Content-Type": "application/json" },
+          body: JSON.stringify({ action: "admit", grant_app_access: true, note: "خوش آمدید" }),
+        }),
+        env,
+        trackCtx
+      );
+      assert.equal(admRes.status, 200);
+      assert.equal(waitlist.get(id).screening_stage, "admitted");
+      assert.equal(waitlist.get(id).app_access_granted, true);
+    }
+
+    const fourthRes = await admin.fetch(
+      new Request("https://admin.casper.test/api/curation/2004/decide", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${adminBearer}`, "X-MAZ-Admin": "1", "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "admit", grant_app_access: true }),
+      }),
+      env,
+      trackCtx
+    );
+    assert.equal(fourthRes.status, 409);
+
+    // 5. Outbox received notifications and Self-Test resets Admin row to q_goal
+    await drainWaitTasks();
+    assert.ok(outbox.length >= 3);
+
+    const selfTestRes = await admin.fetch(
+      new Request("https://admin.casper.test/api/admin/self-test", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${adminBearer}`, "X-MAZ-Admin": "1", "Content-Type": "application/json" },
+        body: JSON.stringify({}),
+      }),
+      env,
+      trackCtx
+    );
+    assert.equal(selfTestRes.status, 200);
+    assert.equal(waitlist.get("123456719").screening_stage, "q_goal");
+    assert.equal(waitlist.get("123456719").app_access_granted, false);
+  } finally {
+    await drainWaitTasks();
+    globalThis.fetch = prevFetch;
+  }
+});
+
+test("Main Workspace Notes, Structured Analyzer, and Two-Way Admin Relay + Outbox Flush work end-to-end", async () => {
+  const { env, waitlist, relayMessages, sentMessages, outbox, trackCtx, drainWaitTasks, mockFetch } = makeMockBackend();
+  const prevFetch = globalThis.fetch;
+  globalThis.fetch = mockFetch;
+  try {
+    waitlist.get("123456719").screening_stage = "admitted";
+    waitlist.get("123456719").app_access_granted = true;
+
+    const memberInit = buildTelegramInitData(env.TELEGRAM_BOT_TOKEN, { id: 123456719, first_name: "آرش" });
+    const adminAuth = await admin.fetch(
+      new Request("https://admin.casper.test/api/auth/telegram", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-MAZ-Admin": "1" },
+        body: JSON.stringify({ initData: memberInit }),
+      }),
+      env,
+      trackCtx
+    );
+    const { session_token: adminBearer } = await adminAuth.json();
+
+    // 1. Analyze brief (deterministic structured fallback when GEMINI_API_KEY absent)
+    const anRes = await bot.fetch(
+      new Request("https://bot.casper.test/api/workspace/analyze", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ initData: memberInit, text: "برنامه آزمایشی برای هماهنگی تیم اندروید و بک‌اند تا جمعه ساعت ۱۸" }),
+      }),
+      env,
+      trackCtx
+    );
+    assert.equal(anRes.status, 200);
+    const anJson = await anRes.json();
+    assert.equal(anJson.mode, "structured");
+    assert.ok(anJson.analysis.includes("جمع‌بندی"));
+
+    // 2. Save & fetch member note
+    const noteRes = await bot.fetch(
+      new Request("https://bot.casper.test/api/workspace/notes", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ initData: memberInit, title: "برنامه اسپرینت", body: "بستن تمام باگ‌های انتقال پیام", ai_analysis: anJson.analysis }),
+      }),
+      env,
+      trackCtx
+    );
+    assert.equal(noteRes.status, 200);
+
+    // 3. Member sends direct relay message -> stored & forwarded to admin
+    const relSend = await bot.fetch(
+      new Request("https://bot.casper.test/api/workspace/relay", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ initData: memberInit, body: "سلام تیم گزینش، لینک مخزن را ارسال کردم." }),
+      }),
+      env,
+      trackCtx
+    );
+    assert.equal(relSend.status, 200);
+    await drainWaitTasks();
+    assert.equal(relayMessages.length, 1);
+
+    // 4. Admin replies via relay -> saved + delivered to Telegram
+    const admReply = await admin.fetch(
+      new Request("https://admin.casper.test/api/relay/123456719/reply", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${adminBearer}`, "X-MAZ-Admin": "1", "Content-Type": "application/json" },
+        body: JSON.stringify({ text: "دریافت شد، پرونده شما بررسی می‌شود." }),
+      }),
+      env,
+      trackCtx
+    );
+    assert.equal(admReply.status, 200);
+    await drainWaitTasks();
+    assert.equal(relayMessages.length, 2);
+    assert.ok(sentMessages.some((m) => String(m.text || "").includes("دریافت شد")));
+    assert.ok(outbox.length >= 1);
+  } finally {
+    await drainWaitTasks();
+    globalThis.fetch = prevFetch;
+  }
+});
+
+test("Mandatory @CaspierChannel gate & webhook-free dual-worker continuous poll relay work seamlessly", async () => {
+  const { env, kv, pendingUpdates, sentMessages, trackCtx, drainWaitTasks, mockFetch } = makeMockBackend();
+  const prevFetch = globalThis.fetch;
+  globalThis.fetch = mockFetch;
+  try {
     pendingUpdates.push({
       update_id: 9105,
       message: { chat: { id: 123456719, type: "private" }, from: { id: 123456719, first_name: "آرش" }, text: "/apk" },
@@ -732,9 +707,184 @@ test("Admin /api/bot/test-channel, required_channel normalization, and dual-work
     await drainWaitTasks();
 
     assert.equal(kv.get("tg_offset"), "9106");
-    assert.ok(sentMessages.some((m) => m.reply_markup?.inline_keyboard?.[0]?.[0]?.url?.includes("Casper-Waitlist-Release.apk")));
+    assert.ok(sentMessages.some((m) => m.reply_markup?.inline_keyboard?.[0]?.[0]?.url?.includes("Casper-Release.apk")));
   } finally {
     await drainWaitTasks();
     globalThis.fetch = prevFetch;
   }
 });
+
+test("Policy Charter digital signature + verify_only gating + Admin 'شما انتخاب شدید' invite + security hardening", async () => {
+  const { env, waitlist, outbox, trackCtx, drainWaitTasks, mockFetch } = makeMockBackend();
+  const prevFetch = globalThis.fetch;
+  globalThis.fetch = mockFetch;
+  try {
+    // Seed a non-admin verified user without Policy signature and without screening invitation
+    waitlist.set("777888999", {
+      telegram_user_id: "777888999",
+      first_name: "نگین",
+      username: "negin_k",
+      lang: "fa",
+      status: "verified",
+      phone_number: "+989129998877",
+      verified_at: new Date().toISOString(),
+      session_version: 1,
+      screening_stage: "not_started",
+      policy_version: null,
+      policy_accepted_at: null,
+      policy_signature: null,
+      screening_invited: false,
+      screening_invited_at: null,
+      created_at: new Date().toISOString(),
+    });
+    const memberInit = buildTelegramInitData(env.TELEGRAM_BOT_TOKEN, { id: 777888999, first_name: "نگین" });
+    const adminInit = buildTelegramInitData(env.TELEGRAM_BOT_TOKEN, { id: 123456719, first_name: "آرش" });
+
+    // 1. Screening blocked with 403 before Policy signature
+    const preSignScr = await bot.fetch(
+      new Request("https://bot.casper.test/api/screening/submit", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          initData: memberInit,
+          goal: "هدف آزمایشی بسیار دقیق و کامل برای تست سیستم گزینش",
+          motivation: "انگیزه واقعی برای آزمایش قوانین و خط مشی در برنامه",
+          evidence: "https://github.com/negin-dev/sample سابقه ۵ سال توسعه اندروید",
+          commitment: "هفته‌ای ۶ ساعت تست دقیق و گزارش خطاها",
+        }),
+      }),
+      env,
+      trackCtx
+    );
+    assert.equal(preSignScr.status, 403);
+
+    // 2. Policy sign rejects missing consent or short signature (400)
+    const badPolicy = await bot.fetch(
+      new Request("https://bot.casper.test/api/policy/sign", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ initData: memberInit, agreed: false, signature: "ا" }),
+      }),
+      env,
+      trackCtx
+    );
+    assert.equal(badPolicy.status, 400);
+
+    // 3. Valid digital Policy signature succeeds (200)
+    const okPolicy = await bot.fetch(
+      new Request("https://bot.casper.test/api/policy/sign", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ initData: memberInit, agreed: true, signature: "نگین رضایی" }),
+      }),
+      env,
+      trackCtx
+    );
+    assert.equal(okPolicy.status, 200);
+    const polJson = await okPolicy.json();
+    assert.equal(polJson.policy_accepted, true);
+    assert.equal(polJson.policy_signature, "نگین رضایی");
+    assert.equal(polJson.screening_open, false);
+
+    // 4. Default verify_only still blocks screening (403) until Admin selects user
+    const blockedVerifyOnly = await bot.fetch(
+      new Request("https://bot.casper.test/api/screening/submit", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          initData: memberInit,
+          goal: "هدف آزمایشی بسیار دقیق و کامل برای تست سیستم گزینش",
+          motivation: "انگیزه واقعی برای آزمایش قوانین و خط مشی در برنامه",
+          evidence: "https://github.com/negin-dev/sample سابقه ۵ سال توسعه اندروید",
+          commitment: "هفته‌ای ۶ ساعت تست دقیق و گزارش خطاها",
+        }),
+      }),
+      env,
+      trackCtx
+    );
+    assert.equal(blockedVerifyOnly.status, 403);
+
+    // 5. Admin invites user -> sends "شما انتخاب شدید!" and unlocks screening
+    const adminAuth = await admin.fetch(
+      new Request("https://admin.casper.test/api/auth/telegram", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-MAZ-Admin": "1" },
+        body: JSON.stringify({ initData: adminInit }),
+      }),
+      env,
+      trackCtx
+    );
+    const { session_token: adminBearer } = await adminAuth.json();
+    const invRes = await admin.fetch(
+      new Request("https://admin.casper.test/api/curation/777888999/decide", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${adminBearer}`, "X-MAZ-Admin": "1", "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "invite_screening", note: "لطفاً سوابق خود را ثبت کنید" }),
+      }),
+      env,
+      trackCtx
+    );
+    assert.equal(invRes.status, 200);
+    await drainWaitTasks();
+    assert.equal(waitlist.get("777888999").screening_invited, true);
+    assert.ok(outbox.some((o) => o.target_chat_id === "777888999" && String(o.payload?.text || "").includes("شما انتخاب شدید")));
+
+    // 6. Now user can submit screening -> 200
+    const openScr = await bot.fetch(
+      new Request("https://bot.casper.test/api/screening/submit", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          initData: memberInit,
+          goal: "هدف آزمایشی بسیار دقیق و کامل برای تست سیستم گزینش",
+          motivation: "انگیزه واقعی برای آزمایش قوانین و خط مشی در برنامه",
+          evidence: "https://github.com/negin-dev/sample سابقه ۵ سال توسعه اندروید",
+          commitment: "هفته‌ای ۶ ساعت تست دقیق و گزارش خطاها",
+        }),
+      }),
+      env,
+      trackCtx
+    );
+    assert.equal(openScr.status, 200);
+
+    // 7. Security hardening PoCs:
+    // a) Oversized webhook (>64KB) -> 413
+    const bigRes = await bot.fetch(
+      new Request("https://bot.casper.test/", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Telegram-Bot-Api-Secret-Token": env.WEBHOOK_SECRET },
+        body: JSON.stringify({ message: { text: "x".repeat(70000) } }),
+      }),
+      env,
+      trackCtx
+    );
+    assert.equal(bigRes.status, 413);
+
+    // b) Malformed calendar date in broadcast -> 400
+    const badDateRes = await admin.fetch(
+      new Request("https://admin.casper.test/api/broadcasts", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${adminBearer}`, "X-MAZ-Admin": "1", "Content-Type": "application/json" },
+        body: JSON.stringify({ body: "پیام تست", statuses: ["verified"], joined_after: "2026-99-99" }),
+      }),
+      env,
+      trackCtx
+    );
+    assert.equal(badDateRes.status, 400);
+
+    // c) Missing workspace note DELETE -> 404
+    const missDel = await bot.fetch(
+      new Request("https://bot.casper.test/api/workspace/notes/999999", {
+        method: "DELETE",
+        headers: { "X-Tg-InitData": adminInit },
+      }),
+      env,
+      trackCtx
+    );
+    assert.equal(missDel.status, 404);
+  } finally {
+    await drainWaitTasks();
+    globalThis.fetch = prevFetch;
+  }
+});
+

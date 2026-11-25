@@ -1,31 +1,90 @@
 package com.example.ui.theme
 
+import androidx.compose.runtime.Immutable
 import androidx.compose.ui.graphics.Color
 
-val CasperObsidian = Color(0xFF06080B)
-val CasperDeepNight = Color(0xFF0D1119)
-val CasperPanel = Color(0xFF131823)
-val CasperPanelElevated = Color(0xFF1A2130)
-val CasperGlass = Color(0x14FFFFFF)
-val CasperBorder = Color(0x26FFFFFF)
-val CasperLine = Color(0xFF232C3F)
+// Apple Porcelain Light + Apple Midnight Pro Dark & Anodized Cobalt/Titanium Tokens
+@Immutable
+data class CasperExtendedColors(
+    val isDark: Boolean,
+    val canvas: Color,
+    val canvasDeep: Color,
+    val surface: Color,
+    val surfaceElevated: Color,
+    val surfaceMuted: Color,
+    val glass: Color,
+    val glassWarm: Color,
+    val dockBackground: Color,
+    val fieldBackground: Color,
+    val fieldBackgroundFocused: Color,
+    val ink: Color,
+    val textSecondary: Color,
+    val muted: Color,
+    val accent: Color,
+    val accentHighlight: Color,
+    val onAccent: Color,
+    val accentSoft: Color,
+    val hairline: Color,
+    val hairlineSoft: Color,
+    val ok: Color,
+    val bad: Color,
+    val titaniumDark: Color,
+    val titaniumMid: Color,
+    val titaniumBright: Color,
+)
 
-val CasperTitaniumDark = Color(0xFF252B36)
-val CasperTitaniumMid = Color(0xFF5A657A)
-val CasperTitaniumBright = Color(0xFFB8C4D9)
-val CasperPlatinum = Color(0xFFEEF3FB)
+val AppleLightColors = CasperExtendedColors(
+    isDark = false,
+    canvas = Color(0xFFF5F5F7),
+    canvasDeep = Color(0xFFECEEF2),
+    surface = Color(0xFFFFFFFF),
+    surfaceElevated = Color(0xFFFFFFFF),
+    surfaceMuted = Color(0xFFE8E8ED),
+    glass = Color(0xE8FFFFFF),
+    glassWarm = Color(0xEEF2F7FE),
+    dockBackground = Color(0xEBFFFFFF),
+    fieldBackground = Color(0xFFF2F2F7),
+    fieldBackgroundFocused = Color(0xFFFFFFFF),
+    ink = Color(0xFF1D1D1F),
+    textSecondary = Color(0xFF515154),
+    muted = Color(0xFF6E6E73),
+    accent = Color(0xFF0071E3),
+    accentHighlight = Color(0xFF005BBF),
+    onAccent = Color(0xFFFFFFFF),
+    accentSoft = Color(0x160071E3),
+    hairline = Color(0x1E1D1D1F),
+    hairlineSoft = Color(0x121D1D1F),
+    ok = Color(0xFF248A3D),
+    bad = Color(0xFFD70015),
+    titaniumDark = Color(0xFF3E424C),
+    titaniumMid = Color(0xFF7D8290),
+    titaniumBright = Color(0xFFE4E8F2),
+)
 
-val CasperSapphire = Color(0xFF1657F5)
-val CasperSapphireSoft = Color(0x381657F5)
-val CasperIceBlue = Color(0xFF8DB2FF)
-val CasperPearl = Color(0xFFF3F6FA)
-val CasperTextSecondary = Color(0xFFC5CCD9)
-val CasperMuted = Color(0xFF8F99AA)
-
-val CasperEmerald = Color(0xFF4FCB82)
-val CasperCoral = Color(0xFFE5675B)
-val CasperGold = Color(0xFFF2C15A)
-val CasperAmber = Color(0xFFEA8A3A)
-val CasperRose = Color(0xFFE84A6F)
-val CasperLime = Color(0xFF8FD635)
-val CasperViolet = Color(0xFF7752EE)
+val AppleDarkColors = CasperExtendedColors(
+    isDark = true,
+    canvas = Color(0xFF0A0B0E),
+    canvasDeep = Color(0xFF111318),
+    surface = Color(0xFF16181D),
+    surfaceElevated = Color(0xFF1E2027),
+    surfaceMuted = Color(0xFF252832),
+    glass = Color(0xD816181D),
+    glassWarm = Color(0xDC131B28),
+    dockBackground = Color(0xE616181D),
+    fieldBackground = Color(0xFF111318),
+    fieldBackgroundFocused = Color(0xFF1A1D26),
+    ink = Color(0xFFF5F5F7),
+    textSecondary = Color(0xFFC2C4CC),
+    muted = Color(0xFF9A9CA6),
+    accent = Color(0xFF2997FF),
+    accentHighlight = Color(0xFF64B5FF),
+    onAccent = Color(0xFFFFFFFF),
+    accentSoft = Color(0x222997FF),
+    hairline = Color(0x22F5F5F7),
+    hairlineSoft = Color(0x14F5F5F7),
+    ok = Color(0xFF30D158),
+    bad = Color(0xFFFF453A),
+    titaniumDark = Color(0xFF23262F),
+    titaniumMid = Color(0xFF7E8492),
+    titaniumBright = Color(0xFFE8EDF6),
+)

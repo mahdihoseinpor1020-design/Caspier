@@ -3,6 +3,7 @@ package com.example.ui.screens
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
@@ -52,6 +53,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.rounded.Campaign
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material3.Button
@@ -62,7 +64,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -79,14 +80,13 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
@@ -105,23 +105,17 @@ import com.example.data.toPersianDigits
 import com.example.ui.LoginStep
 import com.example.ui.LoginUiState
 import com.example.ui.components.InteractiveCasperLogo
-import com.example.ui.theme.CasperBorder
-import com.example.ui.theme.CasperCoral
-import com.example.ui.theme.CasperDeepNight
-import com.example.ui.theme.CasperEmerald
-import com.example.ui.theme.CasperIceBlue
-import com.example.ui.theme.CasperMuted
-import com.example.ui.theme.CasperObsidian
-import com.example.ui.theme.CasperPearl
-import com.example.ui.theme.CasperSapphire
-import com.example.ui.theme.CasperTextSecondary
+import com.example.ui.components.LiquidGlassSurface
+import com.example.ui.components.MonoMetaLabel
+import com.example.ui.components.tactilePress
+import com.example.ui.theme.CasperTheme
 import com.example.ui.theme.JetBrainsMonoFontFamily
-import com.example.ui.theme.SpaceGroteskFontFamily
 import com.example.util.TelegramConnector
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-@OptIn(ExperimentalFoundationApi::class)
+private val AppleOutEase = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
+
 @Composable
 fun LoginScreen(
     state: LoginUiState,
@@ -136,6 +130,7 @@ fun LoginScreen(
     onShowMessage: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val colors = CasperTheme.colors
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     val density = LocalDensity.current
@@ -144,8 +139,8 @@ fun LoginScreen(
     val scrollState = rememberScrollState()
 
     val logoSize by animateDpAsState(
-        targetValue = if (isImeVisible) 118.dp else 192.dp,
-        animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow),
+        targetValue = if (isImeVisible) 110.dp else 192.dp,
+        animationSpec = spring(dampingRatio = 0.86f, stiffness = Spring.StiffnessMediumLow),
         label = "login_logo_ime_size",
     )
 
@@ -155,9 +150,9 @@ fun LoginScreen(
 
     LaunchedEffect(Unit) {
         showHeader = true
-        delay(80)
+        delay(55)
         showLogo = true
-        delay(100)
+        delay(85)
         showForm = true
     }
 
@@ -174,73 +169,52 @@ fun LoginScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .widthIn(max = 520.dp)
+                .widthIn(max = 500.dp)
                 .verticalScroll(scrollState)
-                .padding(horizontal = 20.dp, vertical = 16.dp),
+                .padding(horizontal = 24.dp, vertical = 18.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Top,
         ) {
-            Spacer(modifier = Modifier.height(if (isImeVisible) 2.dp else 10.dp))
+            Spacer(modifier = Modifier.height(if (isImeVisible) 2.dp else 14.dp))
+
             AnimatedVisibility(
                 visible = showHeader,
-                enter = fadeIn(tween(380)) + slideInVertically(
-                    animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy),
-                    initialOffsetY = { -it / 2 },
+                enter = fadeIn(tween(420, easing = AppleOutEase)) + slideInVertically(
+                    animationSpec = tween(420, easing = AppleOutEase),
+                    initialOffsetY = { -it / 3 },
                 ),
             ) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(
-                        text = stringResource(R.string.brand_casper),
-                        style = MaterialTheme.typography.displaySmall.copy(
-                            fontFamily = SpaceGroteskFontFamily,
-                            fontSize = if (isImeVisible) 21.sp else 26.sp,
-                            letterSpacing = 7.sp,
-                            fontWeight = FontWeight.Bold,
-                        ),
-                        color = CasperIceBlue,
-                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            modifier = Modifier
+                                .size(6.dp)
+                                .background(colors.accent, CircleShape),
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = stringResource(R.string.brand_casper),
+                            style = MaterialTheme.typography.titleLarge.copy(
+                                fontSize = if (isImeVisible) 18.sp else 20.sp,
+                                fontWeight = FontWeight.Bold,
+                            ),
+                            color = colors.ink,
+                        )
+                    }
                     if (!isImeVisible) {
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Surface(
-                            shape = CircleShape,
-                            color = Color(0xCC0D121E),
-                            border = BorderStroke(1.dp, CasperIceBlue.copy(alpha = 0.26f)),
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp),
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(6.dp)
-                                        .clip(CircleShape)
-                                        .background(CasperIceBlue),
-                                )
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text(
-                                    text = "OBSIDIAN EDITION",
-                                    style = MaterialTheme.typography.labelMedium.copy(
-                                        fontFamily = JetBrainsMonoFontFamily,
-                                        letterSpacing = 2.4.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                    ),
-                                    color = CasperIceBlue,
-                                )
-                            }
-                        }
+                        Spacer(modifier = Modifier.height(4.dp))
+                        MonoMetaLabel(
+                            text = "احراز هویت امن و پیگیری پرونده",
+                            color = colors.muted,
+                        )
                     }
                 }
             }
 
+            Spacer(modifier = Modifier.height(if (isImeVisible) 2.dp else 8.dp))
+
             AnimatedVisibility(
                 visible = showLogo,
-                enter = fadeIn(tween(460)) + slideInVertically(
-                    animationSpec = spring(
-                        dampingRatio = Spring.DampingRatioLowBouncy,
-                        stiffness = Spring.StiffnessLow,
-                    ),
-                    initialOffsetY = { -it / 4 },
-                ),
+                enter = fadeIn(tween(520, easing = AppleOutEase)),
             ) {
                 InteractiveCasperLogo(
                     onTapBurst = onLogoTapBurst,
@@ -248,11 +222,13 @@ fun LoginScreen(
                 )
             }
 
+            Spacer(modifier = Modifier.height(if (isImeVisible) 4.dp else 10.dp))
+
             AnimatedVisibility(
                 visible = showForm,
-                enter = fadeIn(tween(420)) + slideInVertically(
-                    animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy),
-                    initialOffsetY = { it / 3 },
+                enter = fadeIn(tween(460, easing = AppleOutEase)) + slideInVertically(
+                    animationSpec = tween(460, easing = AppleOutEase),
+                    initialOffsetY = { it / 5 },
                 ),
             ) {
                 Column(
@@ -262,13 +238,14 @@ fun LoginScreen(
                     AnimatedContent(
                         targetState = state.step,
                         transitionSpec = {
-                            (fadeIn(tween(240)) + slideInHorizontally { width ->
-                                if (targetState == LoginStep.OTP_ENTRY) -width / 5 else width / 5
-                            }).togetherWith(
-                                fadeOut(tween(180)) + slideOutHorizontally { width ->
-                                    if (targetState == LoginStep.OTP_ENTRY) width / 5 else -width / 5
-                                }
-                            )
+                            (fadeIn(tween(280, easing = AppleOutEase)) + slideInHorizontally(
+                                animationSpec = tween(320, easing = AppleOutEase),
+                            ) { w -> if (targetState == LoginStep.OTP_ENTRY) -w / 6 else w / 6 })
+                                .togetherWith(
+                                    fadeOut(tween(180)) + slideOutHorizontally { w ->
+                                        if (targetState == LoginStep.OTP_ENTRY) w / 6 else -w / 6
+                                    }
+                                )
                         },
                         label = "login_step_transition",
                     ) { step ->
@@ -325,33 +302,22 @@ fun LoginScreen(
                     val otpBackendReady = connectionStatus.workerConfigured ||
                         (connectionStatus.supabaseConfigured && connectionStatus.botTokenConfigured)
                     if (!otpBackendReady) {
-                        Spacer(modifier = Modifier.height(14.dp))
-                        Surface(
-                            shape = RoundedCornerShape(16.dp),
-                            color = CasperDeepNight.copy(alpha = 0.85f),
-                            border = BorderStroke(1.dp, CasperBorder),
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Text(
-                                text = stringResource(R.string.secrets_hint),
-                                style = MaterialTheme.typography.labelMedium,
-                                color = CasperMuted,
-                                textAlign = TextAlign.Center,
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                            )
-                        }
+                        Spacer(modifier = Modifier.height(18.dp))
+                        Text(
+                            text = stringResource(R.string.secrets_hint),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = colors.muted,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.padding(horizontal = 12.dp),
+                        )
                     }
 
-                    Spacer(modifier = Modifier.height(20.dp))
-                    Text(
+                    Spacer(modifier = Modifier.height(28.dp))
+                    MonoMetaLabel(
                         text = stringResource(R.string.tagline),
-                        style = MaterialTheme.typography.labelLarge.copy(
-                            fontFamily = SpaceGroteskFontFamily,
-                            letterSpacing = 2.4.sp,
-                        ),
-                        color = CasperMuted.copy(alpha = 0.65f),
+                        color = colors.muted.copy(alpha = 0.6f),
                     )
-                    Spacer(modifier = Modifier.height(12.dp))
+                    Spacer(modifier = Modifier.height(14.dp))
                 }
             }
         }
@@ -367,6 +333,7 @@ private fun PhoneStepContent(
     onOpenBot: () -> Unit,
     onOpenChannel: (String) -> Unit,
 ) {
+    val colors = CasperTheme.colors
     val bringIntoViewRequester = remember { BringIntoViewRequester() }
     val scope = rememberCoroutineScope()
 
@@ -375,28 +342,25 @@ private fun PhoneStepContent(
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Text(
-            text = "گذرنامهٔ فهرست انتظار کاسپیر",
-            style = MaterialTheme.typography.headlineMedium,
-            color = CasperPearl,
+            text = "ورود به پروندهٔ کاسپیر",
+            style = MaterialTheme.typography.headlineMedium.copy(
+                fontWeight = FontWeight.Bold,
+                fontSize = 24.sp,
+            ),
+            color = colors.ink,
             textAlign = TextAlign.Center,
         )
-        Spacer(modifier = Modifier.height(6.dp))
+        Spacer(modifier = Modifier.height(8.dp))
         Text(
-            text = "شمارهٔ همراه متصل به ربات را وارد کنید تا کلید ورود یک‌بارمصرف برایتان ارسال شود.",
+            text = "شمارهٔ همراه متصل به ربات تلگرام را بنویسید تا کد ورود یک‌بارمصرف برایتان ارسال شود.",
             style = MaterialTheme.typography.bodyMedium,
-            color = CasperTextSecondary,
+            color = colors.textSecondary,
             textAlign = TextAlign.Center,
+            modifier = Modifier.widthIn(max = 320.dp),
         )
-        Spacer(modifier = Modifier.height(16.dp))
+        Spacer(modifier = Modifier.height(24.dp))
 
-        FrostedLoginCard {
-            Text(
-                text = "شمارهٔ همراه",
-                style = MaterialTheme.typography.labelLarge,
-                color = CasperIceBlue,
-            )
-            Spacer(modifier = Modifier.height(8.dp))
-
+        LiquidGlassSurface(shapeRadius = 24.dp, contentPadding = 20.dp) {
             CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
                 OutlinedTextField(
                     value = state.phoneInput,
@@ -408,21 +372,21 @@ private fun PhoneStepContent(
                                 fontFamily = JetBrainsMonoFontFamily,
                                 letterSpacing = 1.6.sp,
                             ),
-                            color = CasperMuted.copy(alpha = 0.55f),
+                            color = colors.muted.copy(alpha = 0.60f),
                         )
                     },
                     leadingIcon = {
                         Icon(
                             imageVector = Icons.Rounded.PhoneAndroid,
                             contentDescription = "شمارهٔ همراه",
-                            tint = CasperIceBlue,
+                            tint = colors.accentHighlight,
                         )
                     },
                     singleLine = true,
                     textStyle = MaterialTheme.typography.titleMedium.copy(
                         fontFamily = JetBrainsMonoFontFamily,
                         fontSize = 18.sp,
-                        letterSpacing = 1.6.sp,
+                        letterSpacing = 1.8.sp,
                         fontWeight = FontWeight.SemiBold,
                         fontFeatureSettings = "tnum",
                     ),
@@ -430,24 +394,22 @@ private fun PhoneStepContent(
                         keyboardType = KeyboardType.Phone,
                         imeAction = ImeAction.Send,
                     ),
-                    keyboardActions = KeyboardActions(
-                        onSend = { onSendOtp() },
-                    ),
+                    keyboardActions = KeyboardActions(onSend = { onSendOtp() }),
                     shape = RoundedCornerShape(16.dp),
                     colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = CasperIceBlue,
-                        unfocusedBorderColor = CasperBorder,
-                        focusedTextColor = CasperPearl,
-                        unfocusedTextColor = CasperPearl,
-                        focusedContainerColor = CasperObsidian.copy(alpha = 0.72f),
-                        unfocusedContainerColor = CasperObsidian.copy(alpha = 0.56f),
-                        cursorColor = CasperIceBlue,
+                        focusedBorderColor = colors.accent,
+                        unfocusedBorderColor = colors.hairline,
+                        focusedTextColor = colors.ink,
+                        unfocusedTextColor = colors.ink,
+                        focusedContainerColor = colors.fieldBackgroundFocused,
+                        unfocusedContainerColor = colors.fieldBackground,
+                        cursorColor = colors.accent,
                     ),
                     modifier = Modifier
                         .fillMaxWidth()
                         .bringIntoViewRequester(bringIntoViewRequester)
-                        .onFocusChanged { focusState ->
-                            if (focusState.isFocused) {
+                        .onFocusChanged { fs ->
+                            if (fs.isFocused) {
                                 scope.launch {
                                     delay(160)
                                     bringIntoViewRequester.bringIntoView()
@@ -459,55 +421,61 @@ private fun PhoneStepContent(
             }
 
             if (!state.errorMessage.isNullOrBlank()) {
-                Spacer(modifier = Modifier.height(10.dp))
+                Spacer(modifier = Modifier.height(12.dp))
                 Text(
                     text = state.errorMessage,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = CasperCoral,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.bad,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth(),
                 )
             }
 
             if (!state.requiredChannelUrl.isNullOrBlank()) {
-                Spacer(modifier = Modifier.height(10.dp))
+                Spacer(modifier = Modifier.height(12.dp))
                 OutlinedButton(
                     onClick = { onOpenChannel(state.requiredChannelUrl) },
-                    shape = RoundedCornerShape(14.dp),
-                    border = BorderStroke(1.dp, CasperIceBlue.copy(alpha = 0.55f)),
+                    shape = CircleShape,
+                    border = BorderStroke(0.8.dp, colors.accent.copy(alpha = 0.50f)),
                     colors = ButtonDefaults.outlinedButtonColors(
-                        containerColor = CasperSapphire.copy(alpha = 0.14f),
-                        contentColor = CasperIceBlue,
+                        containerColor = colors.accentSoft,
+                        contentColor = colors.accentHighlight,
                     ),
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(48.dp)
+                        .tactilePress()
                         .testTag("login_channel_gate_button"),
                 ) {
-                    Text("✦ عضویت در کانال رسمی کاسپیر (${state.requiredChannelHandle})")
+                    Icon(Icons.Rounded.Campaign, contentDescription = "کانال", modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("عضویت در کانال رسمی (${state.requiredChannelHandle})")
                 }
             }
 
-            Spacer(modifier = Modifier.height(14.dp))
+            Spacer(modifier = Modifier.height(16.dp))
             Button(
                 onClick = onSendOtp,
                 enabled = !state.isSendingOtp,
-                shape = RoundedCornerShape(16.dp),
+                shape = CircleShape,
                 colors = ButtonDefaults.buttonColors(
-                    containerColor = CasperSapphire,
-                    contentColor = CasperPearl,
+                    containerColor = colors.accent,
+                    contentColor = colors.onAccent,
                 ),
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(52.dp)
+                    .tactilePress()
                     .testTag("send_otp_button"),
             ) {
                 if (state.isSendingOtp) {
                     CircularProgressIndicator(
-                        color = CasperPearl,
+                        color = colors.onAccent,
                         strokeWidth = 2.dp,
                         modifier = Modifier.size(20.dp),
                     )
                     Spacer(modifier = Modifier.width(10.dp))
-                    Text("در حال ارسال کد...")
+                    Text("در حال ارسال کلید...")
                 } else {
                     Icon(
                         imageVector = Icons.AutoMirrored.Rounded.Send,
@@ -515,22 +483,24 @@ private fun PhoneStepContent(
                         modifier = Modifier.size(18.dp),
                     )
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text("دریافت کد از ربات تلگرام")
+                    Text("دریافت کلید ورود از تلگرام")
                 }
             }
+        }
 
-            Spacer(modifier = Modifier.height(10.dp))
-            OutlinedButton(
-                onClick = onOpenBot,
-                shape = RoundedCornerShape(14.dp),
-                border = BorderStroke(1.dp, CasperBorder),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(48.dp)
-                    .testTag("open_bot_start_button"),
-            ) {
-                Text("باز کردن ربات تلگرام (@${state.activeBotUsername})", color = CasperTextSecondary)
-            }
+        Spacer(modifier = Modifier.height(14.dp))
+        TextButton(
+            onClick = onOpenBot,
+            modifier = Modifier
+                .height(48.dp)
+                .tactilePress()
+                .testTag("open_bot_start_button"),
+        ) {
+            Text(
+                text = "گشودن ربات کاسپیر (@${state.activeBotUsername})",
+                style = MaterialTheme.typography.labelLarge,
+                color = colors.muted,
+            )
         }
     }
 }
@@ -545,6 +515,7 @@ private fun OtpStepContent(
     onBackToPhone: () -> Unit,
     onOpenBot: () -> Unit,
 ) {
+    val colors = CasperTheme.colors
     val focusRequester = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
     val bringIntoViewRequester = remember { BringIntoViewRequester() }
@@ -552,7 +523,7 @@ private fun OtpStepContent(
 
     LaunchedEffect(state.step) {
         if (state.step == LoginStep.OTP_ENTRY) {
-            delay(220)
+            delay(200)
             runCatching {
                 focusRequester.requestFocus()
                 keyboard?.show()
@@ -566,31 +537,30 @@ private fun OtpStepContent(
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Text(
-            text = "تأیید کد یک‌بارمصرف",
-            style = MaterialTheme.typography.headlineMedium,
-            color = CasperPearl,
+            text = "کد شش‌رقمی تلگرام",
+            style = MaterialTheme.typography.headlineMedium.copy(
+                fontWeight = FontWeight.Bold,
+                fontSize = 24.sp,
+            ),
+            color = colors.ink,
             textAlign = TextAlign.Center,
         )
         Spacer(modifier = Modifier.height(6.dp))
         Text(
-            text = "کد ۶ رقمی ارسال‌شده از ربات تلگرام برای شمارهٔ ${maskPhone(state.normalizedPhone)} را وارد کنید.",
+            text = "کد ارسال‌شده برای ${maskPhone(state.normalizedPhone)} را وارد کنید.",
             style = MaterialTheme.typography.bodyMedium,
-            color = CasperTextSecondary,
+            color = colors.textSecondary,
             textAlign = TextAlign.Center,
         )
-        Spacer(modifier = Modifier.height(16.dp))
+        Spacer(modifier = Modifier.height(22.dp))
 
-        FrostedLoginCard {
+        LiquidGlassSurface(shapeRadius = 24.dp, contentPadding = 20.dp) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(
-                    text = "کد ۶ رقمی تلگرام",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = CasperIceBlue,
-                )
+                MonoMetaLabel(text = "کد یک‌بارمصرف", color = colors.accentHighlight)
                 TextButton(
                     onClick = onBackToPhone,
                     contentPadding = PaddingValues(horizontal = 8.dp),
@@ -601,11 +571,11 @@ private fun OtpStepContent(
                     Icon(
                         imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
                         contentDescription = "تغییر شماره",
-                        tint = CasperMuted,
+                        tint = colors.muted,
                         modifier = Modifier.size(16.dp),
                     )
                     Spacer(modifier = Modifier.width(4.dp))
-                    Text("تغییر شماره", color = CasperMuted)
+                    Text("تغییر شماره", color = colors.muted)
                 }
             }
 
@@ -632,7 +602,7 @@ private fun OtpStepContent(
                 Text(
                     text = state.infoMessage,
                     style = MaterialTheme.typography.labelMedium,
-                    color = CasperEmerald,
+                    color = colors.ok,
                     textAlign = TextAlign.Center,
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -642,37 +612,38 @@ private fun OtpStepContent(
                 Spacer(modifier = Modifier.height(10.dp))
                 Text(
                     text = state.errorMessage,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = CasperCoral,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.bad,
                     textAlign = TextAlign.Center,
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
 
-            Spacer(modifier = Modifier.height(14.dp))
+            Spacer(modifier = Modifier.height(16.dp))
             Button(
                 onClick = onVerifyOtp,
                 enabled = !state.isVerifyingOtp && state.otpInput.length == 6,
-                shape = RoundedCornerShape(16.dp),
+                shape = CircleShape,
                 colors = ButtonDefaults.buttonColors(
-                    containerColor = CasperSapphire,
-                    contentColor = CasperPearl,
-                    disabledContainerColor = CasperSapphire.copy(alpha = 0.35f),
-                    disabledContentColor = CasperPearl.copy(alpha = 0.55f),
+                    containerColor = colors.accent,
+                    contentColor = colors.onAccent,
+                    disabledContainerColor = colors.accent.copy(alpha = 0.25f),
+                    disabledContentColor = colors.muted,
                 ),
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(52.dp)
+                    .tactilePress()
                     .testTag("verify_otp_button"),
             ) {
                 if (state.isVerifyingOtp) {
                     CircularProgressIndicator(
-                        color = CasperPearl,
+                        color = colors.onAccent,
                         strokeWidth = 2.dp,
                         modifier = Modifier.size(20.dp),
                     )
                     Spacer(modifier = Modifier.width(10.dp))
-                    Text("در حال بررسی کد...")
+                    Text("در حال بررسی...")
                 } else {
                     Icon(
                         imageVector = Icons.Rounded.CheckCircle,
@@ -680,47 +651,43 @@ private fun OtpStepContent(
                         modifier = Modifier.size(18.dp),
                     )
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text("تأیید و ورود به فهرست انتظار")
+                    Text("تأیید و ورود به پرونده")
                 }
             }
+        }
 
-            Spacer(modifier = Modifier.height(10.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
+        Spacer(modifier = Modifier.height(12.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            TextButton(
+                onClick = onOpenBot,
+                modifier = Modifier
+                    .weight(1f)
+                    .height(48.dp)
+                    .testTag("open_telegram_bot_button"),
             ) {
-                OutlinedButton(
-                    onClick = onOpenBot,
-                    shape = RoundedCornerShape(14.dp),
-                    border = BorderStroke(1.dp, CasperBorder),
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(48.dp)
-                        .testTag("open_telegram_bot_button"),
-                ) {
-                    Text("باز کردن تلگرام", color = CasperIceBlue)
-                }
+                Text("گشودن تلگرام", color = colors.accentHighlight)
+            }
 
-                OutlinedButton(
-                    onClick = onResendOtp,
-                    enabled = state.resendSecondsLeft == 0 && !state.isSendingOtp,
-                    shape = RoundedCornerShape(14.dp),
-                    border = BorderStroke(1.dp, CasperBorder),
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(48.dp)
-                        .testTag("resend_otp_button"),
-                ) {
-                    Text(
-                        text = if (state.resendSecondsLeft > 0) {
-                            "ارسال مجدد (${state.resendSecondsLeft.toPersianDigits()})"
-                        } else {
-                            "ارسال مجدد کد"
-                        },
-                        color = if (state.resendSecondsLeft == 0) CasperPearl else CasperMuted,
-                    )
-                }
+            TextButton(
+                onClick = onResendOtp,
+                enabled = state.resendSecondsLeft == 0 && !state.isSendingOtp,
+                modifier = Modifier
+                    .weight(1f)
+                    .height(48.dp)
+                    .testTag("resend_otp_button"),
+            ) {
+                Text(
+                    text = if (state.resendSecondsLeft > 0) {
+                        "ارسال مجدد (${state.resendSecondsLeft.toPersianDigits()})"
+                    } else {
+                        "ارسال مجدد کد"
+                    },
+                    color = if (state.resendSecondsLeft == 0) colors.ink else colors.muted,
+                )
             }
         }
     }
@@ -734,11 +701,12 @@ private fun SixDigitOtpBoxes(
     onDone: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val colors = CasperTheme.colors
     val keyboard = LocalSoftwareKeyboardController.current
     val interactionSource = remember { MutableInteractionSource() }
     val pulseTransition = rememberInfiniteTransition(label = "otp_cursor")
     val cursorAlpha by pulseTransition.animateFloat(
-        initialValue = 0.25f,
+        initialValue = 0.2f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
             animation = tween(620),
@@ -782,33 +750,29 @@ private fun SixDigitOtpBoxes(
                             val ch = code.getOrNull(index)?.toString().orEmpty()
                             val isActive = index == code.length.coerceAtMost(5)
                             val popScale by animateFloatAsState(
-                                targetValue = if (ch.isNotEmpty()) 1.03f else 1f,
-                                animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy),
+                                targetValue = if (ch.isNotEmpty()) 1.035f else 1f,
+                                animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMedium),
                                 label = "otp_cell_scale_$index",
                             )
 
                             Box(
                                 modifier = Modifier
                                     .weight(1f)
-                                    .height(56.dp)
+                                    .height(54.dp)
                                     .graphicsLayer {
                                         scaleX = popScale
                                         scaleY = popScale
                                     }
                                     .clip(RoundedCornerShape(14.dp))
                                     .background(
-                                        if (ch.isNotEmpty()) {
-                                            CasperSapphire.copy(alpha = 0.16f)
-                                        } else {
-                                            CasperObsidian.copy(alpha = 0.72f)
-                                        }
+                                        if (ch.isNotEmpty()) colors.accentSoft else colors.fieldBackground
                                     )
                                     .border(
-                                        width = if (isActive) 1.5.dp else 1.dp,
+                                        width = if (isActive) 1.5.dp else 0.8.dp,
                                         color = when {
-                                            isActive -> CasperIceBlue
-                                            ch.isNotEmpty() -> CasperSapphire.copy(alpha = 0.7f)
-                                            else -> CasperBorder
+                                            isActive -> colors.accent
+                                            ch.isNotEmpty() -> colors.accent.copy(alpha = 0.50f)
+                                            else -> colors.hairline
                                         },
                                         shape = RoundedCornerShape(14.dp),
                                     ),
@@ -819,18 +783,18 @@ private fun SixDigitOtpBoxes(
                                         text = ch,
                                         style = MaterialTheme.typography.headlineMedium.copy(
                                             fontFamily = JetBrainsMonoFontFamily,
-                                            fontSize = 22.sp,
+                                            fontSize = 21.sp,
                                             fontWeight = FontWeight.Bold,
                                             fontFeatureSettings = "tnum",
                                         ),
-                                        color = CasperPearl,
+                                        color = colors.ink,
                                     )
                                 } else if (isActive && code.length < 6) {
                                     Box(
                                         modifier = Modifier
                                             .width(2.dp)
                                             .height(22.dp)
-                                            .background(CasperIceBlue.copy(alpha = cursorAlpha)),
+                                            .background(colors.accent.copy(alpha = cursorAlpha)),
                                     )
                                 }
                             }
@@ -838,31 +802,6 @@ private fun SixDigitOtpBoxes(
                     }
                 },
             )
-        }
-    }
-}
-
-@Composable
-private fun FrostedLoginCard(
-    content: @Composable () -> Unit,
-) {
-    Surface(
-        shape = RoundedCornerShape(24.dp),
-        color = Color(0xDC0E131E),
-        border = BorderStroke(
-            width = 1.dp,
-            brush = Brush.verticalGradient(
-                colors = listOf(Color(0x33FFFFFF), Color(0x188DB2FF), Color(0x0EFFFFFF)),
-            ),
-        ),
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(18.dp),
-        ) {
-            content()
         }
     }
 }

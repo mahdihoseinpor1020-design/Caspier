@@ -1,15 +1,15 @@
-# منظومهٔ سرور کاسپیر (Cloudflare Workers + Supabase)
+# زیرساخت سرور کاسپیر (Cloudflare Workers + Supabase)
 
-این پوشه شامل نسخهٔ کامل، امن و آمادهٔ استقرارِ سرویس‌های **ربات تلگرام و مینی‌اپ (`2_bot_worker`)**، **پنل مدیریت ادمین (`3_admin_worker`)** و **اسکریپت پایگاه‌داده (`RUN_THIS_IN_SUPABASE.sql`)** است.
+این پوشه شامل نسخهٔ کامل، امن و آمادهٔ استقرارِ سرویس‌های **ربات تلگرام، موتور گزینش و مینی‌اپ (`2_bot_worker`)**، **پنل گزینش و مدیریت ادمین (`3_admin_worker`)** و **اسکریپت پایگاه‌داده (`RUN_THIS_IN_SUPABASE.sql`)** است.
 
 ## ۱. آماده‌سازی پایگاه‌داده (Supabase)
 
 1. وارد **Supabase SQL Editor** شوید.
-2. محتویات فایل `RUN_THIS_IN_SUPABASE.sql` را اجرا کنید (کاملاً امن و قابل تکرار است؛ جداول `maz_waitlist`, `maz_kv`, `maz_broadcasts`, `maz_broadcast_targets`, `maz_audit_log` و قفل دسترسی‌های عمومی را می‌سازد).
+2. محتویات کامل فایل `RUN_THIS_IN_SUPABASE.sql` را اجرا کنید (کاملاً امن و قابل تکرار است؛ جداول و ستون‌های `maz_waitlist`, `maz_kv`, `maz_outbox`, `casper_member_notes`, `casper_relay_messages`, `maz_broadcasts`, `maz_broadcast_targets`, `maz_audit_log` و قفل دسترسی‌های عمومی را ایجاد و به‌روزرسانی می‌کند).
 
-## ۲. روش اول: استقرار خودکار از طریق GitHub Actions
+## ۲. متغیرها و کلیدهای محیطی (Cloudflare / GitHub Secrets)
 
-در بخش **Settings → Secrets and variables → Actions** مخزن گیت‌هاب، مقادیر زیر را ثبت کنید:
+در بخش **Settings → Secrets and variables → Actions** مخزن گیت‌هاب (و یا Secrets هر Worker در کلودفلر)، مقادیر زیر را ثبت کنید:
 
 - `CLOUDFLARE_API_TOKEN` و `CLOUDFLARE_ACCOUNT_ID`
 - `TELEGRAM_BOT_TOKEN`, `SUPABASE_URL`, `SUPABASE_KEY`
@@ -18,24 +18,24 @@
 - `APP_SESSION_SECRET` و `CASPER_OTP_PEPPER` (رشته‌های تصادفی حداقل ۳۲ کاراکتر برای توکن نشست اندروید و نمک هش کد یک‌بارمصرف)
 - `ADMIN_TELEGRAM_IDS` (شناسهٔ عددی تلگرام مدیران، جداشده با کاما)
 - `ADMIN_URL` (آدرس ورکر ادمین پس از اولین ساخت) و `CASPER_WORKER_URL` (آدرس ورکر ربات برای بیلد بدون‌کلید اندروید)
+- `GEMINI_API_KEY` *(اختیاری — توصیه‌شده)*: برای فعال‌سازی ارزیابی دوگانه (امتیاز سیگنال + تحلیل متنی Gemini 2.5 Flash) در مرحله ۲ گزینش و تحلیل هوشمند یادداشت‌ها در کارپوشه اصلی. در صورت نبود این کلید، موتور ارزیابی سیگنال قطعی و جمع‌بندی ساختاری به‌صورت خودکار عمل می‌کند.
 
-لینک دانلود APK به‌طور خودکار به آخرین انتشار `Casper-Waitlist-Release.apk` متصل می‌شود (یا با `APP_DOWNLOAD_URL` یا داخل تنظیمات پنل ادمین قابل تغییر است).
+لینک دانلود APK به‌طور خودکار به آخرین انتشار `Casper-Release.apk` متصل می‌شود (یا با `APP_DOWNLOAD_URL` یا داخل تنظیمات پنل ادمین قابل تغییر است).
 
-## ۳. روش دوم: بارگذاری دستی در Cloudflare / Wrangler CLI
+## ۳. بیلد و استقرار دستی (Wrangler CLI)
 
 ```bash
-# ساخت مجدد خروجی‌های نهایی در صورت ویرایش _work
+# بازتولید خروجی‌های نهایی در صورت ویرایش _work
 python3 cloudflare_workers/_work/build.py
 
-# استقرار ورکر ربات و مینی‌اپ
+# اجرای تست‌های جامع ربات، گزینش، صف پیام و پنل مدیریت
+node --test cloudflare_workers/_work/worker.test.mjs
+
+# استقرار ورکر ربات، موتور گزینش و مینی‌اپ
 cd cloudflare_workers/2_bot_worker && npx wrangler deploy
 
-# استقرار ورکر پنل ادمین
+# استقرار ورکر پنل مدیریت
 cd ../3_admin_worker && npx wrangler deploy
 ```
 
-> برای هر دو ورکر مطمئن شوید **Cron Trigger** دقیقه‌ای (`* * * * *`) در Cloudflare فعال است تا دریافت پیام‌های ربات و ارسال زمان‌بندی‌شده پیام‌ها بدون وقفه انجام شود.
-
-## ۴. حالت امن حداکثری اپلیکیشن اندروید (بدون کلید در APK)
-
-اگر تنها `CASPER_WORKER_URL` و `CASPER_BOT_USERNAME` را در Secrets بیلد اندروید بگذارید (و `SUPABASE_KEY` و `TELEGRAM_BOT_TOKEN` را فقط در Cloudflare Workers قرار دهید)، فایل APK بدون هیچ کلید محرمانه‌ای ساخته می‌شود و تمام ورودها از طریق مسیرهای `/api/otp/send`, `/api/otp/verify`, `/api/waitlist` و `/api/optout` انجام می‌گیرد.
+> برای هر دو ورکر مطمئن شوید **Cron Trigger** دقیقه‌ای (`* * * * *`) در Cloudflare فعال است تا همگام‌سازی مداوم بدون وب‌هوک، صف تضمین ارسال (`maz_outbox`) و ارسال‌های زمان‌بندی‌شده بدون وقفه اجرا شوند.

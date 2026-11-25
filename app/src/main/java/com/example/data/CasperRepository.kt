@@ -49,6 +49,9 @@ class CasperRepository(
     private val sendErrorAdapter = moshi.adapter(OtpSendResponse::class.java)
     private val verifyErrorAdapter = moshi.adapter(OtpVerifyResponse::class.java)
     private val waitlistErrorAdapter = moshi.adapter(CasperWorkerWaitlistResponse::class.java)
+    private val notesErrorAdapter = moshi.adapter(WorkspaceNotesResponse::class.java)
+    private val analyzeErrorAdapter = moshi.adapter(WorkspaceAnalyzeResponse::class.java)
+    private val relayErrorAdapter = moshi.adapter(WorkspaceRelaySendResponse::class.java)
     private val secureRandom = SecureRandom()
 
     @Volatile
@@ -115,12 +118,11 @@ class CasperRepository(
     private val sharedClient: OkHttpClient by lazy {
         val builder = OkHttpClient.Builder()
             .addInterceptor { chain ->
-                chain.proceed(
-                    chain.request().newBuilder()
-                        .header("User-Agent", "CasperWaitlistAndroid/1.0")
-                        .header("Accept", "application/json")
-                        .build()
-                )
+                chain.request().newBuilder()
+                    .header("User-Agent", "CasperAndroid/2.0")
+                    .header("Accept", "application/json")
+                    .build()
+                    .let(chain::proceed)
             }
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(20, TimeUnit.SECONDS)
@@ -195,6 +197,14 @@ class CasperRepository(
 
     private fun requireSupabase(): SupabaseApi =
         supabaseApi ?: throw IllegalStateException("اتصال به سرویس پایگاه‌داده برقرار نیست.")
+
+    private suspend fun requireWorkerWithSession(): Pair<WorkerOtpApi, String> {
+        val worker = workerOtpApi
+            ?: throw IllegalStateException("آدرس سرور امن کاسپیر پیکربندی نشده است.")
+        val token = prefs.getSessionToken()?.takeIf { it.isNotBlank() }
+            ?: throw IllegalStateException("نشست امن برقرار نیست؛ لطفاً یک‌بار از بخش حساب خارج شوید و دوباره با کد تلگرام وارد شوید.")
+        return worker to token
+    }
 
     private inline fun <T> runProtected(block: () -> T): Result<T> =
         runCatching {
@@ -325,7 +335,7 @@ class CasperRepository(
         }
 
         val messageText = buildString {
-            append("<b>کد ورود به فهرست انتظار کاسپیر</b>\n\n")
+            append("<b>کد ورود به پروندهٔ کاسپیر</b>\n\n")
             append("کد یک‌بارمصرف: <code>$otpCode</code>\n")
             append("اعتبار این کد ۳ دقیقه است.")
         }
@@ -425,7 +435,7 @@ class CasperRepository(
     ): WaitlistState {
         val service = requireSupabase()
         val row = findUserByPhone(service, normalizedPhone)
-            ?: throw IllegalStateException("کاربری با این شماره در فهرست انتظار پیدا نشد.")
+            ?: throw IllegalStateException("پرونده‌ای با این شماره در سامانه پیدا نشد.")
 
         val storedHash = row.otpHash
         val expiresRaw = row.otpExpiresAt
@@ -492,7 +502,7 @@ class CasperRepository(
             val codeFa = res.code().toPersianDigits()
             throw IllegalStateException(
                 if (res.code() == 401 || res.code() == 403) {
-                    "دسترسی خواندن اطلاعات فهرست انتظار مجاز نیست ($codeFa)."
+                    "دسترسی خواندن اطلاعات پرونده مجاز نیست ($codeFa)."
                 } else {
                     "خطا در دریافت اطلاعات از پایگاه‌داده ($codeFa)"
                 }
@@ -501,7 +511,7 @@ class CasperRepository(
         return res.body()?.firstOrNull()
     }
 
-    // ---------------- Waitlist State & Actions ----------------
+    // ---------------- Member Profile, Screening & Access ----------------
 
     suspend fun loadWaitlistState(
         telegramUserId: String,
@@ -583,7 +593,7 @@ class CasperRepository(
             limit = 1,
         )
         if (!userRes.isSuccessful) {
-            throw IllegalStateException("خواندن اطلاعات فهرست انتظار ناموفق بود (${userRes.code().toPersianDigits()})")
+            throw IllegalStateException("خواندن اطلاعات پرونده ناموفق بود (${userRes.code().toPersianDigits()})")
         }
         val row = userRes.body()?.firstOrNull()
         val status = WaitlistStatus.fromRaw(row?.status)
@@ -595,8 +605,14 @@ class CasperRepository(
         val code = deterministicInviteCode(cleanId)
         val rawRef = rawInviteSlug(cleanId)
         val link = "https://t.me/$botUsername?start=ref_$rawRef"
-        val site: String? = null
         val phone = row?.phoneNumber ?: cachedPhone
+        val screeningStage = ScreeningStage.fromRaw(row?.screeningStage)
+        val answers = ScreeningAnswers(
+            goal = row?.screeningGoal.orEmpty(),
+            motivation = row?.screeningMotivation.orEmpty(),
+            evidence = row?.screeningEvidence.orEmpty(),
+            commitment = row?.screeningCommitment.orEmpty(),
+        )
 
         return if (row != null && status == WaitlistStatus.VERIFIED) {
             val mine = row.verifiedAt ?: row.updatedAt ?: nowIso()
@@ -638,12 +654,36 @@ class CasperRepository(
                 val refs = refDeferred.await().coerceAtLeast(0)
                 val nextMilestone = listOf(1, 5, 10).firstOrNull { it > refs }
 
+                val policyReqVer = "2026-11"
+                val policyOk = row.policyVersion == policyReqVer && !row.policyAcceptedAt.isNullOrBlank() && !row.policySignature.isNullOrBlank()
+                val invited = row.screeningInvited == true
+                val open = invited || screeningStage != ScreeningStage.NOT_STARTED
+
                 WaitlistState(
                     telegramUserId = cleanId,
                     phoneNumber = phone,
                     name = row.firstName?.trim()?.ifBlank { "عضو کاسپیر" } ?: "عضو کاسپیر",
                     username = row.username,
                     status = status,
+                    appAccessGranted = row.appAccessGranted == true,
+                    mainAppUnlocked = row.appAccessGranted == true,
+                    policyVersion = row.policyVersion,
+                    policyRequiredVersion = policyReqVer,
+                    policyAccepted = policyOk,
+                    policyAcceptedAt = row.policyAcceptedAt,
+                    policySignature = row.policySignature,
+                    intakePhase = if (open) "screening_open" else "verify_only",
+                    screeningInvited = invited,
+                    screeningOpen = open,
+                    screeningStage = screeningStage,
+                    screeningAnswers = answers,
+                    signalScore = row.signalScore ?: 0,
+                    aiScore = row.aiScore,
+                    aiVerdict = row.aiVerdict,
+                    aiSummary = row.aiSummary,
+                    totalScore = row.totalScore ?: 0,
+                    adminNote = row.adminNote,
+                    admittedAt = row.admittedAt,
                     position = pos,
                     totalVerified = total,
                     referrals = refs,
@@ -652,22 +692,296 @@ class CasperRepository(
                     inviteRevealed = revealed,
                     inviteCode = code,
                     inviteLink = link,
-                    siteUrl = site,
                     medals = buildMedals(status, pos, refs, revealed),
                 )
             }
         } else {
+            val policyReqVer = "2026-11"
+            val policyOk = row?.policyVersion == policyReqVer && !row.policyAcceptedAt.isNullOrBlank() && !row.policySignature.isNullOrBlank()
             WaitlistState(
                 telegramUserId = cleanId,
                 phoneNumber = phone,
                 name = row?.firstName?.trim()?.ifBlank { "عضو کاسپیر" } ?: "عضو کاسپیر",
                 username = row?.username,
                 status = status,
+                policyVersion = row?.policyVersion,
+                policyRequiredVersion = policyReqVer,
+                policyAccepted = policyOk,
+                policyAcceptedAt = row?.policyAcceptedAt,
+                policySignature = row?.policySignature,
+                screeningInvited = row?.screeningInvited == true,
+                screeningOpen = row?.screeningInvited == true,
+                screeningStage = screeningStage,
+                screeningAnswers = answers,
                 inviteRevealed = revealed,
                 inviteCode = code,
                 inviteLink = link,
-                siteUrl = site,
                 medals = buildMedals(status, 0, 0, revealed),
+            )
+        }
+    }
+
+    suspend fun signPolicy(
+        telegramUserId: String,
+        cachedPhone: String?,
+        agreed: Boolean,
+        signature: String,
+    ): Result<WaitlistState> = withContext(Dispatchers.IO) {
+        runProtected {
+            require(agreed) { "برای ادامه لازم است بندهای منشور و خط مشی را بپذیرید." }
+            val cleanSig = signature.trim().replace(Regex("\\s+"), " ")
+            require(cleanSig.length >= 2) { "لطفاً نام و نام خانوادگی خود را به‌عنوان امضای دیجیتال وارد کنید." }
+            val safeSig = cleanSig.take(80)
+
+            val sessionToken = prefs.getSessionToken()
+            val worker = workerOtpApi
+            if (worker != null && !sessionToken.isNullOrBlank()) {
+                val res = worker.signPolicy(
+                    authorization = "Bearer $sessionToken",
+                    body = PolicySignRequest(agreed = true, signature = safeSig),
+                )
+                val body = res.body()
+                if (res.isSuccessful && body?.ok == true) {
+                    return@runProtected mapWorkerResponseToWaitlistState(
+                        body = body,
+                        fallbackUserId = telegramUserId,
+                        cachedPhone = cachedPhone,
+                    )
+                }
+                val errJson = safeErrorJson(res.errorBody()?.string())
+                val parsedObj = errJson?.let { runCatching { waitlistErrorAdapter.fromJson(it) }.getOrNull() }
+                throw IllegalStateException(
+                    SecurityShield.redactSensitive(parsedObj?.error ?: body?.error).ifBlank {
+                        "ثبت امضای منشور انجام نشد (${res.code().toPersianDigits()})."
+                    }
+                )
+            }
+
+            if (isSupabaseConfigured()) {
+                val now = nowIso()
+                val res = requireSupabase().patchWaitlistPolicy(
+                    telegramUserIdFilter = "eq.${telegramUserId.trim()}",
+                    patch = WaitlistPolicyPatchDto(
+                        policyVersion = "2026-11",
+                        policyAcceptedAt = now,
+                        policySignature = safeSig,
+                        updatedAt = now,
+                    ),
+                )
+                if (!res.isSuccessful) {
+                    throw IllegalStateException("ثبت امضای منشور در پایگاه‌داده ناموفق بود (${res.code().toPersianDigits()}).")
+                }
+                return@runProtected loadWaitlistFromSupabase(telegramUserId.trim(), cachedPhone)
+            }
+
+            throw IllegalStateException("آدرس سرور امن کاسپیر پیکربندی نشده است.")
+        }
+    }
+
+    suspend fun submitScreening(
+        telegramUserId: String,
+        cachedPhone: String?,
+        goal: String,
+        motivation: String,
+        evidence: String,
+        commitment: String,
+    ): Result<WaitlistState> = withContext(Dispatchers.IO) {
+        runProtected {
+            val (worker, token) = requireWorkerWithSession()
+            val res = worker.submitScreening(
+                authorization = "Bearer $token",
+                body = ScreeningSubmitRequest(
+                    goal = goal.trim(),
+                    motivation = motivation.trim(),
+                    evidence = evidence.trim(),
+                    commitment = commitment.trim(),
+                ),
+            )
+            val body = res.body()
+            if (res.isSuccessful && body?.ok == true) {
+                return@runProtected mapWorkerResponseToWaitlistState(
+                    body = body,
+                    fallbackUserId = telegramUserId,
+                    cachedPhone = cachedPhone,
+                )
+            }
+            val errJson = safeErrorJson(res.errorBody()?.string())
+            val parsedObj = errJson?.let { runCatching { waitlistErrorAdapter.fromJson(it) }.getOrNull() }
+            throw IllegalStateException(
+                SecurityShield.redactSensitive(parsedObj?.error ?: body?.error).ifBlank {
+                    "ثبت پاسخ‌های گزینش انجام نشد (${res.code().toPersianDigits()})."
+                }
+            )
+        }
+    }
+
+    suspend fun loadWorkspaceNotes(): Result<List<MemberNoteItem>> = withContext(Dispatchers.IO) {
+        runProtected {
+            val (worker, token) = requireWorkerWithSession()
+            val res = worker.getWorkspaceNotes("Bearer $token")
+            val body = res.body()
+            if (res.isSuccessful && body?.ok == true) {
+                return@runProtected body.notes.map { dto ->
+                    MemberNoteItem(
+                        id = dto.id,
+                        title = dto.title,
+                        body = dto.body,
+                        aiAnalysis = dto.aiAnalysis,
+                        createdAt = dto.createdAt,
+                        updatedAt = dto.updatedAt,
+                    )
+                }
+            }
+            val errJson = safeErrorJson(res.errorBody()?.string())
+            val parsedErr = errJson?.let { runCatching { notesErrorAdapter.fromJson(it)?.error }.getOrNull() }
+            throw IllegalStateException(
+                SecurityShield.redactSensitive(parsedErr ?: body?.error).ifBlank {
+                    "دریافت یادداشت‌های کارپوشه ناموفق بود."
+                }
+            )
+        }
+    }
+
+    suspend fun createWorkspaceNote(
+        title: String,
+        noteBody: String,
+        aiAnalysis: String? = null,
+    ): Result<MemberNoteItem> = withContext(Dispatchers.IO) {
+        runProtected {
+            val (worker, token) = requireWorkerWithSession()
+            val res = worker.createWorkspaceNote(
+                authorization = "Bearer $token",
+                body = WorkspaceNoteCreateRequest(
+                    title = title.trim(),
+                    body = noteBody.trim(),
+                    aiAnalysis = aiAnalysis?.trim()?.takeIf { it.isNotEmpty() },
+                ),
+            )
+            val body = res.body()
+            val created = body?.note
+            if (res.isSuccessful && body?.ok == true && created != null) {
+                return@runProtected MemberNoteItem(
+                    id = created.id,
+                    title = created.title,
+                    body = created.body,
+                    aiAnalysis = created.aiAnalysis,
+                    createdAt = created.createdAt,
+                    updatedAt = created.updatedAt,
+                )
+            }
+            val errJson = safeErrorJson(res.errorBody()?.string())
+            val parsedErr = errJson?.let { runCatching { notesErrorAdapter.fromJson(it)?.error }.getOrNull() }
+            throw IllegalStateException(
+                SecurityShield.redactSensitive(parsedErr ?: body?.error).ifBlank {
+                    "ذخیرهٔ یادداشت انجام نشد."
+                }
+            )
+        }
+    }
+
+    suspend fun deleteWorkspaceNote(noteId: Long): Result<Unit> = withContext(Dispatchers.IO) {
+        runProtected {
+            val (worker, token) = requireWorkerWithSession()
+            val res = worker.deleteWorkspaceNote("Bearer $token", noteId)
+            if (!res.isSuccessful || res.body()?.ok != true) {
+                throw IllegalStateException("حذف یادداشت انجام نشد (${res.code().toPersianDigits()}).")
+            }
+            Unit
+        }
+    }
+
+    suspend fun analyzeWorkspaceBrief(text: String): Result<Pair<String, String>> = withContext(Dispatchers.IO) {
+        runProtected {
+            val (worker, token) = requireWorkerWithSession()
+            val res = worker.analyzeWorkspaceBrief(
+                authorization = "Bearer $token",
+                body = WorkspaceAnalyzeRequest(text = text.trim()),
+            )
+            val body = res.body()
+            if (res.isSuccessful && body?.ok == true && !body.analysis.isNullOrBlank()) {
+                return@runProtected (body.mode ?: "structured") to body.analysis
+            }
+            val errJson = safeErrorJson(res.errorBody()?.string())
+            val parsedErr = errJson?.let { runCatching { analyzeErrorAdapter.fromJson(it)?.error }.getOrNull() }
+            throw IllegalStateException(
+                SecurityShield.redactSensitive(parsedErr ?: body?.error).ifBlank {
+                    "تحلیل متن انجام نشد."
+                }
+            )
+        }
+    }
+
+    suspend fun loadRelayMessages(): Result<List<RelayMessageItem>> = withContext(Dispatchers.IO) {
+        runProtected {
+            val (worker, token) = requireWorkerWithSession()
+            val res = worker.getWorkspaceRelay("Bearer $token")
+            val body = res.body()
+            if (res.isSuccessful && body?.ok == true) {
+                return@runProtected body.messages.map { dto ->
+                    RelayMessageItem(
+                        id = dto.id,
+                        senderRole = dto.senderRole,
+                        body = dto.body,
+                        createdAt = dto.createdAt,
+                    )
+                }
+            }
+            throw IllegalStateException(
+                SecurityShield.redactSensitive(body?.error).ifBlank {
+                    "دریافت پیام‌های رله مستقیم ناموفق بود."
+                }
+            )
+        }
+    }
+
+    suspend fun sendRelayMessage(messageBody: String): Result<RelayMessageItem> = withContext(Dispatchers.IO) {
+        runProtected {
+            val (worker, token) = requireWorkerWithSession()
+            val res = worker.sendWorkspaceRelay(
+                authorization = "Bearer $token",
+                body = WorkspaceRelaySendRequest(body = messageBody.trim()),
+            )
+            val body = res.body()
+            val created = body?.message
+            if (res.isSuccessful && body?.ok == true && created != null) {
+                return@runProtected RelayMessageItem(
+                    id = created.id,
+                    senderRole = created.senderRole,
+                    body = created.body,
+                    createdAt = created.createdAt,
+                )
+            }
+            val errJson = safeErrorJson(res.errorBody()?.string())
+            val parsedErr = errJson?.let { runCatching { relayErrorAdapter.fromJson(it)?.error }.getOrNull() }
+            throw IllegalStateException(
+                SecurityShield.redactSensitive(parsedErr ?: body?.error).ifBlank {
+                    "ارسال پیام به تیم مدیریت ناموفق بود."
+                }
+            )
+        }
+    }
+
+    suspend fun runAdminSelfTest(
+        telegramUserId: String,
+        cachedPhone: String?,
+    ): Result<WaitlistState> = withContext(Dispatchers.IO) {
+        runProtected {
+            val (worker, token) = requireWorkerWithSession()
+            val res = worker.adminSelfTest("Bearer $token")
+            val body = res.body()
+            if (res.isSuccessful && body?.ok == true) {
+                return@runProtected mapWorkerResponseToWaitlistState(
+                    body = body,
+                    fallbackUserId = telegramUserId,
+                    cachedPhone = cachedPhone,
+                )
+            }
+            val errJson = safeErrorJson(res.errorBody()?.string())
+            val parsedErr = errJson?.let { runCatching { waitlistErrorAdapter.fromJson(it)?.error }.getOrNull() }
+            throw IllegalStateException(
+                SecurityShield.redactSensitive(parsedErr ?: body?.error).ifBlank {
+                    "بازنشانی آزمایشی ادمین انجام نشد."
+                }
             )
         }
     }
@@ -739,7 +1053,7 @@ class CasperRepository(
                     return@runProtected Unit
                 }
                 if (!isSupabaseConfigured()) {
-                    throw IllegalStateException("انصراف از فهرست انتظار انجام نشد.")
+                    throw IllegalStateException("انصراف و حذف پرونده انجام نشد.")
                 }
             }
 
@@ -749,7 +1063,7 @@ class CasperRepository(
                 patch = WaitlistErasePatchDto(updatedAt = nowIso()),
             )
             if (!res.isSuccessful) {
-                throw IllegalStateException("خطا در انصراف از فهرست انتظار (${res.code().toPersianDigits()})")
+                throw IllegalStateException("خطا در پاک‌سازی پرونده (${res.code().toPersianDigits()})")
             }
             prefs.clearSession()
             Unit
@@ -778,6 +1092,15 @@ class CasperRepository(
                 name = body.name?.trim()?.ifBlank { "عضو کاسپیر" } ?: "عضو کاسپیر",
                 username = body.username,
                 status = WaitlistStatus.fromRaw(body.status ?: "verified"),
+                isAdmin = body.isAdmin,
+                policyVersion = body.policyVersion,
+                policyRequiredVersion = body.policyRequiredVersion.ifBlank { "2026-11" },
+                policyAccepted = body.policyAccepted,
+                policyAcceptedAt = body.policyAcceptedAt,
+                policySignature = body.policySignature,
+                intakePhase = body.intakePhase ?: "verify_only",
+                screeningInvited = body.screeningInvited,
+                screeningOpen = body.screeningOpen,
                 siteUrl = resolvedSiteUrl,
                 appUrl = body.appUrl,
                 channelRequired = true,
@@ -810,12 +1133,40 @@ class CasperRepository(
                 m
             }
         }
+        val answers = ScreeningAnswers(
+            goal = body.screeningAnswers?.goal.orEmpty(),
+            motivation = body.screeningAnswers?.motivation.orEmpty(),
+            evidence = body.screeningAnswers?.evidence.orEmpty(),
+            commitment = body.screeningAnswers?.commitment.orEmpty(),
+        )
         return WaitlistState(
             telegramUserId = id,
             phoneNumber = body.phoneNumber ?: cachedPhone,
             name = body.name?.trim()?.ifBlank { "عضو کاسپیر" } ?: "عضو کاسپیر",
             username = body.username,
             status = status,
+            isAdmin = body.isAdmin,
+            releaseMode = body.releaseMode ?: "pre_launch_curated",
+            dailyCap = body.dailyCap.coerceIn(0, 3),
+            appAccessGranted = body.appAccessGranted,
+            mainAppUnlocked = body.mainAppUnlocked,
+            policyVersion = body.policyVersion,
+            policyRequiredVersion = body.policyRequiredVersion.ifBlank { "2026-11" },
+            policyAccepted = body.policyAccepted,
+            policyAcceptedAt = body.policyAcceptedAt,
+            policySignature = body.policySignature,
+            intakePhase = body.intakePhase ?: "verify_only",
+            screeningInvited = body.screeningInvited,
+            screeningOpen = body.screeningOpen,
+            screeningStage = ScreeningStage.fromRaw(body.screeningStage),
+            screeningAnswers = answers,
+            signalScore = body.signalScore,
+            aiScore = body.aiScore,
+            aiVerdict = body.aiVerdict,
+            aiSummary = body.aiSummary,
+            totalScore = body.totalScore,
+            adminNote = body.adminNote,
+            admittedAt = body.admittedAt,
             position = pos,
             totalVerified = total,
             referrals = refs,
@@ -844,6 +1195,7 @@ class CasperRepository(
             phoneNumber = phone,
             name = name?.trim()?.ifBlank { "عضو کاسپیر" } ?: "عضو کاسپیر",
             status = WaitlistStatus.VERIFIED,
+            screeningStage = ScreeningStage.NOT_STARTED,
             position = 1,
             totalVerified = 1,
             referrals = 0,
@@ -948,9 +1300,9 @@ class CasperRepository(
     fun phoneCandidates(normalizedPhone: String): List<String> {
         val set = linkedSetOf(normalizedPhone)
         if (normalizedPhone.startsWith("+989") && normalizedPhone.length == 13) {
-            val noPlus = normalizedPhone.drop(1) // 989...
-            val localZero = "0${normalizedPhone.drop(3)}" // 09...
-            val intlZero = "00${normalizedPhone.drop(1)}" // 00989...
+            val noPlus = normalizedPhone.drop(1)
+            val localZero = "0${normalizedPhone.drop(3)}"
+            val intlZero = "00${normalizedPhone.drop(1)}"
             set.add(noPlus)
             set.add(localZero)
             set.add(intlZero)

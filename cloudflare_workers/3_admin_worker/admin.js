@@ -8,6 +8,8 @@ const SEC = {
 const COOKIE_NAME = "maz_admin";
 const SESSION_TTL_SEC = 28800; // 8 hours
 const VALID_STATUSES = ["invited", "awaiting_contact", "awaiting_otp", "verified", "declined"];
+const VALID_STAGES = ["not_started", "q_goal", "q_motivation", "q_evidence", "q_commitment", "under_review", "needs_evidence", "ready_for_admin", "admitted", "rejected"];
+const DEFAULT_CHANNEL = "@CaspierChannel";
 
 export default {
   async fetch(request, env, ctx) {
@@ -24,14 +26,17 @@ export default {
   },
 };
 
-async function handleRequest(request, env) {
+async function handleRequest(request, env, ctx) {
   const url = new URL(request.url);
   const path = url.pathname;
   const method = request.method;
 
-  if (method === "GET" && path === "/login") {
-    return handleLogin(request, env, url);
+  if (path === "/login") {
+    if (method === "GET") return handleLoginGet(env, url);
+    if (method === "POST") return handleLoginPost(request, env, url);
+    return new Response("Method not allowed", { status: 405 });
   }
+
   if (method === "GET" && path === "/logout") {
     return new Response(null, {
       status: 302,
@@ -43,25 +48,24 @@ async function handleRequest(request, env) {
     });
   }
 
-  const admin = await authenticateCookie(request, env);
+  // Telegram WebApp Mini App instant auth exchange (fixes cookie-blocked Telegram WebViews)
+  if (method === "POST" && path === "/api/auth/telegram") {
+    return handleTelegramAuth(request, env, url);
+  }
+
+  const admin = await authenticateAdmin(request, env);
 
   if (method === "GET" && path === "/") {
-    if (!admin) {
-      return new Response(UNAUTH_HTML, {
-        status: 401,
-        headers: {
-          "Content-Type": "text/html; charset=utf-8",
-          "Cache-Control": "no-store",
-        },
-      });
-    }
+    // Always serve the Admin UI shell so Telegram WebApp initData can auto-authenticate client-side
+    // when cookies are unavailable or opened directly from /panel WebApp button.
+    // All /api/* endpoints strictly require valid admin auth (Cookie or Bearer).
     return new Response(HTML, {
-      status: 200,
+      status: admin ? 200 : 200,
       headers: {
         "Content-Type": "text/html; charset=utf-8",
         "Cache-Control": "no-store",
         "Content-Security-Policy":
-          "default-src 'none'; img-src 'self' blob: data:; style-src 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; script-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors https://web.telegram.org https://telegram.org",
+          "default-src 'none'; img-src 'self' blob: data:; style-src 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; script-src 'unsafe-inline' https://telegram.org; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors https://web.telegram.org https://telegram.org",
       },
     });
   }
@@ -71,7 +75,7 @@ async function handleRequest(request, env) {
   }
 
   if (!admin) {
-    return jsonErr("نشست مدیریتی معتبر نیست؛ در ربات تلگرام دستور /panel را بفرستید.", 401);
+    return jsonErr("نشست مدیریتی فعال نیست؛ در ربات تلگرام دستور /panel را بفرستید.", 401);
   }
 
   if (method === "POST") {
@@ -87,15 +91,20 @@ async function handleRequest(request, env) {
   try {
     if (method === "GET" && path === "/api/health") return apiHealth(env);
     if (method === "GET" && path === "/api/stats") return apiStats(env, admin);
+    if (method === "GET" && path === "/api/curation") return apiCurationList(env, url);
     if (method === "GET" && path === "/api/users") return apiUsers(env, url);
     if (method === "GET" && path === "/api/export") return apiUsersExport(env, url, admin);
     if (method === "GET" && path === "/api/audience") return apiAudience(env, url);
     if (method === "POST" && path === "/api/photo") return apiPhoto(request, env);
     if (method === "GET" && path === "/api/broadcasts") return apiBroadcastsList(env);
     if (method === "POST" && path === "/api/broadcasts") return apiBroadcastCreate(request, env, admin);
+    if (method === "GET" && path === "/api/outbox") return apiOutboxList(env);
+    if (method === "POST" && path === "/api/outbox/flush") return apiOutboxFlush(request, env, admin);
+    if (method === "GET" && path === "/api/relay") return apiRelayList(env, url);
     if (method === "GET" && path === "/api/settings") return apiSettingsGet(env);
     if (method === "POST" && path === "/api/settings") return apiSettingsSave(request, env, admin);
-    if (method === "POST" && path === "/api/settings/test") return apiSettingsTest(env);
+    if (method === "POST" && path === "/api/settings/test") return apiSettingsTest(env, ctx);
+    if (method === "POST" && path === "/api/admin/self-test") return apiAdminSelfTest(env, admin, ctx);
     if (method === "POST" && path === "/api/bot/polling") return apiBotPolling(env, admin);
     if (method === "POST" && path === "/api/bot/webhook") return apiBotWebhook(request, env, admin);
     if (method === "POST" && path === "/api/bot/menu") return apiBotMenu(env, admin);
@@ -104,23 +113,40 @@ async function handleRequest(request, env) {
     if (method === "POST" && path === "/api/bot/test-channel") return apiBotTestChannel(env);
     if (method === "GET" && path === "/api/audit") return apiAudit(env);
 
+    const curationMatch = path.match(/^\/api\/curation\/([^/]+)\/decide$/);
+    if (curationMatch && method === "POST") {
+      const targetId = decodeURIComponent(curationMatch[1]);
+      if (!/^\d{1,20}$/.test(targetId)) return jsonErr("شناسه کاربر نامعتبر است.", 400);
+      return apiCurationDecide(request, env, targetId, admin, ctx);
+    }
+
+    const relayMatch = path.match(/^\/api\/relay\/([^/]+)\/reply$/);
+    if (relayMatch && method === "POST") {
+      const targetId = decodeURIComponent(relayMatch[1]);
+      if (!/^\d{1,20}$/.test(targetId)) return jsonErr("شناسه کاربر نامعتبر است.", 400);
+      return apiRelayReply(request, env, targetId, admin, ctx);
+    }
+
     const userMatch = path.match(/^\/api\/users\/([^/]+)\/(message|reveal|erase)$/);
     if (userMatch && method === "POST") {
       const targetId = decodeURIComponent(userMatch[1]);
       if (!/^\d{1,20}$/.test(targetId)) return jsonErr("شناسه کاربر نامعتبر است.", 400);
-      if (userMatch[2] === "message") return apiUserMessage(request, env, targetId, admin);
+      if (userMatch[2] === "message") return apiUserMessage(request, env, targetId, admin, ctx);
       if (userMatch[2] === "reveal") return apiUserReveal(env, targetId, admin);
       if (userMatch[2] === "erase") return apiUserErase(env, targetId, admin);
     }
 
     const bcExportMatch = path.match(/^\/api\/broadcasts\/(\d+)\/export$/);
     if (bcExportMatch && method === "GET") {
-      return apiBroadcastExport(env, Number(bcExportMatch[1]));
+      const bid = Number(bcExportMatch[1]);
+      if (!Number.isSafeInteger(bid) || bid <= 0) return jsonErr("شناسه پیام نامعتبر است.", 400);
+      return apiBroadcastExport(env, bid);
     }
 
     const bcMatch = path.match(/^\/api\/broadcasts\/(\d+)\/(test|start|tick|pause|resume|cancel|retry)$/);
     if (bcMatch && method === "POST") {
       const bid = Number(bcMatch[1]);
+      if (!Number.isSafeInteger(bid) || bid <= 0) return jsonErr("شناسه پیام نامعتبر است.", 400);
       const action = bcMatch[2];
       if (action === "test") return apiBroadcastTest(env, bid);
       if (action === "start") return apiBroadcastStart(request, env, bid, admin);
@@ -139,10 +165,75 @@ async function handleRequest(request, env) {
 }
 
 // ============================================================================
-// Authentication (One-time Bot Link -> Signed HttpOnly Session Cookie)
+// Authentication (Dual: Telegram WebApp HMAC initData + Nonce-Safe /login Form)
 // ============================================================================
 
-async function handleLogin(request, env, url) {
+function allowedAdminIds(env) {
+  return (env.ADMIN_TELEGRAM_IDS || "").split(",").map((s) => s.trim()).filter(Boolean);
+}
+
+function isAllowedAdminId(env, uid) {
+  const allowed = allowedAdminIds(env);
+  if (!allowed.length) return false;
+  return allowed.includes(String(uid));
+}
+
+async function handleTelegramAuth(request, env, url) {
+  if (!env.ADMIN_SESSION_SECRET || env.ADMIN_SESSION_SECRET.length < 32) {
+    return jsonErr("ADMIN_SESSION_SECRET روی سرور تنظیم نشده است.", 500);
+  }
+  if (request.headers.get("X-MAZ-Admin") !== "1") {
+    return jsonErr("درخواست نامعتبر است.", 403);
+  }
+  const origin = request.headers.get("Origin");
+  if (origin && origin !== url.origin) {
+    return jsonErr("مبدا درخواست مجاز نیست.", 403);
+  }
+
+  const parsed = await readJsonBounded(request, 16384);
+  if (!parsed.ok) return jsonErr(parsed.error, parsed.status);
+  const body = parsed.data;
+  const initRaw = String(body?.initData || "").trim();
+  const user = await verifyTelegramInitData(env, initRaw);
+  if (!user?.id) {
+    return jsonErr("احراز تلگرام معتبر نیست؛ پنل را از دکمه /panel داخل ربات باز کنید.", 401);
+  }
+  const uid = String(user.id);
+  if (!isAllowedAdminId(env, uid)) {
+    return jsonErr("این شناسه تلگرام دسترسی مدیریت ندارد.", 403);
+  }
+
+  const nowSec = Math.floor(Date.now() / 1000);
+  const sessionToken = await signToken(env.ADMIN_SESSION_SECRET, {
+    k: "admin_sess",
+    u: uid,
+    e: nowSec + SESSION_TTL_SEC,
+  });
+
+  await writeAudit(env, `tg:${uid}`, "admin_tg_auth", uid, { via: "webapp" }).catch(() => {});
+
+  return new Response(
+    JSON.stringify({
+      ok: true,
+      admin_id: uid,
+      label: `ادمین (${uid})`,
+      session_token: sessionToken,
+      expires_in: SESSION_TTL_SEC,
+    }),
+    {
+      status: 200,
+      headers: {
+        "Content-Type": "application/json",
+        "Cache-Control": "no-store",
+        "Set-Cookie": `${COOKIE_NAME}=${sessionToken}; Path=/; HttpOnly; Secure; SameSite=None; Max-Age=${SESSION_TTL_SEC}`,
+      },
+    }
+  );
+}
+
+// GET /login?t=... renders an auto-POST bridge WITHOUT consuming the one-time nonce
+// so Telegram link preview crawlers never invalidate the user's login URL.
+async function handleLoginGet(env, url) {
   if (!env.ADMIN_SESSION_SECRET || env.ADMIN_SESSION_SECRET.length < 32) {
     return new Response("ADMIN_SESSION_SECRET is not configured properly.", { status: 500 });
   }
@@ -152,9 +243,53 @@ async function handleLogin(request, env, url) {
   if (!payload || payload.k !== "login" || !payload.u || !Number.isFinite(payload.e) || payload.e < nowSec) {
     return new Response(UNAUTH_HTML, { status: 401, headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" } });
   }
+  if (!isAllowedAdminId(env, payload.u)) {
+    return new Response("Forbidden", { status: 403 });
+  }
+  const nonceKey = `adm_nonce:${await sha256Hex(payload.jti || token)}`;
+  const alreadyUsed = await kvGet(env, nonceKey).catch(() => null);
+  if (alreadyUsed) {
+    return new Response("این لینک ورود پیش‌تر مصرف شده است؛ لطفاً دوباره در ربات /panel بزنید.", {
+      status: 401,
+      headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" },
+    });
+  }
 
-  const allowedIds = (env.ADMIN_TELEGRAM_IDS || "").split(",").map((s) => s.trim()).filter(Boolean);
-  if (allowedIds.length && !allowedIds.includes(String(payload.u))) {
+  const escapedToken = escapeHtml(token);
+  const bridge = `<!doctype html><html lang="fa" dir="rtl"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>ورود امن مدیریت کاسپیر</title><style>:root{color-scheme:light dark}body{margin:0;min-height:100vh;display:grid;place-items:center;background:#F5F5F7;color:#1D1D1F;font:15px/1.8 system-ui,-apple-system,Tahoma,sans-serif;padding:24px;text-align:center}.c{max-width:400px;width:100%;background:#FFFFFF;border:1px solid rgba(0,0,0,.08);border-radius:22px;padding:24px;box-shadow:0 16px 36px -14px rgba(0,0,0,.10)}p{margin:0 0 18px;color:#6E6E73;font-size:13.5px}button{width:100%;min-height:46px;background:#0071E3;color:#FFFFFF;border:0;border-radius:999px;font:700 15px inherit;cursor:pointer}@media(prefers-color-scheme:dark){body{background:#0A0B0E;color:#F5F5F7}.c{background:#16181D;border-color:rgba(255,255,255,.10)}p{color:#9A9CA6}button{background:#2997FF}}</style><body><form id="f" class="c" method="POST" action="/login"><input type="hidden" name="t" value="${escapedToken}"><h1 style="margin:0 0 8px;font-size:18px">تایید نشست مدیریتی کاسپیر</h1><p>در حال انتقال امن به میز گزینش و مدیریت...</p><button type="submit">ورود به پنل مدیریت</button></form><script>try{document.getElementById("f").submit()}catch(e){}</script></body></html>`;
+  return new Response(bridge, {
+    status: 200,
+    headers: {
+      "Content-Type": "text/html; charset=utf-8",
+      "Cache-Control": "no-store",
+      "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; form-action 'self'; base-uri 'none'",
+    },
+  });
+}
+
+async function handleLoginPost(request, env, url) {
+  if (!env.ADMIN_SESSION_SECRET || env.ADMIN_SESSION_SECRET.length < 32) {
+    return new Response("ADMIN_SESSION_SECRET is not configured properly.", { status: 500 });
+  }
+  const ctype = request.headers.get("Content-Type") || "";
+  let token = url.searchParams.get("t") || "";
+  if (ctype.includes("application/x-www-form-urlencoded")) {
+    const rawForm = await readBoundedText(request, 8192);
+    if (rawForm === null) return new Response("Payload too large", { status: 413 });
+    const fd = new URLSearchParams(rawForm);
+    token = fd.get("t") || token;
+  } else if (ctype.includes("application/json")) {
+    const parsed = await readJsonBounded(request, 8192);
+    if (!parsed.ok) return new Response(parsed.error, { status: parsed.status });
+    token = parsed.data?.t || token;
+  }
+
+  const payload = await verifyToken(env.ADMIN_SESSION_SECRET, token);
+  const nowSec = Math.floor(Date.now() / 1000);
+  if (!payload || payload.k !== "login" || !payload.u || !Number.isFinite(payload.e) || payload.e < nowSec) {
+    return new Response(UNAUTH_HTML, { status: 401, headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" } });
+  }
+  if (!isAllowedAdminId(env, payload.u)) {
     return new Response("Forbidden", { status: 403 });
   }
 
@@ -174,37 +309,44 @@ async function handleLogin(request, env, url) {
     e: nowSec + SESSION_TTL_SEC,
   });
 
-  await writeAudit(env, `tg:${payload.u}`, "admin_login", String(payload.u), {}).catch(() => {});
+  await writeAudit(env, `tg:${payload.u}`, "admin_login", String(payload.u), { via: "link_post" }).catch(() => {});
 
   return new Response(null, {
     status: 302,
     headers: {
-      Location: "/",
+      Location: "/#curation",
       "Cache-Control": "no-store",
       "Set-Cookie": `${COOKIE_NAME}=${sessionToken}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${SESSION_TTL_SEC}`,
     },
   });
 }
 
-async function authenticateCookie(request, env) {
+async function authenticateAdmin(request, env) {
   if (!env.ADMIN_SESSION_SECRET || env.ADMIN_SESSION_SECRET.length < 32) return null;
-  const cookieHeader = request.headers.get("Cookie") || "";
-  const cookies = cookieHeader.split(";").map((c) => c.trim());
+
   let raw = null;
-  for (const c of cookies) {
-    if (c.startsWith(`${COOKIE_NAME}=`)) {
-      raw = c.slice(COOKIE_NAME.length + 1);
-      break;
+  const authHeader = request.headers.get("Authorization") || "";
+  if (authHeader.startsWith("Bearer ")) {
+    raw = authHeader.slice(7).trim();
+  }
+  if (!raw) {
+    const cookieHeader = request.headers.get("Cookie") || "";
+    const cookies = cookieHeader.split(";").map((c) => c.trim());
+    for (const c of cookies) {
+      if (c.startsWith(`${COOKIE_NAME}=`)) {
+        raw = c.slice(COOKIE_NAME.length + 1);
+        break;
+      }
     }
   }
   if (!raw) return null;
+
   const payload = await verifyToken(env.ADMIN_SESSION_SECRET, raw);
   const nowSec = Math.floor(Date.now() / 1000);
   if (!payload || payload.k !== "admin_sess" || !payload.u || !Number.isFinite(payload.e) || payload.e < nowSec) {
     return null;
   }
-  const allowedIds = (env.ADMIN_TELEGRAM_IDS || "").split(",").map((s) => s.trim()).filter(Boolean);
-  if (allowedIds.length && !allowedIds.includes(String(payload.u))) {
+  if (!isAllowedAdminId(env, payload.u)) {
     return null;
   }
   return { id: String(payload.u), label: `ادمین (${payload.u})` };
@@ -219,13 +361,13 @@ async function apiHealth(env) {
 
   let dbOk = false;
   try {
-    await dbRequest(env, "maz_waitlist?select=telegram_user_id&limit=1");
+    await dbRequest(env, "maz_waitlist?select=telegram_user_id,screening_stage,app_access_granted&limit=1");
     dbOk = true;
   } catch {}
   checks.push({
-    name: "اتصال به Supabase و جدول کاربران",
+    name: "اتصال به Supabase و ستون‌های گزینش",
     ok: dbOk,
-    hint: "مقدار SUPABASE_URL و SUPABASE_SECRET_KEY را در تنظیمات کلودفلر بررسی کنید.",
+    hint: "اسکریپت به‌روزشده RUN_THIS_IN_SUPABASE.sql را در SQL Editor دیتابیس Supabase اجرا کنید.",
   });
 
   let tablesOk = false;
@@ -235,18 +377,25 @@ async function apiHealth(env) {
       dbRequest(env, "maz_broadcast_targets?select=id&limit=1"),
       dbRequest(env, "maz_audit_log?select=id&limit=1"),
       dbRequest(env, "maz_kv?select=key&limit=1"),
+      dbRequest(env, "maz_outbox?select=id&limit=1"),
+      dbRequest(env, "casper_member_notes?select=id&limit=1"),
+      dbRequest(env, "casper_relay_messages?select=id&limit=1"),
     ]);
     tablesOk = true;
   } catch {}
   checks.push({
-    name: "جدول‌های پیام همگانی و گزارش ادمین",
+    name: "جدول‌های صف پیام، کارپوشه و ارتباط دوطرفه",
     ok: tablesOk,
-    hint: "اسکریپت RUN_THIS_IN_SUPABASE.sql را در SQL Editor دیتابیس Supabase اجرا کنید.",
+    hint: "اسکریپت کامل RUN_THIS_IN_SUPABASE.sql را در Supabase اجرا کنید تا جدول‌های maz_outbox و casper_* ساخته شوند.",
   });
 
-  const kv = await kvGetMany(env, ["bot_mode", "bot_poll_at", "admin_cron_at", "required_channel"]).catch(
-    () => ({})
-  );
+  const kv = await kvGetMany(env, [
+    "bot_mode",
+    "bot_poll_at",
+    "admin_cron_at",
+    "required_channel",
+    "bot_last_error",
+  ]).catch(() => ({}));
   const botMode = kv.bot_mode || null;
   const pollAt = kv.bot_poll_at || null;
   const cronAt = kv.admin_cron_at || null;
@@ -254,16 +403,35 @@ async function apiHealth(env) {
   const pollFresh = pollAt && Date.now() - Date.parse(pollAt) < 180_000;
   const botAlive = botMode === "webhook" || !!pollFresh;
   checks.push({
-    name: "بات پیام‌های کاربران را دریافت می‌کند",
+    name: "همگام‌سازی مداوم ربات فعال است",
     ok: botAlive,
-    hint: "در بخش «تنظیمات» گزینه‌ی دریافت بدون webhook را بزنید و Cron ورکر ربات را فعال کنید.",
+    hint: kv.bot_last_error
+      ? `آخرین خطا: ${kv.bot_last_error}`
+      : "در بخش «تنظیمات» دکمه‌ی همگام‌سازی بدون وب‌هوک را بزنید و Cron هر دو ورکر را فعال کنید.",
   });
 
   const cronAlive = !!(cronAt && Date.now() - Date.parse(cronAt) < 180_000);
   checks.push({
-    name: "Cron پنل ادمین فعال است",
+    name: "Cron پنل مدیریت و رله بیدارباش",
     ok: cronAlive,
     hint: "یک Cron Trigger با مقدار * * * * * برای ورکر پنل ادمین در Cloudflare بسازید.",
+  });
+
+  const pendingOutbox = await dbCount(env, "maz_outbox", "status=eq.pending").catch(() => 0);
+  const failedOutbox = await dbCount(env, "maz_outbox", "status=eq.failed").catch(() => 0);
+  checks.push({
+    name: `صف تضمین تحویل پیام (${pendingOutbox} در صف / ${failedOutbox} خطا)`,
+    ok: failedOutbox === 0,
+    hint: failedOutbox > 0 ? "در تب «صف پیام و سلامت» خطاها را بررسی و دکمه‌ی ارسال دوباره را بزنید." : "همه پیام‌ها سالم ارسال شده‌اند.",
+  });
+
+  const hasGemini = Boolean(env.GEMINI_API_KEY && String(env.GEMINI_API_KEY).trim().length >= 15);
+  checks.push({
+    name: hasGemini ? "موتور ارزیابی ترکیبی (سیگنال + Gemini 2.5 Flash)" : "موتور ارزیابی سیگنال قطعی (بدون کلید Gemini)",
+    ok: true,
+    hint: hasGemini
+      ? "کلید GEMINI_API_KEY متصل است و ارزیابی دوگانه کار می‌کند."
+      : "در صورت تمایل کلید GEMINI_API_KEY را در Secrets کلودفلر قرار دهید تا تحلیل متنی هوشمند هم فعال شود.",
   });
 
   const ch = channelHandle(env, kv.required_channel);
@@ -290,8 +458,8 @@ async function apiHealth(env) {
     name: `ربات ادمین کانال رسمی (${ch}) است`,
     ok: chAdminOk,
     hint: chDiag
-      ? `جزئیات خطای تلگرام: ${chDiag} — مطمئن شوید ربات در کانال ${ch} به عنوان Administrator اضافه شده است.`
-      : `ربات را در تنظیمات کانال ${ch} به عنوان Administrator اضافه کنید تا عضویت کاربران قابل بررسی باشد.`,
+      ? `جزئیات تلگرام: ${chDiag} — مطمئن شوید ربات در کانال ${ch} به عنوان Administrator اضافه شده است.`
+      : `ربات را در تنظیمات کانال ${ch} به عنوان Administrator اضافه کنید.`,
   });
 
   return J({ checks });
@@ -307,6 +475,13 @@ async function apiStats(env, admin) {
   const by_status = Object.fromEntries(counts);
   by_status.awaiting_contact = (by_status.awaiting_contact || 0) + (by_status.awaiting_otp || 0);
 
+  const stageCounts = await Promise.all(
+    ["ready_for_admin", "needs_evidence", "admitted", "rejected"].map(async (sg) => [
+      sg,
+      await dbCount(env, "maz_waitlist", `screening_stage=eq.${sg}`),
+    ])
+  );
+  const by_stage = Object.fromEntries(stageCounts);
   const referred = await dbCount(env, "maz_waitlist", "status=eq.verified&referred_by=not.is.null");
 
   const startDate = new Date(Date.now() - 13 * 86400_000);
@@ -328,7 +503,533 @@ async function apiStats(env, admin) {
     if (buckets.has(key)) buckets.set(key, buckets.get(key) + 1);
   }
   const daily = [...buckets.entries()].map(([d, n]) => ({ d, n }));
-  return J({ email: admin.label, by_status, daily, referred });
+  return J({ email: admin.label, by_status, by_stage, daily, referred });
+}
+
+// ============================================================================
+// Selective Admission Curation (0-3/day cap + Global Release + Self-Test)
+// ============================================================================
+
+function getTehranDayKey(date = new Date()) {
+  try {
+    return new Intl.DateTimeFormat("en-CA", {
+      timeZone: "Asia/Tehran",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).format(date);
+  } catch {
+    return date.toISOString().slice(0, 10);
+  }
+}
+
+function resolveDailyCap(rawVal) {
+  if (rawVal === undefined || rawVal === null || rawVal === "") return 3;
+  const n = Number(rawVal);
+  if (!Number.isFinite(n)) return 3;
+  return Math.max(0, Math.min(3, Math.floor(n)));
+}
+
+async function apiCurationList(env, url) {
+  const stageFilter = String(url.searchParams.get("stage") || "ready_for_admin").trim();
+  const qRaw = String(url.searchParams.get("q") || "").trim();
+  const todayDay = getTehranDayKey();
+
+  const kv = await kvGetMany(env, ["daily_admission_cap", "main_app_release_mode", "intake_phase"]).catch(() => ({}));
+  const dailyCap = resolveDailyCap(kv.daily_admission_cap);
+  const releaseMode = kv.main_app_release_mode === "open_to_admitted" ? "open_to_admitted" : "pre_launch_curated";
+  const intakePhase = kv.intake_phase === "screening_open" ? "screening_open" : "verify_only";
+
+  const [todayAdmitted, readyCount, waitingCount, needsEvCount, admittedCount, rejectedCount, inProgCount] = await Promise.all([
+    dbCount(env, "maz_waitlist", `screening_stage=eq.admitted&admitted_day=eq.${encodeURIComponent(todayDay)}`),
+    dbCount(env, "maz_waitlist", "screening_stage=eq.ready_for_admin"),
+    dbCount(env, "maz_waitlist", "status=eq.verified&screening_stage=eq.not_started"),
+    dbCount(env, "maz_waitlist", "screening_stage=eq.needs_evidence"),
+    dbCount(env, "maz_waitlist", "screening_stage=eq.admitted"),
+    dbCount(env, "maz_waitlist", "screening_stage=eq.rejected"),
+    dbCount(env, "maz_waitlist", "screening_stage=in.(q_goal,q_motivation,q_evidence,q_commitment,under_review)"),
+  ]);
+
+  const filters = ["status=eq.verified"];
+  if (stageFilter === "verified_waiting") {
+    filters.push("screening_stage=eq.not_started");
+  } else if (stageFilter && stageFilter !== "all" && VALID_STAGES.includes(stageFilter)) {
+    filters.push(`screening_stage=eq.${stageFilter}`);
+  } else if (stageFilter === "in_progress") {
+    filters.push("screening_stage=in.(q_goal,q_motivation,q_evidence,q_commitment,under_review)");
+  }
+  if (qRaw) {
+    const safeQ = qRaw.replace(/[^a-zA-Z0-9\u0600-\u06FF\s_@+.-]/g, "").slice(0, 60);
+    if (safeQ) {
+      const pat = `*${safeQ}*`;
+      filters.push(
+        `or=(first_name.ilike.${encodeURIComponent(pat)},username.ilike.${encodeURIComponent(pat)},telegram_user_id.ilike.${encodeURIComponent(pat)})`
+      );
+    }
+  }
+
+  const selectCols = [
+    "telegram_user_id",
+    "first_name",
+    "username",
+    "screening_stage",
+    "screening_goal",
+    "screening_motivation",
+    "screening_evidence",
+    "screening_commitment",
+    "signal_score",
+    "ai_score",
+    "ai_verdict",
+    "ai_summary",
+    "total_score",
+    "screening_submitted_at",
+    "admitted_at",
+    "admitted_day",
+    "app_access_granted",
+    "policy_version",
+    "policy_accepted_at",
+    "policy_signature",
+    "screening_invited",
+    "screening_invited_at",
+    "admin_note",
+    "created_at",
+  ].join(",");
+
+  const rows =
+    (await dbRequest(
+      env,
+      `maz_waitlist?${filters.join("&")}&select=${selectCols}&order=total_score.desc,screening_submitted_at.desc.nullslast,created_at.desc&limit=40`
+    )) || [];
+
+  return J({
+    ok: true,
+    today_day: todayDay,
+    today_admitted: todayAdmitted,
+    daily_cap: dailyCap,
+    release_mode: releaseMode,
+    intake_phase: intakePhase,
+    counts: {
+      verified_waiting: waitingCount,
+      ready_for_admin: readyCount,
+      needs_evidence: needsEvCount,
+      admitted: admittedCount,
+      rejected: rejectedCount,
+      in_progress: inProgCount,
+    },
+    rows,
+  });
+}
+
+async function apiCurationDecide(request, env, targetId, admin, ctx) {
+  const parsed = await readJsonBounded(request, 16384);
+  if (!parsed.ok) return jsonErr(parsed.error, parsed.status);
+  const body = parsed.data;
+  const action = String(body?.action || "").trim();
+  const note = cleanUserText(body?.note, 800);
+  const validActions = ["invite_screening", "admit", "needs_evidence", "reject", "grant_app", "revoke_app"];
+  if (!validActions.includes(action)) return jsonErr("عملیات گزینش نامعتبر است.", 400);
+
+  const cur = (
+    await dbRequest(
+      env,
+      `maz_waitlist?telegram_user_id=eq.${encodeURIComponent(targetId)}&select=telegram_user_id,first_name,status,screening_stage,admitted_at,admitted_day,app_access_granted,screening_invited`
+    )
+  )?.[0];
+  if (!cur) return jsonErr("پرونده کاربر یافت نشد.", 404);
+
+  const nowIso = new Date().toISOString();
+  const todayDay = getTehranDayKey();
+  let patch = { updated_at: nowIso };
+  let notifyText = null;
+  let dailyCapCheck = null;
+
+  if (action === "invite_screening") {
+    if (cur.status !== "verified") {
+      return jsonErr("این کاربر هنوز احراز شماره اولیه را تکمیل نکرده است.", 400);
+    }
+    const nextStage =
+      cur.screening_stage === "not_started" || cur.screening_stage === "rejected" || !cur.screening_stage
+        ? "q_goal"
+        : cur.screening_stage;
+    patch = {
+      ...patch,
+      screening_invited: true,
+      screening_invited_at: nowIso,
+      screening_stage: nextStage,
+      ...(note ? { admin_note: note } : {}),
+    };
+    notifyText =
+      "شما انتخاب شدید!\n\n" +
+      `${cur.first_name || "همراه گرامی"}، حساب شما برای ورود به مرحله پرسش‌نامه گزینش کاسپیر انتخاب شد.\n` +
+      "هم‌اکنون ربات (/start) یا مینی‌اپ/اپلیکیشن اندروید کاسپیر را باز کنید و ۴ پرسش اصلی را تکمیل نمایید." +
+      (note ? `\n\nیادداشت مدیریت: ${note}` : "");
+  } else if (action === "admit") {
+    const kv = await kvGetMany(env, ["daily_admission_cap"]).catch(() => ({}));
+    dailyCapCheck = resolveDailyCap(kv.daily_admission_cap);
+    if (cur.screening_stage !== "admitted" || cur.admitted_day !== todayDay) {
+      const todayCount = await dbCount(
+        env,
+        "maz_waitlist",
+        `screening_stage=eq.admitted&admitted_day=eq.${encodeURIComponent(todayDay)}`
+      );
+      if (todayCount >= dailyCapCheck) {
+        return jsonErr(
+          `سقف پذیرش امروز (${dailyCapCheck} نفر از حداکثر ۳ نفر در روز) پر شده است. برای حفظ کیفیت پذیرش، این پرونده را برای روز بعد نگه دارید.`,
+          409
+        );
+      }
+    }
+    const grantApp = body?.grant_app_access !== false;
+    patch = {
+      ...patch,
+      screening_stage: "admitted",
+      admitted_at: nowIso,
+      admitted_day: todayDay,
+      app_access_granted: grantApp,
+      admin_note: note || null,
+    };
+    notifyText =
+      "شما انتخاب و پذیرفته شدید!\n\n" +
+      `${cur.first_name || "عضو گرامی"}، پرونده شما از سوی تیم گزینش کاسپیر پذیرفته شد.\n\n` +
+      (grantApp
+        ? "دسترسی شما به نسخه اصلی برنامه کاسپیر هم‌اکنون فعال است؛ مینی‌اپ یا نسخه اندروید را باز کنید."
+        : "پرونده شما پذیرفته شد و هم‌زمان با گشایش دسترسی اصلی برایتان باز خواهد شد.") +
+      (note ? `\n\nیادداشت ادمین: ${note}` : "");
+  } else if (action === "needs_evidence") {
+    const cleanNote = note || "لطفاً توضیحات یا شواهد مستندتری درباره سوابق و انگیزه خود ثبت کنید.";
+    patch = {
+      ...patch,
+      screening_invited: true,
+      screening_stage: "needs_evidence",
+      app_access_granted: false,
+      admin_note: cleanNote,
+    };
+    notifyText =
+      `${cur.first_name || "همراه گرامی"}، بررسی پرونده شما در مرحله تکمیل شواهد است:\n\n` +
+      `${cleanNote}\n\n` +
+      "لطفاً مینی‌اپ یا اپلیکیشن اندروید کاسپیر را باز کرده و اطلاعات تکمیلی را ارسال کنید.";
+  } else if (action === "reject") {
+    patch = {
+      ...patch,
+      screening_stage: "rejected",
+      app_access_granted: false,
+      admin_note: note || null,
+    };
+    if (body?.notify !== false) {
+      notifyText =
+        `${cur.first_name || "همراه گرامی"}، پرونده شما در این نوبت از گزینش روزانه کاسپیر انتخاب نشد.` +
+        (note ? `\n\nتوضیح: ${note}` : "");
+    }
+  } else if (action === "grant_app") {
+    patch = {
+      ...patch,
+      app_access_granted: true,
+      ...(note ? { admin_note: note } : {}),
+    };
+    notifyText =
+      `${cur.first_name || "همراه گرامی"}، دسترسی مستقیم شما به محیط نسخه اصلی برنامه کاسپیر فعال شد. همین حالا برنامه را باز کنید.`;
+  } else if (action === "revoke_app") {
+    patch = {
+      ...patch,
+      app_access_granted: false,
+      ...(note ? { admin_note: note } : {}),
+    };
+  }
+
+  await dbRequest(env, `maz_waitlist?telegram_user_id=eq.${encodeURIComponent(targetId)}`, {
+    method: "PATCH",
+    headers: { Prefer: "return=minimal" },
+    body: JSON.stringify(patch),
+  });
+
+  if (action === "admit" && dailyCapCheck !== null && (cur.screening_stage !== "admitted" || cur.admitted_day !== todayDay)) {
+    const postCount = await dbCount(
+      env,
+      "maz_waitlist",
+      `screening_stage=eq.admitted&admitted_day=eq.${encodeURIComponent(todayDay)}`
+    ).catch(() => dailyCapCheck);
+    if (postCount > dailyCapCheck) {
+      await dbRequest(env, `maz_waitlist?telegram_user_id=eq.${encodeURIComponent(targetId)}`, {
+        method: "PATCH",
+        headers: { Prefer: "return=minimal" },
+        body: JSON.stringify({
+          screening_stage: cur.screening_stage || "ready_for_admin",
+          admitted_at: cur.admitted_at || null,
+          admitted_day: cur.admitted_day || null,
+          app_access_granted: !!cur.app_access_granted,
+          updated_at: new Date().toISOString(),
+        }),
+      }).catch(() => {});
+      return jsonErr("سقف پذیرش هم‌زمان امروز تکمیل شد؛ لطفاً پرونده را فردا بررسی کنید.", 409);
+    }
+  }
+
+  if (notifyText) {
+    await enqueueOutbox(env, targetId, `curation_${action}`, { text: notifyText });
+    await scheduleRelayAndDrain(env, ctx);
+  }
+
+  await writeAudit(env, admin.label, `curation_${action}`, targetId, { today_day: todayDay, note: note.slice(0, 120) });
+  return J({ ok: true, action, today_day: todayDay });
+}
+
+async function apiAdminSelfTest(env, admin, ctx) {
+  const uid = String(admin.id);
+  const cur = (
+    await dbRequest(env, `maz_waitlist?telegram_user_id=eq.${encodeURIComponent(uid)}&select=telegram_user_id,first_name`)
+  )?.[0];
+  if (!cur) {
+    return jsonErr("ابتدا با حساب تلگرام خودتان یک بار ربات را /start و شماره خود را تایید کنید.", 404);
+  }
+  const nowIso = new Date().toISOString();
+  await dbRequest(env, `maz_waitlist?telegram_user_id=eq.${encodeURIComponent(uid)}`, {
+    method: "PATCH",
+    headers: { Prefer: "return=minimal" },
+    body: JSON.stringify({
+      screening_invited: true,
+      screening_invited_at: nowIso,
+      screening_stage: "q_goal",
+      screening_goal: null,
+      screening_motivation: null,
+      screening_evidence: null,
+      screening_commitment: null,
+      signal_score: 0,
+      ai_score: null,
+      ai_verdict: null,
+      ai_summary: null,
+      total_score: 0,
+      admitted_at: null,
+      admitted_day: null,
+      app_access_granted: false,
+      admin_note: null,
+      updated_at: nowIso,
+    }),
+  });
+
+  await enqueueOutbox(env, uid, "admin_self_test", {
+    text:
+      "تست زنده با حساب ادمین آغاز شد.\n\n" +
+      "پرونده شما به گام اول پرسش‌نامه بازگشت و دسترسی نسخه اصلی موقتاً بسته شد تا کل فرآیند ورودی، پرسش‌نامه، فیلتر و تایید نهایی را مستقیماً تجربه کنید.\n\n" +
+      "اکنون ربات (/start) یا مینی‌اپ/اپلیکیشن اندروید را باز کنید.",
+  });
+  await scheduleRelayAndDrain(env, ctx);
+  await writeAudit(env, admin.label, "admin_self_test_reset", uid, {});
+  return J({ ok: true });
+}
+
+// ============================================================================
+// Direct Two-Way Relay & Transactional Outbox Queue
+// ============================================================================
+
+async function apiRelayList(env, url) {
+  const uid = String(url.searchParams.get("user_id") || "").trim();
+  if (!/^\d{1,20}$/.test(uid)) return jsonErr("شناسه کاربر نامعتبر است.", 400);
+  const rows =
+    (await dbRequest(
+      env,
+      `casper_relay_messages?telegram_user_id=eq.${encodeURIComponent(uid)}&select=*&order=created_at.asc&limit=80`
+    )) || [];
+  return J({ ok: true, rows });
+}
+
+async function apiRelayReply(request, env, targetId, admin, ctx) {
+  const parsed = await readJsonBounded(request, 16384);
+  if (!parsed.ok) return jsonErr(parsed.error, parsed.status);
+  const body = parsed.data;
+  const text = cleanUserText(body?.text || body?.body, 2000);
+  if (!text) return jsonErr("متن پیام نامعتبر است.", 400);
+
+  const cur = (
+    await dbRequest(env, `maz_waitlist?telegram_user_id=eq.${encodeURIComponent(targetId)}&select=telegram_user_id,first_name`)
+  )?.[0];
+  if (!cur) return jsonErr("کاربر یافت نشد.", 404);
+
+  const inserted = await dbRequest(env, "casper_relay_messages", {
+    method: "POST",
+    headers: { Prefer: "return=representation" },
+    body: JSON.stringify({
+      telegram_user_id: targetId,
+      sender_role: "admin",
+      body: text,
+      delivered_to_tg: false,
+    }),
+  });
+
+  const outboxRow = await enqueueOutbox(env, targetId, "admin_relay_reply", {
+    text: `پیام از مدیریت کاسپیر:\n\n${text}`,
+  });
+
+  const drainRes = await drainOutbox(env, 6).catch(() => ({ sent: 0 }));
+  if (drainRes.sent > 0 && inserted?.[0]?.id) {
+    await dbRequest(env, `casper_relay_messages?id=eq.${inserted[0].id}`, {
+      method: "PATCH",
+      headers: { Prefer: "return=minimal" },
+      body: JSON.stringify({ delivered_to_tg: true }),
+    }).catch(() => {});
+  } else {
+    await scheduleRelayAndDrain(env, ctx);
+  }
+
+  await writeAudit(env, admin.label, "relay_reply", targetId, { outbox_id: outboxRow?.[0]?.id || null });
+  return J({ ok: true, message: inserted?.[0] || null, delivered_now: drainRes.sent > 0 });
+}
+
+async function apiOutboxList(env) {
+  const [pendingCount, sentCount, failedCount, blockedCount, recent, kv] = await Promise.all([
+    dbCount(env, "maz_outbox", "status=eq.pending").catch(() => 0),
+    dbCount(env, "maz_outbox", "status=eq.sent").catch(() => 0),
+    dbCount(env, "maz_outbox", "status=eq.failed").catch(() => 0),
+    dbCount(env, "maz_outbox", "status=eq.blocked").catch(() => 0),
+    dbRequest(env, "maz_outbox?select=*&order=id.desc&limit=35").catch(() => []),
+    kvGetMany(env, ["bot_poll_at", "bot_last_error", "admin_cron_at", "bot_mode"]).catch(() => ({})),
+  ]);
+  return J({
+    ok: true,
+    counts: { pending: pendingCount, sent: sentCount, failed: failedCount, blocked: blockedCount },
+    rows: recent || [],
+    telemetry: {
+      bot_mode: kv.bot_mode || "poll",
+      bot_poll_at: kv.bot_poll_at || null,
+      admin_cron_at: kv.admin_cron_at || null,
+      bot_last_error: kv.bot_last_error || null,
+    },
+  });
+}
+
+async function apiOutboxFlush(request, env, admin) {
+  const parsed = await readJsonBounded(request, 8192);
+  if (!parsed.ok) return jsonErr(parsed.error, parsed.status);
+  const body = parsed.data;
+  if (body?.retry_failed) {
+    await dbRequest(env, "maz_outbox?status=eq.failed", {
+      method: "PATCH",
+      headers: { Prefer: "return=minimal" },
+      body: JSON.stringify({
+        status: "pending",
+        attempts: 0,
+        next_retry_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+      }),
+    }).catch(() => {});
+  }
+  const drain = await drainOutbox(env, 25);
+  await wakeBotPollNow(env).catch(() => {});
+  await writeAudit(env, admin.label, "outbox_flush", null, drain);
+  return J({ ok: true, ...drain });
+}
+
+async function enqueueOutbox(env, chatId, kind, payload, dedupKey = null) {
+  const row = {
+    target_chat_id: String(chatId),
+    kind: String(kind || "telegram_message"),
+    payload: { chat_id: String(chatId), ...(payload || {}) },
+    status: "pending",
+    attempts: 0,
+    next_retry_at: new Date().toISOString(),
+    ...(dedupKey ? { dedup_key: String(dedupKey).slice(0, 120) } : {}),
+    updated_at: new Date().toISOString(),
+  };
+  const path = dedupKey ? "maz_outbox?on_conflict=dedup_key" : "maz_outbox";
+  return dbRequest(env, path, {
+    method: "POST",
+    headers: {
+      Prefer: dedupKey ? "resolution=ignore-duplicates,return=representation" : "return=representation",
+    },
+    body: JSON.stringify(row),
+  }).catch(() => null);
+}
+
+async function drainOutbox(env, limit = 15) {
+  const nowIso = new Date().toISOString();
+  const rows = await dbRequest(
+    env,
+    `maz_outbox?status=eq.pending&next_retry_at=lte.${encodeURIComponent(nowIso)}&select=*&order=id.asc&limit=${limit}`
+  ).catch(() => null);
+  if (!Array.isArray(rows) || !rows.length) return { attempted: 0, sent: 0 };
+
+  let sent = 0;
+  for (const item of rows) {
+    const method = item.kind === "telegram_photo" ? "sendPhoto" : "sendMessage";
+    const r = await telegramRaw(env, method, item.payload || {});
+    const now = Date.now();
+    if (r.ok) {
+      sent++;
+      await dbRequest(env, `maz_outbox?id=eq.${item.id}`, {
+        method: "PATCH",
+        headers: { Prefer: "return=minimal" },
+        body: JSON.stringify({
+          status: "sent",
+          sent_at: new Date(now).toISOString(),
+          last_error: null,
+          updated_at: new Date(now).toISOString(),
+        }),
+      }).catch(() => {});
+    } else if (r.code === 403 || /blocked|deactivated|chat not found/i.test(r.desc || "")) {
+      await dbRequest(env, `maz_outbox?id=eq.${item.id}`, {
+        method: "PATCH",
+        headers: { Prefer: "return=minimal" },
+        body: JSON.stringify({
+          status: "blocked",
+          attempts: Number(item.attempts || 0) + 1,
+          last_error: String(r.desc || `TG ${r.code}`).slice(0, 200),
+          updated_at: new Date(now).toISOString(),
+        }),
+      }).catch(() => {});
+    } else if (r.code === 429) {
+      const waitSec = Math.max(2, Math.min(45, Number(r.retry_after || 3)));
+      await dbRequest(env, `maz_outbox?id=eq.${item.id}`, {
+        method: "PATCH",
+        headers: { Prefer: "return=minimal" },
+        body: JSON.stringify({
+          next_retry_at: new Date(now + waitSec * 1000).toISOString(),
+          last_error: `429 retry_after=${waitSec}s`,
+          updated_at: new Date(now).toISOString(),
+        }),
+      }).catch(() => {});
+      break;
+    } else {
+      const nextAttempts = Number(item.attempts || 0) + 1;
+      const dead = nextAttempts >= 6;
+      const backoffSec = Math.min(300, Math.pow(3, nextAttempts) * 5);
+      await dbRequest(env, `maz_outbox?id=eq.${item.id}`, {
+        method: "PATCH",
+        headers: { Prefer: "return=minimal" },
+        body: JSON.stringify({
+          status: dead ? "failed" : "pending",
+          attempts: nextAttempts,
+          next_retry_at: new Date(now + backoffSec * 1000).toISOString(),
+          last_error: String(r.desc || `TG ${r.code}`).slice(0, 200),
+          updated_at: new Date(now).toISOString(),
+        }),
+      }).catch(() => {});
+    }
+  }
+  return { attempted: rows.length, sent };
+}
+
+async function scheduleRelayAndDrain(env, ctx) {
+  const job = drainOutbox(env, 10).catch(() => {});
+  if (ctx?.waitUntil) ctx.waitUntil(job);
+  else await job;
+}
+
+async function wakeBotPollNow(env, asyncMode = false, budget = 18000) {
+  const kv = await kvGetMany(env, ["public_url"]).catch(() => ({}));
+  const botUrl = String(kv.public_url || env.BOT_PUBLIC_URL || "").trim();
+  if (!botUrl.startsWith("https://") || !env.ADMIN_SESSION_SECRET || env.ADMIN_SESSION_SECRET.length < 24) {
+    return null;
+  }
+  const syncToken = await signToken(env.ADMIN_SESSION_SECRET, {
+    k: "admin_sync",
+    e: Math.floor(Date.now() / 1000) + 60,
+  });
+  const sig = typeof AbortSignal?.timeout === "function" ? AbortSignal.timeout(5500) : undefined;
+  const qs = asyncMode ? `?async=1&budget=${budget}` : "";
+  return fetch(`${botUrl.replace(/\/$/, "")}/api/poll-now${qs}`, {
+    method: "POST",
+    headers: { "X-Admin-Sync": syncToken },
+    ...(sig ? { signal: sig } : {}),
+  });
 }
 
 // ============================================================================
@@ -337,10 +1038,14 @@ async function apiStats(env, admin) {
 
 function buildUsersFilter(url) {
   const status = url.searchParams.get("status") || "";
+  const stage = url.searchParams.get("stage") || "";
   const qRaw = (url.searchParams.get("q") || "").trim();
   const params = [];
   if (VALID_STATUSES.includes(status)) {
     params.push(`status=eq.${status}`);
+  }
+  if (VALID_STAGES.includes(stage)) {
+    params.push(`screening_stage=eq.${stage}`);
   }
   if (qRaw) {
     const safeQ = qRaw.replace(/[^a-zA-Z0-9\u0600-\u06FF\s_@+.-]/g, "").slice(0, 60);
@@ -364,7 +1069,7 @@ async function apiUsers(env, url) {
   const rowsRaw =
     (await dbRequest(
       env,
-      `maz_waitlist?${baseQuery}select=telegram_user_id,first_name,username,status,phone_number,created_at&order=created_at.desc&limit=${pageSize}&offset=${page * pageSize}`
+      `maz_waitlist?${baseQuery}select=telegram_user_id,first_name,username,status,screening_stage,total_score,app_access_granted,policy_accepted_at,screening_invited,phone_number,created_at&order=created_at.desc&limit=${pageSize}&offset=${page * pageSize}`
     )) || [];
 
   const rows = rowsRaw.map((r) => ({
@@ -372,6 +1077,11 @@ async function apiUsers(env, url) {
     first_name: r.first_name,
     username: r.username,
     status: r.status,
+    screening_stage: r.screening_stage || "not_started",
+    total_score: Number(r.total_score || 0),
+    app_access_granted: !!r.app_access_granted,
+    policy_accepted: !!r.policy_accepted_at,
+    screening_invited: !!r.screening_invited,
     phone: maskPhone(r.phone_number),
     created_at: r.created_at,
   }));
@@ -385,11 +1095,11 @@ async function apiUsersExport(env, url, admin) {
   const rows =
     (await dbRequest(
       env,
-      `maz_waitlist?${baseQuery}select=telegram_user_id,first_name,username,lang,status,phone_number,referred_by,verified_at,created_at&order=created_at.desc&limit=5000`
+      `maz_waitlist?${baseQuery}select=telegram_user_id,first_name,username,lang,status,screening_stage,total_score,app_access_granted,phone_number,referred_by,verified_at,admitted_at,created_at&order=created_at.desc&limit=5000`
     )) || [];
 
   const lines = [
-    ["telegram_user_id", "first_name", "username", "lang", "status", "phone_masked", "referred_by", "verified_at", "created_at"].join(","),
+    ["telegram_user_id", "first_name", "username", "lang", "status", "screening_stage", "total_score", "app_access_granted", "phone_masked", "referred_by", "verified_at", "admitted_at", "created_at"].join(","),
   ];
   for (const r of rows) {
     lines.push(
@@ -399,9 +1109,13 @@ async function apiUsersExport(env, url, admin) {
         r.username || "",
         r.lang || "",
         r.status || "",
+        r.screening_stage || "not_started",
+        r.total_score ?? 0,
+        r.app_access_granted ? "true" : "false",
         maskPhone(r.phone_number),
         r.referred_by || "",
         r.verified_at || "",
+        r.admitted_at || "",
         r.created_at || "",
       ]
         .map(csvCell)
@@ -414,24 +1128,41 @@ async function apiUsersExport(env, url, admin) {
     status: 200,
     headers: {
       "Content-Type": "text/csv; charset=utf-8",
-      "Content-Disposition": 'attachment; filename="casper-users.csv"',
+      "Content-Disposition": 'attachment; filename="caspier-members.csv"',
       "Cache-Control": "no-store",
     },
   });
 }
 
-async function apiUserMessage(request, env, targetId, admin) {
-  const body = await request.json().catch(() => ({}));
-  const rawText = String(body?.text || "").trim();
-  if (!rawText || rawText.length > 4096) return jsonErr("متن پیام نامعتبر است.", 400);
+async function apiUserMessage(request, env, targetId, admin, ctx) {
+  const parsed = await readJsonBounded(request, 16384);
+  if (!parsed.ok) return jsonErr(parsed.error, parsed.status);
+  const body = parsed.data;
+  const rawText = cleanUserText(body?.text, 4096);
+  if (!rawText) return jsonErr("متن پیام نامعتبر است.", 400);
 
   const row = (await dbRequest(env, `maz_waitlist?telegram_user_id=eq.${encodeURIComponent(targetId)}&select=telegram_user_id,first_name`))?.[0];
   if (!row) return jsonErr("کاربر یافت نشد.", 404);
 
-  const text = rawText.replace(/\{name\}/g, row.first_name || "دوست عزیز");
-  await telegramCall(env, "sendMessage", { chat_id: targetId, text });
-  await writeAudit(env, admin.label, "user_dm", targetId, {});
-  return J({ ok: true });
+  const text = rawText.replace(/\{name\}/g, row.first_name || "عضو گرامی");
+  await dbRequest(env, "casper_relay_messages", {
+    method: "POST",
+    headers: { Prefer: "return=minimal" },
+    body: JSON.stringify({
+      telegram_user_id: targetId,
+      sender_role: "admin",
+      body: text,
+      delivered_to_tg: true,
+    }),
+  }).catch(() => {});
+
+  const direct = await telegramRaw(env, "sendMessage", { chat_id: targetId, text });
+  if (!direct.ok) {
+    await enqueueOutbox(env, targetId, "admin_user_dm", { text });
+    await scheduleRelayAndDrain(env, ctx);
+  }
+  await writeAudit(env, admin.label, "user_dm", targetId, { queued: !direct.ok });
+  return J({ ok: true, queued: !direct.ok });
 }
 
 async function apiUserReveal(env, targetId, admin) {
@@ -457,6 +1188,25 @@ async function apiUserErase(env, targetId, admin) {
       consent_at: null,
       verified_at: null,
       invite_at: null,
+      screening_stage: "not_started",
+      screening_goal: null,
+      screening_motivation: null,
+      screening_evidence: null,
+      screening_commitment: null,
+      signal_score: 0,
+      ai_score: null,
+      ai_verdict: null,
+      ai_summary: null,
+      total_score: 0,
+      admitted_at: null,
+      admitted_day: null,
+      app_access_granted: false,
+      policy_version: null,
+      policy_accepted_at: null,
+      policy_signature: null,
+      screening_invited: false,
+      screening_invited_at: null,
+      admin_note: null,
       session_version: nextVer,
       status: "declined",
       updated_at: new Date().toISOString(),
@@ -561,22 +1311,32 @@ async function apiBroadcastsList(env) {
 }
 
 async function apiBroadcastCreate(request, env, admin) {
-  const d = await request.json().catch(() => ({}));
-  const body = String(d?.body || "").trim();
+  const parsed = await readJsonBounded(request, 32768);
+  if (!parsed.ok) return jsonErr(parsed.error, parsed.status);
+  const d = parsed.data;
+  const body = cleanUserText(d?.body, 4096);
   if (!body) return jsonErr("متن پیام نمی‌تواند خالی باشد.", 400);
   if (d?.photo_file_id && body.length > 1024) return jsonErr("متن زیرعکس حداکثر ۱۰۲۴ نویسه است.", 400);
-  if (body.length > 4096) return jsonErr("متن پیام حداکثر ۴۰۹۶ نویسه است.", 400);
 
   let btnUrl = null;
   if (d?.button_url) {
     btnUrl = validHttpsUrl(d.button_url);
     if (!btnUrl) return jsonErr("لینک دکمه باید یک نشانی معتبر با https:// باشد.", 400);
   }
-  const btnText = d?.button_text ? String(d.button_text).trim().slice(0, 64) : null;
+  const btnText = d?.button_text ? cleanUserText(d.button_text, 64) : null;
   const statuses = Array.isArray(d?.statuses)
     ? d.statuses.filter((s) => ["invited", "awaiting_contact", "verified"].includes(s))
     : ["verified"];
   if (!statuses.length) return jsonErr("حداقل یک گروه مخاطب را انتخاب کنید.", 400);
+
+  const afterRaw = d?.joined_after ? String(d.joined_after).trim() : "";
+  const beforeRaw = d?.joined_before ? String(d.joined_before).trim() : "";
+  if (afterRaw && (!/^\d{4}-\d{2}-\d{2}$/.test(afterRaw) || !Number.isFinite(Date.parse(`${afterRaw}T00:00:00Z`)))) {
+    return jsonErr("فرمت تاریخ شروع نامعتبر است.", 400);
+  }
+  if (beforeRaw && (!/^\d{4}-\d{2}-\d{2}$/.test(beforeRaw) || !Number.isFinite(Date.parse(`${beforeRaw}T23:59:59Z`)))) {
+    return jsonErr("فرمت تاریخ پایان نامعتبر است.", 400);
+  }
 
   const scheduledAt = d?.scheduled_at && Number.isFinite(Date.parse(d.scheduled_at))
     ? new Date(d.scheduled_at).toISOString()
@@ -591,8 +1351,8 @@ async function apiBroadcastCreate(request, env, admin) {
       button_text: btnText,
       button_url: btnUrl,
       statuses,
-      joined_after: d?.joined_after ? `${d.joined_after}T00:00:00Z` : null,
-      joined_before: d?.joined_before ? `${d.joined_before}T23:59:59Z` : null,
+      joined_after: afterRaw ? `${afterRaw}T00:00:00Z` : null,
+      joined_before: beforeRaw ? `${beforeRaw}T23:59:59Z` : null,
       html: !!d?.html,
       translations: typeof d?.translations === "object" && d.translations ? d.translations : {},
       status: "draft",
@@ -607,7 +1367,7 @@ async function sendBroadcastOne(env, bc, recipient) {
   const lang = (recipient.lang || "").toLowerCase();
   const trBody = bc.translations?.[lang]?.body;
   const template = trBody || bc.body;
-  const name = recipient.first_name || "دوست عزیز";
+  const name = recipient.first_name || "عضو گرامی";
   const text = String(template).replace(/\{name\}/g, bc.html ? escapeHtml(name) : name);
 
   const extra = {};
@@ -704,16 +1464,28 @@ async function apiBroadcastStart(request, env, bid, admin) {
   return J({ ok: true, scheduled: !!isFuture });
 }
 
-async function processBroadcastTick(env, bid, batchSize = 18) {
+async function processBroadcastTick(env, bid, batchSize = 22) {
   const bc = (await dbRequest(env, `maz_broadcasts?id=eq.${bid}&select=*`))?.[0];
   if (!bc) return { done: true, stop: true };
   if (bc.status !== "sending") return { done: bc.status === "done", stop: true };
 
-  const pending =
+  let pending =
     (await dbRequest(
       env,
       `maz_broadcast_targets?broadcast_id=eq.${bid}&status=eq.pending&select=*&order=id.asc&limit=${batchSize}`
     )) || [];
+
+  if (!pending.length) {
+    const anyTargets = await dbCount(env, "maz_broadcast_targets", `broadcast_id=eq.${bid}`).catch(() => 0);
+    if (anyTargets === 0) {
+      await populateTargetsForBroadcast(env, bc);
+      pending =
+        (await dbRequest(
+          env,
+          `maz_broadcast_targets?broadcast_id=eq.${bid}&status=eq.pending&select=*&order=id.asc&limit=${batchSize}`
+        )) || [];
+    }
+  }
 
   if (!pending.length) {
     await dbRequest(env, `maz_broadcasts?id=eq.${bid}`, {
@@ -764,7 +1536,7 @@ async function processBroadcastTick(env, bid, batchSize = 18) {
 }
 
 async function apiBroadcastTick(env, bid) {
-  return J(await processBroadcastTick(env, bid, 18));
+  return J(await processBroadcastTick(env, bid, 22));
 }
 
 async function apiBroadcastStatusChange(env, bid, status, admin, auditAction) {
@@ -819,12 +1591,19 @@ async function apiBroadcastExport(env, bid) {
 async function runCron(env, ctx) {
   await kvSet(env, "admin_cron_at", new Date().toISOString());
   const nowIso = new Date().toISOString();
+
+  // 1) Drain guaranteed delivery outbox every cron tick
+  await drainOutbox(env, 20).catch(() => {});
+
+  // 2) Trigger due scheduled broadcasts (populating targets if missing)
   const due =
     (await dbRequest(
       env,
-      `maz_broadcasts?status=eq.scheduled&scheduled_at=lte.${encodeURIComponent(nowIso)}&select=id`
+      `maz_broadcasts?status=eq.scheduled&scheduled_at=lte.${encodeURIComponent(nowIso)}&select=*`
     )) || [];
   for (const b of due) {
+    const existing = await dbCount(env, "maz_broadcast_targets", `broadcast_id=eq.${b.id}`).catch(() => 0);
+    if (existing === 0) await populateTargetsForBroadcast(env, b).catch(() => {});
     await dbRequest(env, `maz_broadcasts?id=eq.${b.id}`, {
       method: "PATCH",
       headers: { Prefer: "return=minimal" },
@@ -832,30 +1611,21 @@ async function runCron(env, ctx) {
     });
   }
 
-  const active = (await dbRequest(env, "maz_broadcasts?status=eq.sending&select=id&limit=2")) || [];
+  const active = (await dbRequest(env, "maz_broadcasts?status=eq.sending&select=id&limit=3")) || [];
   for (const b of active) {
-    await processBroadcastTick(env, b.id, 18);
+    await processBroadcastTick(env, b.id, 22);
   }
 
-  // Dual-worker relay: wake Bot Worker ~25s into the minute for 2nd-half webhook-free polling
+  // 3) Dual-worker continuous relay: wake Bot Worker mid-minute for webhook-free sync
   if (!env.DISABLE_CRON_RELAY && env.ADMIN_SESSION_SECRET && env.ADMIN_SESSION_SECRET.length >= 24) {
     const kv = await kvGetMany(env, ["bot_mode", "public_url"]).catch(() => ({}));
     const mode = kv.bot_mode || env.BOT_MODE || "poll";
     const botUrl = String(kv.public_url || env.BOT_PUBLIC_URL || "").trim();
     if (mode !== "webhook" && botUrl.startsWith("https://")) {
-      const delayMs = Math.max(0, Math.min(27000, Number(env.POLL_RELAY_DELAY_MS ?? 25000)));
+      const delayMs = Math.max(0, Math.min(26000, Number(env.POLL_RELAY_DELAY_MS ?? 24000)));
       const relayJob = (async () => {
         if (delayMs > 0) await new Promise((r) => setTimeout(r, delayMs));
-        const syncToken = await signToken(env.ADMIN_SESSION_SECRET, {
-          k: "admin_sync",
-          e: Math.floor(Date.now() / 1000) + 60,
-        });
-        const sig = typeof AbortSignal?.timeout === "function" ? AbortSignal.timeout(4500) : undefined;
-        await fetch(`${botUrl.replace(/\/$/, "")}/api/poll-now?async=1&budget=24500`, {
-          method: "POST",
-          headers: { "X-Admin-Sync": syncToken },
-          ...(sig ? { signal: sig } : {}),
-        }).catch(() => {});
+        await wakeBotPollNow(env, true, 24000).catch(() => {});
       })();
       if (ctx?.waitUntil) ctx.waitUntil(relayJob);
       else await relayJob;
@@ -874,37 +1644,40 @@ async function apiSettingsGet(env) {
     "public_url",
     "bot_poll_at",
     "admin_cron_at",
+    "bot_last_error",
     "app_download_url",
     "required_channel",
+    "daily_admission_cap",
+    "main_app_release_mode",
+    "intake_phase",
   ]);
-  const admin_chat = kv.admin_chat;
-  const bot_mode = kv.bot_mode;
-  const public_url = kv.public_url;
-  const pollAt = kv.bot_poll_at;
-  const cronAt = kv.admin_cron_at;
-  const app_download_url = kv.app_download_url;
-
-  const resolvedPublicUrl = public_url || env.BOT_PUBLIC_URL || "";
+  const resolvedPublicUrl = kv.public_url || env.BOT_PUBLIC_URL || "";
   const repoClean = String(env.GITHUB_REPO || "").trim();
   const repoApk = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repoClean)
-    ? `https://github.com/${repoClean}/releases/download/latest-apk/Casper-Waitlist-Release.apk`
+    ? `https://github.com/${repoClean}/releases/download/latest-apk/Casper-Release.apk`
     : "";
-  const pollFresh = !!(pollAt && Date.now() - Date.parse(pollAt) < 180_000);
-  const cron_alive = !!(cronAt && Date.now() - Date.parse(cronAt) < 180_000);
+  const pollFresh = !!(kv.bot_poll_at && Date.now() - Date.parse(kv.bot_poll_at) < 180_000);
+  const cron_alive = !!(kv.admin_cron_at && Date.now() - Date.parse(kv.admin_cron_at) < 180_000);
   return J({
-    admin_chat: admin_chat || "",
-    bot_mode: bot_mode || "poll",
+    admin_chat: kv.admin_chat || "",
+    bot_mode: kv.bot_mode || "poll",
     public_url: resolvedPublicUrl,
-    app_download_url: app_download_url || env.APP_DOWNLOAD_URL || repoApk || "",
+    app_download_url: kv.app_download_url || env.APP_DOWNLOAD_URL || repoApk || "",
     github_repo: repoClean,
     required_channel: channelHandle(env, kv.required_channel),
+    daily_admission_cap: resolveDailyCap(kv.daily_admission_cap),
+    main_app_release_mode: kv.main_app_release_mode === "open_to_admitted" ? "open_to_admitted" : "pre_launch_curated",
+    intake_phase: kv.intake_phase === "screening_open" ? "screening_open" : "verify_only",
+    bot_last_error: kv.bot_last_error || null,
     cron_alive,
-    bot_alive: bot_mode === "webhook" || pollFresh,
+    bot_alive: kv.bot_mode === "webhook" || pollFresh,
   });
 }
 
 async function apiSettingsSave(request, env, admin) {
-  const body = await request.json().catch(() => ({}));
+  const parsed = await readJsonBounded(request, 16384);
+  if (!parsed.ok) return jsonErr(parsed.error, parsed.status);
+  const body = parsed.data;
   if (body.admin_chat !== undefined) {
     const val = String(body.admin_chat || "").trim();
     if (val && !/^-?\d{4,20}$/.test(val)) {
@@ -931,7 +1704,25 @@ async function apiSettingsSave(request, env, admin) {
       return jsonErr("شناسه یا لینک کانال معتبر نیست (مثال: @CaspierChannel).", 400);
     }
     await kvSet(env, "required_channel", normalized);
-    await writeAudit(env, admin.label, "save_required_channel", null, { channel: normalized || "@CaspierChannel" });
+    await writeAudit(env, admin.label, "save_required_channel", null, { channel: normalized || DEFAULT_CHANNEL });
+  }
+  if (body.daily_admission_cap !== undefined) {
+    const cap = Number(body.daily_admission_cap);
+    if (!Number.isFinite(cap) || cap < 0 || cap > 3) {
+      return jsonErr("سقف پذیرش روزانه باید عددی بین ۰ تا ۳ نفر در روز باشد.", 400);
+    }
+    await kvSet(env, "daily_admission_cap", String(Math.floor(cap)));
+    await writeAudit(env, admin.label, "save_daily_cap", null, { daily_cap: Math.floor(cap) });
+  }
+  if (body.main_app_release_mode !== undefined) {
+    const mode = body.main_app_release_mode === "open_to_admitted" ? "open_to_admitted" : "pre_launch_curated";
+    await kvSet(env, "main_app_release_mode", mode);
+    await writeAudit(env, admin.label, "save_release_mode", null, { mode });
+  }
+  if (body.intake_phase !== undefined) {
+    const phase = body.intake_phase === "screening_open" ? "screening_open" : "verify_only";
+    await kvSet(env, "intake_phase", phase);
+    await writeAudit(env, admin.label, "save_intake_phase", null, { phase });
   }
   return J({ ok: true });
 }
@@ -967,50 +1758,51 @@ async function apiBotTestChannel(env) {
     bot_status: botStatus,
     admin_member_status: adminJoinStatus,
     message: isAdmin
-      ? `ربات (@${meRes.result.username}) ادمین کانال «${chatRes.result.title || ch}» است و استعلام عضویت به‌درستی کار می‌کند ✓`
+      ? `ربات (@${meRes.result.username}) ادمین کانال «${chatRes.result.title || ch}» است و استعلام عضویت به‌درستی کار می‌کند`
       : `ربات ادمین کانال نیست (وضعیت: ${botStatus}). ربات @${meRes.result.username} را در ${ch} ادمین کنید.`,
   });
 }
 
-async function apiSettingsTest(env) {
+async function apiSettingsTest(env, ctx) {
   const adminChat = await kvGet(env, "admin_chat");
   if (!adminChat) return jsonErr("ابتدا شناسه عددی تلگرام را ذخیره کنید.", 400);
-  await telegramCall(env, "sendMessage", {
+  const r = await telegramRaw(env, "sendMessage", {
     chat_id: adminChat,
-    text: "✅ اتصال پنل مدیریت کاسپیر به حساب تلگرام شما با موفقیت آزمایش شد.",
+    text: "اتصال پنل مدیریت کاسپیر به حساب تلگرام شما با موفقیت آزمایش شد.",
   });
+  if (!r.ok) {
+    await enqueueOutbox(env, adminChat, "settings_test", {
+      text: "اتصال پنل مدیریت کاسپیر به حساب تلگرام شما با موفقیت آزمایش شد.",
+    });
+    await scheduleRelayAndDrain(env, ctx);
+    return J({ ok: true, queued: true });
+  }
   return J({ ok: true });
 }
 
 async function apiBotPolling(env, admin) {
   await telegramCall(env, "deleteWebhook", { drop_pending_updates: false });
   await kvSet(env, "bot_mode", "poll");
-  const publicUrl = (await kvGet(env, "public_url").catch(() => null)) || env.BOT_PUBLIC_URL || "";
   let synced = false;
   let processed = 0;
-  if (publicUrl.startsWith("https://") && env.ADMIN_SESSION_SECRET && env.ADMIN_SESSION_SECRET.length >= 24) {
-    try {
-      const syncToken = await signToken(env.ADMIN_SESSION_SECRET, {
-        k: "admin_sync",
-        e: Math.floor(Date.now() / 1000) + 60,
-      });
-      const r = await fetch(`${publicUrl.replace(/\/$/, "")}/api/poll-now`, {
-        method: "POST",
-        headers: { "X-Admin-Sync": syncToken },
-      });
+  try {
+    const r = await wakeBotPollNow(env, false);
+    if (r) {
       const d = await r.json().catch(() => ({}));
       if (r.ok && d.ok) {
         synced = true;
         processed = Number(d.processed || 0);
       }
-    } catch {}
-  }
+    }
+  } catch {}
   await writeAudit(env, admin.label, "bot_mode_polling", null, { synced, processed });
   return J({ ok: true, synced, processed });
 }
 
 async function apiBotWebhook(request, env, admin) {
-  const body = await request.json().catch(() => ({}));
+  const parsed = await readJsonBounded(request, 8192);
+  if (!parsed.ok) return jsonErr(parsed.error, parsed.status);
+  const body = parsed.data;
   const safeUrl = validHttpsUrl(body?.url);
   if (!safeUrl) return jsonErr("آدرس Worker بات باید یک لینک معتبر https:// باشد.", 400);
   if (!env.WEBHOOK_SECRET || env.WEBHOOK_SECRET.length < 16) {
@@ -1035,7 +1827,7 @@ async function apiBotMenu(env, admin) {
   await telegramCall(env, "setChatMenuButton", {
     menu_button: {
       type: "web_app",
-      text: "کارت من",
+      text: "کاسپیر",
       web_app: { url: `${publicUrl.replace(/\/$/, "")}/app` },
     },
   });
@@ -1046,9 +1838,9 @@ async function apiBotMenu(env, admin) {
 async function apiBotCommands(env, admin) {
   await telegramCall(env, "setMyCommands", {
     commands: [
-      { command: "start", description: "شروع و عضویت در فهرست انتظار کاسپیر" },
-      { command: "me", description: "مشاهده مدال‌ها و کارت عضویت" },
-      { command: "invite", description: "دریافت کد و لینک دعوت اختصاصی" },
+      { command: "start", description: "شروع گزینش و ورود به کاسپیر" },
+      { command: "me", description: "مشاهده پرونده و باز کردن برنامه" },
+      { command: "invite", description: "دریافت رمز دعوت اختصاصی" },
       { command: "apk", description: "دریافت اپلیکیشن اندروید کاسپیر" },
       { command: "site", description: "باز کردن وب‌سایت کاسپیر" },
       { command: "stop", description: "لغو عضویت و پاک‌سازی اطلاعات" },
@@ -1060,12 +1852,12 @@ async function apiBotCommands(env, admin) {
 
 async function apiBotTexts(env, admin) {
   await telegramCall(env, "setMyShortDescription", {
-    short_description: "کاسپیر · ثبت‌نام لیست انتظار، کلکسیون مدال‌های فلزی و دریافت اپلیکیشن اندروید",
+    short_description: "کاسپیر · درگاه گزینشی، کلکسیون نشان‌های فلزی و نسخه اصلی اندروید",
   });
   await telegramCall(env, "setMyDescription", {
     description:
-      "به فهرست انتظار رسمی کاسپیر خوش آمدید.\n" +
-      "پس از ثبت‌نام، جایگاه اختصاصی و مدال‌های کلکسیونی خود را در مینی‌اپ یا اپلیکیشن اندروید کاسپیر (/apk) دنبال کنید.",
+      "به درگاه رسمی گزینش و برنامه کاسپیر خوش آمدید.\n" +
+      "پذیرش در هر روز محدود به ۰ تا ۳ نفر پس از بررسی هدف، انگیزه و سوابق واقعی است. نسخه بومی اندروید (/apk) و مینی‌اپ همواره در دسترس شماست.",
   });
   await writeAudit(env, admin.label, "bot_set_texts", null, {});
   return J({ ok: true });
@@ -1087,6 +1879,32 @@ const J = (o, status = 200) =>
   });
 const jsonErr = (msg, status = 400) => J({ error: msg }, status);
 
+function cleanUserText(raw, maxLen) {
+  const cleaned = String(raw || "")
+    .replace(/[\u0000-\u0008\u000B-\u000C\u000E-\u001F\u007F]/g, " ")
+    .trim();
+  return maxLen ? cleaned.slice(0, maxLen) : cleaned;
+}
+
+async function readBoundedText(request, maxBytes) {
+  const cl = Number(request.headers.get("Content-Length") || "0");
+  if (cl > maxBytes * 2) return null;
+  const txt = await request.text();
+  if (new TextEncoder().encode(txt).length > maxBytes) return null;
+  return txt;
+}
+
+async function readJsonBounded(request, maxBytes = 65536) {
+  const raw = await readBoundedText(request, maxBytes);
+  if (raw === null) return { ok: false, status: 413, error: "حجم داده‌های ارسالی بیش از حد مجاز است." };
+  if (!raw.trim()) return { ok: true, data: {} };
+  try {
+    return { ok: true, data: JSON.parse(raw) };
+  } catch {
+    return { ok: false, status: 400, error: "ساختار JSON نامعتبر است." };
+  }
+}
+
 function maskPhone(phone) {
   if (!phone) return null;
   const s = String(phone);
@@ -1100,12 +1918,12 @@ function csvCell(val) {
 }
 
 function escapeHtml(s) {
-  return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 }
 
 function normalizeChannelRef(rawInput) {
-  let raw = String(rawInput || "@CaspierChannel").trim();
-  if (!raw) return "@CaspierChannel";
+  let raw = String(rawInput || DEFAULT_CHANNEL).trim();
+  if (!raw) return DEFAULT_CHANNEL;
   if (/^-?\d{5,20}$/.test(raw)) return raw;
   raw = raw.replace(/^https?:\/\/(?:www\.)?(?:t\.me|telegram\.me)\//i, "");
   raw = raw.replace(/^(?:t\.me|telegram\.me)\//i, "");
@@ -1117,8 +1935,8 @@ function normalizeChannelRef(rawInput) {
 function channelHandle(env, kvOverride = null) {
   const rawKv = kvOverride && String(kvOverride).trim() ? normalizeChannelRef(kvOverride) : "";
   const cleanKv = rawKv && rawKv.toLowerCase() === "@yourcaspier" ? "" : rawKv;
-  const chosen = cleanKv || env.REQUIRED_CHANNEL || "@CaspierChannel";
-  return normalizeChannelRef(chosen) || "@CaspierChannel";
+  const chosen = cleanKv || env.REQUIRED_CHANNEL || DEFAULT_CHANNEL;
+  return normalizeChannelRef(chosen) || DEFAULT_CHANNEL;
 }
 
 function validHttpsUrl(raw) {
@@ -1213,10 +2031,12 @@ async function writeAudit(env, adminEmail, action, targetId, details) {
 
 async function telegramRaw(env, method, payload) {
   if (!env.TELEGRAM_BOT_TOKEN) throw new Error("TELEGRAM_BOT_TOKEN تنظیم نشده است.");
+  const sig = typeof AbortSignal?.timeout === "function" ? AbortSignal.timeout(9000) : undefined;
   const r = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/${method}`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
+    ...(sig ? { signal: sig } : {}),
   });
   const d = await r.json().catch(() => ({}));
   return {
@@ -1239,6 +2059,35 @@ function constantTimeEqual(a, b) {
   let result = 0;
   for (let i = 0; i < a.length; i++) result |= a.charCodeAt(i) ^ b.charCodeAt(i);
   return result === 0;
+}
+
+async function hmacRaw(key, msg) {
+  const k = await crypto.subtle.importKey("raw", key, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  return new Uint8Array(
+    await crypto.subtle.sign("HMAC", k, typeof msg === "string" ? new TextEncoder().encode(msg) : msg)
+  );
+}
+
+async function verifyTelegramInitData(env, raw) {
+  if (!env.TELEGRAM_BOT_TOKEN || !raw || raw.length > 4096) return null;
+  const p = new URLSearchParams(raw);
+  const hash = p.get("hash");
+  if (!hash) return null;
+  p.delete("hash");
+  const dcs = [...p.entries()]
+    .map(([k, v]) => `${k}=${v}`)
+    .sort()
+    .join("\n");
+  const secret = await hmacRaw(new TextEncoder().encode("WebAppData"), env.TELEGRAM_BOT_TOKEN);
+  const sig = [...(await hmacRaw(secret, dcs))].map((b) => b.toString(16).padStart(2, "0")).join("");
+  if (!constantTimeEqual(sig, hash)) return null;
+  const age = Date.now() / 1000 - Number(p.get("auth_date"));
+  if (!(age >= -60 && age < 10800)) return null;
+  try {
+    return JSON.parse(p.get("user"));
+  } catch {
+    return null;
+  }
 }
 
 async function sha256Hex(str) {
@@ -1286,215 +2135,841 @@ async function verifyToken(secret, token) {
   }
 }
 
-const UNAUTH_HTML = `<!doctype html><html lang="fa" dir="rtl"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>ورود ادمین کاسپیر</title><body style="margin:0;min-height:100vh;display:grid;place-items:center;background:#0B0F18;color:#EEF1F8;font:15px/1.8 system-ui,Vazirmatn,sans-serif;padding:24px;text-align:center"><div style="max-width:420px;background:#121826;border:1px solid #232d45;border-radius:20px;padding:24px"><h1 style="margin:0 0 8px;font-size:19px">پنل مدیریت کاسپیر</h1><p style="margin:0;color:#8D98B2">برای ورود امن، در ربات تلگرام دستور <code style="color:#8DB2FF">/panel</code> را بفرستید و با لینک یک‌بارمصرف اختصاصی وارد شوید.</p></div></body></html>`;
+const UNAUTH_HTML = `<!doctype html><html lang="fa" dir="rtl"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>میز مدیریت کاسپیر</title><style>:root{color-scheme:light dark}body{margin:0;min-height:100vh;display:grid;place-items:center;background:#F5F5F7;color:#1D1D1F;font:15px/1.8 system-ui,-apple-system,Tahoma,sans-serif;padding:24px;text-align:center}.c{max-width:420px;background:#FFFFFF;border:1px solid rgba(0,0,0,.08);border-radius:22px;padding:24px;box-shadow:0 16px 36px -14px rgba(0,0,0,.10)}p{margin:0;color:#6E6E73}code{color:#0071E3;font-weight:700}@media(prefers-color-scheme:dark){body{background:#0A0B0E;color:#F5F5F7}.c{background:#16181D;border-color:rgba(255,255,255,.10)}p{color:#9A9CA6}code{color:#2997FF}}</style><body><div class="c"><h1 style="margin:0 0 8px;font-size:18px">میز مدیریت کاسپیر</h1><p>برای ورود امن، در ربات تلگرام دستور <code>/panel</code> را بفرستید و از دکمه پنل یا لینک امن وارد شوید.</p></div></body></html>`;
 
 const HTML = String.raw`<!doctype html>
 <html lang="fa" dir="rtl">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta name="theme-color" content="#07090F">
-<title>کاسپیر · پنل مدیریت</title>
+<meta name="theme-color" content="#F5F5F7">
+<title>کاسپیر · میز گزینش و مدیریت</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;600&family=Space+Grotesk:wght@600;700&family=Vazirmatn:wght@400;500;600;700;800&display=swap">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Vazirmatn:wght@400;500;600;700;800&display=swap" media="print" onload="this.media='all'">
+<script src="https://telegram.org/js/telegram-web-app.js" defer></script>
 <style>
-:root{--bg:#07090F;--p1:#0E131E;--p2:#141C2B;--ln:#1D2740;--tx:#F0F3FA;--mu:#8B96B0;--br:#2563EB;--br2:#6094FF;--ok:#4CD38A;--bad:#F0685B;--warn:#F2B84B;color-scheme:dark}
+:root{
+  --bg:#F5F5F7;--s1:#FFFFFF;--s2:#E8E8ED;--glass:rgba(255,255,255,.80);--ln:rgba(29,29,31,.09);--ln2:rgba(29,29,31,.16);
+  --tx:#1D1D1F;--tx2:#515154;--mu:#6E6E73;--acc:#0071E3;--acc-tint:rgba(0,113,227,.10);--acc-border:rgba(0,113,227,.28);
+  --ok:#248A3D;--ok-bg:rgba(36,138,61,.11);--ok-border:rgba(36,138,61,.30);
+  --bad:#D70015;--bad-bg:rgba(215,0,21,.10);--bad-border:rgba(215,0,21,.30);
+  --warn:#B25000;--warn-bg:rgba(178,80,0,.10);--warn-border:rgba(178,80,0,.28);
+  --field:#F5F5F7;--dock:rgba(255,255,255,.86);
+  --shadow:0 12px 32px -14px rgba(0,0,0,.10), 0 2px 6px rgba(0,0,0,.04);
+  --ease:cubic-bezier(0.22,1,0.36,1);--spring:cubic-bezier(0.34,1.56,0.64,1);color-scheme:light;
+}
+html.dark{
+  --bg:#0A0B0E;--s1:#16181D;--s2:#1E2027;--glass:rgba(22,24,29,.78);--ln:rgba(245,245,247,.10);--ln2:rgba(245,245,247,.18);
+  --tx:#F5F5F7;--tx2:#C2C4CC;--mu:#9A9CA6;--acc:#2997FF;--acc-tint:rgba(41,151,255,.15);--acc-border:rgba(41,151,255,.34);
+  --ok:#30D158;--ok-bg:rgba(48,209,88,.14);--ok-border:rgba(48,209,88,.34);
+  --bad:#FF453A;--bad-bg:rgba(255,69,58,.14);--bad-border:rgba(255,69,58,.32);
+  --warn:#FF9F0A;--warn-bg:rgba(255,159,10,.14);--warn-border:rgba(255,159,10,.34);
+  --field:#101217;--dock:rgba(22,24,29,.86);
+  --shadow:0 18px 40px -16px rgba(0,0,0,.62), inset 0 1px 0 rgba(255,255,255,.07);color-scheme:dark;
+}
+@media (prefers-color-scheme: dark){
+  :root{
+    --bg:#0A0B0E;--s1:#16181D;--s2:#1E2027;--glass:rgba(22,24,29,.78);--ln:rgba(245,245,247,.10);--ln2:rgba(245,245,247,.18);
+    --tx:#F5F5F7;--tx2:#C2C4CC;--mu:#9A9CA6;--acc:#2997FF;--acc-tint:rgba(41,151,255,.15);--acc-border:rgba(41,151,255,.34);
+    --ok:#30D158;--ok-bg:rgba(48,209,88,.14);--ok-border:rgba(48,209,88,.34);
+    --bad:#FF453A;--bad-bg:rgba(255,69,58,.14);--bad-border:rgba(255,69,58,.32);
+    --warn:#FF9F0A;--warn-bg:rgba(255,159,10,.14);--warn-border:rgba(255,159,10,.34);
+    --field:#101217;--dock:rgba(22,24,29,.86);
+    --shadow:0 18px 40px -16px rgba(0,0,0,.62), inset 0 1px 0 rgba(255,255,255,.07);color-scheme:dark;
+  }
+}
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
-html,body{margin:0;background:radial-gradient(circle at 50% -10%,#121C33 0%,#07090F 55%);background-color:var(--bg);color:var(--tx)}
-body{font:15px/1.75 "Vazirmatn",system-ui,-apple-system,Tahoma,sans-serif;padding-bottom:calc(78px + env(safe-area-inset-bottom));min-height:100vh}
-.top{position:sticky;top:0;z-index:5;display:flex;align-items:center;gap:10px;padding:max(10px,env(safe-area-inset-top)) 16px 10px;background:rgba(7,9,15,.88);backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px);border-bottom:1px solid var(--ln)}
-.wm{font-family:"Space Grotesk",sans-serif;font-weight:700;letter-spacing:.34em;font-size:13px;direction:ltr}
-.top .sub{color:var(--mu);font-size:12.5px;flex:1}.top a{color:var(--mu);font-size:12.5px;text-decoration:none;border:1px solid var(--ln);border-radius:99px;padding:3px 12px}
-main{max-width:980px;margin:0 auto;padding:14px 14px 30px}
+html,body{margin:0;background:radial-gradient(70% 40% at 50% -10%,var(--acc-tint),transparent 62%),var(--bg);color:var(--tx)}
+body{font:14.5px/1.8 "Vazirmatn",-apple-system,BlinkMacSystemFont,"SF Pro Text",Tahoma,sans-serif;padding-bottom:calc(96px + env(safe-area-inset-bottom));min-height:100vh;-webkit-font-smoothing:antialiased}
+.top{position:sticky;top:0;z-index:8;display:flex;align-items:center;gap:10px;padding:max(12px,env(safe-area-inset-top)) 18px 12px;background:var(--dock);backdrop-filter:blur(22px) saturate(165%);-webkit-backdrop-filter:blur(22px) saturate(165%);border-bottom:1px solid var(--ln)}
+.wm{font-weight:800;font-size:15px;color:var(--tx);display:inline-flex;align-items:center;gap:7px}
+.wm i{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--acc);box-shadow:0 0 0 4px var(--acc-tint)}
+.top .sub{color:var(--mu);font-size:12.5px;flex:1}
+.top a,.top button.ghost{color:var(--tx);font-size:12px;text-decoration:none;border:1px solid var(--ln);background:var(--s2);border-radius:999px;padding:4px 14px;min-height:34px;display:inline-flex;align-items:center;font-weight:600}
+main{max-width:1020px;margin:0 auto;padding:18px 16px 34px}
 section.v[hidden]{display:none}
-h2{font-size:15px;font-weight:700;margin:0 0 10px}h3{font-size:13.5px;margin:14px 0 6px;color:var(--mu);font-weight:600}
-.card{position:relative;background:linear-gradient(180deg,rgba(20,28,43,.92),rgba(14,19,30,.96));border:1px solid var(--ln);box-shadow:inset 0 1px 0 rgba(255,255,255,.06),0 14px 36px rgba(0,0,0,.35);border-radius:18px;padding:15px;margin-bottom:12px}
-.mu{color:var(--mu);font-size:13px}.mono{font-family:"JetBrains Mono",monospace;font-size:12.5px}.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
-.grid4{display:grid;grid-template-columns:repeat(2,1fr);gap:10px;margin-bottom:12px}
-.stat{background:var(--p1);border:1px solid var(--ln);box-shadow:inset 0 1px 0 rgba(255,255,255,.05);border-radius:16px;padding:13px}.stat b{display:block;font-size:26px;line-height:1.25;font-variant-numeric:tabular-nums}.stat span{color:var(--mu);font-size:12.5px}
+h2{font-size:16px;font-weight:700;margin:0 0 10px;letter-spacing:-.01em;color:var(--tx)}
+h3{font-size:13px;margin:14px 0 6px;color:var(--mu);font-weight:600}
+.card,.dossier,.stat{background:var(--glass);backdrop-filter:blur(22px) saturate(165%);-webkit-backdrop-filter:blur(22px) saturate(165%);border:1px solid var(--ln);border-radius:24px;padding:18px;margin-bottom:14px;box-shadow:var(--shadow)}
+.mu{color:var(--mu);font-size:12.5px}.mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.grid4{display:grid;grid-template-columns:repeat(2,1fr);gap:12px;margin-bottom:14px}
+.stat{padding:15px 16px;margin-bottom:0}
+.stat b{display:block;font-size:26px;line-height:1.2;font-variant-numeric:tabular-nums;color:var(--tx);letter-spacing:-.02em}
+.stat span{color:var(--mu);font-size:12px}
 button,input,select,textarea{font:inherit;color:var(--tx)}
-button{min-height:42px;background:var(--p2);border:1px solid var(--ln);border-radius:12px;padding:8px 14px;cursor:pointer;transition:transform .12s,border-color .15s}
-button:active{transform:scale(.98)}
-button.p{background:linear-gradient(180deg,#2F6FF4,#1B54D9);border-color:rgba(96,148,255,.45);font-weight:700;box-shadow:0 8px 22px rgba(27,84,217,.32)}
-button.d{border-color:rgba(240,104,91,.5);color:#FFB3AB}button:disabled{opacity:.5;cursor:default}
-button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible{outline:2px solid var(--br2);outline-offset:2px}
-input,select,textarea{width:100%;background:#080B12;border:1px solid var(--ln);border-radius:12px;padding:10px 12px}
-textarea{min-height:130px;resize:vertical}
-.chip{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--ln);border-radius:99px;padding:6px 14px;cursor:pointer;background:var(--p1);min-height:38px;user-select:none}
-.chip[aria-pressed=true],.chip.on{background:rgba(37,99,235,.22);border-color:var(--br2)}
-.chip input{width:auto;accent-color:var(--br)}
-.hrow{display:flex;gap:10px;padding:8px 0;border-bottom:1px solid rgba(29,39,64,.7);align-items:flex-start}.hrow:last-child{border:0}
-.hi{width:24px;height:24px;border-radius:50%;display:grid;place-items:center;font-size:12.5px;flex:none;margin-top:2px}.hi.ok{background:rgba(76,211,138,.16);color:var(--ok)}.hi.no{background:rgba(240,104,91,.16);color:var(--bad)}
+button{min-height:42px;background:var(--s2);border:1px solid var(--ln);border-radius:999px;padding:7px 16px;cursor:pointer;font-weight:600;transition:transform .3s var(--spring),border-color .18s,opacity .18s}
+button:active:not(:disabled){transform:scale(.965)}
+button.p{background:var(--acc);color:#FFFFFF;border:0;font-weight:700;box-shadow:0 8px 18px -8px rgba(0,113,227,.45)}
+button.ok{background:var(--ok-bg);border:1px solid var(--ok-border);color:var(--ok);font-weight:700}
+button.d{border:1px solid var(--bad-border);color:var(--bad);background:var(--bad-bg)}
+button:disabled{opacity:.45;cursor:default}
+button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+input,select,textarea{width:100%;background:var(--field);border:1px solid var(--ln2);border-radius:16px;padding:10px 14px;transition:border-color .2s,box-shadow .2s}
+input:focus,select:focus,textarea:focus{border-color:var(--acc);box-shadow:0 0 0 3px var(--acc-tint)}
+textarea{min-height:105px;resize:vertical}
+.chip{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--ln);border-radius:999px;padding:5px 14px;cursor:pointer;background:var(--s1);min-height:36px;user-select:none;font-size:12.5px;color:var(--tx2)}
+.chip[aria-pressed=true],.chip.on{background:var(--acc-tint);border-color:var(--acc-border);color:var(--acc);font-weight:700}
+.chip input{width:auto;accent-color:var(--acc)}
+.badge{display:inline-block;border:1px solid var(--ln);border-radius:999px;padding:2px 10px;font-size:11.5px;color:var(--mu);background:var(--s2)}
+.badge.admitted,.badge.verified{border-color:var(--ok-border);color:var(--ok);background:var(--ok-bg)}
+.badge.ready_for_admin,.badge.invited_scr{border-color:var(--acc-border);color:var(--acc);background:var(--acc-tint)}
+.badge.needs_evidence{border-color:var(--warn-border);color:var(--warn);background:var(--warn-bg)}
+.badge.rejected,.badge.declined{border-color:var(--bad-border);color:var(--bad);background:var(--bad-bg)}
+.bar{height:4px;border-radius:999px;background:var(--ln);overflow:hidden}
+.bar i{display:block;height:100%;background:var(--acc);border-radius:999px;transition:width .5s var(--ease)}
+.dossier-head{display:flex;justify-content:space-between;align-items:flex-start;gap:10px;flex-wrap:wrap;padding-bottom:12px;border-bottom:1px solid var(--ln)}
+.score-pill{display:inline-flex;gap:10px;background:var(--field);border:1px solid var(--ln);border-radius:999px;padding:4px 12px;font-size:12px}
+.score-pill b{color:var(--acc)}
+.qa-grid{display:grid;grid-template-columns:1fr;gap:10px;margin:12px 0}
+.qa-item{border-inline-start:2.5px solid var(--acc);padding:2px 12px 2px 0}
+.qa-item label{display:block;font-size:11.5px;color:var(--acc);font-weight:700;margin-bottom:2px}
+.qa-item p{margin:0;font-size:13px;white-space:pre-wrap;word-break:break-word;color:var(--tx)}
+.hrow{display:flex;gap:10px;padding:9px 0;border-bottom:1px solid var(--ln);align-items:flex-start}
+.hrow:last-child{border:0}
+.hi{width:24px;height:24px;border-radius:50%;display:grid;place-items:center;font-size:12px;flex:none;margin-top:2px;font-weight:700}
+.hi.ok{background:var(--ok-bg);color:var(--ok)}.hi.no{background:var(--bad-bg);color:var(--bad)}
 .hrow p{margin:0;font-size:12.5px;color:var(--mu)}
-.bar{height:8px;border-radius:99px;background:#0A0F1A;border:1px solid var(--ln);overflow:hidden}.bar i{display:block;height:100%;background:linear-gradient(90deg,var(--br),var(--br2));border-radius:99px;transition:width .6s}
-.fun{display:grid;grid-template-columns:96px 1fr 44px;gap:10px;align-items:center;margin:7px 0}
-.spark{display:flex;align-items:flex-end;gap:4px;height:70px;margin-top:8px}.spark i{flex:1;background:linear-gradient(180deg,var(--br2),var(--br));border-radius:3px 3px 0 0;min-height:3px;opacity:.92}
-.u{display:grid;grid-template-columns:1fr auto;gap:6px 10px;padding:12px;border:1px solid var(--ln);border-radius:14px;margin-bottom:8px;background:var(--p1)}
-.u .ua{grid-column:1/-1;display:flex;gap:6px;flex-wrap:wrap}.u .ua button{min-height:36px;font-size:13px;padding:4px 12px}
-.badge{border:1px solid var(--ln);border-radius:99px;padding:1px 10px;font-size:12px}.badge.verified{border-color:var(--br2);color:#A9C2FF}.badge.declined{border-color:var(--bad);color:var(--bad)}
-.bc{padding:12px;border:1px solid var(--ln);border-radius:14px;margin-bottom:8px;background:var(--p1)}.bc .ba{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px}.bc .ba button{min-height:36px;font-size:13px;padding:4px 12px}
-.thumb{max-width:120px;max-height:120px;border-radius:12px;border:1px solid var(--ln);display:block;margin-top:8px}
-.tabs{position:fixed;inset:auto 0 0 0;z-index:6;display:grid;grid-template-columns:repeat(4,1fr);background:rgba(7,9,15,.94);backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px);border-top:1px solid var(--ln);padding-bottom:env(safe-area-inset-bottom)}
-.tabs button{border:0;background:none;border-radius:0;min-height:60px;color:var(--mu);font-size:12px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px}.tabs button b{font-size:17px;line-height:1}.tabs button[aria-current=true]{color:#fff}.tabs button[aria-current=true] b{color:var(--br2)}
-#toast{position:fixed;left:50%;bottom:calc(84px + env(safe-area-inset-bottom));transform:translateX(-50%);background:#F8FAFC;color:#0A0F1A;border-radius:12px;padding:10px 18px;font-weight:700;z-index:20;max-width:90vw;box-shadow:0 12px 34px rgba(0,0,0,.6)}#toast.bad{background:var(--bad);color:#fff}#toast[hidden]{display:none}
+.fun{display:grid;grid-template-columns:108px 1fr 44px;gap:10px;align-items:center;margin:7px 0}
+.spark{display:flex;align-items:flex-end;gap:4px;height:66px;margin-top:8px}.spark i{flex:1;background:var(--acc);border-radius:4px 4px 0 0;min-height:3px;opacity:.85}
+.u{display:grid;grid-template-columns:1fr auto;gap:6px 10px;padding:15px 16px;border:1px solid var(--ln);border-radius:22px;margin-bottom:10px;background:var(--glass);box-shadow:var(--shadow)}
+.u .ua{grid-column:1/-1;display:flex;gap:6px;flex-wrap:wrap}.u .ua button{min-height:36px;font-size:12.5px;padding:4px 12px}
+.bc{padding:15px 16px;border:1px solid var(--ln);border-radius:22px;margin-bottom:10px;background:var(--glass)}.bc .ba{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px}.bc .ba button{min-height:36px;font-size:12.5px;padding:4px 12px}
+.thumb{max-width:120px;max-height:120px;border-radius:16px;border:1px solid var(--ln);display:block;margin-top:8px}
+.tabs{position:fixed;left:50%;bottom:max(12px,env(safe-area-inset-bottom));transform:translateX(-50%);width:calc(100% - 24px);max-width:480px;z-index:9;display:grid;grid-template-columns:repeat(5,1fr);gap:3px;padding:5px;border-radius:999px;background:var(--dock);backdrop-filter:blur(26px) saturate(180%);-webkit-backdrop-filter:blur(26px) saturate(180%);border:1px solid var(--ln);box-shadow:var(--shadow)}
+.tabs button{border:0;background:transparent;border-radius:999px;min-height:48px;color:var(--mu);font-size:11.5px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;padding:4px 2px;transition:background .25s var(--ease),color .2s}
+.tabs button[aria-current=true]{background:var(--acc-tint);color:var(--acc);font-weight:700}
+.modal-bg{position:fixed;inset:0;z-index:30;background:rgba(0,0,0,.46);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);display:grid;place-items:center;padding:16px}
+.modal-bg[hidden]{display:none}
+.modal-box{width:100%;max-width:460px;background:var(--s1);border:1px solid var(--ln);border-radius:26px;padding:18px;max-height:86vh;display:flex;flex-direction:column;gap:10px;box-shadow:var(--shadow)}
+.chat-list{max-height:280px;overflow-y:auto;display:flex;flex-direction:column;gap:8px;padding:6px 0}
+.chat-msg{padding:10px 13px;border-radius:18px;font-size:13px;max-width:86%;word-break:break-word;white-space:pre-wrap;line-height:1.7}
+.chat-msg.admin{align-self:flex-start;background:var(--acc-tint);border:1px solid var(--acc-border);border-bottom-right-radius:6px}
+.chat-msg.member{align-self:flex-end;background:var(--s2);border:1px solid var(--ln);border-bottom-left-radius:6px}
+.chat-msg small{display:block;font-size:10.5px;color:var(--mu);margin-top:3px}
+#toast{position:fixed;left:50%;bottom:calc(88px + env(safe-area-inset-bottom));transform:translateX(-50%);background:var(--tx);color:var(--bg);border-radius:999px;padding:9px 18px;font-weight:700;z-index:40;max-width:90vw;box-shadow:0 12px 30px rgba(0,0,0,.28)}
+#toast.bad{background:var(--bad);color:#fff}
+#toast[hidden]{display:none}
+#auth-gate{position:fixed;inset:0;z-index:35;background:var(--bg);display:grid;place-items:center;padding:24px;text-align:center}
+#auth-gate[hidden]{display:none}
 details{margin:8px 0}summary{cursor:pointer;color:var(--mu)}
-@media(min-width:900px){body{padding:0 0 30px 0}.tabs{position:sticky;top:55px;inset:auto;grid-template-columns:repeat(4,auto);justify-content:center;gap:6px;border:0;border-bottom:1px solid var(--ln);background:rgba(7,9,15,.92);padding:6px}.tabs button{min-height:44px;flex-direction:row;gap:8px;padding:0 20px;border-radius:12px}.grid4{grid-template-columns:repeat(4,1fr)}#toast{bottom:24px}.u{grid-template-columns:1.2fr 1fr auto}.u .ua{grid-column:auto}}
-@media(prefers-reduced-motion:reduce){.bar i{transition:none}}
+@media(min-width:900px){body{padding:0 0 34px 0}.tabs{position:sticky;top:59px;left:auto;bottom:auto;transform:none;width:auto;max-width:none;border-radius:0;grid-template-columns:repeat(5,auto);justify-content:center;gap:6px;border:0;border-bottom:1px solid var(--ln);background:var(--dock);padding:8px;box-shadow:none}.tabs button{min-height:40px;flex-direction:row;gap:8px;padding:0 16px;border-radius:999px}.grid4{grid-template-columns:repeat(4,1fr)}.qa-grid{grid-template-columns:repeat(2,1fr)}#toast{bottom:24px}.u{grid-template-columns:1.2fr 1fr auto}.u .ua{grid-column:auto}}
 </style>
 </head>
 <body>
-<header class="top"><span class="wm">CASPIER</span><span class="sub">پنل مدیریت</span><a href="/logout">خروج</a></header>
-<nav class="tabs" aria-label="بخش‌ها"><button data-t="home"><b>◈</b>خانه</button><button data-t="users"><b>◎</b>کاربران</button><button data-t="msg"><b>✦</b>پیام‌ها</button><button data-t="set"><b>⚙</b>تنظیمات</button></nav>
+<div id="auth-gate" hidden>
+ <div class="card" style="max-width:420px;width:100%">
+  <div class="wm" style="margin-bottom:8px;justify-content:center"><i></i>کاسپیر</div>
+  <h2 id="ag-title">احراز هویت میز مدیریت</h2>
+  <p id="ag-msg" class="mu">در حال بررسی نشست مدیریتی تلگرام...</p>
+  <button id="ag-retry" class="p" style="margin-top:10px" hidden>تلاش دوباره با تلگرام</button>
+ </div>
+</div>
+
+<header class="top"><span class="wm"><i></i>کاسپیر</span><span class="sub">میز گزینش و مدیریت</span><a href="/logout">خروج</a></header>
+<nav class="tabs" aria-label="بخش‌ها">
+ <button data-t="curation">گزینش</button>
+ <button data-t="users">اعضا و رله</button>
+ <button data-t="msg">همگانی</button>
+ <button data-t="health">صف و سلامت</button>
+ <button data-t="set">تنظیمات</button>
+</nav>
+
 <main>
-<section class="v" id="v-home">
- <div class="card"><div class="row"><h2 style="margin:0;flex:1">آماده‌سازی و سلامت سامانه</h2><span class="mu" id="hc"></span></div><div class="bar" style="margin:10px 0"><i id="hp" style="width:0"></i></div><div id="hl"></div><div class="row" style="margin-top:10px"><button id="hb">بررسی دوباره</button></div></div>
- <div class="grid4"><div class="stat"><b id="s1">–</b><span>کل ثبت‌نام‌ها</span></div><div class="stat"><b id="s2">–</b><span>تأییدشده</span></div><div class="stat"><b id="s3">–</b><span>تأیید در ۱۴ روز اخیر</span></div><div class="stat"><b id="s4">–</b><span>آمده از طریق دعوت</span></div></div>
- <div class="card"><h2>مسیر ثبت‌نام</h2><div id="fun"></div><h3>تأییدهای ۱۴ روز اخیر</h3><div class="spark" id="sp"></div></div>
+<section class="v" id="v-curation">
+ <div class="card">
+  <div class="row" style="justify-content:space-between">
+   <div>
+    <h2 style="margin:0">سهمیه پذیرش روزانه (۰ تا ۳ نفر)</h2>
+    <div class="mu" id="cur-quota-sub">در حال دریافت وضعیت سهمیه امروز...</div>
+   </div>
+   <div class="row">
+    <span class="mu">سقف مجاز روزانه:</span>
+    <select id="cur-cap" style="width:auto;min-width:92px">
+     <option value="0">۰ نفر</option>
+     <option value="1">۱ نفر</option>
+     <option value="2">۲ نفر</option>
+     <option value="3">۳ نفر</option>
+    </select>
+   </div>
+  </div>
+  <div class="bar" style="margin:10px 0 12px"><i id="cur-quota-bar" style="width:0%"></i></div>
+  <div class="row" style="justify-content:space-between;border-top:1px solid var(--ln);padding-top:10px;gap:10px">
+   <div class="row">
+    <span class="mu">مرحله پرسش‌نامه:</span>
+    <select id="intake-phase" style="width:auto;min-width:210px">
+     <option value="verify_only">فقط تایید هویت و امضای قوانین (پرسش‌نامه بسته)</option>
+     <option value="screening_open">گشایش پرسش‌نامه برای همه</option>
+    </select>
+   </div>
+   <div class="row">
+    <span class="mu">انتشار نسخه اصلی:</span>
+    <select id="rel-mode" style="width:auto;min-width:190px">
+     <option value="pre_launch_curated">پیش‌انتشار گزینشی (باز فقط با اجازه ادمین)</option>
+     <option value="open_to_admitted">گشایش عمومی برای پذیرفته‌شدگان</option>
+    </select>
+   </div>
+   <button id="btn-selftest" class="p">شروع تست کامل با حساب خودم</button>
+  </div>
+ </div>
+
+ <div class="card">
+  <div class="row" style="margin-bottom:8px">
+   <input id="cq" type="search" placeholder="جستجوی نام، نام‌کاربری یا شناسه تلگرام" style="flex:1 1 220px">
+   <button id="cref">بروزرسانی</button>
+  </div>
+  <div class="row" id="cfilters"></div>
+ </div>
+ <div id="clist"></div>
 </section>
 
 <section class="v" id="v-users" hidden>
- <div class="card"><input id="uq" type="search" placeholder="جستجو: نام، یوزرنیم یا شناسه تلگرام" aria-label="جستجو">
-  <div class="row" style="margin-top:8px" id="uf"></div><div class="row" style="margin-top:8px"><button id="ux">دریافت CSV</button></div></div>
+ <div class="card">
+  <input id="uq" type="search" placeholder="جستجو: نام، یوزرنیم یا شناسه تلگرام" aria-label="جستجو">
+  <div class="row" style="margin-top:8px" id="uf"></div>
+  <div class="row" style="margin-top:8px"><button id="ux">دریافت فایل CSV</button></div>
+ </div>
  <div id="ul"></div>
  <div class="row" style="justify-content:space-between"><button id="un">بعدی</button><span class="mu" id="ui"></span><button id="up">قبلی</button></div>
 </section>
 
 <section class="v" id="v-msg" hidden>
- <div class="card"><h2>پیام تازه</h2>
+ <div class="card">
+  <h2>ارسال پیام همگانی</h2>
   <select id="tpl" aria-label="قالب آماده"></select>
-  <textarea id="bt" placeholder="متن پیام؛ برای نام هر کاربر بنویس {name}" style="margin-top:8px"></textarea>
-  <div class="row"><span class="mu" id="cnt"></span><button id="nm" style="min-height:32px;padding:2px 10px;font-size:13px">درج نام {name}</button></div>
-  <h3>عکس (اختیاری)</h3><input id="ph" type="file" accept="image/jpeg,image/png,image/webp"><img id="pv" class="thumb" alt="" hidden>
-  <details><summary>دکمه‌ی لینک‌دار (اختیاری)</summary><div class="row" style="margin-top:8px"><input id="btn" placeholder="متن دکمه" style="flex:1 1 140px"><input id="url" dir="ltr" placeholder="https://…" style="flex:2 1 200px"></div></details>
-  <h3>این پیام برای چه کسانی؟</h3><div class="row" id="aud"></div><div class="mu" id="audn" style="margin-top:6px"></div>
-  <details><summary>فیلتر و زمان‌بندی (اختیاری)</summary><div class="row" style="margin-top:8px"><label class="mu">ثبت‌نام از <input id="ja" type="date"></label><label class="mu">تا <input id="jb" type="date"></label></div><label class="mu" style="display:block;margin-top:8px">ارسال در زمان مشخص <input id="sch" type="datetime-local"></label><label class="chip" style="margin-top:8px"><input id="html" type="checkbox"> قالب‌بندی HTML</label>
-   <div class="row" style="margin-top:8px"><input id="trl" dir="ltr" maxlength="2" placeholder="زبان (en)" style="flex:0 0 110px"><input id="trt" placeholder="متن ترجمه برای کاربران این زبان" style="flex:1 1 200px"></div></details>
-  <div class="row" style="margin-top:12px"><button id="tst">ارسال آزمایشی به من</button><button id="snd" class="p">ارسال برای همه</button></div>
-  <p class="mu" id="mmsg" style="margin:8px 0 0"></p></div>
- <h2>تاریخچه و پیشرفت</h2><div id="bl"></div>
+  <textarea id="bt" placeholder="متن پیام؛ برای درج نام کاربر بنویسید {name}" style="margin-top:8px"></textarea>
+  <div class="row" style="margin-top:6px"><span class="mu" id="cnt"></span><button id="nm" style="min-height:32px;padding:2px 10px;font-size:12.5px">درج {name}</button></div>
+  <h3>تصویر ضمیمه (اختیاری)</h3>
+  <input id="ph" type="file" accept="image/jpeg,image/png,image/webp"><img id="pv" class="thumb" alt="" hidden>
+  <details><summary>دکمه لینک‌دار (اختیاری)</summary><div class="row" style="margin-top:8px"><input id="btn" placeholder="متن دکمه" style="flex:1 1 140px"><input id="url" dir="ltr" placeholder="https://..." style="flex:2 1 200px"></div></details>
+  <h3>مخاطبان هدف</h3>
+  <div class="row" id="aud"></div>
+  <div class="mu" id="audn" style="margin-top:6px"></div>
+  <details><summary>فیلتر زمانی و زمان‌بندی (اختیاری)</summary>
+   <div class="row" style="margin-top:8px"><label class="mu">ثبت‌نام از <input id="ja" type="date"></label><label class="mu">تا <input id="jb" type="date"></label></div>
+   <label class="mu" style="display:block;margin-top:8px">ارسال در زمان مشخص <input id="sch" type="datetime-local"></label>
+   <label class="chip" style="margin-top:8px"><input id="html" type="checkbox"> قالب‌بندی HTML</label>
+   <div class="row" style="margin-top:8px"><input id="trl" dir="ltr" maxlength="2" placeholder="زبان (en)" style="flex:0 0 110px"><input id="trt" placeholder="متن جایگزین برای کاربران این زبان" style="flex:1 1 200px"></div>
+  </details>
+  <div class="row" style="margin-top:12px"><button id="tst">ارسال آزمایشی به من</button><button id="snd" class="p">ارسال نهایی</button></div>
+  <p class="mu" id="mmsg" style="margin:8px 0 0"></p>
+ </div>
+ <h2>گزارش ارسال‌ها</h2>
+ <div id="bl"></div>
+</section>
+
+<section class="v" id="v-health" hidden>
+ <div class="card">
+  <div class="row"><h2 style="margin:0;flex:1">سلامت سرویس و همگام‌سازی</h2><span class="mu" id="hc"></span></div>
+  <div class="bar" style="margin:10px 0"><i id="hp" style="width:0%"></i></div>
+  <div id="hl"></div>
+  <div class="row" style="margin-top:10px"><button id="hb">بررسی دوباره</button></div>
+ </div>
+
+ <div class="grid4">
+  <div class="stat"><b id="s1">–</b><span>کل حساب‌ها</span></div>
+  <div class="stat"><b id="s2">–</b><span>احراز شده</span></div>
+  <div class="stat"><b id="s3">–</b><span>احراز در ۱۴ روز اخیر</span></div>
+  <div class="stat"><b id="s4">–</b><span>ورودی با دعوت</span></div>
+ </div>
+ <div class="card"><h2>روند احراز و پذیرش</h2><div id="fun"></div><h3>۱۴ روز گذشته</h3><div class="spark" id="sp"></div></div>
+
+ <div class="card">
+  <div class="row" style="justify-content:space-between">
+   <h2 style="margin:0">صف تضمین ارسال پیام</h2>
+   <div class="row">
+    <button id="ob-ref">تازه‌سازی</button>
+    <button id="ob-flush" class="p">ارسال فوری صف و همگام‌سازی</button>
+   </div>
+  </div>
+  <div class="mu" id="ob-meta" style="margin:8px 0"></div>
+  <div id="ob-list"></div>
+ </div>
 </section>
 
 <section class="v" id="v-set" hidden>
- <div class="card"><h2>✦ دریافت پیام‌های کاربران (بدون وب‌هوک)</h2><p class="mu" style="margin:0 0 10px">در حالت بدون webhook، دو ورکر بات و ادمین با همگام‌سازی خودکار حدود ۵۲ ثانیه در هر دقیقه پیام‌ها را زنده و سریع دریافت می‌کنند و با زدن دکمه‌ی پایین همگام‌سازی فوری اجرا می‌شود.</p>
-  <div class="mu" id="bs"></div><div class="row" style="margin-top:10px"><button id="b1" class="p">فعال‌سازی و بررسی فوری بدون webhook</button><button id="b2">ثبت webhook (پیشرفته)</button></div></div>
- <div class="card"><h2>📣 کانال عضویت اجباری</h2><p class="mu" style="margin:0 0 10px">شناسه کانال (مانند @CaspierChannel، لینک t.me یا شناسه عددی -100...) را ثبت کنید. برای استعلام دقیق عضویت، ربات باید ادمین کانال باشد.</p>
-  <div class="row"><input id="rch" class="mono" dir="ltr" placeholder="@CaspierChannel" style="flex:1 1 200px"><button id="rchs">ذخیره کانال</button><button id="rcht" class="p">آزمایش اتصال کانال</button></div>
-  <p class="mu" id="rchm" style="margin:8px 0 0"></p></div>
- <div class="card"><h2>📱 اپلیکیشن اندروید (APK · GitHub Releases)</h2><p class="mu" style="margin:0 0 10px">آدرس دانلود نسخه‌ی رسمی اندروید را از Releases گیت‌هاب یا لینک مستقیم ثبت کنید تا در چت ربات (/apk) و مینی‌اپ نمایش داده شود.</p>
-  <div class="row" style="margin-bottom:8px"><input id="ghrepo" class="mono" dir="ltr" placeholder="owner/repo (مثال: myuser/casper-app)" style="flex:1 1 200px"><button id="ghfill">ساخت لینک GitHub Releases</button></div>
-  <div class="row"><input id="appu" class="mono" dir="ltr" placeholder="https://github.com/OWNER/REPO/releases/download/latest-apk/Casper-Waitlist-Release.apk" style="flex:1 1 240px"><button id="appus" class="p">ذخیره لینک APK</button></div></div>
- <div class="card"><h2>◈ ظاهر بات در تلگرام</h2><p class="mu" style="margin:0 0 10px">دکمه‌ی منو، فهرست دستورها (از جمله /apk و /invite) و متن معرفی بات را یک‌جا تنظیم می‌کند.</p><div class="row"><button id="b3">دکمه منو و دستورها</button><button id="b4">متن معرفی بات</button></div></div>
- <div class="card"><h2>◎ حساب تلگرام من</h2><p class="mu" style="margin:0 0 10px">برای ارسال آزمایشی و آپلود عکس لازم است. شناسه‌ی عددی‌ات را از @userinfobot بگیر و حتماً یک بار به بات کاسپیر /start بزن.</p>
-  <div class="row"><input id="ac" class="mono" inputmode="numeric" placeholder="شناسه عددی تلگرام" dir="ltr" style="flex:1 1 180px"><button id="acs">ذخیره</button><button id="act" class="p">آزمایش اتصال</button></div></div>
- <div class="card"><h2>⏱ گزارش عملیات ادمین</h2><div id="au" class="mu"></div></div>
+ <div class="card">
+  <h2>همگام‌سازی پیوسته بدون وب‌هوک</h2>
+  <p class="mu" style="margin:0 0 10px">ربات بدون نیاز به وب‌هوک، پیام‌ها را به‌صورت مداوم همراه با صف تضمین‌شده همگام‌سازی می‌کند. با دکمه زیر دریافت فوری اجرا می‌شود.</p>
+  <div class="mu" id="bs"></div>
+  <div class="row" style="margin-top:10px"><button id="b1" class="p">همگام‌سازی فوری و فعال‌سازی بدون وب‌هوک</button><button id="b2">ثبت وب‌هوک (پیشرفته)</button></div>
+ </div>
+
+ <div class="card">
+  <h2>کانال رسمی و بررسی خودکار عضویت</h2>
+  <p class="mu" style="margin:0 0 10px">شناسه یا نشانی کانال رسمی (پیش‌فرض: @CaspierChannel). ربات باید در کانال دسترسی ادمین داشته باشد.</p>
+  <div class="row"><input id="rch" class="mono" dir="ltr" placeholder="@CaspierChannel" style="flex:1 1 200px"><button id="rchs">ذخیره</button><button id="rcht" class="p">آزمایش اتصال کانال</button></div>
+  <p class="mu" id="rchm" style="margin:8px 0 0"></p>
+ </div>
+
+ <div class="card">
+  <h2>نسخه بومی اندروید (APK · GitHub Releases)</h2>
+  <p class="mu" style="margin:0 0 10px">نشانی مستقیم دانلود نسخه اندروید برای نمایش در چت ربات (/apk) و مینی‌اپ.</p>
+  <div class="row" style="margin-bottom:8px"><input id="ghrepo" class="mono" dir="ltr" placeholder="owner/repo" style="flex:1 1 200px"><button id="ghfill">ساخت لینک GitHub Releases</button></div>
+  <div class="row"><input id="appu" class="mono" dir="ltr" placeholder="https://github.com/OWNER/REPO/releases/download/latest-apk/Casper-Release.apk" style="flex:1 1 240px"><button id="appus" class="p">ذخیره لینک APK</button></div>
+ </div>
+
+ <div class="card">
+  <h2>پیکربندی شناسنامه ربات در تلگرام</h2>
+  <p class="mu" style="margin:0 0 10px">ثبت دکمه منو، فهرست دستورات و متن معرفی ربات بدون عبارات موقت.</p>
+  <div class="row"><button id="b3">تنظیم دکمه منو و دستورات</button><button id="b4">تنظیم متن معرفی ربات</button></div>
+ </div>
+
+ <div class="card">
+  <h2>حساب تلگرام ادمین</h2>
+  <p class="mu" style="margin:0 0 10px">شناسه عددی شما برای دریافت اعلان پرونده‌های جدید، ارسال آزمایشی و پیام‌های رله مستقیم.</p>
+  <div class="row"><input id="ac" class="mono" inputmode="numeric" placeholder="شناسه عددی تلگرام" dir="ltr" style="flex:1 1 180px"><button id="acs">ذخیره</button><button id="act" class="p">آزمایش اتصال</button></div>
+ </div>
+
+ <div class="card"><h2>گزارش عملیات مدیریت</h2><div id="au" class="mu"></div></div>
 </section>
 </main>
+
+<div class="modal-bg" id="modal" hidden>
+ <div class="modal-box">
+  <div class="row" style="justify-content:space-between">
+   <h2 id="m-title" style="margin:0"></h2>
+   <button id="m-close" style="min-height:32px;padding:2px 10px">بستن</button>
+  </div>
+  <div id="m-desc" class="mu"></div>
+  <div id="m-chat" class="chat-list" hidden></div>
+  <input id="m-input" hidden>
+  <textarea id="m-text" hidden placeholder="متن خود را بنویسید..."></textarea>
+  <div class="row" style="justify-content:flex-end;margin-top:4px">
+   <button id="m-cancel">انصراف</button>
+   <button id="m-ok" class="p">تایید</button>
+  </div>
+ </div>
+</div>
+
 <div id="toast" hidden></div>
 <script>
 var $=function(s){return document.querySelector(s)},$$=function(s){return [].slice.call(document.querySelectorAll(s))};
 var fa=function(n){return Number(n||0).toLocaleString("fa-IR")};
 function el(t,c,x){var e=document.createElement(t);if(c)e.className=c;if(x!=null)e.textContent=x;return e}
-var H={"X-MAZ-Admin":"1","Content-Type":"application/json"},NL=String.fromCharCode(10);
-function api(p,o){o=o||{};if(o.json!==undefined){o.method="POST";o.headers=H;o.body=JSON.stringify(o.json)}else if(o.form){o.method="POST";o.headers={"X-MAZ-Admin":"1"};o.body=o.form}else if(o.method==="POST"){o.headers=H}
- return fetch(p,o).then(function(r){return r.json().catch(function(){return{}}).then(function(j){if(!r.ok)throw new Error(j.error||("خطا "+r.status));return j})})}
+var NL=String.fromCharCode(10);
+/* Bearers strictly in JS memory; regular browsers rely on HttpOnly cookie */
+var authToken="";
+
+function syncTheme(){
+ var tg=window.Telegram&&window.Telegram.WebApp;
+ var tgDark=tg&&tg.colorScheme==="dark";
+ var sysDark=matchMedia("(prefers-color-scheme: dark)").matches;
+ var dark=Boolean(tgDark||sysDark);
+ document.documentElement.classList.toggle("dark",dark);
+ var bgCol=dark?"#0A0B0E":"#F5F5F7";
+ var mc=document.querySelector("meta[name=theme-color]");
+ if(mc)mc.setAttribute("content",bgCol);
+ try{if(tg){tg.setHeaderColor(bgCol);tg.setBackgroundColor(bgCol)}}catch(e){}
+}
+syncTheme();
+try{matchMedia("(prefers-color-scheme: dark)").addEventListener("change",syncTheme)}catch(e){}
+
+function authHeaders(base){
+ var h={};
+ for(var k in (base||{}))h[k]=base[k];
+ h["X-MAZ-Admin"]="1";
+ if(authToken)h["Authorization"]="Bearer "+authToken;
+ return h;
+}
+
+function tryTelegramLogin(){
+ var tg=window.Telegram&&window.Telegram.WebApp;
+ var init=tg&&tg.initData?tg.initData:"";
+ if(!init)return Promise.resolve(false);
+ try{tg.ready();tg.expand();syncTheme()}catch(e){}
+ return fetch("/api/auth/telegram",{
+  method:"POST",
+  headers:{"Content-Type":"application/json","X-MAZ-Admin":"1"},
+  body:JSON.stringify({initData:init})
+ }).then(function(r){
+  return r.json().catch(function(){return{}}).then(function(d){
+   if(!r.ok||!d.session_token)throw new Error(d.error||"خطای احراز هویت");
+   authToken=d.session_token;
+   $("#auth-gate").hidden=true;
+   return true;
+  });
+ }).catch(function(e){
+  $("#ag-title").textContent="دسترسی مدیریتی احراز نشد";
+  $("#ag-msg").textContent=e.message||"در ربات تلگرام دستور /panel را بفرستید و از دکمه جدید استفاده کنید.";
+  $("#ag-retry").hidden=false;
+  $("#auth-gate").hidden=false;
+  return false;
+ });
+}
+
+function api(p,o,retried){
+ o=o||{};
+ var headers=authHeaders(o.json!==undefined?{"Content-Type":"application/json"}:o.form?{}:o.method==="POST"?{"Content-Type":"application/json"}:{});
+ var fetchOpt={method:o.method||(o.json!==undefined||o.form?"POST":"GET"),headers:headers};
+ if(o.json!==undefined)fetchOpt.body=JSON.stringify(o.json);
+ else if(o.form)fetchOpt.body=o.form;
+ return fetch(p,fetchOpt).then(function(r){
+  if(r.status===401&&!retried){
+   return tryTelegramLogin().then(function(ok){
+    if(ok)return api(p,o,true);
+    $("#ag-title").textContent="نشست مدیریتی فعال نیست";
+    $("#ag-msg").textContent="در ربات تلگرام دستور /panel را ارسال کنید و از دکمه یا لینک ورود استفاده کنید.";
+    $("#ag-retry").hidden=false;
+    $("#auth-gate").hidden=false;
+    throw new Error("نشست مدیریتی معتبر نیست.");
+   });
+  }
+  return r.json().catch(function(){return{}}).then(function(j){
+   if(!r.ok)throw new Error(j.error||("خطا "+r.status));
+   $("#auth-gate").hidden=true;
+   return j;
+  });
+ });
+}
+
 var tt;function toast(m,bad){var t=$("#toast");t.textContent=m;t.className=bad?"bad":"";t.hidden=false;clearTimeout(tt);tt=setTimeout(function(){t.hidden=true},3800)}
 function fail(e){toast(e.message||"خطا",true)}
-var L={invited:"دعوت‌شده",awaiting_contact:"منتظر شماره",awaiting_otp:"منتظر کد",verified:"تأییدشده",declined:"انصراف"},FUN=["invited","awaiting_contact","verified","declined"];
 function fd(d){return d?new Date(d).toLocaleDateString("fa-IR"):"—"}
+function fdt(d){return d?new Date(d).toLocaleString("fa-IR"):"—"}
+
+/* ---------- in-page modal engine ---------- */
+var modalCb=null;
+function closeModal(){$("#modal").hidden=true;modalCb=null;$("#m-chat").hidden=true;$("#m-input").hidden=true;$("#m-text").hidden=true}
+$("#m-close").onclick=closeModal;$("#m-cancel").onclick=closeModal;
+$("#m-ok").onclick=function(){if(modalCb)modalCb()};
+function openConfirm(title,desc,okLabel,danger,fn){
+ $("#m-title").textContent=title;$("#m-desc").textContent=desc||"";
+ $("#m-chat").hidden=true;$("#m-input").hidden=true;$("#m-text").hidden=true;
+ $("#m-ok").textContent=okLabel||"تایید";$("#m-ok").className=danger?"d":"p";
+ modalCb=function(){closeModal();fn()};
+ $("#modal").hidden=false;
+}
+function openTextModal(title,desc,placeholder,multiline,initial,okLabel,fn){
+ $("#m-title").textContent=title;$("#m-desc").textContent=desc||"";
+ $("#m-chat").hidden=true;
+ if(multiline){$("#m-input").hidden=true;$("#m-text").hidden=false;$("#m-text").value=initial||"";$("#m-text").placeholder=placeholder||""}
+ else{$("#m-text").hidden=true;$("#m-input").hidden=false;$("#m-input").value=initial||"";$("#m-input").placeholder=placeholder||""}
+ $("#m-ok").textContent=okLabel||"ارسال";$("#m-ok").className="p";
+ modalCb=function(){
+  var val=(multiline?$("#m-text").value:$("#m-input").value).trim();
+  closeModal();fn(val);
+ };
+ $("#modal").hidden=false;
+ setTimeout(function(){(multiline?$("#m-text"):$("#m-input")).focus()},50);
+}
+function openRelayModal(userId,userName){
+ $("#m-title").textContent="ارتباط مستقیم با "+(userName||userId);
+ $("#m-desc").textContent="پیام‌های این بخش در رله داخلی ذخیره و هم‌زمان از طریق ربات به تلگرام کاربر ارسال می‌شود.";
+ $("#m-chat").hidden=false;$("#m-input").hidden=true;$("#m-text").hidden=false;
+ $("#m-text").value="";$("#m-text").placeholder="پاسخ یا پیام مستقیم را بنویسید...";
+ $("#m-ok").textContent="ارسال به کاربر";$("#m-ok").className="p";
+ function loadMsgs(){
+  var box=$("#m-chat");box.textContent="در حال دریافت گفتگو...";
+  api("/api/relay?user_id="+encodeURIComponent(userId)).then(function(d){
+   box.textContent="";
+   if(!d.rows||!d.rows.length){box.appendChild(el("div","mu","هنوز پیامی ردوبدل نشده است."));return}
+   d.rows.forEach(function(m){
+    var c=el("div","chat-msg "+(m.sender_role==="admin"?"admin":"member"));
+    c.appendChild(document.createTextNode(m.body));
+    c.appendChild(el("small","", (m.sender_role==="admin"?"ادمین":"کاربر")+" · "+fdt(m.created_at)));
+    box.appendChild(c);
+   });
+   box.scrollTop=box.scrollHeight;
+  }).catch(function(e){box.textContent=e.message||"خطا"});
+ }
+ loadMsgs();
+ modalCb=function(){
+  var txt=$("#m-text").value.trim();
+  if(!txt){toast("متن پیام خالی است.",true);return}
+  api("/api/relay/"+encodeURIComponent(userId)+"/reply",{json:{text:txt}}).then(function(){
+   $("#m-text").value="";toast("ارسال و در رله ثبت شد ✓");loadMsgs();
+  }).catch(fail);
+ };
+ $("#modal").hidden=false;
+}
+
+var L={invited:"دعوت‌شده",awaiting_contact:"منتظر شماره",awaiting_otp:"منتظر کد",verified:"احرازشده",declined:"لغوشده"},FUN=["invited","awaiting_contact","verified","declined"];
+var SL={not_started:"تایید هویت",q_goal:"سوال ۱",q_motivation:"سوال ۲",q_evidence:"سوال ۳",q_commitment:"سوال ۴",under_review:"در حال تحلیل",needs_evidence:"نیازمند شواهد",ready_for_admin:"آماده تصمیم",admitted:"پذیرفته‌شده",rejected:"ردشده"};
+var CF=[["verified_waiting","تاییدشده · منتظر انتخاب"],["ready_for_admin","آماده تصمیم"],["needs_evidence","نیازمند شواهد"],["admitted","پذیرفته‌شده"],["in_progress","در حال تکمیل"],["rejected","ردشده"],["all","همه"]];
 
 /* ---------- tabs ---------- */
-function go(id){$$("section.v").forEach(function(s){s.hidden=s.id!=="v-"+id});$$(".tabs button").forEach(function(b){b.setAttribute("aria-current",b.getAttribute("data-t")===id)});try{location.hash=id}catch(e){}
- if(id==="home"){health();stats()}if(id==="users")users();if(id==="msg"){aud();bl()}if(id==="set"){settings();audit()}window.scrollTo(0,0)}
+function go(id){
+ $$("section.v").forEach(function(s){s.hidden=s.id!=="v-"+id});
+ $$(".tabs button").forEach(function(b){b.setAttribute("aria-current",b.getAttribute("data-t")===id)});
+ try{location.hash=id}catch(e){}
+ if(id==="curation")curation();
+ if(id==="users")users();
+ if(id==="msg"){aud();bl()}
+ if(id==="health"){health();stats();outbox()}
+ if(id==="set"){settings();audit()}
+ window.scrollTo(0,0);
+}
 $$(".tabs button").forEach(function(b){b.onclick=function(){go(b.getAttribute("data-t"))}});
 
-/* ---------- home ---------- */
-function health(){var h=$("#hl");h.textContent="در حال بررسی…";api("/api/health").then(function(d){h.textContent="";var ok=d.checks.filter(function(c){return c.ok}).length;$("#hc").textContent=fa(ok)+" از "+fa(d.checks.length)+" مورد آماده است";$("#hp").style.width=(ok/d.checks.length*100)+"%";
- d.checks.forEach(function(c){var r=el("div","hrow"),i=el("div","hi "+(c.ok?"ok":"no"),c.ok?"✓":"!"),b=el("div");b.appendChild(el("div","",c.name));if(!c.ok)b.appendChild(el("p","",c.hint));r.appendChild(i);r.appendChild(b);h.appendChild(r)})}).catch(function(e){h.textContent="بررسی ناموفق بود.";fail(e)})}
-$("#hb").onclick=health;
-function stats(){api("/api/stats").then(function(d){var b=d.by_status||{},T=0,mx=1;FUN.forEach(function(k){T+=b[k]||0;mx=Math.max(mx,b[k]||0)});
- $("#s1").textContent=fa(T);$("#s2").textContent=fa(b.verified);$("#s4").textContent=fa(d.referred);var dl=d.daily||[],sum=0,m=1;dl.forEach(function(x){sum+=x.n;m=Math.max(m,x.n)});$("#s3").textContent=fa(sum);
- var f=$("#fun");f.textContent="";FUN.forEach(function(k){var r=el("div","fun"),bar=el("div","bar"),i=el("i");i.style.width=((b[k]||0)/mx*100)+"%";if(k==="declined")i.style.background="var(--bad)";bar.appendChild(i);r.appendChild(el("span","",L[k]));r.appendChild(bar);r.appendChild(el("b","",fa(b[k])));f.appendChild(r)});
- var s=$("#sp");s.textContent="";dl.forEach(function(x){var i=el("i");i.style.height=(x.n/m*100)+"%";i.title=fd(x.d)+": "+x.n;s.appendChild(i)})}).catch(fail)}
+/* ---------- curation (verified waiting + invite_screening + 0-3/day + release) ---------- */
+var curStage="verified_waiting",curQ="",curQt;
+function renderCurationChips(counts){
+ var f=$("#cfilters");f.textContent="";
+ CF.forEach(function(pair){
+  var k=pair[0],label=pair[1];
+  var cnt=counts&&counts[k]!=null?" ("+fa(counts[k])+")":"";
+  var b=el("button","chip",label+cnt);
+  b.setAttribute("aria-pressed",String(curStage===k));
+  b.onclick=function(){curStage=k;curation()};
+  f.appendChild(b);
+ });
+}
+function curation(){
+ var p=new URLSearchParams();p.set("stage",curStage);if(curQ)p.set("q",curQ);
+ api("/api/curation?"+p).then(function(d){
+  renderCurationChips(d.counts||{});
+  var cap=Number(d.daily_cap!=null?d.daily_cap:3),adm=Number(d.today_admitted||0);
+  $("#cur-cap").value=String(cap);
+  $("#intake-phase").value=d.intake_phase||"verify_only";
+  $("#rel-mode").value=d.release_mode||"pre_launch_curated";
+  $("#cur-quota-sub").textContent="امروز ("+(d.today_day||"—")+"): "+fa(adm)+" نفر از سقف مجاز "+fa(cap)+" پذیرش روزانه انتخاب شده‌اند.";
+  $("#cur-quota-bar").style.width=(cap>0?Math.min(100,adm/cap*100):100)+"%";
 
-/* ---------- users ---------- */
+  var l=$("#clist");l.textContent="";
+  if(!d.rows||!d.rows.length){l.appendChild(el("div","card mu","پرونده‌ای در این وضعیت یافت نشد."));return}
+  d.rows.forEach(function(r){
+   var box=el("div","dossier");
+   var head=el("div","dossier-head");
+   var left=el("div");
+   var title=el("b","",r.first_name||"عضو");
+   left.appendChild(title);
+   left.appendChild(document.createTextNode(" "));
+   left.appendChild(el("span","badge "+(r.screening_stage||""),SL[r.screening_stage]||r.screening_stage));
+   if(r.policy_accepted_at){
+    left.appendChild(document.createTextNode(" "));
+    left.appendChild(el("span","badge admitted","منشور امضاشده"+(r.policy_signature?" · "+r.policy_signature:"")));
+   }else{
+    left.appendChild(document.createTextNode(" "));
+    left.appendChild(el("span","badge needs_evidence","در انتظار امضای منشور"));
+   }
+   if(r.screening_invited){
+    left.appendChild(document.createTextNode(" "));
+    left.appendChild(el("span","badge invited_scr","منتخب پرسش‌نامه"));
+   }
+   if(r.app_access_granted){left.appendChild(document.createTextNode(" "));left.appendChild(el("span","badge admitted","دسترسی اپ باز"))}
+   left.appendChild(el("div","mu mono",(r.username?"@"+r.username+" · ":"")+r.telegram_user_id+" · ثبت: "+fd(r.screening_submitted_at||r.created_at)));
+
+   var sc=el("div","score-pill");
+   var sp1=el("span","","سیگنال: ");sp1.appendChild(el("b","",fa(r.signal_score)));
+   var sp2=el("span","","هوش مصنوعی: ");sp2.appendChild(el("b","",r.ai_score!=null?fa(r.ai_score):"—"));
+   var sp3=el("span","","کل: ");sp3.appendChild(el("b","",fa(r.total_score)+"/۱۰۰"));
+   sc.appendChild(sp1);sc.appendChild(sp2);sc.appendChild(sp3);
+   head.appendChild(left);head.appendChild(sc);box.appendChild(head);
+
+   if(r.ai_summary){
+    var sum=el("div","mu",r.ai_summary);sum.style.marginTop="8px";sum.style.color="var(--tx)";box.appendChild(sum);
+   }
+   if(r.admin_note){
+    var an=el("div","mu","یادداشت ادمین: "+r.admin_note);an.style.marginTop="4px";an.style.color="var(--acc)";box.appendChild(an);
+   }
+
+   var qa=el("div","qa-grid");
+   [["هدف مشخص",r.screening_goal],["انگیزه شخصی",r.screening_motivation],["سوابق و شواهد",r.screening_evidence],["تعهد هفتگی",r.screening_commitment]].forEach(function(it){
+    if(!it[1])return;
+    var q=el("div","qa-item");q.appendChild(el("label","",it[0]));q.appendChild(el("p","",it[1]));qa.appendChild(q);
+   });
+   if(qa.childNodes.length)box.appendChild(qa);
+
+   var acts=el("div","row");
+   if(!r.screening_invited&&r.screening_stage!=="admitted"){
+    var bSel=el("button","p","انتخاب برای پرسش‌نامه (ارسال «شما انتخاب شدید»)");
+    bSel.onclick=function(){
+     openTextModal("انتخاب "+ (r.first_name||"")+" برای پرسش‌نامه","با تایید، پرسش‌نامه ۴ مرحله‌ای برای این کاربر باز شده و پیام «شما انتخاب شدید!» برای او ارسال می‌شود.","یادداشت اختصاصی برای کاربر (اختیاری)",false,"","ارسال پیام انتخاب و بازکردن پرسش‌نامه",function(note){
+      api("/api/curation/"+r.telegram_user_id+"/decide",{json:{action:"invite_screening",note:note}}).then(function(){toast("انتخاب شد و پیام «شما انتخاب شدید» ارسال شد ✓");curation()}).catch(fail);
+     });
+    };
+    acts.appendChild(bSel);
+   }
+   if(r.screening_stage!=="admitted"){
+    var bAdmit=el("button","ok","پذیرش و گشودن اپ اصلی");
+    bAdmit.onclick=function(){
+     openTextModal("پذیرش نهایی "+ (r.first_name||""),"با تایید، ۱ سهمیه از سقف روزانه ۰ تا ۳ نفر مصرف شده و دسترسی نسخه اصلی باز می‌شود.","یادداشت خوش‌آمدگویی برای کاربر (اختیاری)",false,"","تایید پذیرش",function(note){
+      api("/api/curation/"+r.telegram_user_id+"/decide",{json:{action:"admit",grant_app_access:true,note:note}}).then(function(){toast("پذیرفته‌شد و به کاربر اطلاع داده شد ✓");curation()}).catch(fail);
+     });
+    };
+    acts.appendChild(bAdmit);
+   }
+   var bEv=el("button","","درخواست شواهد بیشتر");
+   bEv.onclick=function(){
+    openTextModal("درخواست تکمیل شواهد","بازخورد دقیق شما به تلگرام و پرونده کاربر فرستاده می‌شود تا پاسخ را اصلاح کند.","چه مدرک یا توضیحی نیاز است؟",true,r.admin_note||"","ارسال درخواست",function(note){
+     api("/api/curation/"+r.telegram_user_id+"/decide",{json:{action:"needs_evidence",note:note}}).then(function(){toast("درخواست شواهد ارسال شد ✓");curation()}).catch(fail);
+    });
+   };
+   acts.appendChild(bEv);
+
+   var bToggle=el("button","",r.app_access_granted?"بستن دسترسی اپ":"گشودن مستقیم اپ");
+   bToggle.onclick=function(){
+    api("/api/curation/"+r.telegram_user_id+"/decide",{json:{action:r.app_access_granted?"revoke_app":"grant_app"}}).then(function(){toast("وضعیت دسترسی بروزرسانی شد ✓");curation()}).catch(fail);
+   };
+   acts.appendChild(bToggle);
+
+   var bChat=el("button","","گفتگوی مستقیم");
+   bChat.onclick=function(){openRelayModal(r.telegram_user_id,r.first_name)};
+   acts.appendChild(bChat);
+
+   if(r.screening_stage!=="rejected"){
+    var bRej=el("button","d","رد پرونده");
+    bRej.onclick=function(){
+     openTextModal("رد پرونده "+ (r.first_name||""),"دلیل رد (اختیاری) — پیام محترمانه در صف ارسال قرار می‌گیرد.","دلیل کوتاه (اختیاری)",false,"","ثبت رد پرونده",function(note){
+      api("/api/curation/"+r.telegram_user_id+"/decide",{json:{action:"reject",note:note}}).then(function(){toast("پرونده رد شد");curation()}).catch(fail);
+     });
+    };
+    acts.appendChild(bRej);
+   }
+   box.appendChild(acts);
+   l.appendChild(box);
+  });
+ }).catch(fail);
+}
+$("#cq").oninput=function(e){clearTimeout(curQt);curQt=setTimeout(function(){curQ=e.target.value;curation()},300)};
+$("#cref").onclick=curation;
+$("#cur-cap").onchange=function(){
+ api("/api/settings",{json:{daily_admission_cap:Number(this.value)}}).then(function(){toast("سقف پذیرش روزانه ذخیره شد ✓");curation()}).catch(fail);
+};
+$("#intake-phase").onchange=function(){
+ api("/api/settings",{json:{intake_phase:this.value}}).then(function(){toast("وضعیت مرحله پرسش‌نامه ذخیره شد ✓");curation()}).catch(fail);
+};
+$("#rel-mode").onchange=function(){
+ api("/api/settings",{json:{main_app_release_mode:this.value}}).then(function(){toast("حالت انتشار نسخه اصلی ذخیره شد ✓");curation()}).catch(fail);
+};
+$("#btn-selftest").onclick=function(){
+ openConfirm("بازنشانی پرونده ادمین برای تست کامل؟","پرونده تلگرام خودتان به مرحله ۱ پرسش‌نامه برمی‌گردد تا تمام فیلترها و تایید نهایی را از صفر تجربه کنید.","شروع تست زنده",false,function(){
+  api("/api/admin/self-test",{json:{}}).then(function(){toast("حالت تست فعال شد؛ اکنون /start یا مینی‌اپ را باز کنید ✓");curation()}).catch(fail);
+ });
+};
+
+/* ---------- users & relay ---------- */
 var st="",pg=0,q="",qt;
 function chips(){var c=$("#uf");c.textContent="";[""].concat(FUN).forEach(function(k){var b=el("button","chip",k?L[k]:"همه");b.setAttribute("aria-pressed",String(st===k));b.onclick=function(){st=k;pg=0;chips();users()};c.appendChild(b)})}
 function qs(){var p=new URLSearchParams();if(st)p.set("status",st);if(q)p.set("q",q);return p}
-function users(){var p=qs();p.set("page",pg);api("/api/users?"+p).then(function(d){var l=$("#ul");l.textContent="";
- if(!d.rows.length)l.appendChild(el("div","card mu","کاربری با این فیلتر پیدا نشد."));
- d.rows.forEach(function(r){var u=el("div","u"),a=el("div"),b=el("div"),ac=el("div","ua"),pc=el("span","mu mono",r.phone||"—");
-  var nb=el("b","",r.first_name||"—");a.appendChild(nb);a.appendChild(el("div","mu mono",(r.username?"@"+r.username+" · ":"")+r.telegram_user_id));
-  b.appendChild(el("span","badge "+r.status,L[r.status]||r.status));b.appendChild(document.createTextNode(" "));b.appendChild(pc);b.appendChild(el("div","mu","ثبت: "+fd(r.created_at)));
-  var m=el("button","","پیام");m.onclick=function(){var x=prompt("متن پیام (برای نام کاربر بنویس {name}):");if(x&&x.trim())api("/api/users/"+r.telegram_user_id+"/message",{json:{text:x.trim()}}).then(function(){toast("ارسال شد ✓");audit()}).catch(fail)};ac.appendChild(m);
-  if(r.phone){var v=el("button","","نمایش شماره");v.onclick=function(){if(confirm("نمایش شماره‌ی کامل در گزارش عملیات ثبت می‌شود. ادامه؟"))api("/api/users/"+r.telegram_user_id+"/reveal",{json:{}}).then(function(x){pc.textContent=x.phone;v.remove();audit()}).catch(fail)};ac.appendChild(v)}
-  var e=el("button","d","پاک‌سازی");e.onclick=function(){if(confirm("اطلاعات این کاربر پاک و او از همه‌ی ارسال‌ها کنار گذاشته می‌شود. برگشت‌ناپذیر است. ادامه؟"))api("/api/users/"+r.telegram_user_id+"/erase",{json:{}}).then(function(){toast("پاک شد");users()}).catch(fail)};ac.appendChild(e);
-  u.appendChild(a);u.appendChild(b);u.appendChild(ac);l.appendChild(u)});
- var pages=Math.max(1,Math.ceil(d.total/d.page_size));$("#ui").textContent="صفحه "+fa(pg+1)+" از "+fa(pages)+" · "+fa(d.total)+" نفر";$("#up").disabled=pg<=0;$("#un").disabled=pg+1>=pages}).catch(fail)}
-$("#uq").oninput=function(e){clearTimeout(qt);qt=setTimeout(function(){q=e.target.value;pg=0;users()},300)};
-$("#up").onclick=function(){pg--;users()};$("#un").onclick=function(){pg++;users()};$("#ux").onclick=function(){location.href="/api/export?"+qs()};
+function users(){
+ var p=qs();p.set("page",pg);
+ api("/api/users?"+p).then(function(d){
+  var l=$("#ul");l.textContent="";
+  if(!d.rows.length)l.appendChild(el("div","card mu","کاربری با این فیلتر پیدا نشد."));
+  d.rows.forEach(function(r){
+   var u=el("div","u"),a=el("div"),b=el("div"),ac=el("div","ua"),pc=el("span","mu mono",r.phone||"—");
+   a.appendChild(el("b","",r.first_name||"—"));
+   a.appendChild(el("div","mu mono",(r.username?"@"+r.username+" · ":"")+r.telegram_user_id));
+   b.appendChild(el("span","badge "+r.status,L[r.status]||r.status));
+   b.appendChild(document.createTextNode(" "));
+   b.appendChild(el("span","badge "+(r.screening_stage||""),SL[r.screening_stage]||r.screening_stage));
+   if(r.policy_accepted){b.appendChild(document.createTextNode(" "));b.appendChild(el("span","badge admitted","منشور امضاشده"))}
+   b.appendChild(document.createTextNode(" "));b.appendChild(pc);
+   b.appendChild(el("div","mu","ثبت: "+fd(r.created_at)+" · امتیاز: "+fa(r.total_score)));
 
-/* ---------- messages ---------- */
+   if(!r.screening_invited&&r.status==="verified"){
+    var selB=el("button","ok","انتخاب برای پرسش‌نامه");
+    selB.onclick=function(){
+     api("/api/curation/"+r.telegram_user_id+"/decide",{json:{action:"invite_screening"}}).then(function(){toast("پیام «شما انتخاب شدید» ارسال شد ✓");users()}).catch(fail);
+    };
+    ac.appendChild(selB);
+   }
+
+   var rel=el("button","p","رله و گفتگوی مستقیم");
+   rel.onclick=function(){openRelayModal(r.telegram_user_id,r.first_name)};
+   ac.appendChild(rel);
+
+   var m=el("button","","ارسال پیام تکی");
+   m.onclick=function(){
+    openTextModal("پیام تکی به "+(r.first_name||""),"برای نام کاربر می‌توانید {name} بنویسید.","متن پیام...",true,"","ارسال پیام",function(val){
+     if(val)api("/api/users/"+r.telegram_user_id+"/message",{json:{text:val}}).then(function(){toast("ارسال شد ✓");audit()}).catch(fail);
+    });
+   };
+   ac.appendChild(m);
+
+   var tgBtn=el("button","",r.app_access_granted?"بستن اپ اصلی":"بازکردن اپ اصلی");
+   tgBtn.onclick=function(){
+    api("/api/curation/"+r.telegram_user_id+"/decide",{json:{action:r.app_access_granted?"revoke_app":"grant_app"}}).then(function(){toast("دسترسی اپ تغییر کرد ✓");users()}).catch(fail);
+   };
+   ac.appendChild(tgBtn);
+
+   if(r.phone){
+    var v=el("button","","نمایش شماره");
+    v.onclick=function(){
+     openConfirm("نمایش کامل شماره؟","مشاهده شماره کامل در گزارش حسابرسی ادمین ثبت می‌شود.","نمایش شماره",false,function(){
+      api("/api/users/"+r.telegram_user_id+"/reveal",{json:{}}).then(function(x){pc.textContent=x.phone;v.remove();audit()}).catch(fail);
+     });
+    };
+    ac.appendChild(v);
+   }
+   var e=el("button","d","پاک‌سازی");
+   e.onclick=function(){
+    openConfirm("پاک‌سازی کامل پرونده؟","تمام اطلاعات این کاربر پاک و نشست او بسته می‌شود. این کار برگشت‌ناپذیر است.","پاک‌سازی دائمی",true,function(){
+     api("/api/users/"+r.telegram_user_id+"/erase",{json:{}}).then(function(){toast("پاک شد");users()}).catch(fail);
+    });
+   };
+   ac.appendChild(e);
+
+   u.appendChild(a);u.appendChild(b);u.appendChild(ac);l.appendChild(u);
+  });
+  var pages=Math.max(1,Math.ceil(d.total/d.page_size));
+  $("#ui").textContent="صفحه "+fa(pg+1)+" از "+fa(pages)+" · "+fa(d.total)+" نفر";
+  $("#up").disabled=pg<=0;$("#un").disabled=pg+1>=pages;
+ }).catch(fail);
+}
+$("#uq").oninput=function(e){clearTimeout(qt);qt=setTimeout(function(){q=e.target.value;pg=0;users()},300)};
+$("#up").onclick=function(){pg--;users()};$("#un").onclick=function(){pg++;users()};
+$("#ux").onclick=function(){
+ fetch("/api/export?"+qs(),{headers:authHeaders()}).then(function(r){if(!r.ok)throw new Error("خطا در دریافت فایل");return r.blob()}).then(function(b){
+  var a=document.createElement("a");a.href=URL.createObjectURL(b);a.download="caspier-members.csv";a.click();
+ }).catch(fail);
+};
+
+/* ---------- broadcasts ---------- */
 var TPL=[["قالب آماده (اختیاری)",[]],
-["خوش‌آمدگویی گرم",["✦ {name} عزیز، سلام","","خوشحالیم که جزو حلقهٔ نخست کاسپیر هستید. با دقت و وسواس در حال ساخت تجربهٔ نهایی هستیم و به‌محض گشایش دسترسی، از نخستین نفراتی خواهید بود که خبر می‌گیرید."]],
-["دعوت به نصب اپلیکیشن اندروید",["📱 {name}، نسخهٔ اختصاصی اندروید کاسپیر آماده است","","برای تجربهٔ بومی با فونت وزیرمتن، نشان‌های سه‌بعدی فلزی ۶۰ فریم و دسترسی سریع به کارت و کلید دعوت، همین حالا اپلیکیشن را نصب کنید. در ربات دستور /apk را بزنید."]],
-["یادآوری مهربان (برای نیمه‌کاره‌ها)",["✦ {name}، سلام","","مسیر عضویت شما در کاسپیر فقط یک قدم تا تثبیت جایگاه فاصله دارد. اگر آماده هستید در ربات /start را بزنید؛ هر زمان راحت‌تر بودید کنار شما هستیم."]],
-["قدردانی",["✦ {name}، یک تشکر صمیمی","","اعتماد شما در جمع پیش‌گامان کاسپیر برای ما ارزشمند است. ممنون که از روز نخست همراهمان هستید."]],
-["کنجکاوی (کلید دعوت)",["🔑 {name}، یک رمز اختصاصی منتظر شماست","","در چت ربات، کلید دعوت شما آمادهٔ گشایش است. کسانی که حلقهٔ نخست را با همراهان درست گسترش دهند، در گشایش دسترسی امتیازهای ویژه دریافت می‌کنند. دستور /invite را ببینید."]],
-["خبر انتشار (فقط هنگام انتشار واقعی)",["✦ {name}، زمانش رسید","","کاسپیر منتشر شد و شما جزو نخستین نفراتی هستید که دعوت‌نامه را دریافت می‌کنید. از صبوری و همراهی شما سپاسگزاریم."]]];
+["گشایش مرحله گزینش",["{name} عزیز، سلام","","فرایند بررسی و گزینش دوره جدید کاسپیر فعال است. هر روز حداکثر ۳ پرونده با تمرکز بر هدف، انگیزه و شواهد مستند پذیرفته می‌شوند. از بخش برنامه وضعیت پرونده خود را دنبال کنید."]],
+["انتشار نسخه بومی اندروید",["{name}، نسخه اندروید کاسپیر به‌روزرسانی شد","","برای دسترسی سریع به فضای اصلی، کارپوشه و پیگیری نتیجه گزینش، نسخه تازه را با دستور /apk دریافت کنید."]],
+["تکمیل پرونده نیمه‌تمام",["{name}، سلام","","پرونده شما در گام اولیه متوقف مانده است. برای تکمیل پرسش‌نامه چهارمرحله‌ای، برنامه کاسپیر یا دستور /start را باز کنید."]],
+["دعوت به ارسال شواهد دقیق‌تر",["{name}، سلام","","در بررسی پرونده‌ها، شواهد عینی و لینک نمونه‌کار بیشترین وزن را دارند. اگر هنوز مدارک خود را ثبت نکرده‌اید، از داخل برنامه بروزرسانی کنید."]]];
 var tp=$("#tpl");TPL.forEach(function(t,i){var o=el("option","",t[0]);o.value=i;tp.appendChild(o)});tp.onchange=function(){var t=TPL[tp.value];if(t&&t[1].length){$("#bt").value=t[1].join(NL);lim()}};
 function lim(){var n=$("#ph").files[0]?1024:4096;$("#cnt").textContent=fa($("#bt").value.length)+" از "+fa(n)+" نویسه"}
 $("#bt").oninput=lim;$("#ph").onchange=function(){lim();var f=this.files[0],i=$("#pv");if(f){i.src=URL.createObjectURL(f);i.hidden=false}else i.hidden=true;cur=null};
 $("#nm").onclick=function(){var t=$("#bt");t.setRangeText("{name}",t.selectionStart,t.selectionEnd,"end");t.focus();lim()};
 function aud(){var a=$("#aud");if(a.childNodes.length)return cnt();["invited","awaiting_contact","verified"].forEach(function(k){var l=el("label","chip"+(k==="verified"?" on":"")),i=el("input");i.type="checkbox";i.value=k;i.checked=k==="verified";i.onchange=function(){l.className="chip"+(i.checked?" on":"");cnt()};l.appendChild(i);l.appendChild(document.createTextNode(L[k]));a.appendChild(l)});$("#ja").onchange=cnt;$("#jb").onchange=cnt;lim();cnt()}
 function chosen(){return $$("#aud input:checked").map(function(x){return x.value})}
-function cnt(){api("/api/audience?statuses="+chosen().join(",")+"&after="+$("#ja").value+"&before="+$("#jb").value).then(function(d){$("#audn").textContent=d.total?"این پیام برای "+fa(d.total)+" نفر ارسال می‌شود.":"هنوز کسی در این گروه نیست. اگر انتظار داشتی کاربر باشد، از «تنظیمات» مطمئن شو بات پیام‌ها را دریافت می‌کند."}).catch(function(){})}
+function cnt(){api("/api/audience?statuses="+chosen().join(",")+"&after="+$("#ja").value+"&before="+$("#jb").value).then(function(d){$("#audn").textContent=d.total?"این پیام برای "+fa(d.total)+" نفر ارسال می‌شود.":"مخاطبی در این گروه یافت نشد."}).catch(function(){})}
 var cur=null;
-function prepare(){var f=$("#ph").files[0],sig=JSON.stringify([$("#bt").value,$("#btn").value,$("#url").value,chosen(),$("#ja").value,$("#jb").value,$("#html").checked,$("#trl").value,$("#trt").value,$("#sch").value,f&&f.name+f.size]);
+function prepare(){
+ var f=$("#ph").files[0],sig=JSON.stringify([$("#bt").value,$("#btn").value,$("#url").value,chosen(),$("#ja").value,$("#jb").value,$("#html").checked,$("#trl").value,$("#trt").value,$("#sch").value,f&&f.name+f.size]);
  if(cur&&cur.sig===sig)return Promise.resolve(cur);
  var up=f?(function(){var fm=new FormData();fm.append("photo",f);return api("/api/photo",{form:fm}).then(function(d){return d.file_id})})():Promise.resolve(null);
- return up.then(function(fid){var tr={};if($("#trl").value.trim()&&$("#trt").value.trim())tr[$("#trl").value.trim().toLowerCase()]={body:$("#trt").value.trim()};
-  return api("/api/broadcasts",{json:{body:$("#bt").value.trim(),photo_file_id:fid,button_text:$("#btn").value.trim()||null,button_url:$("#url").value.trim()||null,statuses:chosen(),joined_after:$("#ja").value||null,joined_before:$("#jb").value||null,html:$("#html").checked,translations:tr,scheduled_at:$("#sch").value?new Date($("#sch").value).toISOString():null}})}).then(function(d){cur={id:d.id,sig:sig,tested:false};return cur})}
-$("#tst").onclick=function(){var b=this,m=$("#mmsg");b.disabled=true;m.textContent="در حال آماده‌سازی…";prepare().then(function(c){return api("/api/broadcasts/"+c.id+"/test",{json:{}}).then(function(){c.tested=true;m.textContent="✓ نمونه به تلگرام خودت رفت. اگر خوب بود، «ارسال برای همه» را بزن.";toast("ارسال آزمایشی انجام شد ✓")})}).catch(function(e){m.textContent="";fail(e)}).then(function(){b.disabled=false;bl()})};
-$("#snd").onclick=function(){var b=this,m=$("#mmsg");b.disabled=true;m.textContent="در حال آماده‌سازی…";
- prepare().then(function(c){return api("/api/audience?statuses="+chosen().join(",")+"&after="+$("#ja").value+"&before="+$("#jb").value).then(function(a){
-  if(!a.total)throw new Error("مخاطبی برای این پیام وجود ندارد.");if(!confirm((c.tested?"":"ارسال آزمایشی انجام نشده. ")+"این پیام برای "+fa(a.total)+" نفر ارسال شود؟"))return null;
-  return api("/api/broadcasts/"+c.id+"/start",{json:{skip_test:true}}).then(function(r){cur=null;m.textContent=r.scheduled?"زمان‌بندی شد ✓":"ارسال شروع شد؛ تا پایان کار این صفحه را باز نگه دار (یا Cron را فعال کن).";bl();drive(c.id)})})}).catch(function(e){m.textContent="";fail(e)}).then(function(){b.disabled=false})};
+ return up.then(function(fid){
+  var tr={};if($("#trl").value.trim()&&$("#trt").value.trim())tr[$("#trl").value.trim().toLowerCase()]={body:$("#trt").value.trim()};
+  return api("/api/broadcasts",{json:{body:$("#bt").value.trim(),photo_file_id:fid,button_text:$("#btn").value.trim()||null,button_url:$("#url").value.trim()||null,statuses:chosen(),joined_after:$("#ja").value||null,joined_before:$("#jb").value||null,html:$("#html").checked,translations:tr,scheduled_at:$("#sch").value?new Date($("#sch").value).toISOString():null}});
+ }).then(function(d){cur={id:d.id,sig:sig,tested:false};return cur});
+}
+$("#tst").onclick=function(){var b=this,m=$("#mmsg");b.disabled=true;m.textContent="در حال آماده‌سازی...";prepare().then(function(c){return api("/api/broadcasts/"+c.id+"/test",{json:{}}).then(function(){c.tested=true;m.textContent="نمونه به تلگرام خودتان ارسال شد.";toast("ارسال آزمایشی انجام شد ✓")})}).catch(function(e){m.textContent="";fail(e)}).then(function(){b.disabled=false;bl()})};
+$("#snd").onclick=function(){
+ var b=this,m=$("#mmsg");b.disabled=true;m.textContent="در حال آماده‌سازی...";
+ prepare().then(function(c){
+  return api("/api/audience?statuses="+chosen().join(",")+"&after="+$("#ja").value+"&before="+$("#jb").value).then(function(a){
+   if(!a.total)throw new Error("مخاطبی برای این پیام وجود ندارد.");
+   b.disabled=false;
+   openConfirm("تایید ارسال همگانی",(c.tested?"":"هشدار: ارسال آزمایشی هنوز انجام نشده. ")+"این پیام برای "+fa(a.total)+" نفر ارسال شود؟","شروع ارسال",false,function(){
+    api("/api/broadcasts/"+c.id+"/start",{json:{skip_test:true}}).then(function(r){
+     cur=null;m.textContent=r.scheduled?"زمان‌بندی شد ✓":"ارسال در حال انجام است...";bl();drive(c.id);
+    }).catch(fail);
+   });
+  });
+ }).catch(function(e){m.textContent="";b.disabled=false;fail(e)});
+};
 var driving={};
 function drive(id){if(driving[id])return;driving[id]=true;(function loop(){api("/api/broadcasts/"+id+"/tick",{json:{}}).then(function(r){bl();if(r.done||r.stop){driving[id]=false;return}setTimeout(loop,(r.wait?r.wait*1000:900))}).catch(function(){driving[id]=false})})()}
 var BS={draft:"پیش‌نویس",scheduled:"زمان‌بندی‌شده",sending:"در حال ارسال",paused:"متوقف",done:"تمام‌شده",cancelled:"لغوشده"};
-function bl(){api("/api/broadcasts").then(function(d){var l=$("#bl");l.textContent="";if(!d.rows.length)l.appendChild(el("div","card mu","هنوز پیامی نفرستاده‌ای."));
- d.rows.forEach(function(r){var c=r.counts||{},tot=0,k;for(k in c)tot+=c[k];var done=(c.sent||0)+(c.failed||0)+(c.blocked||0),x=el("div","bc"),bar=el("div","bar"),i=el("i");i.style.width=(tot?done/tot*100:0)+"%";bar.appendChild(i);
-  var t=el("div","row");t.appendChild(el("b","","#"+r.id+" "+r.body+(r.photo?" 🖼":"")));x.appendChild(t);x.appendChild(el("div","mu",(BS[r.status]||r.status)+(tot?" · "+fa(c.sent||0)+" موفق · "+fa(c.blocked||0)+" بلاک · "+fa(c.failed||0)+" ناموفق · "+fa(tot-done)+" مانده":"")));x.appendChild(bar);
-  var a=el("div","ba");function B(txt,fn,cls){var b=el("button",cls||"",txt);b.onclick=fn;a.appendChild(b)}
-  if(r.status==="sending"){B("ادامه‌ی ارسال",function(){drive(r.id)},"p");B("توقف",function(){api("/api/broadcasts/"+r.id+"/pause",{json:{}}).then(bl)})}
-  if(r.status==="paused")B("ادامه",function(){api("/api/broadcasts/"+r.id+"/resume",{json:{}}).then(function(){bl();drive(r.id)})},"p");
-  if(["draft","scheduled","sending","paused"].indexOf(r.status)>=0)B("لغو",function(){if(confirm("این ارسال لغو شود؟"))api("/api/broadcasts/"+r.id+"/cancel",{json:{}}).then(bl)},"d");
-  if((c.failed||0)>0&&["done","paused"].indexOf(r.status)>=0)B("تلاش دوباره ("+fa(c.failed)+")",function(){api("/api/broadcasts/"+r.id+"/retry",{json:{}}).then(function(){bl();drive(r.id)})});
-  if(tot)B("CSV نتیجه",function(){location.href="/api/broadcasts/"+r.id+"/export"});x.appendChild(a);l.appendChild(x)})}).catch(function(){})}
+function bl(){
+ api("/api/broadcasts").then(function(d){
+  var l=$("#bl");l.textContent="";if(!d.rows.length)l.appendChild(el("div","card mu","هنوز پیامی ثبت نشده است."));
+  d.rows.forEach(function(r){
+   var c=r.counts||{},tot=0,k;for(k in c)tot+=c[k];var done=(c.sent||0)+(c.failed||0)+(c.blocked||0),x=el("div","bc"),bar=el("div","bar"),i=el("i");i.style.width=(tot?done/tot*100:0)+"%";bar.appendChild(i);
+   var t=el("div","row");t.appendChild(el("b","","#"+r.id+" "+r.body+(r.photo?" [تصویر]":"")));x.appendChild(t);x.appendChild(el("div","mu",(BS[r.status]||r.status)+(tot?" · "+fa(c.sent||0)+" موفق · "+fa(c.blocked||0)+" مسدود · "+fa(c.failed||0)+" خطا · "+fa(tot-done)+" مانده":"")));x.appendChild(bar);
+   var a=el("div","ba");function B(txt,fn,cls){var b=el("button",cls||"",txt);b.onclick=fn;a.appendChild(b)}
+   if(r.status==="sending"){B("ادامه ارسال",function(){drive(r.id)},"p");B("توقف",function(){api("/api/broadcasts/"+r.id+"/pause",{json:{}}).then(bl)})}
+   if(r.status==="paused")B("ادامه",function(){api("/api/broadcasts/"+r.id+"/resume",{json:{}}).then(function(){bl();drive(r.id)})},"p");
+   if(["draft","scheduled","sending","paused"].indexOf(r.status)>=0)B("لغو",function(){openConfirm("لغو ارسال همگانی؟","ادامه ارسال متوقف خواهد شد.","لغو ارسال",true,function(){api("/api/broadcasts/"+r.id+"/cancel",{json:{}}).then(bl)})},"d");
+   if((c.failed||0)>0&&["done","paused"].indexOf(r.status)>=0)B("تلاش دوباره ("+fa(c.failed)+")",function(){api("/api/broadcasts/"+r.id+"/retry",{json:{}}).then(function(){bl();drive(r.id)})});
+   if(tot)B("دریافت CSV",function(){
+    fetch("/api/broadcasts/"+r.id+"/export",{headers:authHeaders()}).then(function(res){return res.blob()}).then(function(b){var ln=document.createElement("a");ln.href=URL.createObjectURL(b);ln.download="broadcast-"+r.id+".csv";ln.click()});
+   });
+   x.appendChild(a);l.appendChild(x);
+  });
+ }).catch(function(){});
+}
+
+/* ---------- health, stats & outbox ---------- */
+function health(){
+ var h=$("#hl");h.textContent="در حال بررسی...";
+ api("/api/health").then(function(d){
+  h.textContent="";var ok=d.checks.filter(function(c){return c.ok}).length;
+  $("#hc").textContent=fa(ok)+" از "+fa(d.checks.length)+" مورد آماده";
+  $("#hp").style.width=(ok/d.checks.length*100)+"%";
+  d.checks.forEach(function(c){
+   var r=el("div","hrow"),i=el("div","hi "+(c.ok?"ok":"no"),c.ok?"✓":"!"),b=el("div");
+   b.appendChild(el("div","",c.name));if(!c.ok||c.hint)b.appendChild(el("p","",c.hint));
+   r.appendChild(i);r.appendChild(b);h.appendChild(r);
+  });
+ }).catch(function(e){h.textContent="بررسی ناموفق بود.";fail(e)});
+}
+$("#hb").onclick=health;
+
+function stats(){
+ api("/api/stats").then(function(d){
+  var b=d.by_status||{},T=0,mx=1;FUN.forEach(function(k){T+=b[k]||0;mx=Math.max(mx,b[k]||0)});
+  $("#s1").textContent=fa(T);$("#s2").textContent=fa(b.verified);$("#s4").textContent=fa(d.referred);
+  var dl=d.daily||[],sum=0,m=1;dl.forEach(function(x){sum+=x.n;m=Math.max(m,x.n)});$("#s3").textContent=fa(sum);
+  var f=$("#fun");f.textContent="";FUN.forEach(function(k){var r=el("div","fun"),bar=el("div","bar"),i=el("i");i.style.width=((b[k]||0)/mx*100)+"%";if(k==="declined")i.style.background="var(--bad)";bar.appendChild(i);r.appendChild(el("span","",L[k]));r.appendChild(bar);r.appendChild(el("b","",fa(b[k])));f.appendChild(r)});
+  var s=$("#sp");s.textContent="";dl.forEach(function(x){var i=el("i");i.style.height=(x.n/m*100)+"%";i.title=fd(x.d)+": "+x.n;s.appendChild(i)});
+ }).catch(fail);
+}
+
+function outbox(){
+ api("/api/outbox").then(function(d){
+  var c=d.counts||{},t=d.telemetry||{};
+  $("#ob-meta").textContent="در صف: "+fa(c.pending)+" · ارسال‌شده: "+fa(c.sent)+" · خطادار: "+fa(c.failed)+" · مسدود: "+fa(c.blocked)+(t.bot_poll_at?" · آخرین همگام‌سازی: "+fdt(t.bot_poll_at):"")+(t.bot_last_error?" · آخرین خطا: "+t.bot_last_error:"");
+  var l=$("#ob-list");l.textContent="";
+  if(!d.rows||!d.rows.length){l.appendChild(el("div","mu","صف پیام خالی است."));return}
+  d.rows.slice(0,15).forEach(function(r){
+   var row=el("div","hrow");
+   row.appendChild(el("span","badge "+(r.status==="sent"?"admitted":r.status==="failed"?"rejected":""),r.status));
+   var info=el("div");info.style.flex="1";
+   info.appendChild(el("div","",r.kind+" → "+r.target_chat_id+" (تلاش: "+fa(r.attempts)+")"));
+   if(r.last_error)info.appendChild(el("p","",r.last_error));
+   row.appendChild(info);
+   l.appendChild(row);
+  });
+ }).catch(function(){});
+}
+$("#ob-ref").onclick=outbox;
+$("#ob-flush").onclick=function(){
+ api("/api/outbox/flush",{json:{retry_failed:true}}).then(function(d){
+  toast("صف پیام پردازش شد ("+fa(d.sent)+" ارسال موفق) ✓");outbox();health();
+ }).catch(fail);
+};
 
 /* ---------- settings ---------- */
-function settings(){api("/api/settings").then(function(d){var s=$("#bs");s.textContent="";function L2(t){s.appendChild(el("div","",t))}
- L2((d.bot_alive?"✓ ":"! ")+(d.bot_alive?"بات پیام‌ها را دریافت می‌کند ("+(d.bot_mode==="webhook"?"webhook":"بدون webhook")+")":"هنوز دریافت پیامی ثبت نشده. «فعال‌سازی و بررسی فوری بدون webhook» را بزنید."));
- L2((d.cron_alive?"✓ ":"! ")+(d.cron_alive?"Cron فعال است؛ ارسال‌ها حتی با بسته بودن این صفحه ادامه می‌یابند.":"Cron هنوز اجرا نشده. در Cloudflare برای این Worker یک Cron Trigger با * * * * * بسازید."));
- L2("📣 کانال عضویت اجباری: "+(d.required_channel||"@CaspierChannel"));
- L2((d.public_url?"✓ آدرس مینی‌اپ: "+d.public_url:"! آدرس عمومی بات هنوز ثبت نشده؛ یک بار آدرس Worker بات را در مرورگر باز کنید."));
- $("#ac").value=d.admin_chat||"";$("#appu").value=d.app_download_url||"";$("#rch").value=d.required_channel||"@CaspierChannel";if(d.github_repo)$("#ghrepo").value=d.github_repo}).catch(fail)}
+function settings(){
+ api("/api/settings").then(function(d){
+  var s=$("#bs");s.textContent="";function L2(t){s.appendChild(el("div","",t))}
+  L2((d.bot_alive?"✓ ":"! ")+(d.bot_alive?"همگام‌سازی زنده ربات فعال است ("+(d.bot_mode==="webhook"?"webhook":"بدون وب‌هوک")+")":"همگام‌سازی زنده هنوز ثبت نشده؛ دکمه زیر را بزنید."));
+  L2((d.cron_alive?"✓ ":"! ")+(d.cron_alive?"Cron فعال است؛ همگام‌سازی مداوم و ارسال‌های صف با بسته بودن پنل هم اجرا می‌شوند.":"Cron پنل هنوز ثبت نشده؛ Trigger دقیقه‌ای Cloudflare را فعال کنید."));
+  L2("کانال رسمی: "+(d.required_channel||"@CaspierChannel"));
+  L2((d.public_url?"✓ نشانی مینی‌اپ: "+d.public_url:"! نشانی عمومی ورکر ربات هنوز ثبت نشده است."));
+  if(d.bot_last_error)L2("! آخرین خطای ثبت‌شده: "+d.bot_last_error);
+  $("#ac").value=d.admin_chat||"";$("#appu").value=d.app_download_url||"";$("#rch").value=d.required_channel||"@CaspierChannel";if(d.github_repo)$("#ghrepo").value=d.github_repo;
+ }).catch(fail);
+}
 function act(path,body,ok){return api(path,{json:body||{}}).then(function(d){toast(typeof ok==="function"?ok(d):(ok||"انجام شد ✓"));settings();return d}).catch(fail)}
-$("#b1").onclick=function(){act("/api/bot/polling",{},function(d){return d.synced?"بدون webhook فعال و همگام شد ("+fa(d.processed)+" پیام بررسی شد) ✓":"حالت بدون webhook فعال شد؛ دریافت سریع پیام‌ها فعال است ✓"})};
-$("#b2").onclick=function(){var u=prompt("آدرس کامل Worker بات (https://…):");if(u)act("/api/bot/webhook",{url:u.trim()},"webhook ثبت شد ✓")};
-$("#rchs").onclick=function(){act("/api/settings",{required_channel:$("#rch").value.trim()},"کانال عضویت اجباری ذخیره شد ✓")};
-$("#rcht").onclick=function(){var b=this,m=$("#rchm");b.disabled=true;m.style.color="var(--mu)";m.textContent="در حال بررسی اتصال ربات به کانال…";api("/api/bot/test-channel",{json:{}}).then(function(d){m.textContent=d.message||"بررسی انجام شد ✓";m.style.color=d.ok?"var(--ok)":"var(--bad)";toast(d.ok?"اتصال ربات به کانال تأیید شد ✓":"ربات هنوز دسترسی ادمین ندارد",!d.ok)}).catch(function(e){m.textContent=e.message||"بررسی ناموفق بود";m.style.color="var(--bad)";fail(e)}).then(function(){b.disabled=false})};
-$("#b3").onclick=function(){act("/api/bot/menu",{}).then(function(){return act("/api/bot/commands",{},"دکمه منو و دستورها تنظیم شد ✓")})};
-$("#b4").onclick=function(){act("/api/bot/texts",{},"متن معرفی بات تنظیم شد ✓")};
-$("#ghfill").onclick=function(){var v=($("#ghrepo").value||"").trim().replace(/^https?:\/\/github\.com\//i,"").replace(/\/+$/,"");if(!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(v)){toast("فرمت مخزن گیت‌هاب باید مانند user/repo باشد.",true);return}$("#appu").value="https://github.com/"+v+"/releases/download/latest-apk/Casper-Waitlist-Release.apk";toast("لینک Releases ساخته شد؛ برای نهایی‌شدن «ذخیره لینک APK» را بزنید.")};
+$("#b1").onclick=function(){act("/api/bot/polling",{},function(d){return d.synced?"بدون وب‌هوک فعال و همگام شد ("+fa(d.processed)+" پیام بررسی شد) ✓":"حالت بدون وب‌هوک فعال شد ✓"})};
+$("#b2").onclick=function(){
+ openTextModal("ثبت وب‌هوک ربات (اختیاری)","فقط در صورت استفاده از وب‌هوک، آدرس کامل Worker ربات را با https:// وارد کنید.","https://casper-bot.example.workers.dev",false,$("#bs").textContent.indexOf("https://")>=0?"":"","ثبت وب‌هوک",function(u){
+  if(u)act("/api/bot/webhook",{url:u},"وب‌هوک ثبت شد ✓");
+ });
+};
+$("#rchs").onclick=function(){act("/api/settings",{required_channel:$("#rch").value.trim()},"کانال رسمی ذخیره شد ✓")};
+$("#rcht").onclick=function(){var b=this,m=$("#rchm");b.disabled=true;m.style.color="var(--mu)";m.textContent="در حال بررسی دسترسی ادمین ربات در کانال...";api("/api/bot/test-channel",{json:{}}).then(function(d){m.textContent=d.message||"بررسی انجام شد ✓";m.style.color=d.ok?"var(--ok)":"var(--bad)";toast(d.ok?"ربات ادمین کانال است ✓":"ربات هنوز ادمین کانال نیست",!d.ok)}).catch(function(e){m.textContent=e.message||"بررسی ناموفق بود";m.style.color="var(--bad)";fail(e)}).then(function(){b.disabled=false})};
+$("#b3").onclick=function(){act("/api/bot/menu",{}).then(function(){return act("/api/bot/commands",{},"دکمه منو و دستورات تنظیم شد ✓")})};
+$("#b4").onclick=function(){act("/api/bot/texts",{},"متن معرفی ربات تنظیم شد ✓")};
+$("#ghfill").onclick=function(){var v=($("#ghrepo").value||"").trim().replace(/^https?:\/\/github\.com\//i,"").replace(/\/+$/,"");if(!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(v)){toast("فرمت مخزن گیت‌هاب باید مانند user/repo باشد.",true);return}$("#appu").value="https://github.com/"+v+"/releases/download/latest-apk/Casper-Release.apk";toast("لینک Releases ساخته شد؛ برای ثبت «ذخیره لینک APK» را بزنید.")};
 $("#appus").onclick=function(){act("/api/settings",{app_download_url:$("#appu").value.trim()},"آدرس دانلود اندروید ذخیره شد ✓")};
-$("#acs").onclick=function(){act("/api/settings",{admin_chat:$("#ac").value.trim()},"ذخیره شد ✓")};
-$("#act").onclick=function(){api("/api/settings/test",{json:{}}).then(function(){toast("پیام آزمایشی به تلگرامت رفت ✓")}).catch(fail)};
-function audit(){api("/api/audit").then(function(d){var a=$("#au");a.textContent="";d.rows.slice(0,12).forEach(function(r){a.appendChild(el("div","",new Date(r.created_at).toLocaleString("fa-IR")+" · "+r.admin_email+" · "+r.action))})}).catch(function(){})}
+$("#acs").onclick=function(){act("/api/settings",{admin_chat:$("#ac").value.trim()},"شناسه ادمین ذخیره شد ✓")};
+$("#act").onclick=function(){api("/api/settings/test",{json:{}}).then(function(){toast("پیام آزمایشی ارسال شد ✓")}).catch(fail)};
+function audit(){api("/api/audit").then(function(d){var a=$("#au");a.textContent="";d.rows.slice(0,12).forEach(function(r){a.appendChild(el("div","",fdt(r.created_at)+" · "+r.admin_email+" · "+r.action))})}).catch(function(){})}
 
-addEventListener("hashchange",function(){var h=(location.hash||"#home").slice(1).replace(/[^a-z]/g,"")||"home";if($("#v-"+h)&&$("#v-"+h).hidden)go(h)});
-chips();go((location.hash||"#home").slice(1).replace(/[^a-z]/g,"")||"home");
+$("#ag-retry").onclick=function(){tryTelegramLogin().then(function(ok){if(ok)go("curation")})};
+addEventListener("hashchange",function(){var h=(location.hash||"#curation").slice(1).replace(/[^a-z]/g,"")||"curation";if($("#v-"+h)&&$("#v-"+h).hidden)go(h)});
+chips();
+(function boot(){
+ var initHash=(location.hash||"#curation").slice(1).replace(/[^a-z]/g,"")||"curation";
+ var tg=window.Telegram&&window.Telegram.WebApp;
+ if(!authToken&&tg&&tg.initData){
+  $("#auth-gate").hidden=false;
+  tryTelegramLogin().then(function(ok){if(ok)go(initHash)});
+ }else{
+  go(initHash);
+ }
+})();
 </script>
 </body>
 </html>

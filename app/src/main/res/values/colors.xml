@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="casper_obsidian">#FF050607</color>
-    <color name="casper_sapphire">#FF1657F5</color>
-    <color name="casper_pearl">#FFF2F4F8</color>
+    <color name="casper_canvas">#FFF5F5F7</color>
+    <color name="casper_cobalt">#FF0071E3</color>
+    <color name="casper_ink">#FF1D1D1F</color>
 </resources>

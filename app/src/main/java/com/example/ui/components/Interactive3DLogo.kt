@@ -33,13 +33,8 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import com.example.ui.theme.CasperIceBlue
-import com.example.ui.theme.CasperObsidian
-import com.example.ui.theme.CasperPlatinum
-import com.example.ui.theme.CasperSapphire
-import com.example.ui.theme.CasperTitaniumBright
-import com.example.ui.theme.CasperTitaniumDark
-import com.example.ui.theme.CasperTitaniumMid
+import com.example.ui.theme.CasperExtendedColors
+import com.example.ui.theme.CasperTheme
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
@@ -117,8 +112,9 @@ private data class LogoPieceRender(
 fun InteractiveCasperLogo(
     onTapBurst: () -> Unit,
     modifier: Modifier = Modifier,
-    size: Dp = 220.dp,
+    size: Dp = 200.dp,
 ) {
+    val colors = CasperTheme.colors
     val haptic = LocalHapticFeedback.current
     var rotY by remember { mutableFloatStateOf(0.24f) }
     var rotX by remember { mutableFloatStateOf(0.08f) }
@@ -160,8 +156,8 @@ fun InteractiveCasperLogo(
                         velY *= (1f - 2.2f * dt).coerceIn(0.8f, 0.99f)
                         velX *= (1f - 3.0f * dt).coerceIn(0.8f, 0.99f)
                     } else {
-                        val restY = round(rotY / tau) * tau + sin(idleTime * 0.62f) * 0.24f
-                        val restX = sin(idleTime * 0.46f) * 0.08f + 0.05f
+                        val restY = round(rotY / tau) * tau + sin(idleTime * 0.56f) * 0.22f
+                        val restX = sin(idleTime * 0.42f) * 0.07f + 0.05f
                         velY += ((restY - rotY) * 4.5f - velY * 2.8f) * dt
                         velX += ((restX - rotX) * 4.5f - velX * 2.8f) * dt
                         rotY += velY * dt
@@ -174,8 +170,8 @@ fun InteractiveCasperLogo(
                 bottomVelX += ((rotX - bottomRotX) * 140f - bottomVelX * 13f) * dt
                 bottomRotX = (bottomRotX + bottomVelX * dt).coerceIn(-1.2f, 1.2f)
 
-                val targetLx = if (isPressed) (rotY * 0.4f).coerceIn(-1.2f, 1.2f) else (-0.42f + cos(idleTime * 0.5f) * 0.35f)
-                val targetLy = if (isPressed) (-rotX * 0.5f + 0.4f).coerceIn(-1.2f, 1.2f) else (0.58f + sin(idleTime * 0.4f) * 0.22f)
+                val targetLx = if (isPressed) (rotY * 0.4f).coerceIn(-1.2f, 1.2f) else (-0.42f + cos(idleTime * 0.48f) * 0.35f)
+                val targetLy = if (isPressed) (-rotX * 0.5f + 0.4f).coerceIn(-1.2f, 1.2f) else (0.58f + sin(idleTime * 0.38f) * 0.22f)
                 lightX += (targetLx - lightX) * (dt * 6f).coerceIn(0f, 1f)
                 lightY += (targetLy - lightY) * (dt * 6f).coerceIn(0f, 1f)
 
@@ -183,7 +179,7 @@ fun InteractiveCasperLogo(
                 scaleVel += ((targetScale - scale) * 95f - scaleVel * 10f) * dt
                 scale += scaleVel * dt
 
-                val targetExplode = if (isPressed) 0.40f else 0f
+                val targetExplode = if (isPressed) 0.38f else 0f
                 explodeVel += ((targetExplode - explode) * 80f - explodeVel * 9f) * dt
                 explode += explodeVel * dt
             }
@@ -201,7 +197,7 @@ fun InteractiveCasperLogo(
                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                         scaleVel = -1.9f
                         velY += 5.4f
-                        explodeVel = 3.2f
+                        explodeVel = 3.0f
                         onTapBurst()
                     },
                 )
@@ -235,37 +231,38 @@ fun InteractiveCasperLogo(
         Canvas(modifier = Modifier.fillMaxSize()) {
             val center = Offset(this.size.width / 2f, this.size.height / 2f)
             val radiusScale = this.size.minDimension * 0.44f * scale
-            val floatOffset = sin(idleTime * 1.15f) * 0.022f
+            val floatOffset = sin(idleTime * 1.15f) * 0.020f
 
+            // Ambient cobalt glow around titanium emblem
             drawCircle(
                 brush = Brush.radialGradient(
                     colors = listOf(
-                        CasperSapphire.copy(alpha = if (isPressed) 0.38f else 0.22f),
+                        colors.accent.copy(alpha = if (isPressed) 0.18f else 0.09f),
                         Color.Transparent,
                     ),
                     center = center,
-                    radius = this.size.minDimension * 0.56f,
+                    radius = this.size.minDimension * 0.54f,
                 ),
                 center = center,
-                radius = this.size.minDimension * 0.56f,
+                radius = this.size.minDimension * 0.54f,
             )
 
-            // Architectural Swiss dial bezel matching the Mini App stage
+            // Brushed titanium precision bezel + cobalt cardinal ticks
             val dialR = this.size.minDimension * 0.485f
             val innerDialR = this.size.minDimension * 0.42f
             drawCircle(
-                color = CasperIceBlue.copy(alpha = 0.14f),
+                color = colors.accent.copy(alpha = 0.24f),
                 radius = dialR,
                 center = center,
                 style = Stroke(width = 1.dp.toPx()),
             )
             drawCircle(
-                color = CasperTitaniumMid.copy(alpha = 0.18f),
+                color = colors.titaniumMid.copy(alpha = 0.28f),
                 radius = innerDialR,
                 center = center,
                 style = Stroke(width = 0.75.dp.toPx()),
             )
-            val dialPhase = idleTime * 0.06f
+            val dialPhase = idleTime * 0.045f
             for (i in 0 until 48) {
                 val angle = dialPhase + (i / 48.0 * 2.0 * PI).toFloat()
                 val isCardinal = i % 12 == 0
@@ -280,9 +277,9 @@ fun InteractiveCasperLogo(
                 val sinA = sin(angle)
                 drawLine(
                     color = when {
-                        isCardinal -> CasperIceBlue.copy(alpha = 0.52f)
-                        isMajor -> CasperTitaniumBright.copy(alpha = 0.28f)
-                        else -> CasperTitaniumMid.copy(alpha = 0.16f)
+                        isCardinal -> colors.accent.copy(alpha = 0.78f)
+                        isMajor -> colors.titaniumMid.copy(alpha = 0.42f)
+                        else -> colors.titaniumMid.copy(alpha = 0.20f)
                     },
                     start = Offset(center.x + cosA * tickInner, center.y + sinA * tickInner),
                     end = Offset(center.x + cosA * tickOuter, center.y + sinA * tickOuter),
@@ -327,6 +324,7 @@ fun InteractiveCasperLogo(
                 val faceNormal = rotate3D(Vec3(0f, 0f, 1f), pRotY, pRotX)
                 val facingFront = faceNormal.z >= 0f
                 drawMetallicLogoPiece(
+                    colors = colors,
                     piece = piece,
                     isCcw = if (piece.isBottomBowl) bottomIsCcw else topIsCcw,
                     rotY = pRotY,
@@ -344,6 +342,7 @@ fun InteractiveCasperLogo(
 }
 
 private fun DrawScope.drawMetallicLogoPiece(
+    colors: CasperExtendedColors,
     piece: LogoPieceRender,
     isCcw: Boolean,
     rotY: Float,
@@ -363,6 +362,13 @@ private fun DrawScope.drawMetallicLogoPiece(
     val back3D = poly.map { (x, y) -> rotate3D(Vec3(x, y + piece.ySpread, backZ), rotY, rotX) }
     val front2D = front3D.map { project3D(it, center, radiusScale) }
     val back2D = back3D.map { project3D(it, center, radiusScale) }
+
+    val cobaltCore = Color(0xFF0071E3)
+    val cobaltHi = Color(0xFF64B5FF)
+    val cobaltDeep = Color(0xFF004999)
+    val silverHi = Color(0xFFF2F5FA)
+    val silverMid = Color(0xFFBCC4D4)
+    val silverDark = Color(0xFF454C5C)
 
     val quads = ArrayList<LogoSideQuad>(poly.size)
     for (i in poly.indices) {
@@ -389,16 +395,15 @@ private fun DrawScope.drawMetallicLogoPiece(
         )
     }
 
-    // Painter's algorithm: draw farthest side walls first
     quads.sortBy { it.avgZ }
     for (q in quads) {
         val t = ((q.lightDot * 0.5f + 0.5f)).coerceIn(0f, 1f)
         val rimBounce = q.highlightDot.coerceIn(0f, 1f) * 0.35f
-        val baseSide = lerp(CasperTitaniumDark, CasperTitaniumBright, t * 0.85f)
+        val baseSide = lerp(silverDark, silverHi, t * 0.85f)
         val tinted = if (piece.isBottomBowl) {
-            lerp(baseSide, CasperSapphire, 0.24f + rimBounce * 0.45f)
+            lerp(baseSide, cobaltCore, 0.35f + rimBounce * 0.45f)
         } else {
-            lerp(baseSide, CasperIceBlue, rimBounce * 0.55f)
+            lerp(baseSide, cobaltHi, rimBounce * 0.38f)
         }
         val quadPath = Path().apply {
             moveTo(q.p0.x, q.p0.y)
@@ -410,7 +415,6 @@ private fun DrawScope.drawMetallicLogoPiece(
         drawPath(path = quadPath, color = tinted)
     }
 
-    // Visible cap face (front or back, never both)
     val facePts = if (facingFront) front2D else back2D
     val facePath = Path().apply {
         facePts.forEachIndexed { idx, pt ->
@@ -440,44 +444,51 @@ private fun DrawScope.drawMetallicLogoPiece(
 
     if (facingFront) {
         val faceBrush = Brush.linearGradient(
-            colorStops = arrayOf(
-                0f to Color(0xFFB5C2D8),
-                (glintPos - 0.16f).coerceAtLeast(0.05f) to CasperPlatinum,
-                glintPos to Color.White,
-                (glintPos + 0.18f).coerceAtMost(0.95f) to Color(0xFFDCE7FB),
-                1f to if (piece.isBottomBowl) Color(0xFF7D9AD6) else Color(0xFF8C9AB2),
-            ),
+            colorStops = if (piece.isBottomBowl) {
+                arrayOf(
+                    0f to cobaltDeep,
+                    (glintPos - 0.16f).coerceAtLeast(0.05f) to cobaltCore,
+                    glintPos to cobaltHi,
+                    (glintPos + 0.18f).coerceAtMost(0.95f) to Color(0xFF2997FF),
+                    1f to cobaltDeep,
+                )
+            } else {
+                arrayOf(
+                    0f to Color(0xFF8E96A8),
+                    (glintPos - 0.16f).coerceAtLeast(0.05f) to silverMid,
+                    glintPos to Color.White,
+                    (glintPos + 0.18f).coerceAtMost(0.95f) to silverHi,
+                    1f to Color(0xFF6B7384),
+                )
+            },
             start = Offset(center.x - radiusScale * (1f - tiltX * 0.4f), center.y - radiusScale * (1f + tiltY * 0.4f)),
             end = Offset(center.x + radiusScale * (1f + tiltX * 0.4f), center.y + radiusScale * (1f - tiltY * 0.4f)),
         )
         drawPath(path = facePath, brush = faceBrush)
 
-        // Recessed inner obsidian-titanium brushed groove for CNC watchmaker precision
         drawPath(
             path = insetPath,
-            color = if (piece.isBottomBowl) CasperSapphire.copy(alpha = 0.22f) else CasperTitaniumMid.copy(alpha = 0.20f),
+            color = if (piece.isBottomBowl) Color(0x44002554) else silverDark.copy(alpha = 0.25f),
             style = Stroke(width = 1.6f, cap = StrokeCap.Round, join = StrokeJoin.Round),
         )
 
-        // Chrome chamfer rim
         drawPath(
             path = facePath,
             brush = Brush.linearGradient(
                 colors = listOf(
-                    Color.White.copy(alpha = 0.92f),
-                    if (piece.isBottomBowl) CasperIceBlue else CasperTitaniumBright,
-                    CasperTitaniumDark.copy(alpha = 0.85f),
+                    Color.White.copy(alpha = 0.88f),
+                    if (piece.isBottomBowl) cobaltHi else silverHi,
+                    silverDark.copy(alpha = 0.80f),
                 ),
             ),
-            style = Stroke(width = 2.4f, cap = StrokeCap.Round, join = StrokeJoin.Round),
+            style = Stroke(width = 2.2f, cap = StrokeCap.Round, join = StrokeJoin.Round),
         )
     } else {
-        // Intentional matte obsidian + brushed titanium backplate
         val backBrush = Brush.linearGradient(
             colors = listOf(
-                Color(0xFF171D28),
-                CasperObsidian,
-                Color(0xFF202838),
+                Color(0xFF1D222B),
+                colors.titaniumDark,
+                Color(0xFF262D3A),
             ),
             start = Offset(center.x - radiusScale, center.y - radiusScale),
             end = Offset(center.x + radiusScale, center.y + radiusScale),
@@ -485,15 +496,15 @@ private fun DrawScope.drawMetallicLogoPiece(
         drawPath(path = facePath, brush = backBrush)
         drawPath(
             path = insetPath,
-            color = CasperSapphire.copy(alpha = 0.42f),
+            color = cobaltHi.copy(alpha = 0.48f),
             style = Stroke(width = 1.6f, cap = StrokeCap.Round, join = StrokeJoin.Round),
         )
         drawPath(
             path = facePath,
             brush = Brush.linearGradient(
-                colors = listOf(CasperTitaniumBright, CasperTitaniumDark, CasperIceBlue.copy(alpha = 0.7f)),
+                colors = listOf(silverHi, silverDark, cobaltCore.copy(alpha = 0.70f)),
             ),
-            style = Stroke(width = 2.2f, cap = StrokeCap.Round, join = StrokeJoin.Round),
+            style = Stroke(width = 2.1f, cap = StrokeCap.Round, join = StrokeJoin.Round),
         )
     }
 }

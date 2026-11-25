@@ -21,3 +21,5 @@ crons = ["* * * * *"]
 # - ADMIN_SESSION_SECRET (minimum 32 chars)
 # - APP_SESSION_SECRET (minimum 32 chars — used to sign revocable Android session tokens)
 # - CASPER_OTP_PEPPER (minimum 24 chars — server-side salt for OTP SHA-256 hashes)
+# - GEMINI_API_KEY (optional — enables AI screening analysis & Member Studio assistant)
+

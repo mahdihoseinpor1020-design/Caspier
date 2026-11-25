@@ -93,11 +93,11 @@ val JetBrainsMonoFontFamily = FontFamily(
 
 val CasperTypography = Typography(
     displaySmall = TextStyle(
-        fontFamily = SpaceGroteskFontFamily,
+        fontFamily = VazirmatnFontFamily,
         fontWeight = FontWeight.Bold,
-        fontSize = 26.sp,
+        fontSize = 24.sp,
         lineHeight = 32.sp,
-        letterSpacing = 6.sp,
+        letterSpacing = 0.sp,
     ),
     headlineLarge = TextStyle(
         fontFamily = VazirmatnFontFamily,

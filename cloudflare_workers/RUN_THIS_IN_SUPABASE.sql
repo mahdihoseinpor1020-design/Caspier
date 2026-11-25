@@ -1,9 +1,9 @@
 -- ============================================================================
--- Caspier Waitlist · Complete Supabase PostgreSQL Schema & Security Policies
+-- Caspier Core & Selective Admission · Complete Supabase PostgreSQL Schema
 -- Safe & idempotent: can be run multiple times in Supabase SQL Editor.
 -- ============================================================================
 
--- 1) Primary waitlist users table
+-- 1) Primary member & selective admission dossier table
 create table if not exists public.maz_waitlist (
   telegram_user_id text primary key,
   first_name text,
@@ -20,16 +20,56 @@ create table if not exists public.maz_waitlist (
   verified_at timestamptz,
   invite_at timestamptz,
   session_version integer not null default 1,
+  screening_stage text not null default 'not_started',
+  screening_goal text,
+  screening_motivation text,
+  screening_evidence text,
+  screening_commitment text,
+  signal_score integer not null default 0,
+  ai_score integer,
+  ai_verdict text,
+  ai_summary text,
+  total_score integer not null default 0,
+  screening_submitted_at timestamptz,
+  admitted_at timestamptz,
+  admitted_day text,
+  app_access_granted boolean not null default false,
+  policy_version text,
+  policy_accepted_at timestamptz,
+  policy_signature text,
+  screening_invited boolean not null default false,
+  screening_invited_at timestamptz,
+  admin_note text,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );
 
--- Ensure columns exist if upgrading an older maz_waitlist table
+-- Ensure columns exist if upgrading an existing database
 alter table public.maz_waitlist add column if not exists invite_at timestamptz;
 alter table public.maz_waitlist add column if not exists session_version integer not null default 1;
 alter table public.maz_waitlist add column if not exists lang text;
 alter table public.maz_waitlist add column if not exists consent_at timestamptz;
 alter table public.maz_waitlist add column if not exists verified_at timestamptz;
+alter table public.maz_waitlist add column if not exists screening_stage text not null default 'not_started';
+alter table public.maz_waitlist add column if not exists screening_goal text;
+alter table public.maz_waitlist add column if not exists screening_motivation text;
+alter table public.maz_waitlist add column if not exists screening_evidence text;
+alter table public.maz_waitlist add column if not exists screening_commitment text;
+alter table public.maz_waitlist add column if not exists signal_score integer not null default 0;
+alter table public.maz_waitlist add column if not exists ai_score integer;
+alter table public.maz_waitlist add column if not exists ai_verdict text;
+alter table public.maz_waitlist add column if not exists ai_summary text;
+alter table public.maz_waitlist add column if not exists total_score integer not null default 0;
+alter table public.maz_waitlist add column if not exists screening_submitted_at timestamptz;
+alter table public.maz_waitlist add column if not exists admitted_at timestamptz;
+alter table public.maz_waitlist add column if not exists admitted_day text;
+alter table public.maz_waitlist add column if not exists app_access_granted boolean not null default false;
+alter table public.maz_waitlist add column if not exists policy_version text;
+alter table public.maz_waitlist add column if not exists policy_accepted_at timestamptz;
+alter table public.maz_waitlist add column if not exists policy_signature text;
+alter table public.maz_waitlist add column if not exists screening_invited boolean not null default false;
+alter table public.maz_waitlist add column if not exists screening_invited_at timestamptz;
+alter table public.maz_waitlist add column if not exists admin_note text;
 alter table public.maz_waitlist add column if not exists created_at timestamptz not null default now();
 alter table public.maz_waitlist add column if not exists updated_at timestamptz not null default now();
 
@@ -44,14 +84,72 @@ create index if not exists idx_maz_waitlist_referred_by
   on public.maz_waitlist (referred_by)
   where referred_by is not null;
 
--- 2) Key-value runtime store (public_url, bot_mode, tg_offset, cron timestamps, rate limits, app_download_url)
+create index if not exists idx_maz_waitlist_screening_stage
+  on public.maz_waitlist (screening_stage, total_score desc);
+
+create index if not exists idx_maz_waitlist_admitted_day
+  on public.maz_waitlist (admitted_day)
+  where admitted_day is not null;
+
+create index if not exists idx_maz_waitlist_screening_invited
+  on public.maz_waitlist (screening_invited, created_at desc)
+  where screening_invited = true;
+
+-- 2) Key-value runtime & configuration store
 create table if not exists public.maz_kv (
   key text primary key,
   value text not null,
   updated_at timestamptz not null default now()
 );
 
--- 3) Broadcast campaigns table
+-- 3) Transactional Outbox for reliable webhook-free message delivery & retries
+create table if not exists public.maz_outbox (
+  id bigserial primary key,
+  target_chat_id text not null,
+  kind text not null default 'telegram_message',
+  payload jsonb not null,
+  status text not null default 'pending'
+    check (status in ('pending', 'sent', 'blocked', 'failed')),
+  attempts integer not null default 0,
+  next_retry_at timestamptz not null default now(),
+  sent_at timestamptz,
+  last_error text,
+  dedup_key text unique,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create index if not exists idx_maz_outbox_pending
+  on public.maz_outbox (status, next_retry_at, id);
+
+-- 4) Member workspace notes & studio briefs (Main App)
+create table if not exists public.casper_member_notes (
+  id bigserial primary key,
+  telegram_user_id text not null references public.maz_waitlist(telegram_user_id) on delete cascade,
+  title text not null,
+  body text not null,
+  ai_analysis text,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create index if not exists idx_casper_member_notes_user
+  on public.casper_member_notes (telegram_user_id, updated_at desc);
+
+-- 5) Two-way direct relay thread between admitted/applicant members & Admin Desk
+create table if not exists public.casper_relay_messages (
+  id bigserial primary key,
+  telegram_user_id text not null references public.maz_waitlist(telegram_user_id) on delete cascade,
+  sender_role text not null check (sender_role in ('member', 'admin', 'system')),
+  body text not null,
+  delivered_to_tg boolean not null default false,
+  created_at timestamptz not null default now()
+);
+
+create index if not exists idx_casper_relay_user
+  on public.casper_relay_messages (telegram_user_id, created_at desc);
+
+-- 6) Broadcast campaigns table
 create table if not exists public.maz_broadcasts (
   id bigserial primary key,
   body text not null,
@@ -76,7 +174,7 @@ create table if not exists public.maz_broadcasts (
 create index if not exists idx_maz_broadcasts_status_sched
   on public.maz_broadcasts (status, scheduled_at);
 
--- 4) Per-recipient broadcast delivery queue
+-- 7) Per-recipient broadcast delivery queue
 create table if not exists public.maz_broadcast_targets (
   id bigserial primary key,
   broadcast_id bigint not null references public.maz_broadcasts(id) on delete cascade,
@@ -94,7 +192,7 @@ create table if not exists public.maz_broadcast_targets (
 create index if not exists idx_maz_bt_broadcast_status
   on public.maz_broadcast_targets (broadcast_id, status);
 
--- 5) Admin audit trail
+-- 8) Admin audit trail
 create table if not exists public.maz_audit_log (
   id bigserial primary key,
   admin_email text not null,
@@ -112,12 +210,18 @@ create index if not exists idx_maz_audit_created_at
 -- ============================================================================
 alter table public.maz_waitlist enable row level security;
 alter table public.maz_kv enable row level security;
+alter table public.maz_outbox enable row level security;
+alter table public.casper_member_notes enable row level security;
+alter table public.casper_relay_messages enable row level security;
 alter table public.maz_broadcasts enable row level security;
 alter table public.maz_broadcast_targets enable row level security;
 alter table public.maz_audit_log enable row level security;
 
 revoke all on public.maz_waitlist from anon, authenticated;
 revoke all on public.maz_kv from anon, authenticated;
+revoke all on public.maz_outbox from anon, authenticated;
+revoke all on public.casper_member_notes from anon, authenticated;
+revoke all on public.casper_relay_messages from anon, authenticated;
 revoke all on public.maz_broadcasts from anon, authenticated;
 revoke all on public.maz_broadcast_targets from anon, authenticated;
 revoke all on public.maz_audit_log from anon, authenticated;

@@ -6,9 +6,13 @@ import androidx.lifecycle.viewModelScope
 import com.example.data.CasperRepository
 import com.example.data.ChannelMembershipRequiredException
 import com.example.data.ConnectionConfigStatus
+import com.example.data.MemberNoteItem
+import com.example.data.RelayMessageItem
+import com.example.data.ScreeningStage
 import com.example.data.UserPreferencesRepository
 import com.example.data.WaitlistState
 import com.example.data.toAsciiDigits
+import com.example.data.toPersianDigits
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -36,6 +40,39 @@ data class LoginUiState(
     val requiredChannelUrl: String? = null,
     val requiredChannelHandle: String = "@CaspierChannel",
     val activeBotUsername: String = "CasperBot",
+)
+
+data class PolicyFormState(
+    val agreed: Boolean = false,
+    val signature: String = "",
+    val isSubmitting: Boolean = false,
+    val errorMessage: String? = null,
+)
+
+data class ScreeningFormState(
+    val stepIndex: Int = 0,
+    val goal: String = "",
+    val motivation: String = "",
+    val evidence: String = "",
+    val commitment: String = "",
+    val isSubmitting: Boolean = false,
+    val errorMessage: String? = null,
+)
+
+data class WorkspaceUiState(
+    val notes: List<MemberNoteItem> = emptyList(),
+    val isLoadingNotes: Boolean = false,
+    val isSavingNote: Boolean = false,
+    val isAnalyzing: Boolean = false,
+    val noteTitleInput: String = "",
+    val noteBodyInput: String = "",
+    val analyzeInput: String = "",
+    val analyzeResult: String? = null,
+    val analyzeMode: String? = null,
+    val relayMessages: List<RelayMessageItem> = emptyList(),
+    val isLoadingRelay: Boolean = false,
+    val isSendingRelay: Boolean = false,
+    val relayInput: String = "",
 )
 
 sealed interface WaitlistUiState {
@@ -67,6 +104,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _waitlistState = MutableStateFlow<WaitlistUiState>(WaitlistUiState.Loading)
     val waitlistState: StateFlow<WaitlistUiState> = _waitlistState.asStateFlow()
+
+    private val _policyForm = MutableStateFlow(PolicyFormState())
+    val policyForm: StateFlow<PolicyFormState> = _policyForm.asStateFlow()
+
+    private val _screeningForm = MutableStateFlow(ScreeningFormState())
+    val screeningForm: StateFlow<ScreeningFormState> = _screeningForm.asStateFlow()
+
+    private val _workspaceState = MutableStateFlow(WorkspaceUiState())
+    val workspaceState: StateFlow<WorkspaceUiState> = _workspaceState.asStateFlow()
 
     private val _sparkleBurstSignal = MutableStateFlow(0)
     val sparkleBurstSignal: StateFlow<Int> = _sparkleBurstSignal.asStateFlow()
@@ -241,7 +287,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             errorMessage = null,
                         )
                     }
-                    _waitlistState.value = WaitlistUiState.Success(waitlist)
+                    applyMemberState(waitlist)
                     _sessionState.value = AppSessionState.Authenticated(
                         telegramUserId = waitlist.telegramUserId,
                         phoneNumber = waitlist.phoneNumber ?: phone,
@@ -274,14 +320,349 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _waitlistState.value = WaitlistUiState.Loading
         repository.loadWaitlistState(telegramUserId, phone, forceChannelCheck = forceChannelCheck).fold(
             onSuccess = { state ->
-                _waitlistState.value = WaitlistUiState.Success(state)
+                applyMemberState(state)
             },
             onFailure = { e ->
                 _waitlistState.value = WaitlistUiState.Error(
-                    e.message ?: "دریافت وضعیت فهرست انتظار با خطا روبه‌رو شد."
+                    e.message ?: "دریافت وضعیت پرونده با خطا روبه‌رو شد."
                 )
             },
         )
+    }
+
+    private fun applyMemberState(state: WaitlistState) {
+        _waitlistState.value = WaitlistUiState.Success(state)
+        _policyForm.update { form ->
+            val prefill = state.policySignature?.takeIf { it.isNotBlank() }
+                ?: state.name.takeIf { it.isNotBlank() && it != "عضو کاسپیر" }.orEmpty()
+            form.copy(
+                agreed = form.agreed || state.policyAccepted,
+                signature = form.signature.ifBlank { prefill },
+                errorMessage = null,
+            )
+        }
+        _screeningForm.update { form ->
+            form.copy(
+                goal = form.goal.ifBlank { state.screeningAnswers.goal },
+                motivation = form.motivation.ifBlank { state.screeningAnswers.motivation },
+                evidence = form.evidence.ifBlank { state.screeningAnswers.evidence },
+                commitment = form.commitment.ifBlank { state.screeningAnswers.commitment },
+            )
+        }
+        if (state.mainAppUnlocked) {
+            loadWorkspaceNotes()
+            loadRelayMessages()
+        } else if (!state.channelRequired) {
+            loadRelayMessages()
+        }
+    }
+
+    // ---------------- Policy Charter & Digital Signature ----------------
+
+    fun onPolicyAgreedChange(agreed: Boolean) {
+        _policyForm.update { it.copy(agreed = agreed, errorMessage = null) }
+    }
+
+    fun onPolicySignatureChange(value: String) {
+        _policyForm.update { it.copy(signature = value.take(80), errorMessage = null) }
+    }
+
+    fun submitPolicySignature() {
+        val session = _sessionState.value as? AppSessionState.Authenticated ?: return
+        val form = _policyForm.value
+        if (form.isSubmitting) return
+        if (!form.agreed) {
+            _policyForm.update { it.copy(errorMessage = "برای ادامه باید تمام بندهای منشور و خط مشی را بپذیرید.") }
+            return
+        }
+        val cleanSig = form.signature.trim().replace(Regex("\\s+"), " ")
+        if (cleanSig.length < 2) {
+            _policyForm.update { it.copy(errorMessage = "لطفاً نام و نام خانوادگی خود را به‌عنوان امضای دیجیتال وارد کنید.") }
+            return
+        }
+        viewModelScope.launch {
+            _policyForm.update { it.copy(isSubmitting = true, errorMessage = null) }
+            repository.signPolicy(
+                telegramUserId = session.telegramUserId,
+                cachedPhone = session.phoneNumber,
+                agreed = true,
+                signature = cleanSig,
+            ).fold(
+                onSuccess = { updated ->
+                    triggerSparkleBurst()
+                    _policyForm.update {
+                        it.copy(
+                            isSubmitting = false,
+                            agreed = true,
+                            signature = updated.policySignature ?: cleanSig,
+                            errorMessage = null,
+                        )
+                    }
+                    applyMemberState(updated)
+                    _toastMessage.value = "منشور کاسپیر با امضای دیجیتال شما ثبت شد."
+                },
+                onFailure = { e ->
+                    _policyForm.update {
+                        it.copy(
+                            isSubmitting = false,
+                            errorMessage = e.message ?: "ثبت امضای منشور انجام نشد.",
+                        )
+                    }
+                },
+            )
+        }
+    }
+
+    // ---------------- Screening Questionnaire ----------------
+
+    fun onScreeningGoalChange(value: String) {
+        _screeningForm.update { it.copy(goal = value.take(600), errorMessage = null) }
+    }
+
+    fun onScreeningMotivationChange(value: String) {
+        _screeningForm.update { it.copy(motivation = value.take(600), errorMessage = null) }
+    }
+
+    fun onScreeningEvidenceChange(value: String) {
+        _screeningForm.update { it.copy(evidence = value.take(700), errorMessage = null) }
+    }
+
+    fun onScreeningCommitmentChange(value: String) {
+        _screeningForm.update { it.copy(commitment = value.take(500), errorMessage = null) }
+    }
+
+    fun nextScreeningStep() {
+        val current = _screeningForm.value
+        val activeValue = when (current.stepIndex) {
+            0 -> current.goal.trim()
+            1 -> current.motivation.trim()
+            2 -> current.evidence.trim()
+            else -> current.commitment.trim()
+        }
+        val minLen = when (current.stepIndex) {
+            0 -> 14
+            1 -> 14
+            2 -> 12
+            else -> 8
+        }
+        if (activeValue.length < minLen) {
+            _screeningForm.update {
+                it.copy(errorMessage = "پاسخ این بخش خیلی کوتاه است؛ دست‌کم ${minLen.toPersianDigits()} نویسه شفاف بنویسید.")
+            }
+            return
+        }
+        if (current.stepIndex < 3) {
+            _screeningForm.update { it.copy(stepIndex = current.stepIndex + 1, errorMessage = null) }
+        } else {
+            submitScreeningApplication()
+        }
+    }
+
+    fun prevScreeningStep() {
+        _screeningForm.update {
+            if (it.stepIndex > 0) it.copy(stepIndex = it.stepIndex - 1, errorMessage = null) else it
+        }
+    }
+
+    fun goToScreeningStep(index: Int) {
+        _screeningForm.update {
+            it.copy(stepIndex = index.coerceIn(0, 3), errorMessage = null)
+        }
+    }
+
+    fun submitScreeningApplication() {
+        val session = _sessionState.value as? AppSessionState.Authenticated ?: return
+        val form = _screeningForm.value
+        if (form.isSubmitting) return
+        viewModelScope.launch {
+            _screeningForm.update { it.copy(isSubmitting = true, errorMessage = null) }
+            repository.submitScreening(
+                telegramUserId = session.telegramUserId,
+                cachedPhone = session.phoneNumber,
+                goal = form.goal,
+                motivation = form.motivation,
+                evidence = form.evidence,
+                commitment = form.commitment,
+            ).fold(
+                onSuccess = { updated ->
+                    triggerSparkleBurst()
+                    _screeningForm.update { it.copy(isSubmitting = false, errorMessage = null) }
+                    applyMemberState(updated)
+                    _toastMessage.value = "پرونده گزینش ثبت شد و در ارزیابی قرار گرفت."
+                },
+                onFailure = { e ->
+                    _screeningForm.update {
+                        it.copy(
+                            isSubmitting = false,
+                            errorMessage = e.message ?: "ارسال پرونده با خطا روبه‌رو شد.",
+                        )
+                    }
+                },
+            )
+        }
+    }
+
+    // ---------------- Workspace Notes, Analysis & Relay ----------------
+
+    fun loadWorkspaceNotes() {
+        viewModelScope.launch {
+            _workspaceState.update { it.copy(isLoadingNotes = true) }
+            repository.loadWorkspaceNotes().fold(
+                onSuccess = { items ->
+                    _workspaceState.update { it.copy(isLoadingNotes = false, notes = items) }
+                },
+                onFailure = {
+                    _workspaceState.update { it.copy(isLoadingNotes = false) }
+                },
+            )
+        }
+    }
+
+    fun onNoteTitleChange(value: String) {
+        _workspaceState.update { it.copy(noteTitleInput = value.take(120)) }
+    }
+
+    fun onNoteBodyChange(value: String) {
+        _workspaceState.update { it.copy(noteBodyInput = value.take(4000)) }
+    }
+
+    fun onAnalyzeInputChange(value: String) {
+        _workspaceState.update { it.copy(analyzeInput = value.take(2500)) }
+    }
+
+    fun createWorkspaceNote() {
+        val ws = _workspaceState.value
+        val title = ws.noteTitleInput.trim()
+        val body = ws.noteBodyInput.trim()
+        if (title.isEmpty() || body.isEmpty()) {
+            _toastMessage.value = "عنوان و متن یادداشت نمی‌تواند خالی باشد."
+            return
+        }
+        if (ws.isSavingNote) return
+        viewModelScope.launch {
+            _workspaceState.update { it.copy(isSavingNote = true) }
+            repository.createWorkspaceNote(title, body, ws.analyzeResult).fold(
+                onSuccess = { created ->
+                    _workspaceState.update {
+                        it.copy(
+                            isSavingNote = false,
+                            noteTitleInput = "",
+                            noteBodyInput = "",
+                            notes = listOf(created) + it.notes.filterNot { n -> n.id == created.id },
+                        )
+                    }
+                    _toastMessage.value = "یادداشت در کارپوشه ذخیره شد."
+                },
+                onFailure = { e ->
+                    _workspaceState.update { it.copy(isSavingNote = false) }
+                    _toastMessage.value = e.message ?: "ذخیرهٔ یادداشت ناموفق بود."
+                },
+            )
+        }
+    }
+
+    fun deleteWorkspaceNote(noteId: Long) {
+        viewModelScope.launch {
+            repository.deleteWorkspaceNote(noteId).fold(
+                onSuccess = {
+                    _workspaceState.update { ws ->
+                        ws.copy(notes = ws.notes.filterNot { it.id == noteId })
+                    }
+                },
+                onFailure = { e ->
+                    _toastMessage.value = e.message ?: "حذف یادداشت انجام نشد."
+                },
+            )
+        }
+    }
+
+    fun analyzeWorkspaceBrief() {
+        val text = _workspaceState.value.analyzeInput.trim().ifBlank { _workspaceState.value.noteBodyInput.trim() }
+        if (text.length < 8) {
+            _toastMessage.value = "برای تحلیل، متن کوتاه‌تری کمتر از ۸ نویسه وارد نکنید."
+            return
+        }
+        if (_workspaceState.value.isAnalyzing) return
+        viewModelScope.launch {
+            _workspaceState.update { it.copy(isAnalyzing = true) }
+            repository.analyzeWorkspaceBrief(text).fold(
+                onSuccess = { (mode, analysis) ->
+                    _workspaceState.update {
+                        it.copy(
+                            isAnalyzing = false,
+                            analyzeMode = mode,
+                            analyzeResult = analysis,
+                        )
+                    }
+                },
+                onFailure = { e ->
+                    _workspaceState.update { it.copy(isAnalyzing = false) }
+                    _toastMessage.value = e.message ?: "تحلیل انجام نشد."
+                },
+            )
+        }
+    }
+
+    fun loadRelayMessages() {
+        viewModelScope.launch {
+            _workspaceState.update { it.copy(isLoadingRelay = true) }
+            repository.loadRelayMessages().fold(
+                onSuccess = { msgs ->
+                    _workspaceState.update { it.copy(isLoadingRelay = false, relayMessages = msgs) }
+                },
+                onFailure = {
+                    _workspaceState.update { it.copy(isLoadingRelay = false) }
+                },
+            )
+        }
+    }
+
+    fun onRelayInputChange(value: String) {
+        _workspaceState.update { it.copy(relayInput = value.take(2000)) }
+    }
+
+    fun sendRelayMessage() {
+        val text = _workspaceState.value.relayInput.trim()
+        if (text.isEmpty() || _workspaceState.value.isSendingRelay) return
+        viewModelScope.launch {
+            _workspaceState.update { it.copy(isSendingRelay = true) }
+            repository.sendRelayMessage(text).fold(
+                onSuccess = { msg ->
+                    _workspaceState.update {
+                        it.copy(
+                            isSendingRelay = false,
+                            relayInput = "",
+                            relayMessages = it.relayMessages + msg,
+                        )
+                    }
+                    _toastMessage.value = "پیام شما در صف انتقال مستقیم به مدیریت ثبت شد."
+                },
+                onFailure = { e ->
+                    _workspaceState.update { it.copy(isSendingRelay = false) }
+                    _toastMessage.value = e.message ?: "ارسال پیام ناموفق بود."
+                },
+            )
+        }
+    }
+
+    fun runAdminSelfTest() {
+        val session = _sessionState.value as? AppSessionState.Authenticated ?: return
+        if (_isMutating.value) return
+        viewModelScope.launch {
+            _isMutating.value = true
+            repository.runAdminSelfTest(session.telegramUserId, session.phoneNumber).fold(
+                onSuccess = { resetState ->
+                    _isMutating.value = false
+                    _screeningForm.value = ScreeningFormState(stepIndex = 0)
+                    applyMemberState(resetState)
+                    _toastMessage.value = "پرونده ادمین برای تست گزینش و ورود به مرحله پرسش اول بازگشت."
+                },
+                onFailure = { e ->
+                    _isMutating.value = false
+                    _toastMessage.value = e.message ?: "بازنشانی آزمایشی انجام نشد."
+                },
+            )
+        }
     }
 
     fun revealInviteCode() {
@@ -289,7 +670,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             repository.revealInviteCode(session.telegramUserId, session.phoneNumber).fold(
                 onSuccess = { state ->
-                    _waitlistState.value = WaitlistUiState.Success(state)
+                    applyMemberState(state)
                     triggerSparkleBurst()
                 },
                 onFailure = { e ->
@@ -306,7 +687,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             repository.optOutUser(session.telegramUserId).fold(
                 onSuccess = {
                     _isMutating.value = false
-                    _toastMessage.value = "اطلاعات شما از فهرست انتظار پاک شد."
+                    _toastMessage.value = "اطلاعات شما با موفقیت از سامانه پاک شد."
+                    _policyForm.value = PolicyFormState()
+                    _screeningForm.value = ScreeningFormState()
+                    _workspaceState.value = WorkspaceUiState()
                     _loginState.value = LoginUiState(activeBotUsername = repository.botUsername)
                     _sessionState.value = AppSessionState.Unauthenticated
                 },
@@ -322,6 +706,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             repository.signOut()
             countdownJob?.cancel()
+            _policyForm.value = PolicyFormState()
+            _screeningForm.value = ScreeningFormState()
+            _workspaceState.value = WorkspaceUiState()
             _loginState.value = LoginUiState(activeBotUsername = repository.botUsername)
             _sessionState.value = AppSessionState.Unauthenticated
         }

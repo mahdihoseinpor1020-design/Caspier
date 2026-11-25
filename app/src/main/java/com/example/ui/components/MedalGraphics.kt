@@ -22,7 +22,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -61,19 +60,9 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.example.data.MedalId
 import com.example.data.MedalInfo
-import com.example.ui.theme.CasperBorder
-import com.example.ui.theme.CasperDeepNight
-import com.example.ui.theme.CasperIceBlue
-import com.example.ui.theme.CasperMuted
-import com.example.ui.theme.CasperPanel
-import com.example.ui.theme.CasperPearl
-import com.example.ui.theme.CasperSapphire
-import com.example.ui.theme.CasperTextSecondary
-import com.example.ui.theme.CasperTitaniumDark
-import com.example.ui.theme.JetBrainsMonoFontFamily
+import com.example.ui.theme.CasperTheme
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
@@ -113,11 +102,11 @@ private data class MedalMaterialSpec(
     val inlays: List<MedalInlaySpec>,
 )
 
-// Exact Mini App MD colors (RGB triples converted cleanly to Color)
-private val MINI_PLAT = Color(0.92f, 0.94f, 0.98f)
-private val MINI_TITAN = Color(0.64f, 0.70f, 0.80f)
-private val MINI_GOLD = Color(0.95f, 0.76f, 0.35f)
-private val MINI_OBS = Color(0.055f, 0.075f, 0.114f)
+// Harmonized Titanium Silver & Anodized Cobalt medal alloys synced with Mini App
+private val MINI_PLAT = Color(0.91f, 0.93f, 0.96f)
+private val MINI_TITAN = Color(0.62f, 0.66f, 0.74f)
+private val MINI_COBALT = Color(0.08f, 0.48f, 0.94f)
+private val MINI_OBS = Color(0.075f, 0.090f, 0.135f)
 
 private fun scalePoly(
     poly: List<Pair<Float, Float>>,
@@ -138,9 +127,6 @@ private fun circlePoly(
         (cx + cos(a) * radius).toFloat() to (cy + sin(a) * radius).toFloat()
     }
 
-/**
- * Exact quadratic Bezier corner-smoothing algorithm ported 1-to-1 from Mini App `rnd(Pq, rad)`.
- */
 private fun roundPolygon(
     poly: List<Pair<Float, Float>>,
     radii: List<Float>,
@@ -214,13 +200,13 @@ private val BLUEPRINTS: Map<MedalId, MedalBlueprint> by lazy {
             outerPoly = SHAPE_DISC,
             innerPlatePoly = scalePoly(SHAPE_DISC, 0.84f),
             inlays = listOf(
-                MedalInlaySpec(circlePoly(0.68f, 0f, 0f), Color(0.09f, 0.34f, 0.96f), 0.60f),
-                MedalInlaySpec(circlePoly(0.54f, 0f, 0f), Color(0.06f, 0.08f, 0.12f), 0.10f),
+                MedalInlaySpec(circlePoly(0.68f, 0f, 0f), Color(0.56f, 0.62f, 0.72f), 0.70f),
+                MedalInlaySpec(circlePoly(0.54f, 0f, 0f), MINI_OBS, 0.10f),
             ),
             rimRgb = MINI_PLAT,
             plateRgb = MINI_OBS,
-            emblemRgb = Color(0.96f, 0.97f, 1.0f),
-            accentRgb = Color(0.09f, 0.34f, 0.96f),
+            emblemRgb = Color(0.95f, 0.96f, 0.98f),
+            accentRgb = MINI_COBALT,
             emblemScale = 0.36f,
             emblemOffsetX = 0f,
             emblemOffsetY = 0f,
@@ -229,13 +215,13 @@ private val BLUEPRINTS: Map<MedalId, MedalBlueprint> by lazy {
             outerPoly = SHAPE_HEX,
             innerPlatePoly = scalePoly(SHAPE_HEX, 0.84f),
             inlays = listOf(
-                MedalInlaySpec(circlePoly(0.64f, 0f, 0f), Color(0.55f, 0.70f, 1.0f), 0.75f),
-                MedalInlaySpec(circlePoly(0.50f, 0f, 0f), Color(0.05f, 0.08f, 0.14f), 0.10f),
+                MedalInlaySpec(circlePoly(0.64f, 0f, 0f), MINI_COBALT, 0.82f),
+                MedalInlaySpec(circlePoly(0.50f, 0f, 0f), Color(0.06f, 0.08f, 0.13f), 0.10f),
             ),
-            rimRgb = Color(0.76f, 0.83f, 0.95f),
-            plateRgb = Color(0.043f, 0.067f, 0.118f),
+            rimRgb = Color(0.76f, 0.80f, 0.88f),
+            plateRgb = Color(0.06f, 0.08f, 0.13f),
             emblemRgb = MINI_PLAT,
-            accentRgb = Color(0.55f, 0.70f, 1.0f),
+            accentRgb = Color(0.28f, 0.65f, 1.0f),
             emblemScale = 0.34f,
             emblemOffsetX = 0f,
             emblemOffsetY = 0f,
@@ -244,13 +230,13 @@ private val BLUEPRINTS: Map<MedalId, MedalBlueprint> by lazy {
             outerPoly = SHAPE_BANNER,
             innerPlatePoly = scalePoly(SHAPE_BANNER, 0.84f),
             inlays = listOf(
-                MedalInlaySpec(circlePoly(0.50f, 0f, 0.10f), Color(0.95f, 0.76f, 0.35f), 0.80f),
-                MedalInlaySpec(circlePoly(0.38f, 0f, 0.10f), Color(0.07f, 0.07f, 0.09f), 0.10f),
+                MedalInlaySpec(circlePoly(0.50f, 0f, 0.10f), MINI_COBALT, 0.84f),
+                MedalInlaySpec(circlePoly(0.38f, 0f, 0.10f), Color(0.06f, 0.08f, 0.12f), 0.10f),
             ),
             rimRgb = Color(0.72f, 0.76f, 0.84f),
-            plateRgb = Color(0.070f, 0.070f, 0.086f),
-            emblemRgb = Color(1.0f, 0.95f, 0.84f),
-            accentRgb = Color(0.95f, 0.76f, 0.35f),
+            plateRgb = Color(0.065f, 0.085f, 0.125f),
+            emblemRgb = Color(0.94f, 0.97f, 1.0f),
+            accentRgb = Color(0.28f, 0.65f, 1.0f),
             emblemScale = 0.34f,
             emblemOffsetX = 0f,
             emblemOffsetY = -0.06f,
@@ -259,13 +245,13 @@ private val BLUEPRINTS: Map<MedalId, MedalBlueprint> by lazy {
             outerPoly = SHAPE_BANNER,
             innerPlatePoly = scalePoly(SHAPE_BANNER, 0.84f),
             inlays = listOf(
-                MedalInlaySpec(circlePoly(0.50f, 0f, 0.10f), Color(0.91f, 0.29f, 0.44f), 0.65f),
-                MedalInlaySpec(circlePoly(0.38f, 0f, 0.10f), Color(0.07f, 0.08f, 0.11f), 0.10f),
+                MedalInlaySpec(circlePoly(0.50f, 0f, 0.10f), Color(0.92f, 0.32f, 0.28f), 0.68f),
+                MedalInlaySpec(circlePoly(0.38f, 0f, 0.10f), Color(0.08f, 0.08f, 0.11f), 0.10f),
             ),
-            rimRgb = Color(0.74f, 0.79f, 0.88f),
-            plateRgb = Color(0.067f, 0.075f, 0.106f),
+            rimRgb = Color(0.76f, 0.78f, 0.84f),
+            plateRgb = Color(0.07f, 0.08f, 0.11f),
             emblemRgb = MINI_PLAT,
-            accentRgb = Color(0.91f, 0.29f, 0.44f),
+            accentRgb = Color(0.92f, 0.32f, 0.28f),
             emblemScale = 0.34f,
             emblemOffsetX = 0f,
             emblemOffsetY = -0.06f,
@@ -274,12 +260,12 @@ private val BLUEPRINTS: Map<MedalId, MedalBlueprint> by lazy {
             outerPoly = SHAPE_HEX,
             innerPlatePoly = scalePoly(SHAPE_HEX, 0.84f),
             inlays = listOf(
-                MedalInlaySpec(polyStarRounded(0.68f, 0.38f), Color(0.31f, 0.80f, 0.51f), 0.70f),
+                MedalInlaySpec(polyStarRounded(0.68f, 0.38f), Color(0.19f, 0.82f, 0.35f), 0.74f),
             ),
             rimRgb = MINI_TITAN,
-            plateRgb = Color(0.047f, 0.086f, 0.094f),
+            plateRgb = Color(0.05f, 0.10f, 0.08f),
             emblemRgb = MINI_PLAT,
-            accentRgb = Color(0.31f, 0.80f, 0.51f),
+            accentRgb = Color(0.19f, 0.82f, 0.35f),
             emblemScale = 0.30f,
             emblemOffsetX = 0f,
             emblemOffsetY = 0f,
@@ -288,12 +274,12 @@ private val BLUEPRINTS: Map<MedalId, MedalBlueprint> by lazy {
             outerPoly = SHAPE_STAR,
             innerPlatePoly = scalePoly(SHAPE_STAR, 0.84f),
             inlays = listOf(
-                MedalInlaySpec(polyStarRounded(0.66f, 0.36f), Color(0.47f, 0.32f, 0.93f), 0.75f),
+                MedalInlaySpec(polyStarRounded(0.66f, 0.36f), Color(0.39f, 0.71f, 1.0f), 0.86f),
             ),
-            rimRgb = MINI_GOLD,
-            plateRgb = Color(0.059f, 0.063f, 0.118f),
-            emblemRgb = Color(1.0f, 0.96f, 0.82f),
-            accentRgb = Color(0.47f, 0.32f, 0.93f),
+            rimRgb = MINI_PLAT,
+            plateRgb = Color(0.06f, 0.09f, 0.15f),
+            emblemRgb = Color(0.96f, 0.98f, 1.0f),
+            accentRgb = MINI_COBALT,
             emblemScale = 0.30f,
             emblemOffsetX = 0f,
             emblemOffsetY = 0f,
@@ -301,19 +287,15 @@ private val BLUEPRINTS: Map<MedalId, MedalBlueprint> by lazy {
     )
 }
 
-/**
- * Matches Mini App shader locked tint:
- * alb = c * 0.46 + 0.05 + cool slate grayscale (gray = 0.92).
- */
 private fun lockColor(c: Color): Color {
-    val r = (c.red * 0.46f + 0.05f).coerceIn(0f, 1f)
-    val g = (c.green * 0.48f + 0.055f).coerceIn(0f, 1f)
-    val b = (c.blue * 0.52f + 0.065f).coerceIn(0f, 1f)
+    val r = (c.red * 0.46f + 0.12f).coerceIn(0f, 1f)
+    val g = (c.green * 0.46f + 0.12f).coerceIn(0f, 1f)
+    val b = (c.blue * 0.46f + 0.13f).coerceIn(0f, 1f)
     val lum = 0.299f * r + 0.587f * g + 0.114f * b
     return Color(
-        red = (r * 0.08f + lum * 0.92f).coerceIn(0f, 1f),
-        green = (g * 0.08f + lum * 0.92f).coerceIn(0f, 1f),
-        blue = (b * 0.08f + lum * 0.96f).coerceIn(0f, 1f),
+        red = (r * 0.10f + lum * 0.90f).coerceIn(0f, 1f),
+        green = (g * 0.10f + lum * 0.90f).coerceIn(0f, 1f),
+        blue = (b * 0.10f + lum * 0.90f).coerceIn(0f, 1f),
         alpha = 1f,
     )
 }
@@ -322,10 +304,10 @@ private fun materialSpecFor(bp: MedalBlueprint, unlocked: Boolean): MedalMateria
     val rimBase = if (unlocked) bp.rimRgb else lockColor(bp.rimRgb)
     val rimBright = lerp(rimBase, Color.White, if (unlocked) 0.42f else 0.18f)
     val rimMid = rimBase
-    val rimDark = lerp(rimBase, Color(0xFF0A0D14), if (unlocked) 0.64f else 0.72f)
+    val rimDark = lerp(rimBase, Color(0xFF141820), if (unlocked) 0.62f else 0.70f)
     val plate = if (unlocked) bp.plateRgb else lockColor(bp.plateRgb)
     val embBase = if (unlocked) bp.emblemRgb else lockColor(bp.emblemRgb)
-    val embBright = lerp(embBase, Color.White, if (unlocked) 0.25f else 0.12f)
+    val embBright = lerp(embBase, Color.White, if (unlocked) 0.24f else 0.12f)
     val embEdge = if (unlocked) bp.accentRgb else rimDark
     val inlays = bp.inlays.map { inlay ->
         inlay.copy(
@@ -362,12 +344,13 @@ fun MedalTile(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val colors = CasperTheme.colors
     val transition = rememberInfiniteTransition(label = "medal_float_$index")
     val floatY by transition.animateFloat(
-        initialValue = -2.5f,
-        targetValue = 2.5f,
+        initialValue = -2.2f,
+        targetValue = 2.2f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 3000 + index * 280, easing = LinearEasing),
+            animation = tween(durationMillis = 3100 + index * 280, easing = LinearEasing),
             repeatMode = RepeatMode.Reverse,
         ),
         label = "medal_y",
@@ -399,7 +382,7 @@ fun MedalTile(
         Text(
             text = medal.id.titleFa,
             style = MaterialTheme.typography.labelMedium,
-            color = if (medal.unlocked) CasperPearl else CasperMuted,
+            color = if (medal.unlocked) colors.ink else colors.muted,
             textAlign = TextAlign.Center,
             maxLines = 1,
         )
@@ -414,6 +397,7 @@ fun Medal3DCanvas(
     rotX: Float,
     modifier: Modifier = Modifier,
 ) {
+    val titaniumDark = CasperTheme.colors.titaniumDark
     val blueprint = remember(medalId) { BLUEPRINTS.getValue(medalId) }
     val spec = remember(blueprint, unlocked) { materialSpecFor(blueprint, unlocked) }
     val outerPoly = blueprint.outerPoly
@@ -440,7 +424,7 @@ fun Medal3DCanvas(
         if (unlocked) {
             drawCircle(
                 brush = Brush.radialGradient(
-                    colors = listOf(spec.accentGlow.copy(alpha = 0.22f), Color.Transparent),
+                    colors = listOf(spec.accentGlow.copy(alpha = 0.16f), Color.Transparent),
                     center = center,
                     radius = size.minDimension * 0.50f,
                 ),
@@ -481,7 +465,6 @@ fun Medal3DCanvas(
             )
         }
 
-        // Milled metallic reeding / edge sorted back-to-front
         sideQuads.sortBy { it.avgZ }
         for (q in sideQuads) {
             val baseMetal = lerp(spec.rimDark, spec.rimBright, q.shade * 0.88f)
@@ -503,7 +486,6 @@ fun Medal3DCanvas(
         val glint = (0.48f + tiltX * 0.55f).coerceIn(0.18f, 0.82f)
 
         if (facingFront) {
-            // 1. Cast Metallic Outer Rim (P: S, z: 0, h: 0.095)
             val frontRimPath = polyToPath(outerPoly, halfThick)
             val rimBrush = Brush.linearGradient(
                 colorStops = arrayOf(
@@ -523,13 +505,12 @@ fun Medal3DCanvas(
                 style = Stroke(width = 1.9f, cap = StrokeCap.Round, join = StrokeJoin.Round),
             )
 
-            // 2. Stepped Inner Obsidian Plate (P: xf(S, 0.84), z: 0.075, h: 0.03)
             val plateZ = halfThick + 0.010f
             val platePath = polyToPath(innerPlatePoly, plateZ)
             val plateBrush = Brush.linearGradient(
                 colors = listOf(
                     spec.corePlate,
-                    lerp(spec.corePlate, CasperTitaniumDark, 0.30f),
+                    lerp(spec.corePlate, titaniumDark, 0.30f),
                     spec.corePlate,
                 ),
                 start = Offset(center.x - scale * 0.6f, center.y - scale * 0.6f),
@@ -542,7 +523,6 @@ fun Medal3DCanvas(
                 style = Stroke(width = 1.2f, cap = StrokeCap.Round, join = StrokeJoin.Round),
             )
 
-            // 3. Exact Mini App Stacked Solid Cast Inlays (z: 0.096+)
             spec.inlays.forEachIndexed { idx, inlay ->
                 val zLayer = plateZ + 0.008f + idx * 0.006f
                 val inlayPath = polyToPath(inlay.poly, zLayer)
@@ -574,7 +554,6 @@ fun Medal3DCanvas(
                 }
             }
 
-            // 4. Sculpted Raised Casper Relief Crest (exact emblem [scale, dx, dy] from Mini App)
             val shadowZ = plateZ + 0.022f
             val topZ = plateZ + 0.042f
             drawEmblemPiece(
@@ -598,7 +577,6 @@ fun Medal3DCanvas(
                 proj = ::proj,
             )
         } else {
-            // REVERSE / BACK FACE matching Mini App backplate (xf(S, 0.84) MINI_OBS + revX crest at 0.82x)
             val backRimPath = polyToPath(outerPoly, -halfThick)
             val backMetalBrush = Brush.linearGradient(
                 colorStops = arrayOf(
@@ -626,7 +604,6 @@ fun Medal3DCanvas(
                 style = Stroke(width = 1.1f, cap = StrokeCap.Round, join = StrokeJoin.Round),
             )
 
-            // Mirrored Casper hallmark stamped onto reverse face (e[0] * 0.82 at e[1], e[2])
             val markScale = blueprint.emblemScale * 0.82f
             val backEmblemZ = backPlateZ - 0.012f
             listOf(CasperLogoGeometry.topArch, CasperLogoGeometry.bottomBowl).forEach { part ->
@@ -687,6 +664,7 @@ fun MedalInspectorSheet(
     medal: MedalInfo,
     onDismiss: () -> Unit,
 ) {
+    val colors = CasperTheme.colors
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val haptic = LocalHapticFeedback.current
     var rotY by remember { mutableFloatStateOf(-0.45f) }
@@ -731,8 +709,8 @@ fun MedalInspectorSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = CasperPanel,
-        contentColor = CasperPearl,
+        containerColor = colors.surface,
+        contentColor = colors.ink,
     ) {
         Column(
             modifier = Modifier
@@ -748,16 +726,16 @@ fun MedalInspectorSheet(
             ) {
                 Surface(
                     shape = CircleShape,
-                    color = if (medal.unlocked) CasperSapphire.copy(alpha = 0.20f) else CasperDeepNight,
+                    color = if (medal.unlocked) colors.accentSoft else colors.surfaceMuted,
                     border = BorderStroke(
                         width = 1.dp,
-                        color = if (medal.unlocked) CasperIceBlue.copy(alpha = 0.55f) else CasperBorder,
+                        color = if (medal.unlocked) colors.accent.copy(alpha = 0.55f) else colors.hairline,
                     ),
                 ) {
                     Text(
                         text = if (medal.unlocked) "نشان فعال" else "قفل",
                         style = MaterialTheme.typography.labelMedium,
-                        color = if (medal.unlocked) CasperIceBlue else CasperMuted,
+                        color = if (medal.unlocked) colors.accentHighlight else colors.muted,
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
                     )
                 }
@@ -765,11 +743,9 @@ fun MedalInspectorSheet(
                 Text(
                     text = medal.id.editionCode,
                     style = MaterialTheme.typography.labelMedium.copy(
-                        fontFamily = JetBrainsMonoFontFamily,
-                        letterSpacing = 1.5.sp,
                         fontWeight = FontWeight.Medium,
                     ),
-                    color = CasperMuted,
+                    color = colors.muted,
                 )
             }
 
@@ -809,37 +785,37 @@ fun MedalInspectorSheet(
             Text(
                 text = "برای بررسی ۳۶۰ درجه مدال را بکشید",
                 style = MaterialTheme.typography.labelMedium,
-                color = CasperMuted.copy(alpha = 0.78f),
+                color = colors.muted.copy(alpha = 0.85f),
             )
 
             Spacer(modifier = Modifier.height(12.dp))
             Text(
                 text = medal.id.titleFa,
                 style = MaterialTheme.typography.headlineMedium,
-                color = CasperPearl,
+                color = colors.ink,
             )
             Spacer(modifier = Modifier.height(8.dp))
             Text(
                 text = if (medal.unlocked) medal.id.storyFa else "شرط دریافت: ${medal.hintFa}",
                 style = MaterialTheme.typography.bodyMedium,
-                color = CasperTextSecondary,
+                color = colors.textSecondary,
                 textAlign = TextAlign.Center,
             )
             Spacer(modifier = Modifier.height(20.dp))
             Button(
                 onClick = onDismiss,
-                shape = RoundedCornerShape(14.dp),
+                shape = CircleShape,
                 colors = ButtonDefaults.buttonColors(
-                    containerColor = Color(0x18FFFFFF),
-                    contentColor = CasperPearl,
+                    containerColor = colors.surfaceMuted,
+                    contentColor = colors.ink,
                 ),
-                border = BorderStroke(1.dp, CasperBorder),
+                border = BorderStroke(0.75.dp, colors.hairline),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(48.dp)
+                    .height(50.dp)
                     .testTag("close_medal_sheet_button"),
             ) {
-                Text("بستن")
+                Text("بستن", fontWeight = FontWeight.Medium)
             }
         }
     }

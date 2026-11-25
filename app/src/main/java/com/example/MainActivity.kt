@@ -13,8 +13,9 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Snackbar
@@ -34,22 +35,27 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.ui.AppSessionState
 import com.example.ui.MainViewModel
+import com.example.ui.WaitlistUiState
 import com.example.ui.components.CosmicBackground
+import com.example.ui.screens.AdmissionGateScreen
 import com.example.ui.screens.LoginScreen
-import com.example.ui.screens.WaitlistScreen
-import com.example.ui.theme.CasperIceBlue
-import com.example.ui.theme.CasperPanelElevated
-import com.example.ui.theme.CasperPearl
+import com.example.ui.screens.MainWorkspaceScreen
 import com.example.ui.theme.CasperTheme
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge(
-            statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
-            navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+            statusBarStyle = SystemBarStyle.auto(
+                android.graphics.Color.TRANSPARENT,
+                android.graphics.Color.TRANSPARENT,
+            ),
+            navigationBarStyle = SystemBarStyle.auto(
+                android.graphics.Color.TRANSPARENT,
+                android.graphics.Color.TRANSPARENT,
+            ),
         )
         super.onCreate(savedInstanceState)
-        window.setBackgroundDrawableResource(R.color.casper_obsidian)
+        window.setBackgroundDrawableResource(R.color.casper_canvas)
         setContent {
             CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
                 CasperTheme {
@@ -64,11 +70,15 @@ class MainActivity : ComponentActivity() {
 fun CasperAppRoot(
     viewModel: MainViewModel = viewModel(),
 ) {
+    val colors = CasperTheme.colors
     val snackbarHostState = remember { SnackbarHostState() }
 
     val sessionState by viewModel.sessionState.collectAsStateWithLifecycle()
     val loginState by viewModel.loginState.collectAsStateWithLifecycle()
     val waitlistState by viewModel.waitlistState.collectAsStateWithLifecycle()
+    val policyForm by viewModel.policyForm.collectAsStateWithLifecycle()
+    val screeningForm by viewModel.screeningForm.collectAsStateWithLifecycle()
+    val workspaceState by viewModel.workspaceState.collectAsStateWithLifecycle()
     val sparkleBurstSignal by viewModel.sparkleBurstSignal.collectAsStateWithLifecycle()
     val toastMessage by viewModel.toastMessage.collectAsStateWithLifecycle()
     val isMutating by viewModel.isMutating.collectAsStateWithLifecycle()
@@ -84,15 +94,18 @@ fun CasperAppRoot(
     CosmicBackground(burstSignal = sparkleBurstSignal) {
         Scaffold(
             containerColor = Color.Transparent,
-            contentColor = CasperPearl,
-            contentWindowInsets = WindowInsets.systemBars,
+            contentColor = colors.ink,
+            contentWindowInsets = WindowInsets.statusBars,
             snackbarHost = {
-                SnackbarHost(hostState = snackbarHostState) { data ->
+                SnackbarHost(
+                    hostState = snackbarHostState,
+                    modifier = Modifier.navigationBarsPadding(),
+                ) { data ->
                     Snackbar(
                         snackbarData = data,
-                        containerColor = CasperPanelElevated,
-                        contentColor = CasperPearl,
-                        actionColor = CasperIceBlue,
+                        containerColor = colors.surfaceElevated,
+                        contentColor = colors.ink,
+                        actionColor = colors.accentHighlight,
                     )
                 }
             },
@@ -105,7 +118,7 @@ fun CasperAppRoot(
                 AnimatedContent(
                     targetState = sessionState,
                     transitionSpec = {
-                        fadeIn(tween(300)).togetherWith(fadeOut(tween(220)))
+                        fadeIn(tween(260)).togetherWith(fadeOut(tween(180)))
                     },
                     label = "casper_root_session",
                 ) { session ->
@@ -115,7 +128,7 @@ fun CasperAppRoot(
                                 modifier = Modifier.fillMaxSize(),
                                 contentAlignment = Alignment.Center,
                             ) {
-                                CircularProgressIndicator(color = CasperIceBlue)
+                                CircularProgressIndicator(color = colors.accent)
                             }
                         }
 
@@ -131,21 +144,65 @@ fun CasperAppRoot(
                                 onBackToPhone = viewModel::backToPhoneEntry,
                                 onLogoTapBurst = viewModel::triggerSparkleBurst,
                                 onShowMessage = viewModel::showToast,
+                                modifier = Modifier.navigationBarsPadding(),
                             )
                         }
 
                         is AppSessionState.Authenticated -> {
-                            WaitlistScreen(
-                                waitlistState = waitlistState,
-                                isMutating = isMutating,
-                                botUsername = viewModel.repository.botUsername,
-                                onLogoTapBurst = viewModel::triggerSparkleBurst,
-                                onRefresh = viewModel::refreshWaitlist,
-                                onRevealInvite = viewModel::revealInviteCode,
-                                onOptOut = viewModel::optOutWaitlist,
-                                onSignOut = viewModel::signOut,
-                                onShowMessage = viewModel::showToast,
-                            )
+                            val member = (waitlistState as? WaitlistUiState.Success)?.waitlist
+                            if (member != null && member.mainAppUnlocked && !member.channelRequired && member.policyAccepted) {
+                                MainWorkspaceScreen(
+                                    state = member,
+                                    workspaceState = workspaceState,
+                                    isMutating = isMutating,
+                                    onLogoTapBurst = viewModel::triggerSparkleBurst,
+                                    onRefresh = viewModel::refreshWaitlist,
+                                    onNoteTitleChange = viewModel::onNoteTitleChange,
+                                    onNoteBodyChange = viewModel::onNoteBodyChange,
+                                    onCreateNote = viewModel::createWorkspaceNote,
+                                    onDeleteNote = viewModel::deleteWorkspaceNote,
+                                    onAnalyzeInputChange = viewModel::onAnalyzeInputChange,
+                                    onAnalyzeBrief = viewModel::analyzeWorkspaceBrief,
+                                    onRelayInputChange = viewModel::onRelayInputChange,
+                                    onSendRelay = viewModel::sendRelayMessage,
+                                    onRefreshRelay = viewModel::loadRelayMessages,
+                                    onRevealInvite = viewModel::revealInviteCode,
+                                    onRunAdminSelfTest = viewModel::runAdminSelfTest,
+                                    onOptOut = viewModel::optOutWaitlist,
+                                    onSignOut = viewModel::signOut,
+                                    onShowMessage = viewModel::showToast,
+                                )
+                            } else {
+                                AdmissionGateScreen(
+                                    waitlistState = waitlistState,
+                                    policyForm = policyForm,
+                                    screeningForm = screeningForm,
+                                    workspaceState = workspaceState,
+                                    isMutating = isMutating,
+                                    botUsername = viewModel.repository.botUsername,
+                                    onLogoTapBurst = viewModel::triggerSparkleBurst,
+                                    onRefresh = viewModel::refreshWaitlist,
+                                    onPolicyAgreedChange = viewModel::onPolicyAgreedChange,
+                                    onPolicySignatureChange = viewModel::onPolicySignatureChange,
+                                    onSubmitPolicy = viewModel::submitPolicySignature,
+                                    onGoalChange = viewModel::onScreeningGoalChange,
+                                    onMotivationChange = viewModel::onScreeningMotivationChange,
+                                    onEvidenceChange = viewModel::onScreeningEvidenceChange,
+                                    onCommitmentChange = viewModel::onScreeningCommitmentChange,
+                                    onNextScreeningStep = viewModel::nextScreeningStep,
+                                    onPrevScreeningStep = viewModel::prevScreeningStep,
+                                    onGoToScreeningStep = viewModel::goToScreeningStep,
+                                    onRevealInvite = viewModel::revealInviteCode,
+                                    onRelayInputChange = viewModel::onRelayInputChange,
+                                    onSendRelay = viewModel::sendRelayMessage,
+                                    onRefreshRelay = viewModel::loadRelayMessages,
+                                    onRunAdminSelfTest = viewModel::runAdminSelfTest,
+                                    onOptOut = viewModel::optOutWaitlist,
+                                    onSignOut = viewModel::signOut,
+                                    onShowMessage = viewModel::showToast,
+                                    modifier = Modifier.navigationBarsPadding(),
+                                )
+                            }
                         }
                     }
                 }

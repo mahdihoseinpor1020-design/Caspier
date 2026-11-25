@@ -1,6 +1,6 @@
 {
   "name": "کاسپیر",
-  "description": "اپلیکیشن اندرویدی فهرست انتظار کاسپیر با نشان‌های سه‌بعدی تعاملی و اتصال امن",
+  "description": "اپلیکیشن اختصاصی کاسپیر با احراز هویت امن، منشور امضاشده، نشان‌های سه‌بعدی تعاملی و کارپوشه هوشمند",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }
