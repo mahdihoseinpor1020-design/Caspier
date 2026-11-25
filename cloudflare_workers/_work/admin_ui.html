@@ -7,7 +7,7 @@
 <title>کاسپیر · میز گزینش و مدیریت</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Vazirmatn:wght@400;500;600;700;800&display=swap" media="print" onload="this.media='all'">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Vazirmatn:wght@400;500;600;700;800&display=swap">
 <script src="https://telegram.org/js/telegram-web-app.js" defer></script>
 <style>
 :root{
@@ -120,11 +120,16 @@ details{margin:8px 0}summary{cursor:pointer;color:var(--mu)}
 </head>
 <body>
 <div id="auth-gate" hidden>
- <div class="card" style="max-width:420px;width:100%">
+ <div class="card" style="max-width:440px;width:100%">
   <div class="wm" style="margin-bottom:8px;justify-content:center"><i></i>کاسپیر</div>
   <h2 id="ag-title">احراز هویت میز مدیریت</h2>
   <p id="ag-msg" class="mu">در حال بررسی نشست مدیریتی تلگرام...</p>
-  <button id="ag-retry" class="p" style="margin-top:10px" hidden>تلاش دوباره با تلگرام</button>
+  <button id="ag-retry" class="p" style="margin-top:10px;width:100%" hidden>تلاش دوباره با تلگرام</button>
+  <div style="margin-top:14px;padding-top:12px;border-top:1px solid var(--ln);text-align:right">
+   <label for="ag-token" class="mu" style="display:block;margin-bottom:6px">ورود دستی با لینک /panel یا توکن یک‌بارمصرف:</label>
+   <input id="ag-token" dir="ltr" class="mono" placeholder="https://.../login?t=... یا توکن">
+   <button id="ag-token-btn" style="margin-top:8px;width:100%">ورود با لینک یا توکن</button>
+  </div>
  </div>
 </div>
 
@@ -312,6 +317,30 @@ function el(t,c,x){var e=document.createElement(t);if(c)e.className=c;if(x!=null
 var NL=String.fromCharCode(10);
 /* Bearers strictly in JS memory; regular browsers rely on HttpOnly cookie */
 var authToken="";
+var rawTgInit="";
+function extractTgDataSync(){
+ try{
+  var h=new URLSearchParams((location.hash||"").replace(/^#/,"")).get("tgWebAppData");
+  if(h){rawTgInit=h;try{sessionStorage.setItem("casper_adm_tgd",h)}catch(e){}return h}
+  var s=new URLSearchParams(location.search||"").get("tgWebAppData");
+  if(s){rawTgInit=s;try{sessionStorage.setItem("casper_adm_tgd",s)}catch(e){}return s}
+  if(window.Telegram&&window.Telegram.WebApp&&window.Telegram.WebApp.initData){
+   rawTgInit=window.Telegram.WebApp.initData;
+   try{sessionStorage.setItem("casper_adm_tgd",rawTgInit)}catch(e){}
+   return rawTgInit;
+  }
+  return rawTgInit||sessionStorage.getItem("casper_adm_tgd")||"";
+ }catch(e){return rawTgInit||""}
+}
+extractTgDataSync();
+function b64uStr(str){
+ try{
+  var bytes=new TextEncoder().encode(String(str||""));
+  var bin="",i;
+  for(i=0;i<bytes.length;i++)bin+=String.fromCharCode(bytes[i]);
+  return btoa(bin).replace(/\+/g,"-").replace(/\//g,"_").replace(/=+$/,"");
+ }catch(e){return ""}
+}
 
 function syncTheme(){
  var tg=window.Telegram&&window.Telegram.WebApp;
@@ -335,14 +364,24 @@ function authHeaders(base){
  return h;
 }
 
+function showAuthGate(title,msg){
+ $("#ag-title").textContent=title||"نشست مدیریتی فعال نیست";
+ $("#ag-msg").textContent=msg||"در ربات تلگرام دستور /panel را ارسال کنید و لینک یا دکمه ورود را بزنید.";
+ $("#ag-retry").hidden=false;
+ $("#auth-gate").hidden=false;
+}
+
 function tryTelegramLogin(){
  var tg=window.Telegram&&window.Telegram.WebApp;
- var init=tg&&tg.initData?tg.initData:"";
+ var init=(tg&&tg.initData)||extractTgDataSync();
  if(!init)return Promise.resolve(false);
- try{tg.ready();tg.expand();syncTheme()}catch(e){}
+ try{if(tg){tg.ready();tg.expand();syncTheme()}}catch(e){}
+ var hdrs={"Content-Type":"application/json","X-MAZ-Admin":"1"};
+ var b64=b64uStr(init);
+ if(b64)hdrs["X-Tg-InitData-B64"]=b64;
  return fetch("/api/auth/telegram",{
   method:"POST",
-  headers:{"Content-Type":"application/json","X-MAZ-Admin":"1"},
+  headers:hdrs,
   body:JSON.stringify({initData:init})
  }).then(function(r){
   return r.json().catch(function(){return{}}).then(function(d){
@@ -352,12 +391,28 @@ function tryTelegramLogin(){
    return true;
   });
  }).catch(function(e){
-  $("#ag-title").textContent="دسترسی مدیریتی احراز نشد";
-  $("#ag-msg").textContent=e.message||"در ربات تلگرام دستور /panel را بفرستید و از دکمه جدید استفاده کنید.";
-  $("#ag-retry").hidden=false;
-  $("#auth-gate").hidden=false;
+  showAuthGate("دسترسی مدیریتی احراز نشد",e.message||"در ربات تلگرام دستور /panel را بفرستید و از دکمه یا لینک ورود استفاده کنید.");
   return false;
  });
+}
+
+function loginWithManualToken(raw){
+ var val=(raw||"").trim();
+ if(!val){toast("لینک یا توکن ورود را وارد کنید.",true);return Promise.resolve(false)}
+ return fetch("/api/auth/token",{
+  method:"POST",
+  headers:{"Content-Type":"application/json","X-MAZ-Admin":"1"},
+  body:JSON.stringify({token:val})
+ }).then(function(r){
+  return r.json().catch(function(){return{}}).then(function(d){
+   if(!r.ok||!d.session_token)throw new Error(d.error||"توکن نامعتبر یا منقضی شده است");
+   authToken=d.session_token;
+   $("#ag-token").value="";
+   $("#auth-gate").hidden=true;
+   toast("نشست مدیریتی فعال شد ✓");
+   return true;
+  });
+ }).catch(function(e){fail(e);return false});
 }
 
 function api(p,o,retried){
@@ -370,10 +425,7 @@ function api(p,o,retried){
   if(r.status===401&&!retried){
    return tryTelegramLogin().then(function(ok){
     if(ok)return api(p,o,true);
-    $("#ag-title").textContent="نشست مدیریتی فعال نیست";
-    $("#ag-msg").textContent="در ربات تلگرام دستور /panel را ارسال کنید و از دکمه یا لینک ورود استفاده کنید.";
-    $("#ag-retry").hidden=false;
-    $("#auth-gate").hidden=false;
+    showAuthGate("نشست مدیریتی فعال نیست","در ربات تلگرام دستور /panel را ارسال کنید و از دکمه یا لینک ورود استفاده کنید.");
     throw new Error("نشست مدیریتی معتبر نیست.");
    });
   }
@@ -818,18 +870,30 @@ $("#acs").onclick=function(){act("/api/settings",{admin_chat:$("#ac").value.trim
 $("#act").onclick=function(){api("/api/settings/test",{json:{}}).then(function(){toast("پیام آزمایشی ارسال شد ✓")}).catch(fail)};
 function audit(){api("/api/audit").then(function(d){var a=$("#au");a.textContent="";d.rows.slice(0,12).forEach(function(r){a.appendChild(el("div","",fdt(r.created_at)+" · "+r.admin_email+" · "+r.action))})}).catch(function(){})}
 
-$("#ag-retry").onclick=function(){tryTelegramLogin().then(function(ok){if(ok)go("curation")})};
-addEventListener("hashchange",function(){var h=(location.hash||"#curation").slice(1).replace(/[^a-z]/g,"")||"curation";if($("#v-"+h)&&$("#v-"+h).hidden)go(h)});
+function activeTab(){
+ var raw=(location.hash||"#curation").slice(1);
+ if(raw.indexOf("tgWebAppData")>=0)return "curation";
+ var h=raw.replace(/[^a-z]/g,"")||"curation";
+ return $("#v-"+h)?h:"curation";
+}
+$("#ag-retry").onclick=function(){tryTelegramLogin().then(function(ok){if(ok)go(activeTab())})};
+$("#ag-token-btn").onclick=function(){var b=this;b.disabled=true;loginWithManualToken($("#ag-token").value).then(function(ok){b.disabled=false;if(ok)go(activeTab())})};
+addEventListener("hashchange",function(){var h=activeTab();if($("#v-"+h)&&$("#v-"+h).hidden)go(h)});
 chips();
 (function boot(){
- var initHash=(location.hash||"#curation").slice(1).replace(/[^a-z]/g,"")||"curation";
- var tg=window.Telegram&&window.Telegram.WebApp;
- if(!authToken&&tg&&tg.initData){
+ var initHash=activeTab();
+ var init=extractTgDataSync();
+ if(!authToken&&init){
   $("#auth-gate").hidden=false;
   tryTelegramLogin().then(function(ok){if(ok)go(initHash)});
- }else{
-  go(initHash);
+  return;
  }
+ setTimeout(function(){
+  if(!authToken&&!$("#auth-gate").hidden&&window.Telegram&&window.Telegram.WebApp&&window.Telegram.WebApp.initData){
+   tryTelegramLogin().then(function(ok){if(ok)go(initHash)});
+  }
+ },250);
+ go(initHash);
 })();
 </script>
 </body>

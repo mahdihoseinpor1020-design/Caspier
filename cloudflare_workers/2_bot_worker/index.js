@@ -138,6 +138,26 @@ async function tgRaw(env, method, payload, timeoutMs = 9500) {
 // Transactional Outbox Engine (Zero silent drops in webhook-free mode)
 // ============================================================================
 
+function outboxErrorNote(env, msg) {
+  return kvSet(env, "bot_last_error", `${new Date().toISOString()} · ${String(msg || "").slice(0, 180)}`).catch(() => {});
+}
+
+async function enqueueOutboxKvFallback(env, row) {
+  try {
+    const raw = await kvGet(env, "outbox_fallback");
+    const list = raw ? JSON.parse(raw) : [];
+    const arr = Array.isArray(list) ? list : [];
+    const nextId = Date.now() * 100 + Math.floor(Math.random() * 100);
+    if (row.dedup_key && arr.some((x) => x.dedup_key === row.dedup_key)) return [row];
+    const item = { id: nextId, ...row, created_at: new Date().toISOString() };
+    arr.push(item);
+    await kvSet(env, "outbox_fallback", JSON.stringify(arr.slice(-60)));
+    return [item];
+  } catch {
+    return null;
+  }
+}
+
 async function enqueueOutbox(env, chatId, kind, payload, dedupKey = null) {
   const row = {
     target_chat_id: String(chatId),
@@ -150,16 +170,21 @@ async function enqueueOutbox(env, chatId, kind, payload, dedupKey = null) {
     updated_at: new Date().toISOString(),
   };
   const path = dedupKey ? "maz_outbox?on_conflict=dedup_key" : "maz_outbox";
-  return dbRequest(env, path, {
-    method: "POST",
-    headers: {
-      Prefer: dedupKey ? "resolution=ignore-duplicates,return=representation" : "return=representation",
-    },
-    body: JSON.stringify(row),
-  }).catch((e) => {
+  try {
+    return await dbRequest(env, path, {
+      method: "POST",
+      headers: {
+        Prefer: dedupKey ? "resolution=ignore-duplicates,return=representation" : "return=representation",
+      },
+      body: JSON.stringify(row),
+    });
+  } catch (e) {
+    if (e?.missingTable) {
+      return enqueueOutboxKvFallback(env, row);
+    }
     console.error("enqueueOutbox error:", e?.message || "unknown");
     return null;
-  });
+  }
 }
 
 async function sendAndGuarantee(env, chatId, kind, payload) {
@@ -167,22 +192,73 @@ async function sendAndGuarantee(env, chatId, kind, payload) {
   const direct = await tgRaw(env, "sendMessage", fullPayload, 8500);
   if (direct.ok) return direct.result;
 
-  // Permanent user block/deactivation doesn't belong in infinite retry queue
   if (direct.code === 403 || /blocked|deactivated|chat not found/i.test(direct.desc || "")) {
     throw new Error(direct.desc || `Telegram ${direct.code}`);
   }
-  await kvSet(env, "bot_last_error", `${new Date().toISOString()} · direct send failed (${direct.code}): ${direct.desc}`).catch(() => {});
+  await outboxErrorNote(env, `direct send failed (${direct.code}): ${direct.desc}`);
   await enqueueOutbox(env, chatId, kind, payload, null);
   return null;
 }
 
+async function drainOutboxKvFallback(env, limit = 10) {
+  try {
+    const raw = await kvGet(env, "outbox_fallback");
+    if (!raw) return { attempted: 0, sent: 0 };
+    const list = JSON.parse(raw);
+    if (!Array.isArray(list) || !list.length) return { attempted: 0, sent: 0 };
+    const now = Date.now();
+    let attempted = 0;
+    let sent = 0;
+    let changed = false;
+    for (const item of list) {
+      if (attempted >= limit) break;
+      if (item.status !== "pending") continue;
+      if (item.next_retry_at && Date.parse(item.next_retry_at) > now) continue;
+      attempted++;
+      const method = item.kind === "telegram_photo" ? "sendPhoto" : "sendMessage";
+      const r = await tgRaw(env, method, item.payload || {}, 8500);
+      changed = true;
+      if (r.ok) {
+        sent++;
+        item.status = "sent";
+        item.sent_at = new Date().toISOString();
+        item.last_error = null;
+      } else if (r.code === 403 || /blocked|deactivated|chat not found/i.test(r.desc || "")) {
+        item.status = "blocked";
+        item.attempts = Number(item.attempts || 0) + 1;
+        item.last_error = String(r.desc || `TG ${r.code}`).slice(0, 180);
+      } else {
+        item.attempts = Number(item.attempts || 0) + 1;
+        item.status = item.attempts >= 6 ? "failed" : "pending";
+        item.next_retry_at = new Date(now + Math.min(300, Math.pow(3, item.attempts) * 5) * 1000).toISOString();
+        item.last_error = String(r.desc || `TG ${r.code}`).slice(0, 180);
+      }
+      item.updated_at = new Date().toISOString();
+    }
+    if (changed) {
+      await kvSet(env, "outbox_fallback", JSON.stringify(list.slice(-60))).catch(() => {});
+    }
+    return { attempted, sent };
+  } catch {
+    return { attempted: 0, sent: 0 };
+  }
+}
+
 async function drainOutbox(env, limit = 15) {
   const nowIso = new Date().toISOString();
-  const rows = await dbRequest(
-    env,
-    `maz_outbox?status=eq.pending&next_retry_at=lte.${encodeURIComponent(nowIso)}&select=*&order=id.asc&limit=${limit}`,
-    { method: "GET" }
-  ).catch(() => null);
+  let rows = null;
+  let tableMissing = false;
+  try {
+    rows = await dbRequest(
+      env,
+      `maz_outbox?status=eq.pending&next_retry_at=lte.${encodeURIComponent(nowIso)}&select=*&order=id.asc&limit=${limit}`,
+      { method: "GET" }
+    );
+  } catch (e) {
+    if (e?.missingTable) tableMissing = true;
+    else rows = null;
+  }
+  if (tableMissing) return drainOutboxKvFallback(env, limit);
   if (!Array.isArray(rows) || !rows.length) return { attempted: 0, sent: 0 };
 
   let sent = 0;
@@ -891,25 +967,18 @@ async function runStageTwoEvaluation(env, row, ctx = null) {
     : null;
 
   const now = new Date().toISOString();
-  const patched = await dbRequest(
-    env,
-    `${TABLE}?telegram_user_id=eq.${encodeURIComponent(String(row.telegram_user_id))}`,
-    {
-      method: "PATCH",
-      headers: { Prefer: "return=representation" },
-      body: JSON.stringify({
-        screening_stage: nextStage,
-        signal_score: signalScore,
-        ai_score: aiRes ? aiRes.ai_score : null,
-        ai_verdict: aiRes ? aiRes.ai_verdict : needsMore ? "needs_evidence" : "signal_verified",
-        ai_summary: summaryFa,
-        total_score: totalScore,
-        screening_submitted_at: row.screening_submitted_at || now,
-        ...(adminFeedback ? { admin_note: adminFeedback } : {}),
-        updated_at: now,
-      }),
-    }
-  );
+  const evaluatedPatch = {
+    screening_stage: nextStage,
+    signal_score: signalScore,
+    ai_score: aiRes ? aiRes.ai_score : null,
+    ai_verdict: aiRes ? aiRes.ai_verdict : needsMore ? "needs_evidence" : "signal_verified",
+    ai_summary: summaryFa,
+    total_score: totalScore,
+    screening_submitted_at: row.screening_submitted_at || now,
+    ...(adminFeedback ? { admin_note: adminFeedback } : {}),
+    updated_at: now,
+  };
+  const updatedEval = await dbPatchUser(env, String(row.telegram_user_id), evaluatedPatch);
 
   // Notify admin on new ready_for_admin candidate
   if (nextStage === "ready_for_admin") {
@@ -932,7 +1001,7 @@ async function runStageTwoEvaluation(env, row, ctx = null) {
     if (ctx?.waitUntil) ctx.waitUntil(alertJob);
   }
 
-  return patched?.[0] || { ...row, screening_stage: nextStage, signal_score: signalScore, total_score: totalScore, ai_summary: summaryFa };
+  return updatedEval || { ...row, ...evaluatedPatch };
 }
 
 function getTehranDayKey(date = new Date()) {
@@ -1024,7 +1093,11 @@ async function handleUpdate(update, env, ctx = null) {
   const userId = String(message.from.id);
   const name = nameOf(message.from);
   const bypassCh = /^(?:عضو شدم|تایید|تأیید|بررسی|ادامه|check|verify)$/i.test(text);
-  const member = await checkChannelMembership(env, userId, bypassCh);
+  const memberRaw = await checkChannelMembership(env, userId, bypassCh);
+  const adminBypassConfig = !memberRaw.ok && memberRaw.configError && isAdminUser(env, userId);
+  const member = adminBypassConfig
+    ? { ...memberRaw, ok: true, adminConfigWarning: `توجه ادمین: ربات هنوز در کانال ${memberRaw.channel} ادمین نشده است (${memberRaw.reason}).` }
+    : memberRaw;
   if (!member.ok) {
     return sendChannelGate(env, message.chat.id, name, "", member, userId);
   }
@@ -1102,13 +1175,7 @@ async function handleBotScreeningAnswer(message, env, row, step, text, ctx) {
     updated_at: new Date().toISOString(),
   };
 
-  const updated = (
-    await dbRequest(env, `${TABLE}?telegram_user_id=eq.${encodeURIComponent(userId)}`, {
-      method: "PATCH",
-      headers: { Prefer: "return=representation" },
-      body: JSON.stringify(patch),
-    })
-  )?.[0] || { ...row, ...patch };
+  const updated = await dbPatchUser(env, userId, patch) || { ...row, ...patch };
 
   if (nextStep) {
     return sendMessage(env, chatId, `ثبت شد.\n\n${nextStep.prompt}`);
@@ -1195,10 +1262,14 @@ async function handleStart(message, env, ctx = null, precheckedMember = null) {
   const userId = String(message.from.id);
   const name = nameOf(message.from);
 
-  const [existing, member] = await Promise.all([
+  const [existing, memberRaw] = await Promise.all([
     dbGetUser(env, userId),
     precheckedMember ? Promise.resolve(precheckedMember) : checkChannelMembership(env, userId),
   ]);
+  const adminBypassConfig = !memberRaw.ok && memberRaw.configError && isAdminUser(env, userId);
+  const member = adminBypassConfig
+    ? { ...memberRaw, ok: true, adminConfigWarning: `توجه ادمین: ربات هنوز در کانال ${memberRaw.channel} ادمین نشده است.` }
+    : memberRaw;
 
   let referrer = null;
   const m = (message.text || "").match(/^\/start(?:@\w+)?\s+ref_([A-Za-z0-9]{1,16})/i);
@@ -1234,13 +1305,14 @@ async function handleStart(message, env, ctx = null, precheckedMember = null) {
   await upsertPromise;
 
   if (existing?.status === "verified") {
+    const warnLine = member.adminConfigWarning ? `\n\n${member.adminConfigWarning}` : "";
     const access = await resolveAccessContext(env, existing);
     if (!access.policyAccepted && !access.isAdmin) {
       return sendHome(
         env,
         chatId,
         existing,
-        `${greeting()}، ${name}\n\nهویت حساب شما روی سرور تایید شده است. پیش از آغاز مرحله گزینش و نمایش پرونده، وارد برنامه کاسپیر شوید و «قوانین، مقررات و خط مشی» را مطالعه و امضا کنید:`,
+        `${greeting()}، ${name}\n\nهویت حساب شما روی سرور تایید شده است. پیش از آغاز مرحله گزینش و نمایش پرونده، وارد برنامه کاسپیر شوید و «قوانین، مقررات و خط مشی» را مطالعه و امضا کنید:${warnLine}`,
         ctx
       );
     }
@@ -1250,23 +1322,19 @@ async function handleStart(message, env, ctx = null, precheckedMember = null) {
         env,
         chatId,
         existing,
-        `${greeting()}، ${name}\n\nپرونده گزینش شما هنوز تکمیل نشده است. می‌توانید همین‌جا در چت پاسخ بدهید یا در برنامه فرم را پر کنید:`,
+        `${greeting()}، ${name}\n\nپرونده گزینش شما هنوز تکمیل نشده است. می‌توانید همین‌جا در چت پاسخ بدهید یا در برنامه فرم را پر کنید:${warnLine}`,
         ctx
       );
       return sendMessage(env, chatId, activeStep.prompt);
     }
     if (existing.screening_stage === "not_started") {
       if (access.screeningOpen) {
-        await dbRequest(env, `${TABLE}?telegram_user_id=eq.${encodeURIComponent(userId)}`, {
-          method: "PATCH",
-          headers: { Prefer: "return=minimal" },
-          body: JSON.stringify({ screening_stage: "q_goal", updated_at: new Date().toISOString() }),
-        }).catch(() => {});
+        await dbPatchUser(env, userId, { screening_stage: "q_goal", updated_at: new Date().toISOString() }).catch(() => {});
         await sendHome(
           env,
           chatId,
           existing,
-          `${greeting()}، ${name}\n\nاحراز اولیه و تعهدنامه شما فعال است. برای ورود به مرحله گزینش (۰ تا ۳ پذیرش روزانه)، ۴ پرسش دقیق زیر را تکمیل کنید (یا در برنامه پاسخ دهید):`,
+          `${greeting()}، ${name}\n\nاحراز اولیه و تعهدنامه شما فعال است. برای ورود به مرحله گزینش (۰ تا ۳ پذیرش روزانه)، ۴ پرسش دقیق زیر را تکمیل کنید (یا در برنامه پاسخ دهید):${warnLine}`,
           ctx
         );
         return sendMessage(env, chatId, SCREENING_STEPS[0].prompt);
@@ -1275,7 +1343,7 @@ async function handleStart(message, env, ctx = null, precheckedMember = null) {
         env,
         chatId,
         existing,
-        `${greeting()}، ${name}\n\nحساب شما با موفقیت توسط سرور وریفای و ثبت شده است. پرسش‌های گزینش هنوز برای عموم فعال نشده‌اند؛ به محض انتخاب حساب شما از سوی مدیریت، پیام «شما انتخاب شدید» همین‌جا ارسال خواهد شد.`,
+        `${greeting()}، ${name}\n\nحساب شما با موفقیت توسط سرور وریفای و ثبت شده است. پرسش‌های گزینش هنوز برای عموم فعال نشده‌اند؛ به محض انتخاب حساب شما از سوی مدیریت، پیام «شما انتخاب شدید» همین‌جا ارسال خواهد شد.${warnLine}`,
         ctx
       );
     }
@@ -1283,7 +1351,7 @@ async function handleStart(message, env, ctx = null, precheckedMember = null) {
       env,
       chatId,
       existing,
-      `${greeting()}، ${name}\n\nبرنامه کاسپیر و وضعیت پرونده شما هم‌اکنون در دسترس است:`,
+      `${greeting()}، ${name}\n\nبرنامه کاسپیر و وضعیت پرونده شما هم‌اکنون در دسترس است:${warnLine}`,
       ctx
     );
   }
@@ -1385,6 +1453,7 @@ async function handleCallback(cb, env, ctx = null) {
       ),
     ]);
     if (!changed?.length) return;
+    await kvSet(env, `u_meta:${userId}`, "{}").catch(() => {});
     return editMessage(
       env,
       chatId,
@@ -1482,23 +1551,20 @@ async function handleContact(message, env, ctx = null) {
         ? "q_goal"
         : "not_started";
 
-  const done = await dbRequest(
+  const doneRow = await dbPatchUser(
     env,
-    `${TABLE}?telegram_user_id=eq.${encodeURIComponent(userId)}&status=in.(awaiting_contact,awaiting_otp)`,
+    userId,
     {
-      method: "PATCH",
-      headers: { Prefer: "return=representation" },
-      body: JSON.stringify({
-        phone_number: phone,
-        status: "verified",
-        verified_at: row.verified_at || now,
-        consent_at: row.consent_at || now,
-        screening_stage: nextStage,
-        updated_at: now,
-      }),
-    }
+      phone_number: phone,
+      status: "verified",
+      verified_at: row.verified_at || now,
+      consent_at: row.consent_at || now,
+      screening_stage: nextStage,
+      updated_at: now,
+    },
+    "status=in.(awaiting_contact,awaiting_otp)"
   );
-  if (!done?.length) return;
+  if (!doneRow) return;
 
   const verifyLead = openImmediately
     ? `${name}، هویت و شماره شما تایید شد.\n\nنشان اولیه «عضو کاسپیر» ثبت شد. اکنون ۴ پرسش گزینش را همین‌جا در ربات یا در برنامه تکمیل کنید:`
@@ -1507,7 +1573,7 @@ async function handleContact(message, env, ctx = null) {
 
   await sendMessage(env, chatId, verifyLead, { reply_markup: { remove_keyboard: true } });
 
-  const homePromise = sendHome(env, chatId, { ...done[0] }, "برنامه کاسپیر و وضعیت پرونده در دسترس است:", ctx);
+  const homePromise = sendHome(env, chatId, doneRow, "برنامه کاسپیر و وضعیت پرونده در دسترس است:", ctx);
   const firstQuestionPromise = openImmediately
     ? sendMessage(env, chatId, SCREENING_STEPS[0].prompt)
     : Promise.resolve();
@@ -1612,43 +1678,40 @@ async function handleStop(message, env) {
   const userId = String(message.from.id);
   const existing = await dbGetUser(env, userId).catch(() => null);
   const nextVer = Number(existing?.session_version || 1) + 1;
-  await dbRequest(env, `${TABLE}?telegram_user_id=eq.${encodeURIComponent(userId)}`, {
-    method: "PATCH",
-    headers: { Prefer: "return=minimal" },
-    body: JSON.stringify({
-      first_name: null,
-      username: null,
-      phone_number: null,
-      otp_hash: null,
-      otp_expires_at: null,
-      attempts: 0,
-      consent_at: null,
-      verified_at: null,
-      invite_at: null,
-      screening_stage: "not_started",
-      screening_goal: null,
-      screening_motivation: null,
-      screening_evidence: null,
-      screening_commitment: null,
-      signal_score: 0,
-      ai_score: null,
-      ai_verdict: null,
-      ai_summary: null,
-      total_score: 0,
-      admitted_at: null,
-      admitted_day: null,
-      app_access_granted: false,
-      policy_version: null,
-      policy_accepted_at: null,
-      policy_signature: null,
-      screening_invited: false,
-      screening_invited_at: null,
-      admin_note: null,
-      session_version: nextVer,
-      status: "declined",
-      updated_at: new Date().toISOString(),
-    }),
+  await dbPatchUser(env, userId, {
+    first_name: null,
+    username: null,
+    phone_number: null,
+    otp_hash: null,
+    otp_expires_at: null,
+    attempts: 0,
+    consent_at: null,
+    verified_at: null,
+    invite_at: null,
+    screening_stage: "not_started",
+    screening_goal: null,
+    screening_motivation: null,
+    screening_evidence: null,
+    screening_commitment: null,
+    signal_score: 0,
+    ai_score: null,
+    ai_verdict: null,
+    ai_summary: null,
+    total_score: 0,
+    admitted_at: null,
+    admitted_day: null,
+    app_access_granted: false,
+    policy_version: null,
+    policy_accepted_at: null,
+    policy_signature: null,
+    screening_invited: false,
+    screening_invited_at: null,
+    admin_note: null,
+    session_version: nextVer,
+    status: "declined",
+    updated_at: new Date().toISOString(),
   });
+  await kvSet(env, `u_meta:${userId}`, "{}").catch(() => {});
   await sendMessage(
     env,
     message.chat.id,
@@ -1691,28 +1754,24 @@ async function handleBotSelfTest(message, env) {
   const userId = String(message.from.id);
   if (!isAdminUser(env, userId)) return;
   const now = new Date().toISOString();
-  await dbRequest(env, `${TABLE}?telegram_user_id=eq.${encodeURIComponent(userId)}`, {
-    method: "PATCH",
-    headers: { Prefer: "return=minimal" },
-    body: JSON.stringify({
-      screening_invited: true,
-      screening_invited_at: now,
-      screening_stage: "q_goal",
-      screening_goal: null,
-      screening_motivation: null,
-      screening_evidence: null,
-      screening_commitment: null,
-      signal_score: 0,
-      ai_score: null,
-      ai_verdict: null,
-      ai_summary: null,
-      total_score: 0,
-      admitted_at: null,
-      admitted_day: null,
-      app_access_granted: false,
-      admin_note: null,
-      updated_at: now,
-    }),
+  await dbPatchUser(env, userId, {
+    screening_invited: true,
+    screening_invited_at: now,
+    screening_stage: "q_goal",
+    screening_goal: null,
+    screening_motivation: null,
+    screening_evidence: null,
+    screening_commitment: null,
+    signal_score: 0,
+    ai_score: null,
+    ai_verdict: null,
+    ai_summary: null,
+    total_score: 0,
+    admitted_at: null,
+    admitted_day: null,
+    app_access_granted: false,
+    admin_note: null,
+    updated_at: now,
   });
   await sendMessage(
     env,
@@ -1899,19 +1958,15 @@ async function handleOtpVerify(request, env) {
 
     const now = new Date().toISOString();
     const sessionVer = Number(row.session_version || 1);
-    await dbRequest(env, `${TABLE}?telegram_user_id=eq.${encodeURIComponent(String(row.telegram_user_id))}`, {
-      method: "PATCH",
-      headers: { Prefer: "return=minimal" },
-      body: JSON.stringify({
-        otp_hash: null,
-        otp_expires_at: null,
-        attempts: 0,
-        status: "verified",
-        consent_at: row.consent_at || now,
-        verified_at: row.verified_at || now,
-        screening_stage: row.screening_stage || "not_started",
-        updated_at: now,
-      }),
+    await dbPatchUser(env, String(row.telegram_user_id), {
+      otp_hash: null,
+      otp_expires_at: null,
+      attempts: 0,
+      status: "verified",
+      consent_at: row.consent_at || now,
+      verified_at: row.verified_at || now,
+      screening_stage: row.screening_stage || "not_started",
+      updated_at: now,
     });
 
     const secret = await appSessionSecret(env);
@@ -1959,6 +2014,17 @@ async function authenticateAppSession(request, env) {
   return row;
 }
 
+function extractInitData(request, fallbackBodyText = null) {
+  const b64 = request.headers.get("X-Tg-InitData-B64");
+  if (b64) {
+    const decoded = decodeB64uUtf8(b64);
+    if (decoded) return decoded;
+  }
+  const plain = request.headers.get("X-Tg-InitData");
+  if (plain) return plain;
+  return fallbackBodyText || "";
+}
+
 async function authenticateClient(request, env, fallbackBodyText = null) {
   const authHeader = request.headers.get("Authorization") || "";
   if (authHeader.startsWith("Bearer ")) {
@@ -1971,7 +2037,7 @@ async function authenticateClient(request, env, fallbackBodyText = null) {
       row,
     };
   }
-  const initRaw = request.headers.get("X-Tg-InitData") || (fallbackBodyText ?? "");
+  const initRaw = extractInitData(request, fallbackBodyText);
   const user = await verifyInitData(env, initRaw);
   if (!user?.id) return { error: J({ error: EXPIRED }, 401) };
   const id = String(user.id);
@@ -1988,9 +2054,9 @@ async function buildUnifiedClientPayload(env, user, row, member, appUrl) {
   if (status === "verified") {
     const mine = encodeURIComponent(row.verified_at || row.updated_at || new Date().toISOString());
     [pos, total, refs] = await Promise.all([
-      dbCount(env, `status=eq.verified&verified_at=lte.${mine}`),
-      dbCount(env, "status=eq.verified"),
-      dbCount(env, `referred_by=eq.${encodeURIComponent(id)}&status=eq.verified`),
+      dbCount(env, `status=eq.verified&verified_at=lte.${mine}`).catch(() => 0),
+      dbCount(env, "status=eq.verified").catch(() => 0),
+      dbCount(env, `referred_by=eq.${encodeURIComponent(id)}&status=eq.verified`).catch(() => 0),
     ]);
     pos = Math.max(1, pos);
     total = Math.max(pos, total);
@@ -2077,10 +2143,14 @@ async function handleAppState(request, env, ctx = null) {
     ctx?.waitUntil?.(drainOutbox(env, 6).catch(() => {}));
 
     const bypass = new URL(request.url).searchParams.get("check") === "1";
-    const [member, appUrl] = await Promise.all([
+    const [memberRaw, appUrl] = await Promise.all([
       checkChannelMembership(env, id, bypass),
       resolveAppUrl(env).catch(() => null),
     ]);
+    const member =
+      !memberRaw.ok && memberRaw.configError && isAdminUser(env, id)
+        ? { ...memberRaw, ok: true, adminConfigWarning: true }
+        : memberRaw;
     if (!member.ok) {
       return J({
         ok: true,
@@ -2118,18 +2188,23 @@ async function handleMe(request, env, ctx = null) {
   try {
     const bodyText = await readBoundedText(request, 8192);
     if (bodyText === null) return J({ error: "حجم درخواست بیش از حد مجاز است." }, 400);
-    const user = await verifyInitData(env, bodyText);
+    const initRaw = extractInitData(request, bodyText);
+    const user = await verifyInitData(env, initRaw);
     if (!user?.id) return J({ error: EXPIRED }, 401);
     if (limited(user.id)) return J({ error: RETRY }, 429);
 
     ctx?.waitUntil?.(drainOutbox(env, 6).catch(() => {}));
 
     const bypass = new URL(request.url).searchParams.get("check") === "1";
-    const [member, row, appUrl] = await Promise.all([
+    const [memberRaw, row, appUrl] = await Promise.all([
       checkChannelMembership(env, user.id, bypass),
       dbGetUser(env, String(user.id)),
       resolveAppUrl(env).catch(() => null),
     ]);
+    const member =
+      !memberRaw.ok && memberRaw.configError && isAdminUser(env, user.id)
+        ? { ...memberRaw, ok: true, adminConfigWarning: true }
+        : memberRaw;
     if (!member.ok) {
       return J({
         ok: true,
@@ -2167,11 +2242,11 @@ async function handleMe(request, env, ctx = null) {
 
 async function handlePolicySign(request, env) {
   try {
-    const rawBody = await readBoundedText(request, 4096);
+    const rawBody = await readBoundedText(request, 12288);
     if (rawBody === null) return J({ error: "حجم درخواست بیش از حد مجاز است." }, 400);
     let body;
     try {
-      body = JSON.parse(rawBody);
+      body = JSON.parse(rawBody || "{}");
     } catch {
       return J({ error: "ساختار JSON نامعتبر است." }, 400);
     }
@@ -2184,7 +2259,11 @@ async function handlePolicySign(request, env) {
     }
     if (limited(`policy:${id}`, 12)) return J({ error: RETRY }, 429);
 
-    const member = await checkChannelMembership(env, id, false);
+    const memberRaw = await checkChannelMembership(env, id, false);
+    const member =
+      !memberRaw.ok && memberRaw.configError && isAdminUser(env, id)
+        ? { ...memberRaw, ok: true, adminConfigWarning: true }
+        : memberRaw;
     if (!member.ok) {
       return J({ error: `ابتدا عضویت در ${member.channel} را تکمیل کنید.`, channel_required: true }, 403);
     }
@@ -2199,19 +2278,13 @@ async function handlePolicySign(request, env) {
     }
 
     const now = new Date().toISOString();
-    const saved = (
-      await dbRequest(env, `${TABLE}?telegram_user_id=eq.${encodeURIComponent(id)}`, {
-        method: "PATCH",
-        headers: { Prefer: "return=representation" },
-        body: JSON.stringify({
-          policy_version: POLICY_VERSION,
-          policy_accepted_at: now,
-          policy_signature: sig,
-          consent_at: row.consent_at || now,
-          updated_at: now,
-        }),
-      })
-    )?.[0];
+    const saved = await dbPatchUser(env, id, {
+      policy_version: POLICY_VERSION,
+      policy_accepted_at: now,
+      policy_signature: sig,
+      consent_at: row.consent_at || now,
+      updated_at: now,
+    });
 
     const appUrl = await resolveAppUrl(env).catch(() => null);
     return J(await buildUnifiedClientPayload(env, user, saved || { ...row, policy_version: POLICY_VERSION, policy_accepted_at: now, policy_signature: sig }, member, appUrl));
@@ -2223,11 +2296,11 @@ async function handlePolicySign(request, env) {
 
 async function handleScreeningSubmit(request, env, ctx = null) {
   try {
-    const rawBody = await readBoundedText(request, 8192);
+    const rawBody = await readBoundedText(request, 16384);
     if (rawBody === null) return J({ error: "حجم داده‌های ارسالی بیش از حد مجاز است." }, 400);
     let body;
     try {
-      body = JSON.parse(rawBody);
+      body = JSON.parse(rawBody || "{}");
     } catch {
       return J({ error: "ساختار JSON نامعتبر است." }, 400);
     }
@@ -2252,7 +2325,11 @@ async function handleScreeningSubmit(request, env, ctx = null) {
     }
     if (limited(`screen:${id}`, 15)) return J({ error: RETRY }, 429);
 
-    const member = await checkChannelMembership(env, id, false);
+    const memberRaw = await checkChannelMembership(env, id, false);
+    const member =
+      !memberRaw.ok && memberRaw.configError && isAdminUser(env, id)
+        ? { ...memberRaw, ok: true, adminConfigWarning: true }
+        : memberRaw;
     if (!member.ok) {
       return J({ error: `ابتدا عضویت در ${member.channel} را تکمیل کنید.`, channel_required: true }, 403);
     }
@@ -2268,21 +2345,15 @@ async function handleScreeningSubmit(request, env, ctx = null) {
     }
 
     const now = new Date().toISOString();
-    const saved = (
-      await dbRequest(env, `${TABLE}?telegram_user_id=eq.${encodeURIComponent(id)}`, {
-        method: "PATCH",
-        headers: { Prefer: "return=representation" },
-        body: JSON.stringify({
-          screening_goal: cleanValues[0],
-          screening_motivation: cleanValues[1],
-          screening_evidence: cleanValues[2],
-          screening_commitment: cleanValues[3],
-          screening_stage: "under_review",
-          screening_submitted_at: now,
-          updated_at: now,
-        }),
-      })
-    )?.[0];
+    const saved = await dbPatchUser(env, id, {
+      screening_goal: cleanValues[0],
+      screening_motivation: cleanValues[1],
+      screening_evidence: cleanValues[2],
+      screening_commitment: cleanValues[3],
+      screening_stage: "under_review",
+      screening_submitted_at: now,
+      updated_at: now,
+    });
 
     const evaluated = await runStageTwoEvaluation(env, saved || {
       ...row,
@@ -2300,6 +2371,16 @@ async function handleScreeningSubmit(request, env, ctx = null) {
   }
 }
 
+async function kvReadJsonArray(env, key) {
+  try {
+    const raw = await kvGet(env, key);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
 async function handleWorkspaceNotesList(request, env) {
   try {
     const auth = await authenticateClient(request, env);
@@ -2308,12 +2389,18 @@ async function handleWorkspaceNotesList(request, env) {
     if (!access.mainAppUnlocked && !access.isAdmin) {
       return J({ error: "دسترسی به نسخه اصلی هنوز برای این پرونده فعال نشده است." }, 403);
     }
-    const rows =
-      (await dbRequest(
-        env,
-        `casper_member_notes?telegram_user_id=eq.${encodeURIComponent(auth.id)}&select=*&order=updated_at.desc&limit=40`
-      )) || [];
-    return J({ ok: true, notes: rows });
+    try {
+      const rows =
+        (await dbRequest(
+          env,
+          `casper_member_notes?telegram_user_id=eq.${encodeURIComponent(auth.id)}&select=*&order=updated_at.desc&limit=40`
+        )) || [];
+      return J({ ok: true, notes: rows });
+    } catch (e) {
+      if (!e?.missingTable) throw e;
+      const rows = await kvReadJsonArray(env, `notes:${auth.id}`);
+      return J({ ok: true, notes: rows.slice(0, 40) });
+    }
   } catch (e) {
     return J({ error: e?.message || RETRY }, 500);
   }
@@ -2321,9 +2408,14 @@ async function handleWorkspaceNotesList(request, env) {
 
 async function handleWorkspaceNoteCreate(request, env) {
   try {
-    const rawBody = await readBoundedText(request, 8192);
+    const rawBody = await readBoundedText(request, 16384);
     if (rawBody === null) return J({ error: "متن بیش از حد طولانی است." }, 400);
-    const body = JSON.parse(rawBody || "{}");
+    let body;
+    try {
+      body = JSON.parse(rawBody || "{}");
+    } catch {
+      return J({ error: "ساختار JSON نامعتبر است." }, 400);
+    }
     const auth = await authenticateClient(request, env, body?.initData || null);
     if (auth.error) return auth.error;
     const access = await resolveAccessContext(env, auth.row);
@@ -2333,18 +2425,38 @@ async function handleWorkspaceNoteCreate(request, env) {
     const title = cleanUserText(body?.title, 120);
     const noteBody = cleanUserText(body?.body, 4000);
     if (!title || !noteBody) return J({ error: "عنوان و متن یادداشت نمی‌تواند خالی باشد." }, 400);
+    const aiAnalysis = body?.ai_analysis ? cleanUserText(body.ai_analysis, 2000) : null;
 
-    const inserted = await dbRequest(env, "casper_member_notes", {
-      method: "POST",
-      headers: { Prefer: "return=representation" },
-      body: JSON.stringify({
+    try {
+      const inserted = await dbRequest(env, "casper_member_notes", {
+        method: "POST",
+        headers: { Prefer: "return=representation" },
+        body: JSON.stringify({
+          telegram_user_id: auth.id,
+          title,
+          body: noteBody,
+          ai_analysis: aiAnalysis,
+        }),
+      });
+      return J({ ok: true, note: inserted?.[0] || null });
+    } catch (e) {
+      if (!e?.missingTable) throw e;
+      const list = await kvReadJsonArray(env, `notes:${auth.id}`);
+      const nowIso = new Date().toISOString();
+      const note = {
+        id: Date.now() * 10 + (list.length % 10),
         telegram_user_id: auth.id,
         title,
         body: noteBody,
-        ai_analysis: body?.ai_analysis ? cleanUserText(body.ai_analysis, 2000) : null,
-      }),
-    });
-    return J({ ok: true, note: inserted?.[0] || null });
+        ai_analysis: aiAnalysis,
+        created_at: nowIso,
+        updated_at: nowIso,
+      };
+      list.unshift(note);
+      if (list.length > 40) list.length = 40;
+      await kvSet(env, `notes:${auth.id}`, JSON.stringify(list));
+      return J({ ok: true, note });
+    }
   } catch (e) {
     return J({ error: e?.message || RETRY }, 500);
   }
@@ -2357,15 +2469,26 @@ async function handleWorkspaceNoteDelete(request, env, noteId) {
     }
     const auth = await authenticateClient(request, env);
     if (auth.error) return auth.error;
-    const deleted = await dbRequest(
-      env,
-      `casper_member_notes?id=eq.${noteId}&telegram_user_id=eq.${encodeURIComponent(auth.id)}`,
-      { method: "DELETE", headers: { Prefer: "return=representation" } }
-    );
-    if (!Array.isArray(deleted) || deleted.length === 0) {
-      return J({ error: "یادداشت یافت نشد." }, 404);
+    try {
+      const deleted = await dbRequest(
+        env,
+        `casper_member_notes?id=eq.${noteId}&telegram_user_id=eq.${encodeURIComponent(auth.id)}`,
+        { method: "DELETE", headers: { Prefer: "return=representation" } }
+      );
+      if (!Array.isArray(deleted) || deleted.length === 0) {
+        return J({ error: "یادداشت یافت نشد." }, 404);
+      }
+      return J({ ok: true });
+    } catch (e) {
+      if (!e?.missingTable) throw e;
+      const list = await kvReadJsonArray(env, `notes:${auth.id}`);
+      const next = list.filter((n) => Number(n?.id) !== noteId);
+      if (next.length === list.length) {
+        return J({ error: "یادداشت یافت نشد." }, 404);
+      }
+      await kvSet(env, `notes:${auth.id}`, JSON.stringify(next));
+      return J({ ok: true });
     }
-    return J({ ok: true });
   } catch (e) {
     return J({ error: e?.message || RETRY }, 500);
   }
@@ -2373,9 +2496,14 @@ async function handleWorkspaceNoteDelete(request, env, noteId) {
 
 async function handleWorkspaceAnalyze(request, env) {
   try {
-    const rawBody = await readBoundedText(request, 6144);
+    const rawBody = await readBoundedText(request, 12288);
     if (rawBody === null) return J({ error: "متن ورودی طولانی است." }, 400);
-    const body = JSON.parse(rawBody || "{}");
+    let body;
+    try {
+      body = JSON.parse(rawBody || "{}");
+    } catch {
+      return J({ error: "ساختار JSON نامعتبر است." }, 400);
+    }
     const auth = await authenticateClient(request, env, body?.initData || null);
     if (auth.error) return auth.error;
     const access = await resolveAccessContext(env, auth.row);
@@ -2437,12 +2565,18 @@ async function handleWorkspaceRelayList(request, env) {
   try {
     const auth = await authenticateClient(request, env);
     if (auth.error) return auth.error;
-    const rows =
-      (await dbRequest(
-        env,
-        `casper_relay_messages?telegram_user_id=eq.${encodeURIComponent(auth.id)}&select=*&order=created_at.asc&limit=60`
-      )) || [];
-    return J({ ok: true, messages: rows });
+    try {
+      const rows =
+        (await dbRequest(
+          env,
+          `casper_relay_messages?telegram_user_id=eq.${encodeURIComponent(auth.id)}&select=*&order=created_at.asc&limit=60`
+        )) || [];
+      return J({ ok: true, messages: rows });
+    } catch (e) {
+      if (!e?.missingTable) throw e;
+      const rows = await kvReadJsonArray(env, `relay:${auth.id}`);
+      return J({ ok: true, messages: rows.slice(-60) });
+    }
   } catch (e) {
     return J({ error: e?.message || RETRY }, 500);
   }
@@ -2450,9 +2584,14 @@ async function handleWorkspaceRelayList(request, env) {
 
 async function handleWorkspaceRelaySend(request, env, ctx = null) {
   try {
-    const rawBody = await readBoundedText(request, 4096);
+    const rawBody = await readBoundedText(request, 12288);
     if (rawBody === null) return J({ error: "پیام طولانی است." }, 400);
-    const body = JSON.parse(rawBody || "{}");
+    let body;
+    try {
+      body = JSON.parse(rawBody || "{}");
+    } catch {
+      return J({ error: "ساختار JSON نامعتبر است." }, 400);
+    }
     const auth = await authenticateClient(request, env, body?.initData || null);
     if (auth.error) return auth.error;
     if (!auth.row || auth.row.status !== "verified") {
@@ -2462,16 +2601,34 @@ async function handleWorkspaceRelaySend(request, env, ctx = null) {
     if (!text) return J({ error: "متن پیام نامعتبر است." }, 400);
     if (limited(`relay:${auth.id}`, 20)) return J({ error: RETRY }, 429);
 
-    const inserted = await dbRequest(env, "casper_relay_messages", {
-      method: "POST",
-      headers: { Prefer: "return=representation" },
-      body: JSON.stringify({
+    let savedMsg = null;
+    try {
+      const inserted = await dbRequest(env, "casper_relay_messages", {
+        method: "POST",
+        headers: { Prefer: "return=representation" },
+        body: JSON.stringify({
+          telegram_user_id: auth.id,
+          sender_role: "member",
+          body: text,
+          delivered_to_tg: false,
+        }),
+      });
+      savedMsg = inserted?.[0] || null;
+    } catch (e) {
+      if (!e?.missingTable) throw e;
+      const list = await kvReadJsonArray(env, `relay:${auth.id}`);
+      savedMsg = {
+        id: Date.now(),
         telegram_user_id: auth.id,
         sender_role: "member",
         body: text,
         delivered_to_tg: false,
-      }),
-    });
+        created_at: new Date().toISOString(),
+      };
+      list.push(savedMsg);
+      if (list.length > 100) list.splice(0, list.length - 100);
+      await kvSet(env, `relay:${auth.id}`, JSON.stringify(list));
+    }
 
     const adminIds = (env.ADMIN_TELEGRAM_IDS || "").split(",").map((x) => x.trim()).filter(Boolean);
     const kvAdmin = await kvGet(env, "admin_chat").catch(() => null);
@@ -2482,14 +2639,14 @@ async function handleWorkspaceRelaySend(request, env, ctx = null) {
           text:
             `پیام مستقیم از ${auth.row.first_name || "عضو"} (${auth.id}):\n\n` +
             `${text}\n\n` +
-            "برای پاسخ، از بخش «اعضا و ارتباط مستقیم» در پنل مدیریت اقدام کنید.",
+            "برای پاسخ، از بخش «اعضا و رله» در پنل مدیریت اقدام کنید.",
         });
       }
       await drainOutbox(env, 5).catch(() => {});
     })();
     if (ctx?.waitUntil) ctx.waitUntil(notifyJob);
 
-    return J({ ok: true, message: inserted?.[0] || null });
+    return J({ ok: true, message: savedMsg });
   } catch (e) {
     return J({ error: e?.message || RETRY }, 500);
   }
@@ -2497,42 +2654,64 @@ async function handleWorkspaceRelaySend(request, env, ctx = null) {
 
 async function handleAdminSelfTest(request, env) {
   try {
-    const rawBody = await readBoundedText(request, 4096);
-    const body = JSON.parse(rawBody || "{}");
+    const rawBody = await readBoundedText(request, 12288);
+    if (rawBody === null) return J({ error: "حجم درخواست بیش از حد مجاز است." }, 400);
+    let body = {};
+    try {
+      body = rawBody.trim() ? JSON.parse(rawBody) : {};
+    } catch {
+      return J({ error: "ساختار JSON نامعتبر است." }, 400);
+    }
     const auth = await authenticateClient(request, env, body?.initData || null);
     if (auth.error) return auth.error;
     if (!isAdminUser(env, auth.id)) {
       return J({ error: "این قابلیت فقط برای شناسه ادمین فعال است." }, 403);
     }
     const now = new Date().toISOString();
-    const updated = (
-      await dbRequest(env, `${TABLE}?telegram_user_id=eq.${encodeURIComponent(auth.id)}`, {
-        method: "PATCH",
-        headers: { Prefer: "return=representation" },
-        body: JSON.stringify({
-          screening_invited: true,
-          screening_invited_at: now,
-          screening_stage: "q_goal",
-          screening_goal: null,
-          screening_motivation: null,
-          screening_evidence: null,
-          screening_commitment: null,
-          signal_score: 0,
-          ai_score: null,
-          ai_verdict: null,
-          ai_summary: null,
-          total_score: 0,
-          admitted_at: null,
-          admitted_day: null,
-          app_access_granted: false,
-          admin_note: null,
-          updated_at: now,
-        }),
-      })
-    )?.[0];
-    const member = await checkChannelMembership(env, auth.id, false);
+    if (!auth.row) {
+      await dbUpsert(env, {
+        telegram_user_id: auth.id,
+        first_name: auth.user?.first_name || "ادمین",
+        username: auth.user?.username || null,
+        status: "verified",
+        consent_at: now,
+        verified_at: now,
+        updated_at: now,
+      });
+    }
+    const patch = {
+      status: "verified",
+      consent_at: auth.row?.consent_at || now,
+      verified_at: auth.row?.verified_at || now,
+      screening_invited: true,
+      screening_invited_at: now,
+      screening_stage: "q_goal",
+      screening_goal: null,
+      screening_motivation: null,
+      screening_evidence: null,
+      screening_commitment: null,
+      signal_score: 0,
+      ai_score: null,
+      ai_verdict: null,
+      ai_summary: null,
+      total_score: 0,
+      admitted_at: null,
+      admitted_day: null,
+      app_access_granted: false,
+      admin_note: null,
+      ...(body?.reset_policy === true
+        ? { policy_version: null, policy_accepted_at: null, policy_signature: null }
+        : {}),
+      updated_at: now,
+    };
+    const updated = await dbPatchUser(env, auth.id, patch);
+    const memberRaw = await checkChannelMembership(env, auth.id, false);
+    const member =
+      !memberRaw.ok && memberRaw.configError && isAdminUser(env, auth.id)
+        ? { ...memberRaw, ok: true, adminConfigWarning: true }
+        : memberRaw;
     const appUrl = await resolveAppUrl(env).catch(() => null);
-    return J(await buildUnifiedClientPayload(env, auth.user, updated || auth.row, member, appUrl));
+    return J(await buildUnifiedClientPayload(env, auth.user, updated || { ...auth.row, ...patch }, member, appUrl));
   } catch (e) {
     return J({ error: e?.message || RETRY }, 500);
   }
@@ -2545,43 +2724,40 @@ async function handleAppOptOut(request, env) {
     const id = String(row.telegram_user_id);
     const nextVer = Number(row.session_version || 1) + 1;
 
-    await dbRequest(env, `${TABLE}?telegram_user_id=eq.${encodeURIComponent(id)}`, {
-      method: "PATCH",
-      headers: { Prefer: "return=minimal" },
-      body: JSON.stringify({
-        first_name: null,
-        username: null,
-        phone_number: null,
-        otp_hash: null,
-        otp_expires_at: null,
-        attempts: 0,
-        consent_at: null,
-        verified_at: null,
-        invite_at: null,
-        screening_stage: "not_started",
-        screening_goal: null,
-        screening_motivation: null,
-        screening_evidence: null,
-        screening_commitment: null,
-        signal_score: 0,
-        ai_score: null,
-        ai_verdict: null,
-        ai_summary: null,
-        total_score: 0,
-        admitted_at: null,
-        admitted_day: null,
-        app_access_granted: false,
-        policy_version: null,
-        policy_accepted_at: null,
-        policy_signature: null,
-        screening_invited: false,
-        screening_invited_at: null,
-        admin_note: null,
-        session_version: nextVer,
-        status: "declined",
-        updated_at: new Date().toISOString(),
-      }),
+    await dbPatchUser(env, id, {
+      first_name: null,
+      username: null,
+      phone_number: null,
+      otp_hash: null,
+      otp_expires_at: null,
+      attempts: 0,
+      consent_at: null,
+      verified_at: null,
+      invite_at: null,
+      screening_stage: "not_started",
+      screening_goal: null,
+      screening_motivation: null,
+      screening_evidence: null,
+      screening_commitment: null,
+      signal_score: 0,
+      ai_score: null,
+      ai_verdict: null,
+      ai_summary: null,
+      total_score: 0,
+      admitted_at: null,
+      admitted_day: null,
+      app_access_granted: false,
+      policy_version: null,
+      policy_accepted_at: null,
+      policy_signature: null,
+      screening_invited: false,
+      screening_invited_at: null,
+      admin_note: null,
+      session_version: nextVer,
+      status: "declined",
+      updated_at: new Date().toISOString(),
     });
+    await kvSet(env, `u_meta:${id}`, "{}").catch(() => {});
 
     await sendAndGuarantee(env, id, "optout_confirm", {
       text: "درخواست حذف پرونده از طریق اپلیکیشن ثبت شد و اطلاعات شما پاک گردید. هر زمان بخواهید با /start می‌توانید دوباره شروع کنید.",
@@ -2616,7 +2792,7 @@ async function hmacRaw(key, msg) {
 }
 
 async function verifyInitData(env, raw) {
-  if (!env.TELEGRAM_BOT_TOKEN || !raw || raw.length > 4096) return null;
+  if (!env.TELEGRAM_BOT_TOKEN || !raw || raw.length > 8192) return null;
   const p = new URLSearchParams(raw);
   const hash = p.get("hash");
   if (!hash) return null;
@@ -2710,8 +2886,9 @@ async function handleInvite(request, env) {
       id = String(row.telegram_user_id);
       user = { id, first_name: row.first_name || "", username: row.username || null };
     } else {
-      const rawInit = await readBoundedText(request, 8192);
-      if (rawInit === null) return J({ error: "درخواست نامعتبر است." }, 400);
+      const rawBody = await readBoundedText(request, 8192);
+      if (rawBody === null) return J({ error: "درخواست نامعتبر است." }, 400);
+      const rawInit = extractInitData(request, rawBody);
       user = await verifyInitData(env, rawInit);
       if (!user?.id) return J({ error: EXPIRED }, 401);
       id = String(user.id);
@@ -2720,10 +2897,14 @@ async function handleInvite(request, env) {
 
     if (limited(isAppBearer ? `app:${id}` : id)) return J({ error: RETRY }, 429);
 
-    const [member, appUrl] = await Promise.all([
+    const [memberRaw, appUrl] = await Promise.all([
       checkChannelMembership(env, id, true),
       resolveAppUrl(env).catch(() => null),
     ]);
+    const member =
+      !memberRaw.ok && memberRaw.configError && isAdminUser(env, id)
+        ? { ...memberRaw, ok: true, adminConfigWarning: true }
+        : memberRaw;
     if (!member.ok) {
       return J(
         {
@@ -2993,17 +3174,114 @@ async function dbRequest(env, path, options = {}) {
     ...(sig && !options.signal ? { signal: sig } : {}),
   });
   if (!response.ok) {
-    console.error("Supabase request failed with HTTP", response.status);
-    throw new Error(`Supabase returned HTTP ${response.status}`);
+    const errTxt = await response.text().catch(() => "");
+    let errJson = null;
+    try {
+      errJson = errTxt ? JSON.parse(errTxt) : null;
+    } catch {}
+    const pgCode = String(errJson?.code || "");
+    const msg = String(errJson?.message || errTxt || "");
+    const mCol =
+      msg.match(/Could not find the '([^']+)' column of '[^']+' in the schema cache/i) ||
+      msg.match(/column "([^"]+)" of relation "[^"]+" does not exist/i) ||
+      msg.match(/column [^.]+\.([a-zA-Z0-9_]+) does not exist/i);
+    const missingColumn = mCol ? mCol[1] : null;
+    const missingTable = response.status === 404 || pgCode === "PGRST205" || /Could not find the table/i.test(msg);
+    console.error("Supabase request failed with HTTP", response.status, pgCode || "", missingColumn || "");
+    const err = new Error(`Supabase returned HTTP ${response.status}`);
+    err.status = response.status;
+    err.pgCode = pgCode;
+    err.missingColumn = missingColumn;
+    err.missingTable = missingTable;
+    throw err;
   }
   if (response.status === 204) return null;
   const text = await response.text();
   return text ? JSON.parse(text) : null;
 }
 
-const dbGetUser = async (env, id) =>
-  (await dbRequest(env, `${TABLE}?telegram_user_id=eq.${encodeURIComponent(id)}&select=*`, { method: "GET" }))?.[0] ||
-  null;
+function mergeUserMeta(sqlRow, metaRaw) {
+  if (!sqlRow) return null;
+  let meta = {};
+  if (metaRaw) {
+    try {
+      meta = JSON.parse(metaRaw) || {};
+    } catch {}
+  }
+  const merged = { ...sqlRow };
+  for (const [k, v] of Object.entries(meta)) {
+    if (v !== undefined && (!(k in merged) || merged[k] === null)) {
+      merged[k] = v;
+    }
+  }
+  return merged;
+}
+
+async function dbGetUser(env, id) {
+  const [rows, metaRaw] = await Promise.all([
+    dbRequest(env, `${TABLE}?telegram_user_id=eq.${encodeURIComponent(id)}&select=*`, { method: "GET" }),
+    kvGet(env, `u_meta:${id}`).catch(() => null),
+  ]);
+  const sqlRow = rows?.[0] || null;
+  return mergeUserMeta(sqlRow, metaRaw);
+}
+
+async function dbPatchUser(env, id, patch, extraFilter = "") {
+  const q = `${TABLE}?telegram_user_id=eq.${encodeURIComponent(String(id))}${extraFilter ? `&${extraFilter}` : ""}`;
+  let activePatch = { ...patch };
+  const stripped = {};
+  let sqlRows = null;
+
+  for (let i = 0; i < 32; i++) {
+    try {
+      if (!Object.keys(activePatch).length) {
+        sqlRows = await dbRequest(env, `${q}&select=*`, { method: "GET" });
+        break;
+      }
+      sqlRows = await dbRequest(env, q, {
+        method: "PATCH",
+        headers: { Prefer: "return=representation" },
+        body: JSON.stringify(activePatch),
+      });
+      break;
+    } catch (e) {
+      if (e?.missingColumn && Object.prototype.hasOwnProperty.call(activePatch, e.missingColumn)) {
+        stripped[e.missingColumn] = activePatch[e.missingColumn];
+        delete activePatch[e.missingColumn];
+        continue;
+      }
+      throw e;
+    }
+  }
+
+  if (Array.isArray(sqlRows) && sqlRows.length === 0) return null;
+  const sqlRow = sqlRows?.[0] || null;
+  if (!sqlRow && extraFilter) return null;
+
+  const existingMetaRaw = await kvGet(env, `u_meta:${id}`).catch(() => null);
+  let meta = {};
+  if (existingMetaRaw) {
+    try {
+      meta = JSON.parse(existingMetaRaw) || {};
+    } catch {}
+  }
+  let metaDirty = false;
+  for (const k of Object.keys(activePatch)) {
+    if (k in meta) {
+      delete meta[k];
+      metaDirty = true;
+    }
+  }
+  for (const [k, v] of Object.entries(stripped)) {
+    meta[k] = v;
+    metaDirty = true;
+  }
+  if (metaDirty) {
+    await kvSet(env, `u_meta:${id}`, JSON.stringify(meta)).catch(() => {});
+  }
+  return { ...(sqlRow || {}), ...meta, ...stripped };
+}
+
 const dbUpsert = (env, row) =>
   dbRequest(env, `${TABLE}?on_conflict=telegram_user_id`, {
     method: "POST",
@@ -3047,6 +3325,15 @@ const b64uDecode = (s) => {
   const pad = s.replace(/-/g, "+").replace(/_/g, "/") + "===".slice((s.length + 3) % 4);
   return Uint8Array.from(atob(pad), (c) => c.charCodeAt(0));
 };
+function decodeB64uUtf8(raw) {
+  try {
+    const clean = String(raw || "").trim();
+    if (!clean || clean.length > 16384) return "";
+    return new TextDecoder().decode(b64uDecode(clean));
+  } catch {
+    return "";
+  }
+}
 
 async function signToken(secret, payload) {
   const body = b64u(new TextEncoder().encode(JSON.stringify(payload)));
@@ -3091,7 +3378,7 @@ const APP_HTML = String.raw`<!doctype html>
 <title>کاسپیر</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Vazirmatn:wght@400;500;600;700;800&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
+<link href="https://fonts.googleapis.com/css2?family=Vazirmatn:wght@400;500;600;700;800&display=swap" rel="stylesheet">
 <style>
 :root{
   --bg:#F5F5F7;
@@ -3842,15 +4129,40 @@ function openTgChannel(u) {
 function share(link) { hap(); var p = "/share/url?url=" + encodeURIComponent(link) + "&text=" + encodeURIComponent("عضویت من در برنامه کاسپیر ثبت شد؛ از این نشانی مستقیم می‌توانید مسیر گزینش را آغاز کنید:");
   if (window.TelegramWebviewProxy || window.parent !== window) post("web_app_open_tg_link", { path_full: p }); else window.open("https://t.me" + p, "_blank", "noopener,noreferrer"); }
 
+function b64uStr(str) {
+  try {
+    var bytes = new TextEncoder().encode(String(str || ""));
+    var bin = "", i;
+    for (i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+    return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  } catch (e) { return ""; }
+}
 function apiJson(path, opts) {
   opts = opts || {};
-  var h = { "Content-Type": "application/json", "X-Tg-InitData": initData() };
-  return fetch(path, { method: opts.method || "GET", headers: h, body: opts.body ? JSON.stringify(opts.body) : undefined })
+  var d = initData();
+  var h = { "Content-Type": "application/json" };
+  var b64 = b64uStr(d);
+  if (b64) h["X-Tg-InitData-B64"] = b64;
+  var bodyObj = opts.body;
+  if (bodyObj && typeof bodyObj === "object" && !bodyObj.initData && d) {
+    var copyObj = {}, k;
+    for (k in bodyObj) { if (Object.prototype.hasOwnProperty.call(bodyObj, k)) copyObj[k] = bodyObj[k]; }
+    copyObj.initData = d;
+    bodyObj = copyObj;
+  }
+  return fetch(path, { method: opts.method || "GET", headers: h, body: bodyObj ? JSON.stringify(bodyObj) : undefined })
     .then(function (r) { return r.json().catch(function () { return {}; }).then(function (j) { if (!r.ok) throw new Error(j.error || ("خطا " + r.status)); return j; }); });
 }
 function makeCheckHalo() {
   var wrap = E("div", "verify-halo");
-  wrap.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 13l4.2 4.2L19 7.4"/></svg>';
+  var ns = "http://www.w3.org/2000/svg";
+  var svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("aria-hidden", "true");
+  var p = document.createElementNS(ns, "path");
+  p.setAttribute("d", "M5 13l4.2 4.2L19 7.4");
+  svg.appendChild(p);
+  wrap.appendChild(svg);
   return wrap;
 }
 
@@ -3873,7 +4185,9 @@ function inviteCard(d) {
     c.appendChild(E("p", "", "با گشودن رمز اختصاصی، نشان «کاشف» فعال می‌شود و همراهانی که از مسیر شما می‌آیند امتیاز پرونده شما را بالا می‌برند."));
     var b = btn("گشودن رمز دعوت اختصاصی", "", function () {
       b.disabled = true;
-      fetch("/api/invite", { method: "POST", headers: { "Content-Type": "text/plain" }, body: initData() })
+      var dInit = initData(), hdr = { "Content-Type": "text/plain" }, b64 = b64uStr(dInit);
+      if (b64) hdr["X-Tg-InitData-B64"] = b64;
+      fetch("/api/invite", { method: "POST", headers: hdr, body: dInit })
         .then(function (r) { return r.json().then(function (j) { return { ok: r.ok, j: j }; }); })
         .then(function (x) { if (x.ok) { hap("ok"); cacheSave(x.j); show(x.j); } else { b.disabled = false; if (x.j && x.j.channel_required) load(true); } }, function () { b.disabled = false; });
     });
@@ -4256,14 +4570,15 @@ function renderMainWorkspace(ui, d) {
       adm.appendChild(E("div", "hairline"));
       adm.appendChild(E("h3", "", "ابزار تست مدیر"));
       adm.appendChild(E("p", "", "برای آزمایش مجدد تمام مراحل گزینش از دید کاربر واقعی، پرونده خودتان را به گام ۱ برگردانید."));
+      var stErr = E("div", "err-box"); stErr.hidden = true;
       var rb = btn("شروع تست کامل با حساب خودم", "g", function () {
-        rb.disabled = true;
+        rb.disabled = true; stErr.hidden = true;
         apiJson("/api/admin/self-test", { method: "POST", body: {} }).then(function (u) {
           wizDraft = { goal: "", motivation: "", evidence: "", commitment: "" }; wizStep = 0; curTab = "hub";
           cacheSave(u); show(u);
-        }).catch(function () { rb.disabled = false; });
+        }).catch(function (e) { rb.disabled = false; stErr.textContent = (e && e.message) || "خطا در اجرای تست مدیر"; stErr.hidden = false; });
       });
-      rb.style.marginTop = "12px"; adm.appendChild(rb); ui.appendChild(adm);
+      rb.style.marginTop = "12px"; adm.appendChild(stErr); adm.appendChild(rb); ui.appendChild(adm);
     }
   }
   hap("ok");
@@ -4340,13 +4655,14 @@ function show(d) {
       ad.appendChild(E("div", "hairline"));
       ad.appendChild(E("h3", "", "ابزار تست مدیر"));
       ad.appendChild(E("p", "", "شما با شناسه ادمین وارد شده‌اید و می‌توانید با بازنشانی حساب، کل فرایند گزینش را از ابتدا آزمایش کنید."));
+      var stErr2 = E("div", "err-box"); stErr2.hidden = true;
       var bTest = btn("شروع تست کامل از مرحله ۱", "g", function () {
-        bTest.disabled = true;
+        bTest.disabled = true; stErr2.hidden = true;
         apiJson("/api/admin/self-test", { method: "POST", body: {} }).then(function (u) {
           wizDraft = { goal: "", motivation: "", evidence: "", commitment: "" }; wizStep = 0; cacheSave(u); show(u);
-        }).catch(function () { bTest.disabled = false; });
+        }).catch(function (e) { bTest.disabled = false; stErr2.textContent = (e && e.message) || "خطا در اجرای تست مدیر"; stErr2.hidden = false; });
       });
-      bTest.style.marginTop = "12px"; ad.appendChild(bTest); ui.appendChild(ad);
+      bTest.style.marginTop = "12px"; ad.appendChild(stErr2); ad.appendChild(bTest); ui.appendChild(ad);
     }
     if (d.joined) ui.appendChild(E("div", "foot", "تاریخ ثبت اولیه: " + new Date(d.joined).toLocaleDateString("fa-IR")));
     hap("ok");
@@ -4377,7 +4693,15 @@ function fail(msg) {
   var ui = $("#ui"); ui.textContent = ""; head(ui, msg, "اتصال را بررسی کنید و دوباره امتحان کنید.", null);
   var b = btn("تلاش دوباره", "", function () { load(true); }); b.style.marginTop = "12px"; ui.appendChild(b);
 }
-function initData() { try { var v = new URLSearchParams(location.hash.replace(/^#/, "")).get("tgWebAppData"); if (v) { try { sessionStorage.setItem("tgd", v); } catch (e) {} return v; } return sessionStorage.getItem("tgd") || ""; } catch (e) { return ""; } }
+function initData() {
+  try {
+    var v = new URLSearchParams(location.hash.replace(/^#/, "")).get("tgWebAppData") ||
+      new URLSearchParams(location.search || "").get("tgWebAppData") ||
+      (window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.initData) || "";
+    if (v) { try { sessionStorage.setItem("tgd", v); } catch (e) {} return v; }
+    return sessionStorage.getItem("tgd") || "";
+  } catch (e) { return ""; }
+}
 function cacheSave(j) {
   try {
     if (j && j.status && j.status !== "channel_required") {
@@ -4396,7 +4720,9 @@ function load(check, onFailBtn) {
     var cached = cacheRead();
     if (cached) show(cached);
   }
-  fetch("/api/me" + (check ? "?check=1" : ""), { method: "POST", headers: { "Content-Type": "text/plain" }, body: d })
+  var hdr = { "Content-Type": "text/plain" }, b64 = b64uStr(d);
+  if (b64) hdr["X-Tg-InitData-B64"] = b64;
+  fetch("/api/me" + (check ? "?check=1" : ""), { method: "POST", headers: hdr, body: d })
     .then(function (r) { return r.json().then(function (j) { return { ok: r.ok, j: j }; }); })
     .then(function (x) {
       if (x.ok) {

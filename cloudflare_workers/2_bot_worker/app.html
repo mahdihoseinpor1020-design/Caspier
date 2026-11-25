@@ -7,7 +7,7 @@
 <title>کاسپیر</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Vazirmatn:wght@400;500;600;700;800&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
+<link href="https://fonts.googleapis.com/css2?family=Vazirmatn:wght@400;500;600;700;800&display=swap" rel="stylesheet">
 <style>
 :root{
   --bg:#F5F5F7;
@@ -758,15 +758,40 @@ function openTgChannel(u) {
 function share(link) { hap(); var p = "/share/url?url=" + encodeURIComponent(link) + "&text=" + encodeURIComponent("عضویت من در برنامه کاسپیر ثبت شد؛ از این نشانی مستقیم می‌توانید مسیر گزینش را آغاز کنید:");
   if (window.TelegramWebviewProxy || window.parent !== window) post("web_app_open_tg_link", { path_full: p }); else window.open("https://t.me" + p, "_blank", "noopener,noreferrer"); }
 
+function b64uStr(str) {
+  try {
+    var bytes = new TextEncoder().encode(String(str || ""));
+    var bin = "", i;
+    for (i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+    return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  } catch (e) { return ""; }
+}
 function apiJson(path, opts) {
   opts = opts || {};
-  var h = { "Content-Type": "application/json", "X-Tg-InitData": initData() };
-  return fetch(path, { method: opts.method || "GET", headers: h, body: opts.body ? JSON.stringify(opts.body) : undefined })
+  var d = initData();
+  var h = { "Content-Type": "application/json" };
+  var b64 = b64uStr(d);
+  if (b64) h["X-Tg-InitData-B64"] = b64;
+  var bodyObj = opts.body;
+  if (bodyObj && typeof bodyObj === "object" && !bodyObj.initData && d) {
+    var copyObj = {}, k;
+    for (k in bodyObj) { if (Object.prototype.hasOwnProperty.call(bodyObj, k)) copyObj[k] = bodyObj[k]; }
+    copyObj.initData = d;
+    bodyObj = copyObj;
+  }
+  return fetch(path, { method: opts.method || "GET", headers: h, body: bodyObj ? JSON.stringify(bodyObj) : undefined })
     .then(function (r) { return r.json().catch(function () { return {}; }).then(function (j) { if (!r.ok) throw new Error(j.error || ("خطا " + r.status)); return j; }); });
 }
 function makeCheckHalo() {
   var wrap = E("div", "verify-halo");
-  wrap.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 13l4.2 4.2L19 7.4"/></svg>';
+  var ns = "http://www.w3.org/2000/svg";
+  var svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("aria-hidden", "true");
+  var p = document.createElementNS(ns, "path");
+  p.setAttribute("d", "M5 13l4.2 4.2L19 7.4");
+  svg.appendChild(p);
+  wrap.appendChild(svg);
   return wrap;
 }
 
@@ -789,7 +814,9 @@ function inviteCard(d) {
     c.appendChild(E("p", "", "با گشودن رمز اختصاصی، نشان «کاشف» فعال می‌شود و همراهانی که از مسیر شما می‌آیند امتیاز پرونده شما را بالا می‌برند."));
     var b = btn("گشودن رمز دعوت اختصاصی", "", function () {
       b.disabled = true;
-      fetch("/api/invite", { method: "POST", headers: { "Content-Type": "text/plain" }, body: initData() })
+      var dInit = initData(), hdr = { "Content-Type": "text/plain" }, b64 = b64uStr(dInit);
+      if (b64) hdr["X-Tg-InitData-B64"] = b64;
+      fetch("/api/invite", { method: "POST", headers: hdr, body: dInit })
         .then(function (r) { return r.json().then(function (j) { return { ok: r.ok, j: j }; }); })
         .then(function (x) { if (x.ok) { hap("ok"); cacheSave(x.j); show(x.j); } else { b.disabled = false; if (x.j && x.j.channel_required) load(true); } }, function () { b.disabled = false; });
     });
@@ -1172,14 +1199,15 @@ function renderMainWorkspace(ui, d) {
       adm.appendChild(E("div", "hairline"));
       adm.appendChild(E("h3", "", "ابزار تست مدیر"));
       adm.appendChild(E("p", "", "برای آزمایش مجدد تمام مراحل گزینش از دید کاربر واقعی، پرونده خودتان را به گام ۱ برگردانید."));
+      var stErr = E("div", "err-box"); stErr.hidden = true;
       var rb = btn("شروع تست کامل با حساب خودم", "g", function () {
-        rb.disabled = true;
+        rb.disabled = true; stErr.hidden = true;
         apiJson("/api/admin/self-test", { method: "POST", body: {} }).then(function (u) {
           wizDraft = { goal: "", motivation: "", evidence: "", commitment: "" }; wizStep = 0; curTab = "hub";
           cacheSave(u); show(u);
-        }).catch(function () { rb.disabled = false; });
+        }).catch(function (e) { rb.disabled = false; stErr.textContent = (e && e.message) || "خطا در اجرای تست مدیر"; stErr.hidden = false; });
       });
-      rb.style.marginTop = "12px"; adm.appendChild(rb); ui.appendChild(adm);
+      rb.style.marginTop = "12px"; adm.appendChild(stErr); adm.appendChild(rb); ui.appendChild(adm);
     }
   }
   hap("ok");
@@ -1256,13 +1284,14 @@ function show(d) {
       ad.appendChild(E("div", "hairline"));
       ad.appendChild(E("h3", "", "ابزار تست مدیر"));
       ad.appendChild(E("p", "", "شما با شناسه ادمین وارد شده‌اید و می‌توانید با بازنشانی حساب، کل فرایند گزینش را از ابتدا آزمایش کنید."));
+      var stErr2 = E("div", "err-box"); stErr2.hidden = true;
       var bTest = btn("شروع تست کامل از مرحله ۱", "g", function () {
-        bTest.disabled = true;
+        bTest.disabled = true; stErr2.hidden = true;
         apiJson("/api/admin/self-test", { method: "POST", body: {} }).then(function (u) {
           wizDraft = { goal: "", motivation: "", evidence: "", commitment: "" }; wizStep = 0; cacheSave(u); show(u);
-        }).catch(function () { bTest.disabled = false; });
+        }).catch(function (e) { bTest.disabled = false; stErr2.textContent = (e && e.message) || "خطا در اجرای تست مدیر"; stErr2.hidden = false; });
       });
-      bTest.style.marginTop = "12px"; ad.appendChild(bTest); ui.appendChild(ad);
+      bTest.style.marginTop = "12px"; ad.appendChild(stErr2); ad.appendChild(bTest); ui.appendChild(ad);
     }
     if (d.joined) ui.appendChild(E("div", "foot", "تاریخ ثبت اولیه: " + new Date(d.joined).toLocaleDateString("fa-IR")));
     hap("ok");
@@ -1293,7 +1322,15 @@ function fail(msg) {
   var ui = $("#ui"); ui.textContent = ""; head(ui, msg, "اتصال را بررسی کنید و دوباره امتحان کنید.", null);
   var b = btn("تلاش دوباره", "", function () { load(true); }); b.style.marginTop = "12px"; ui.appendChild(b);
 }
-function initData() { try { var v = new URLSearchParams(location.hash.replace(/^#/, "")).get("tgWebAppData"); if (v) { try { sessionStorage.setItem("tgd", v); } catch (e) {} return v; } return sessionStorage.getItem("tgd") || ""; } catch (e) { return ""; } }
+function initData() {
+  try {
+    var v = new URLSearchParams(location.hash.replace(/^#/, "")).get("tgWebAppData") ||
+      new URLSearchParams(location.search || "").get("tgWebAppData") ||
+      (window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.initData) || "";
+    if (v) { try { sessionStorage.setItem("tgd", v); } catch (e) {} return v; }
+    return sessionStorage.getItem("tgd") || "";
+  } catch (e) { return ""; }
+}
 function cacheSave(j) {
   try {
     if (j && j.status && j.status !== "channel_required") {
@@ -1312,7 +1349,9 @@ function load(check, onFailBtn) {
     var cached = cacheRead();
     if (cached) show(cached);
   }
-  fetch("/api/me" + (check ? "?check=1" : ""), { method: "POST", headers: { "Content-Type": "text/plain" }, body: d })
+  var hdr = { "Content-Type": "text/plain" }, b64 = b64uStr(d);
+  if (b64) hdr["X-Tg-InitData-B64"] = b64;
+  fetch("/api/me" + (check ? "?check=1" : ""), { method: "POST", headers: hdr, body: d })
     .then(function (r) { return r.json().then(function (j) { return { ok: r.ok, j: j }; }); })
     .then(function (x) {
       if (x.ok) {

@@ -258,7 +258,7 @@ data class WaitlistErasePatchDto(
 fun Int.toPersianDigits(): String = toLong().toPersianDigits()
 
 fun Long.toPersianDigits(): String {
-    val formatted = java.text.NumberFormat.getIntegerInstance(java.util.Locale("fa", "IR")).format(this)
+    val formatted = java.text.NumberFormat.getIntegerInstance(java.util.Locale.forLanguageTag("fa-IR")).format(this)
     return formatted.toPersianDigits()
 }
 

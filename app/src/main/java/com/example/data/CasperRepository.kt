@@ -260,9 +260,9 @@ class CasperRepository(
                     val errJson = safeErrorJson(response.errorBody()?.string())
                     val parsedObj = errJson?.let { runCatching { sendErrorAdapter.fromJson(it) }.getOrNull() }
                     val parsedErr = parsedObj?.error
-                    if (parsedObj?.channelRequired == true || (code == 403 && !parsedObj?.channelUrl.isNullOrBlank())) {
-                        val ch = parsedObj?.channelHandle?.takeIf { it.isNotBlank() } ?: "@CaspierChannel"
-                        val url = parsedObj?.channelUrl?.takeIf { it.startsWith("https://") } ?: "https://t.me/CaspierChannel"
+                    if (parsedObj != null && (parsedObj.channelRequired == true || (code == 403 && !parsedObj.channelUrl.isNullOrBlank()))) {
+                        val ch = parsedObj.channelHandle?.takeIf { it.isNotBlank() } ?: "@CaspierChannel"
+                        val url = parsedObj.channelUrl?.takeIf { it.startsWith("https://") } ?: "https://t.me/CaspierChannel"
                         val msg = parsedErr?.takeIf { it.isNotBlank() }
                             ?: "برای ورود به اپلیکیشن، ابتدا عضویت خود در کانال رسمی کاسپیر ($ch) را تکمیل کنید و دوباره امتحان کنید."
                         throw ChannelMembershipRequiredException(msg, url, ch)
@@ -769,6 +769,10 @@ class CasperRepository(
                     ),
                 )
                 if (!res.isSuccessful) {
+                    val errText = runCatching { res.errorBody()?.string().orEmpty() }.getOrDefault("")
+                    if (res.code() == 400 || errText.contains("PGRST204", ignoreCase = true)) {
+                        throw IllegalStateException("ساختار پایگاه‌داده هنوز به‌روزرسانی نشده یا آدرس ورکر تنظیم نشده است؛ لطفاً از ورکر جدید استفاده کنید یا فایل RUN_THIS_IN_SUPABASE.sql را اجرا کنید.")
+                    }
                     throw IllegalStateException("ثبت امضای منشور در پایگاه‌داده ناموفق بود (${res.code().toPersianDigits()}).")
                 }
                 return@runProtected loadWaitlistFromSupabase(telegramUserId.trim(), cachedPhone)

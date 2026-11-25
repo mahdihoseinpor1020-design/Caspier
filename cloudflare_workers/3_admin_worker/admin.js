@@ -43,24 +43,23 @@ async function handleRequest(request, env, ctx) {
       headers: {
         Location: "/",
         "Cache-Control": "no-store",
-        "Set-Cookie": `${COOKIE_NAME}=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0`,
+        "Set-Cookie": buildAdminCookie("", 0),
       },
     });
   }
 
-  // Telegram WebApp Mini App instant auth exchange (fixes cookie-blocked Telegram WebViews)
   if (method === "POST" && path === "/api/auth/telegram") {
     return handleTelegramAuth(request, env, url);
+  }
+  if (method === "POST" && path === "/api/auth/token") {
+    return handleTokenAuth(request, env, url);
   }
 
   const admin = await authenticateAdmin(request, env);
 
   if (method === "GET" && path === "/") {
-    // Always serve the Admin UI shell so Telegram WebApp initData can auto-authenticate client-side
-    // when cookies are unavailable or opened directly from /panel WebApp button.
-    // All /api/* endpoints strictly require valid admin auth (Cookie or Bearer).
     return new Response(HTML, {
-      status: admin ? 200 : 200,
+      status: 200,
       headers: {
         "Content-Type": "text/html; charset=utf-8",
         "Cache-Control": "no-store",
@@ -83,7 +82,7 @@ async function handleRequest(request, env, ctx) {
       return jsonErr("درخواست نامعتبر است (CSRF).", 403);
     }
     const origin = request.headers.get("Origin");
-    if (origin && origin !== url.origin) {
+    if (!isAllowedPostOrigin(origin, url, admin.via === "bearer")) {
       return jsonErr("مبدا درخواست مجاز نیست.", 403);
     }
   }
@@ -104,7 +103,7 @@ async function handleRequest(request, env, ctx) {
     if (method === "GET" && path === "/api/settings") return apiSettingsGet(env);
     if (method === "POST" && path === "/api/settings") return apiSettingsSave(request, env, admin);
     if (method === "POST" && path === "/api/settings/test") return apiSettingsTest(env, ctx);
-    if (method === "POST" && path === "/api/admin/self-test") return apiAdminSelfTest(env, admin, ctx);
+    if (method === "POST" && path === "/api/admin/self-test") return apiAdminSelfTest(request, env, admin, ctx);
     if (method === "POST" && path === "/api/bot/polling") return apiBotPolling(env, admin);
     if (method === "POST" && path === "/api/bot/webhook") return apiBotWebhook(request, env, admin);
     if (method === "POST" && path === "/api/bot/menu") return apiBotMenu(env, admin);
@@ -165,8 +164,24 @@ async function handleRequest(request, env, ctx) {
 }
 
 // ============================================================================
-// Authentication (Dual: Telegram WebApp HMAC initData + Nonce-Safe /login Form)
+// Authentication (Dual: Telegram WebApp HMAC initData + Nonce-Safe /login + Token)
 // ============================================================================
+
+function buildAdminCookie(token, maxAge = SESSION_TTL_SEC) {
+  return `${COOKIE_NAME}=${token}; Path=/; HttpOnly; Secure; SameSite=None; Partitioned; Max-Age=${maxAge}`;
+}
+
+function isAllowedWebViewOrigin(origin, url) {
+  if (!origin) return true;
+  if (origin === url.origin) return true;
+  return origin === "https://web.telegram.org" || origin === "https://telegram.org" || origin === "null";
+}
+
+function isAllowedPostOrigin(origin, url, isBearer) {
+  if (!origin) return true;
+  if (origin === url.origin) return true;
+  return Boolean(isBearer && isAllowedWebViewOrigin(origin, url));
+}
 
 function allowedAdminIds(env) {
   return (env.ADMIN_TELEGRAM_IDS || "").split(",").map((s) => s.trim()).filter(Boolean);
@@ -186,14 +201,15 @@ async function handleTelegramAuth(request, env, url) {
     return jsonErr("درخواست نامعتبر است.", 403);
   }
   const origin = request.headers.get("Origin");
-  if (origin && origin !== url.origin) {
+  if (!isAllowedWebViewOrigin(origin, url)) {
     return jsonErr("مبدا درخواست مجاز نیست.", 403);
   }
 
   const parsed = await readJsonBounded(request, 16384);
   if (!parsed.ok) return jsonErr(parsed.error, parsed.status);
   const body = parsed.data;
-  const initRaw = String(body?.initData || "").trim();
+  const b64Header = request.headers.get("X-Tg-InitData-B64");
+  const initRaw = (b64Header ? decodeB64uUtf8(b64Header) : "") || String(body?.initData || "").trim();
   const user = await verifyTelegramInitData(env, initRaw);
   if (!user?.id) {
     return jsonErr("احراز تلگرام معتبر نیست؛ پنل را از دکمه /panel داخل ربات باز کنید.", 401);
@@ -225,7 +241,78 @@ async function handleTelegramAuth(request, env, url) {
       headers: {
         "Content-Type": "application/json",
         "Cache-Control": "no-store",
-        "Set-Cookie": `${COOKIE_NAME}=${sessionToken}; Path=/; HttpOnly; Secure; SameSite=None; Max-Age=${SESSION_TTL_SEC}`,
+        "Set-Cookie": buildAdminCookie(sessionToken, SESSION_TTL_SEC),
+      },
+    }
+  );
+}
+
+async function handleTokenAuth(request, env, url) {
+  if (!env.ADMIN_SESSION_SECRET || env.ADMIN_SESSION_SECRET.length < 32) {
+    return jsonErr("ADMIN_SESSION_SECRET روی سرور تنظیم نشده است.", 500);
+  }
+  if (request.headers.get("X-MAZ-Admin") !== "1") {
+    return jsonErr("درخواست نامعتبر است.", 403);
+  }
+  const origin = request.headers.get("Origin");
+  if (!isAllowedWebViewOrigin(origin, url)) {
+    return jsonErr("مبدا درخواست مجاز نیست.", 403);
+  }
+
+  const parsed = await readJsonBounded(request, 8192);
+  if (!parsed.ok) return jsonErr(parsed.error, parsed.status);
+  let rawInput = String(parsed.data?.token || parsed.data?.t || "").trim();
+  if (!rawInput) return jsonErr("لینک یا توکن ورود را وارد کنید.", 400);
+  if (/^https?:\/\//i.test(rawInput)) {
+    try {
+      rawInput = new URL(rawInput).searchParams.get("t") || "";
+    } catch {
+      rawInput = "";
+    }
+  } else if (rawInput.includes("t=")) {
+    try {
+      rawInput = new URLSearchParams(rawInput.replace(/^[^?]*\?/, "")).get("t") || rawInput;
+    } catch {}
+  }
+
+  const payload = await verifyToken(env.ADMIN_SESSION_SECRET, rawInput);
+  const nowSec = Math.floor(Date.now() / 1000);
+  if (!payload || payload.k !== "login" || !payload.u || !Number.isFinite(payload.e) || payload.e < nowSec) {
+    return jsonErr("لینک یا توکن ورود منقضی یا نامعتبر است؛ دوباره در ربات /panel بزنید.", 401);
+  }
+  const uid = String(payload.u);
+  if (!isAllowedAdminId(env, uid)) {
+    return jsonErr("این شناسه دسترسی مدیریت ندارد.", 403);
+  }
+
+  const nonceKey = `adm_nonce:${await sha256Hex(payload.jti || rawInput)}`;
+  const alreadyUsed = await kvGet(env, nonceKey).catch(() => null);
+  if (alreadyUsed) {
+    return jsonErr("این توکن ورود پیش‌تر مصرف شده است؛ دوباره در ربات /panel بزنید.", 401);
+  }
+  await kvSet(env, nonceKey, new Date().toISOString()).catch(() => {});
+
+  const sessionToken = await signToken(env.ADMIN_SESSION_SECRET, {
+    k: "admin_sess",
+    u: uid,
+    e: nowSec + SESSION_TTL_SEC,
+  });
+  await writeAudit(env, `tg:${uid}`, "admin_login", uid, { via: "token_api" }).catch(() => {});
+
+  return new Response(
+    JSON.stringify({
+      ok: true,
+      admin_id: uid,
+      label: `ادمین (${uid})`,
+      session_token: sessionToken,
+      expires_in: SESSION_TTL_SEC,
+    }),
+    {
+      status: 200,
+      headers: {
+        "Content-Type": "application/json",
+        "Cache-Control": "no-store",
+        "Set-Cookie": buildAdminCookie(sessionToken, SESSION_TTL_SEC),
       },
     }
   );
@@ -316,7 +403,7 @@ async function handleLoginPost(request, env, url) {
     headers: {
       Location: "/#curation",
       "Cache-Control": "no-store",
-      "Set-Cookie": `${COOKIE_NAME}=${sessionToken}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${SESSION_TTL_SEC}`,
+      "Set-Cookie": buildAdminCookie(sessionToken, SESSION_TTL_SEC),
     },
   });
 }
@@ -325,9 +412,11 @@ async function authenticateAdmin(request, env) {
   if (!env.ADMIN_SESSION_SECRET || env.ADMIN_SESSION_SECRET.length < 32) return null;
 
   let raw = null;
+  let via = "cookie";
   const authHeader = request.headers.get("Authorization") || "";
   if (authHeader.startsWith("Bearer ")) {
     raw = authHeader.slice(7).trim();
+    via = "bearer";
   }
   if (!raw) {
     const cookieHeader = request.headers.get("Cookie") || "";
@@ -335,6 +424,7 @@ async function authenticateAdmin(request, env) {
     for (const c of cookies) {
       if (c.startsWith(`${COOKIE_NAME}=`)) {
         raw = c.slice(COOKIE_NAME.length + 1);
+        via = "cookie";
         break;
       }
     }
@@ -349,7 +439,7 @@ async function authenticateAdmin(request, env) {
   if (!isAllowedAdminId(env, payload.u)) {
     return null;
   }
-  return { id: String(payload.u), label: `ادمین (${payload.u})` };
+  return { id: String(payload.u), label: `ادمین (${payload.u})`, via };
 }
 
 // ============================================================================
@@ -417,12 +507,20 @@ async function apiHealth(env) {
     hint: "یک Cron Trigger با مقدار * * * * * برای ورکر پنل ادمین در Cloudflare بسازید.",
   });
 
-  const pendingOutbox = await dbCount(env, "maz_outbox", "status=eq.pending").catch(() => 0);
-  const failedOutbox = await dbCount(env, "maz_outbox", "status=eq.failed").catch(() => 0);
+  let pendingOutbox = 0;
+  let failedOutbox = 0;
+  try {
+    pendingOutbox = await dbCount(env, "maz_outbox", "status=eq.pending");
+    failedOutbox = await dbCount(env, "maz_outbox", "status=eq.failed");
+  } catch {
+    const fb = await kvReadJsonArray(env, "outbox_fallback");
+    pendingOutbox = fb.filter((x) => x.status === "pending").length;
+    failedOutbox = fb.filter((x) => x.status === "failed").length;
+  }
   checks.push({
     name: `صف تضمین تحویل پیام (${pendingOutbox} در صف / ${failedOutbox} خطا)`,
     ok: failedOutbox === 0,
-    hint: failedOutbox > 0 ? "در تب «صف پیام و سلامت» خطاها را بررسی و دکمه‌ی ارسال دوباره را بزنید." : "همه پیام‌ها سالم ارسال شده‌اند.",
+    hint: failedOutbox > 0 ? "در تب «صف و سلامت» خطاها را بررسی و دکمه‌ی ارسال دوباره را بزنید." : "همه پیام‌ها سالم ارسال شده‌اند.",
   });
 
   const hasGemini = Boolean(env.GEMINI_API_KEY && String(env.GEMINI_API_KEY).trim().length >= 15);
@@ -469,20 +567,29 @@ async function apiStats(env, admin) {
   const counts = await Promise.all(
     ["invited", "awaiting_contact", "awaiting_otp", "verified", "declined"].map(async (st) => [
       st,
-      await dbCount(env, "maz_waitlist", `status=eq.${st}`),
+      await dbCount(env, "maz_waitlist", `status=eq.${st}`).catch(() => 0),
     ])
   );
   const by_status = Object.fromEntries(counts);
   by_status.awaiting_contact = (by_status.awaiting_contact || 0) + (by_status.awaiting_otp || 0);
 
-  const stageCounts = await Promise.all(
-    ["ready_for_admin", "needs_evidence", "admitted", "rejected"].map(async (sg) => [
-      sg,
-      await dbCount(env, "maz_waitlist", `screening_stage=eq.${sg}`),
-    ])
-  );
-  const by_stage = Object.fromEntries(stageCounts);
-  const referred = await dbCount(env, "maz_waitlist", "status=eq.verified&referred_by=not.is.null");
+  let by_stage = { ready_for_admin: 0, needs_evidence: 0, admitted: 0, rejected: 0 };
+  try {
+    const stageCounts = await Promise.all(
+      ["ready_for_admin", "needs_evidence", "admitted", "rejected"].map(async (sg) => [
+        sg,
+        await dbCount(env, "maz_waitlist", `screening_stage=eq.${sg}`),
+      ])
+    );
+    by_stage = Object.fromEntries(stageCounts);
+  } catch {
+    const allVer = await fetchWaitlistMerged(env, "status=eq.verified&limit=500").catch(() => []);
+    for (const r of allVer) {
+      const sg = r.screening_stage || "not_started";
+      if (sg in by_stage) by_stage[sg]++;
+    }
+  }
+  const referred = await dbCount(env, "maz_waitlist", "status=eq.verified&referred_by=not.is.null").catch(() => 0);
 
   const startDate = new Date(Date.now() - 13 * 86400_000);
   startDate.setUTCHours(0, 0, 0, 0);
@@ -490,7 +597,7 @@ async function apiStats(env, admin) {
     (await dbRequest(
       env,
       `maz_waitlist?select=verified_at&status=eq.verified&verified_at=gte.${encodeURIComponent(startDate.toISOString())}`
-    )) || [];
+    ).catch(() => [])) || [];
 
   const buckets = new Map();
   for (let i = 0; i < 14; i++) {
@@ -530,8 +637,46 @@ function resolveDailyCap(rawVal) {
   return Math.max(0, Math.min(3, Math.floor(n)));
 }
 
+function projectCurationRow(r) {
+  return {
+    telegram_user_id: r.telegram_user_id,
+    first_name: r.first_name || null,
+    username: r.username || null,
+    screening_stage: r.screening_stage || "not_started",
+    screening_goal: r.screening_goal || null,
+    screening_motivation: r.screening_motivation || null,
+    screening_evidence: r.screening_evidence || null,
+    screening_commitment: r.screening_commitment || null,
+    signal_score: Number(r.signal_score || 0),
+    ai_score: r.ai_score != null ? Number(r.ai_score) : null,
+    ai_verdict: r.ai_verdict || null,
+    ai_summary: r.ai_summary || null,
+    total_score: Number(r.total_score || 0),
+    screening_submitted_at: r.screening_submitted_at || null,
+    admitted_at: r.admitted_at || null,
+    admitted_day: r.admitted_day || null,
+    app_access_granted: !!r.app_access_granted,
+    policy_version: r.policy_version || null,
+    policy_accepted_at: r.policy_accepted_at || null,
+    policy_signature: r.policy_signature || null,
+    screening_invited: !!r.screening_invited,
+    screening_invited_at: r.screening_invited_at || null,
+    admin_note: r.admin_note || null,
+    created_at: r.created_at || null,
+  };
+}
+
+function matchesSearchQ(r, qLower) {
+  if (!qLower) return true;
+  return (
+    String(r.first_name || "").toLowerCase().includes(qLower) ||
+    String(r.username || "").toLowerCase().includes(qLower) ||
+    String(r.telegram_user_id || "").toLowerCase().includes(qLower)
+  );
+}
+
 async function apiCurationList(env, url) {
-  const stageFilter = String(url.searchParams.get("stage") || "ready_for_admin").trim();
+  const stageFilter = String(url.searchParams.get("stage") || "verified_waiting").trim();
   const qRaw = String(url.searchParams.get("q") || "").trim();
   const todayDay = getTehranDayKey();
 
@@ -540,66 +685,82 @@ async function apiCurationList(env, url) {
   const releaseMode = kv.main_app_release_mode === "open_to_admitted" ? "open_to_admitted" : "pre_launch_curated";
   const intakePhase = kv.intake_phase === "screening_open" ? "screening_open" : "verify_only";
 
-  const [todayAdmitted, readyCount, waitingCount, needsEvCount, admittedCount, rejectedCount, inProgCount] = await Promise.all([
-    dbCount(env, "maz_waitlist", `screening_stage=eq.admitted&admitted_day=eq.${encodeURIComponent(todayDay)}`),
-    dbCount(env, "maz_waitlist", "screening_stage=eq.ready_for_admin"),
-    dbCount(env, "maz_waitlist", "status=eq.verified&screening_stage=eq.not_started"),
-    dbCount(env, "maz_waitlist", "screening_stage=eq.needs_evidence"),
-    dbCount(env, "maz_waitlist", "screening_stage=eq.admitted"),
-    dbCount(env, "maz_waitlist", "screening_stage=eq.rejected"),
-    dbCount(env, "maz_waitlist", "screening_stage=in.(q_goal,q_motivation,q_evidence,q_commitment,under_review)"),
-  ]);
+  const IN_PROGRESS = new Set(["q_goal", "q_motivation", "q_evidence", "q_commitment", "under_review"]);
+  let todayAdmitted = 0;
+  let waitingCount = 0;
+  let readyCount = 0;
+  let needsEvCount = 0;
+  let admittedCount = 0;
+  let rejectedCount = 0;
+  let inProgCount = 0;
+  let rows = [];
 
-  const filters = ["status=eq.verified"];
-  if (stageFilter === "verified_waiting") {
-    filters.push("screening_stage=eq.not_started");
-  } else if (stageFilter && stageFilter !== "all" && VALID_STAGES.includes(stageFilter)) {
-    filters.push(`screening_stage=eq.${stageFilter}`);
-  } else if (stageFilter === "in_progress") {
-    filters.push("screening_stage=in.(q_goal,q_motivation,q_evidence,q_commitment,under_review)");
-  }
-  if (qRaw) {
-    const safeQ = qRaw.replace(/[^a-zA-Z0-9\u0600-\u06FF\s_@+.-]/g, "").slice(0, 60);
-    if (safeQ) {
-      const pat = `*${safeQ}*`;
-      filters.push(
-        `or=(first_name.ilike.${encodeURIComponent(pat)},username.ilike.${encodeURIComponent(pat)},telegram_user_id.ilike.${encodeURIComponent(pat)})`
-      );
+  try {
+    [todayAdmitted, readyCount, waitingCount, needsEvCount, admittedCount, rejectedCount, inProgCount] = await Promise.all([
+      dbCount(env, "maz_waitlist", `screening_stage=eq.admitted&admitted_day=eq.${encodeURIComponent(todayDay)}`),
+      dbCount(env, "maz_waitlist", "screening_stage=eq.ready_for_admin"),
+      dbCount(env, "maz_waitlist", "status=eq.verified&or=(screening_stage.eq.not_started,screening_stage.is.null)"),
+      dbCount(env, "maz_waitlist", "screening_stage=eq.needs_evidence"),
+      dbCount(env, "maz_waitlist", "screening_stage=eq.admitted"),
+      dbCount(env, "maz_waitlist", "screening_stage=eq.rejected"),
+      dbCount(env, "maz_waitlist", "screening_stage=in.(q_goal,q_motivation,q_evidence,q_commitment,under_review)"),
+    ]);
+
+    const filters = ["status=eq.verified"];
+    if (stageFilter === "verified_waiting") {
+      filters.push("or=(screening_stage.eq.not_started,screening_stage.is.null)");
+    } else if (stageFilter && stageFilter !== "all" && VALID_STAGES.includes(stageFilter)) {
+      filters.push(`screening_stage=eq.${stageFilter}`);
+    } else if (stageFilter === "in_progress") {
+      filters.push("screening_stage=in.(q_goal,q_motivation,q_evidence,q_commitment,under_review)");
     }
-  }
+    if (qRaw) {
+      const safeQ = qRaw.replace(/[^a-zA-Z0-9\u0600-\u06FF\s_@+.-]/g, "").slice(0, 60);
+      if (safeQ) {
+        const pat = `*${safeQ}*`;
+        filters.push(
+          `or=(first_name.ilike.${encodeURIComponent(pat)},username.ilike.${encodeURIComponent(pat)},telegram_user_id.ilike.${encodeURIComponent(pat)})`
+        );
+      }
+    }
 
-  const selectCols = [
-    "telegram_user_id",
-    "first_name",
-    "username",
-    "screening_stage",
-    "screening_goal",
-    "screening_motivation",
-    "screening_evidence",
-    "screening_commitment",
-    "signal_score",
-    "ai_score",
-    "ai_verdict",
-    "ai_summary",
-    "total_score",
-    "screening_submitted_at",
-    "admitted_at",
-    "admitted_day",
-    "app_access_granted",
-    "policy_version",
-    "policy_accepted_at",
-    "policy_signature",
-    "screening_invited",
-    "screening_invited_at",
-    "admin_note",
-    "created_at",
-  ].join(",");
-
-  const rows =
-    (await dbRequest(
+    const rawRows = await fetchWaitlistMerged(
       env,
-      `maz_waitlist?${filters.join("&")}&select=${selectCols}&order=total_score.desc,screening_submitted_at.desc.nullslast,created_at.desc&limit=40`
-    )) || [];
+      `${filters.join("&")}&order=total_score.desc,screening_submitted_at.desc.nullslast,created_at.desc&limit=40`
+    );
+    rows = rawRows.map(projectCurationRow);
+  } catch (e) {
+    if (!e?.missingColumn && e?.status !== 400) throw e;
+    // Schema-drift resilience: base DB lacks screening_* columns -> merge maz_kv u_meta & compute counts in memory
+    const allVerified = await fetchWaitlistMerged(env, "status=eq.verified&order=created_at.desc&limit=500");
+    for (const r of allVerified) {
+      const sg = r.screening_stage || "not_started";
+      if (sg === "not_started") waitingCount++;
+      else if (sg === "ready_for_admin") readyCount++;
+      else if (sg === "needs_evidence") needsEvCount++;
+      else if (sg === "admitted") {
+        admittedCount++;
+        if (r.admitted_day === todayDay) todayAdmitted++;
+      } else if (sg === "rejected") rejectedCount++;
+      else if (IN_PROGRESS.has(sg)) inProgCount++;
+    }
+    const qLower = qRaw.toLowerCase();
+    const filtered = allVerified.filter((r) => {
+      const sg = r.screening_stage || "not_started";
+      if (stageFilter === "verified_waiting" && sg !== "not_started") return false;
+      else if (stageFilter === "in_progress" && !IN_PROGRESS.has(sg)) return false;
+      else if (stageFilter && stageFilter !== "all" && stageFilter !== "verified_waiting" && stageFilter !== "in_progress" && sg !== stageFilter) return false;
+      return matchesSearchQ(r, qLower);
+    });
+    filtered.sort((a, b) => {
+      const ds = Number(b.total_score || 0) - Number(a.total_score || 0);
+      if (ds !== 0) return ds;
+      return String(b.screening_submitted_at || b.created_at || "").localeCompare(
+        String(a.screening_submitted_at || a.created_at || "")
+      );
+    });
+    rows = filtered.slice(0, 40).map(projectCurationRow);
+  }
 
   return J({
     ok: true,
@@ -620,6 +781,16 @@ async function apiCurationList(env, url) {
   });
 }
 
+async function countTodayAdmittedResilient(env, todayDay) {
+  try {
+    return await dbCount(env, "maz_waitlist", `screening_stage=eq.admitted&admitted_day=eq.${encodeURIComponent(todayDay)}`);
+  } catch (e) {
+    if (!e?.missingColumn && e?.status !== 400) throw e;
+    const allVerified = await fetchWaitlistMerged(env, "status=eq.verified&limit=500");
+    return allVerified.filter((r) => r.screening_stage === "admitted" && r.admitted_day === todayDay).length;
+  }
+}
+
 async function apiCurationDecide(request, env, targetId, admin, ctx) {
   const parsed = await readJsonBounded(request, 16384);
   if (!parsed.ok) return jsonErr(parsed.error, parsed.status);
@@ -629,12 +800,7 @@ async function apiCurationDecide(request, env, targetId, admin, ctx) {
   const validActions = ["invite_screening", "admit", "needs_evidence", "reject", "grant_app", "revoke_app"];
   if (!validActions.includes(action)) return jsonErr("عملیات گزینش نامعتبر است.", 400);
 
-  const cur = (
-    await dbRequest(
-      env,
-      `maz_waitlist?telegram_user_id=eq.${encodeURIComponent(targetId)}&select=telegram_user_id,first_name,status,screening_stage,admitted_at,admitted_day,app_access_granted,screening_invited`
-    )
-  )?.[0];
+  const cur = await dbGetUserAdmin(env, targetId);
   if (!cur) return jsonErr("پرونده کاربر یافت نشد.", 404);
 
   const nowIso = new Date().toISOString();
@@ -667,11 +833,7 @@ async function apiCurationDecide(request, env, targetId, admin, ctx) {
     const kv = await kvGetMany(env, ["daily_admission_cap"]).catch(() => ({}));
     dailyCapCheck = resolveDailyCap(kv.daily_admission_cap);
     if (cur.screening_stage !== "admitted" || cur.admitted_day !== todayDay) {
-      const todayCount = await dbCount(
-        env,
-        "maz_waitlist",
-        `screening_stage=eq.admitted&admitted_day=eq.${encodeURIComponent(todayDay)}`
-      );
+      const todayCount = await countTodayAdmittedResilient(env, todayDay);
       if (todayCount >= dailyCapCheck) {
         return jsonErr(
           `سقف پذیرش امروز (${dailyCapCheck} نفر از حداکثر ۳ نفر در روز) پر شده است. برای حفظ کیفیت پذیرش، این پرونده را برای روز بعد نگه دارید.`,
@@ -736,29 +898,17 @@ async function apiCurationDecide(request, env, targetId, admin, ctx) {
     };
   }
 
-  await dbRequest(env, `maz_waitlist?telegram_user_id=eq.${encodeURIComponent(targetId)}`, {
-    method: "PATCH",
-    headers: { Prefer: "return=minimal" },
-    body: JSON.stringify(patch),
-  });
+  await dbPatchUserAdmin(env, targetId, patch);
 
   if (action === "admit" && dailyCapCheck !== null && (cur.screening_stage !== "admitted" || cur.admitted_day !== todayDay)) {
-    const postCount = await dbCount(
-      env,
-      "maz_waitlist",
-      `screening_stage=eq.admitted&admitted_day=eq.${encodeURIComponent(todayDay)}`
-    ).catch(() => dailyCapCheck);
+    const postCount = await countTodayAdmittedResilient(env, todayDay).catch(() => dailyCapCheck);
     if (postCount > dailyCapCheck) {
-      await dbRequest(env, `maz_waitlist?telegram_user_id=eq.${encodeURIComponent(targetId)}`, {
-        method: "PATCH",
-        headers: { Prefer: "return=minimal" },
-        body: JSON.stringify({
-          screening_stage: cur.screening_stage || "ready_for_admin",
-          admitted_at: cur.admitted_at || null,
-          admitted_day: cur.admitted_day || null,
-          app_access_granted: !!cur.app_access_granted,
-          updated_at: new Date().toISOString(),
-        }),
+      await dbPatchUserAdmin(env, targetId, {
+        screening_stage: cur.screening_stage || "ready_for_admin",
+        admitted_at: cur.admitted_at || null,
+        admitted_day: cur.admitted_day || null,
+        app_access_granted: !!cur.app_access_granted,
+        updated_at: new Date().toISOString(),
       }).catch(() => {});
       return jsonErr("سقف پذیرش هم‌زمان امروز تکمیل شد؛ لطفاً پرونده را فردا بررسی کنید.", 409);
     }
@@ -773,37 +923,34 @@ async function apiCurationDecide(request, env, targetId, admin, ctx) {
   return J({ ok: true, action, today_day: todayDay });
 }
 
-async function apiAdminSelfTest(env, admin, ctx) {
+async function apiAdminSelfTest(request, env, admin, ctx) {
+  const parsed = await readJsonBounded(request, 4096);
+  const resetPolicy = parsed.ok && parsed.data?.reset_policy === true;
   const uid = String(admin.id);
-  const cur = (
-    await dbRequest(env, `maz_waitlist?telegram_user_id=eq.${encodeURIComponent(uid)}&select=telegram_user_id,first_name`)
-  )?.[0];
+  const cur = await dbGetUserAdmin(env, uid);
   if (!cur) {
     return jsonErr("ابتدا با حساب تلگرام خودتان یک بار ربات را /start و شماره خود را تایید کنید.", 404);
   }
   const nowIso = new Date().toISOString();
-  await dbRequest(env, `maz_waitlist?telegram_user_id=eq.${encodeURIComponent(uid)}`, {
-    method: "PATCH",
-    headers: { Prefer: "return=minimal" },
-    body: JSON.stringify({
-      screening_invited: true,
-      screening_invited_at: nowIso,
-      screening_stage: "q_goal",
-      screening_goal: null,
-      screening_motivation: null,
-      screening_evidence: null,
-      screening_commitment: null,
-      signal_score: 0,
-      ai_score: null,
-      ai_verdict: null,
-      ai_summary: null,
-      total_score: 0,
-      admitted_at: null,
-      admitted_day: null,
-      app_access_granted: false,
-      admin_note: null,
-      updated_at: nowIso,
-    }),
+  await dbPatchUserAdmin(env, uid, {
+    screening_invited: true,
+    screening_invited_at: nowIso,
+    screening_stage: "q_goal",
+    screening_goal: null,
+    screening_motivation: null,
+    screening_evidence: null,
+    screening_commitment: null,
+    signal_score: 0,
+    ai_score: null,
+    ai_verdict: null,
+    ai_summary: null,
+    total_score: 0,
+    admitted_at: null,
+    admitted_day: null,
+    app_access_granted: false,
+    admin_note: null,
+    ...(resetPolicy ? { policy_version: null, policy_accepted_at: null, policy_signature: null } : {}),
+    updated_at: nowIso,
   });
 
   await enqueueOutbox(env, uid, "admin_self_test", {
@@ -813,7 +960,7 @@ async function apiAdminSelfTest(env, admin, ctx) {
       "اکنون ربات (/start) یا مینی‌اپ/اپلیکیشن اندروید را باز کنید.",
   });
   await scheduleRelayAndDrain(env, ctx);
-  await writeAudit(env, admin.label, "admin_self_test_reset", uid, {});
+  await writeAudit(env, admin.label, "admin_self_test_reset", uid, { reset_policy: resetPolicy });
   return J({ ok: true });
 }
 
@@ -824,12 +971,18 @@ async function apiAdminSelfTest(env, admin, ctx) {
 async function apiRelayList(env, url) {
   const uid = String(url.searchParams.get("user_id") || "").trim();
   if (!/^\d{1,20}$/.test(uid)) return jsonErr("شناسه کاربر نامعتبر است.", 400);
-  const rows =
-    (await dbRequest(
-      env,
-      `casper_relay_messages?telegram_user_id=eq.${encodeURIComponent(uid)}&select=*&order=created_at.asc&limit=80`
-    )) || [];
-  return J({ ok: true, rows });
+  try {
+    const rows =
+      (await dbRequest(
+        env,
+        `casper_relay_messages?telegram_user_id=eq.${encodeURIComponent(uid)}&select=*&order=created_at.asc&limit=80`
+      )) || [];
+    return J({ ok: true, rows });
+  } catch (e) {
+    if (!e?.missingTable) throw e;
+    const rows = await kvReadJsonArray(env, `relay:${uid}`);
+    return J({ ok: true, rows: rows.slice(-80) });
+  }
 }
 
 async function apiRelayReply(request, env, targetId, admin, ctx) {
@@ -844,56 +997,93 @@ async function apiRelayReply(request, env, targetId, admin, ctx) {
   )?.[0];
   if (!cur) return jsonErr("کاربر یافت نشد.", 404);
 
-  const inserted = await dbRequest(env, "casper_relay_messages", {
-    method: "POST",
-    headers: { Prefer: "return=representation" },
-    body: JSON.stringify({
+  let savedRow = null;
+  let usedNativeTable = false;
+  try {
+    const inserted = await dbRequest(env, "casper_relay_messages", {
+      method: "POST",
+      headers: { Prefer: "return=representation" },
+      body: JSON.stringify({
+        telegram_user_id: targetId,
+        sender_role: "admin",
+        body: text,
+        delivered_to_tg: false,
+      }),
+    });
+    savedRow = inserted?.[0] || null;
+    usedNativeTable = true;
+  } catch (e) {
+    if (!e?.missingTable) throw e;
+    const list = await kvReadJsonArray(env, `relay:${targetId}`);
+    savedRow = {
+      id: Date.now(),
       telegram_user_id: targetId,
       sender_role: "admin",
       body: text,
       delivered_to_tg: false,
-    }),
-  });
+      created_at: new Date().toISOString(),
+    };
+    list.push(savedRow);
+    if (list.length > 100) list.splice(0, list.length - 100);
+    await kvSet(env, `relay:${targetId}`, JSON.stringify(list));
+  }
 
   const outboxRow = await enqueueOutbox(env, targetId, "admin_relay_reply", {
     text: `پیام از مدیریت کاسپیر:\n\n${text}`,
   });
 
   const drainRes = await drainOutbox(env, 6).catch(() => ({ sent: 0 }));
-  if (drainRes.sent > 0 && inserted?.[0]?.id) {
-    await dbRequest(env, `casper_relay_messages?id=eq.${inserted[0].id}`, {
-      method: "PATCH",
-      headers: { Prefer: "return=minimal" },
-      body: JSON.stringify({ delivered_to_tg: true }),
-    }).catch(() => {});
+  if (drainRes.sent > 0 && savedRow) {
+    if (usedNativeTable && savedRow.id) {
+      await dbRequest(env, `casper_relay_messages?id=eq.${savedRow.id}`, {
+        method: "PATCH",
+        headers: { Prefer: "return=minimal" },
+        body: JSON.stringify({ delivered_to_tg: true }),
+      }).catch(() => {});
+    } else if (!usedNativeTable) {
+      savedRow.delivered_to_tg = true;
+    }
   } else {
     await scheduleRelayAndDrain(env, ctx);
   }
 
   await writeAudit(env, admin.label, "relay_reply", targetId, { outbox_id: outboxRow?.[0]?.id || null });
-  return J({ ok: true, message: inserted?.[0] || null, delivered_now: drainRes.sent > 0 });
+  return J({ ok: true, message: savedRow, delivered_now: drainRes.sent > 0 });
 }
 
 async function apiOutboxList(env) {
-  const [pendingCount, sentCount, failedCount, blockedCount, recent, kv] = await Promise.all([
-    dbCount(env, "maz_outbox", "status=eq.pending").catch(() => 0),
-    dbCount(env, "maz_outbox", "status=eq.sent").catch(() => 0),
-    dbCount(env, "maz_outbox", "status=eq.failed").catch(() => 0),
-    dbCount(env, "maz_outbox", "status=eq.blocked").catch(() => 0),
-    dbRequest(env, "maz_outbox?select=*&order=id.desc&limit=35").catch(() => []),
-    kvGetMany(env, ["bot_poll_at", "bot_last_error", "admin_cron_at", "bot_mode"]).catch(() => ({})),
-  ]);
-  return J({
-    ok: true,
-    counts: { pending: pendingCount, sent: sentCount, failed: failedCount, blocked: blockedCount },
-    rows: recent || [],
-    telemetry: {
-      bot_mode: kv.bot_mode || "poll",
-      bot_poll_at: kv.bot_poll_at || null,
-      admin_cron_at: kv.admin_cron_at || null,
-      bot_last_error: kv.bot_last_error || null,
-    },
-  });
+  const kv = await kvGetMany(env, ["bot_poll_at", "bot_last_error", "admin_cron_at", "bot_mode"]).catch(() => ({}));
+  const telemetry = {
+    bot_mode: kv.bot_mode || "poll",
+    bot_poll_at: kv.bot_poll_at || null,
+    admin_cron_at: kv.admin_cron_at || null,
+    bot_last_error: kv.bot_last_error || null,
+  };
+  try {
+    const [pendingCount, sentCount, failedCount, blockedCount, recent] = await Promise.all([
+      dbCount(env, "maz_outbox", "status=eq.pending"),
+      dbCount(env, "maz_outbox", "status=eq.sent"),
+      dbCount(env, "maz_outbox", "status=eq.failed"),
+      dbCount(env, "maz_outbox", "status=eq.blocked"),
+      dbRequest(env, "maz_outbox?select=*&order=id.desc&limit=35"),
+    ]);
+    return J({
+      ok: true,
+      counts: { pending: pendingCount, sent: sentCount, failed: failedCount, blocked: blockedCount },
+      rows: recent || [],
+      telemetry,
+    });
+  } catch (e) {
+    if (!e?.missingTable) {
+      return J({ ok: true, counts: { pending: 0, sent: 0, failed: 0, blocked: 0 }, rows: [], telemetry });
+    }
+    const fb = await kvReadJsonArray(env, "outbox_fallback");
+    const counts = { pending: 0, sent: 0, failed: 0, blocked: 0 };
+    for (const r of fb) {
+      if (r?.status in counts) counts[r.status]++;
+    }
+    return J({ ok: true, counts, rows: fb.slice(-35).reverse(), telemetry });
+  }
 }
 
 async function apiOutboxFlush(request, env, admin) {
@@ -901,21 +1091,108 @@ async function apiOutboxFlush(request, env, admin) {
   if (!parsed.ok) return jsonErr(parsed.error, parsed.status);
   const body = parsed.data;
   if (body?.retry_failed) {
-    await dbRequest(env, "maz_outbox?status=eq.failed", {
-      method: "PATCH",
-      headers: { Prefer: "return=minimal" },
-      body: JSON.stringify({
-        status: "pending",
-        attempts: 0,
-        next_retry_at: new Date().toISOString(),
-        updated_at: new Date().toISOString(),
-      }),
-    }).catch(() => {});
+    try {
+      await dbRequest(env, "maz_outbox?status=eq.failed", {
+        method: "PATCH",
+        headers: { Prefer: "return=minimal" },
+        body: JSON.stringify({
+          status: "pending",
+          attempts: 0,
+          next_retry_at: new Date().toISOString(),
+          updated_at: new Date().toISOString(),
+        }),
+      });
+    } catch (e) {
+      if (e?.missingTable) {
+        const fb = await kvReadJsonArray(env, "outbox_fallback");
+        let changed = false;
+        const nowIso = new Date().toISOString();
+        for (const r of fb) {
+          if (r?.status === "failed") {
+            r.status = "pending";
+            r.attempts = 0;
+            r.next_retry_at = nowIso;
+            r.updated_at = nowIso;
+            changed = true;
+          }
+        }
+        if (changed) await kvSet(env, "outbox_fallback", JSON.stringify(fb)).catch(() => {});
+      }
+    }
   }
   const drain = await drainOutbox(env, 25);
   await wakeBotPollNow(env).catch(() => {});
   await writeAudit(env, admin.label, "outbox_flush", null, drain);
   return J({ ok: true, ...drain });
+}
+
+async function enqueueOutboxKvFallback(env, row) {
+  try {
+    const queue = await kvReadJsonArray(env, "outbox_fallback");
+    if (row.dedup_key && queue.some((q) => q.dedup_key === row.dedup_key)) return [row];
+    const item = { id: Date.now() + Math.floor(Math.random() * 1000), ...row, created_at: new Date().toISOString() };
+    queue.push(item);
+    if (queue.length > 80) queue.splice(0, queue.length - 80);
+    await kvSet(env, "outbox_fallback", JSON.stringify(queue));
+    return [item];
+  } catch {
+    return null;
+  }
+}
+
+async function drainOutboxKvFallback(env, limit = 15) {
+  const queue = await kvReadJsonArray(env, "outbox_fallback");
+  if (!queue.length) return { attempted: 0, sent: 0 };
+  const now = Date.now();
+  let sent = 0;
+  let attempted = 0;
+  let dirty = false;
+
+  for (const item of queue) {
+    if (attempted >= limit) break;
+    if (item.status !== "pending") continue;
+    if (item.next_retry_at && Date.parse(item.next_retry_at) > now) continue;
+    attempted++;
+    const method = item.kind === "telegram_photo" ? "sendPhoto" : "sendMessage";
+    const r = await telegramRaw(env, method, item.payload || {}).catch((e) => ({ ok: false, code: 502, desc: e?.message || "tg_error" }));
+    dirty = true;
+    const t = Date.now();
+    if (r.ok) {
+      sent++;
+      item.status = "sent";
+      item.sent_at = new Date(t).toISOString();
+      item.last_error = null;
+      item.updated_at = item.sent_at;
+    } else if (r.code === 403 || /blocked|deactivated|chat not found/i.test(r.desc || "")) {
+      item.status = "blocked";
+      item.attempts = Number(item.attempts || 0) + 1;
+      item.last_error = String(r.desc || `TG ${r.code}`).slice(0, 200);
+      item.updated_at = new Date(t).toISOString();
+    } else if (r.code === 429) {
+      const waitSec = Math.max(2, Math.min(45, Number(r.retry_after || 3)));
+      item.next_retry_at = new Date(t + waitSec * 1000).toISOString();
+      item.last_error = `429 retry_after=${waitSec}s`;
+      item.updated_at = new Date(t).toISOString();
+      break;
+    } else {
+      const nextAttempts = Number(item.attempts || 0) + 1;
+      const dead = nextAttempts >= 6;
+      const backoffSec = Math.min(300, Math.pow(3, nextAttempts) * 5);
+      item.status = dead ? "failed" : "pending";
+      item.attempts = nextAttempts;
+      item.next_retry_at = new Date(t + backoffSec * 1000).toISOString();
+      item.last_error = String(r.desc || `TG ${r.code}`).slice(0, 200);
+      item.updated_at = new Date(t).toISOString();
+    }
+  }
+  if (dirty) {
+    const active = queue.filter((q) => q.status === "pending" || q.status === "failed");
+    const done = queue.filter((q) => q.status !== "pending" && q.status !== "failed");
+    const keepDone = Math.max(0, 80 - active.length);
+    const compacted = [...done.slice(-keepDone), ...active].slice(-80);
+    await kvSet(env, "outbox_fallback", JSON.stringify(compacted)).catch(() => {});
+  }
+  return { attempted, sent };
 }
 
 async function enqueueOutbox(env, chatId, kind, payload, dedupKey = null) {
@@ -930,81 +1207,97 @@ async function enqueueOutbox(env, chatId, kind, payload, dedupKey = null) {
     updated_at: new Date().toISOString(),
   };
   const path = dedupKey ? "maz_outbox?on_conflict=dedup_key" : "maz_outbox";
-  return dbRequest(env, path, {
-    method: "POST",
-    headers: {
-      Prefer: dedupKey ? "resolution=ignore-duplicates,return=representation" : "return=representation",
-    },
-    body: JSON.stringify(row),
-  }).catch(() => null);
+  try {
+    return await dbRequest(env, path, {
+      method: "POST",
+      headers: {
+        Prefer: dedupKey ? "resolution=ignore-duplicates,return=representation" : "return=representation",
+      },
+      body: JSON.stringify(row),
+    });
+  } catch (e) {
+    if (e?.missingTable) return enqueueOutboxKvFallback(env, row);
+    return null;
+  }
 }
 
 async function drainOutbox(env, limit = 15) {
   const nowIso = new Date().toISOString();
-  const rows = await dbRequest(
-    env,
-    `maz_outbox?status=eq.pending&next_retry_at=lte.${encodeURIComponent(nowIso)}&select=*&order=id.asc&limit=${limit}`
-  ).catch(() => null);
-  if (!Array.isArray(rows) || !rows.length) return { attempted: 0, sent: 0 };
+  let rows = null;
+  let tableUnavailable = false;
+  try {
+    rows = await dbRequest(
+      env,
+      `maz_outbox?status=eq.pending&next_retry_at=lte.${encodeURIComponent(nowIso)}&select=*&order=id.asc&limit=${limit}`
+    );
+  } catch (e) {
+    if (e?.missingTable) tableUnavailable = true;
+  }
+  if (tableUnavailable) return drainOutboxKvFallback(env, limit);
 
   let sent = 0;
-  for (const item of rows) {
-    const method = item.kind === "telegram_photo" ? "sendPhoto" : "sendMessage";
-    const r = await telegramRaw(env, method, item.payload || {});
-    const now = Date.now();
-    if (r.ok) {
-      sent++;
-      await dbRequest(env, `maz_outbox?id=eq.${item.id}`, {
-        method: "PATCH",
-        headers: { Prefer: "return=minimal" },
-        body: JSON.stringify({
-          status: "sent",
-          sent_at: new Date(now).toISOString(),
-          last_error: null,
-          updated_at: new Date(now).toISOString(),
-        }),
-      }).catch(() => {});
-    } else if (r.code === 403 || /blocked|deactivated|chat not found/i.test(r.desc || "")) {
-      await dbRequest(env, `maz_outbox?id=eq.${item.id}`, {
-        method: "PATCH",
-        headers: { Prefer: "return=minimal" },
-        body: JSON.stringify({
-          status: "blocked",
-          attempts: Number(item.attempts || 0) + 1,
-          last_error: String(r.desc || `TG ${r.code}`).slice(0, 200),
-          updated_at: new Date(now).toISOString(),
-        }),
-      }).catch(() => {});
-    } else if (r.code === 429) {
-      const waitSec = Math.max(2, Math.min(45, Number(r.retry_after || 3)));
-      await dbRequest(env, `maz_outbox?id=eq.${item.id}`, {
-        method: "PATCH",
-        headers: { Prefer: "return=minimal" },
-        body: JSON.stringify({
-          next_retry_at: new Date(now + waitSec * 1000).toISOString(),
-          last_error: `429 retry_after=${waitSec}s`,
-          updated_at: new Date(now).toISOString(),
-        }),
-      }).catch(() => {});
-      break;
-    } else {
-      const nextAttempts = Number(item.attempts || 0) + 1;
-      const dead = nextAttempts >= 6;
-      const backoffSec = Math.min(300, Math.pow(3, nextAttempts) * 5);
-      await dbRequest(env, `maz_outbox?id=eq.${item.id}`, {
-        method: "PATCH",
-        headers: { Prefer: "return=minimal" },
-        body: JSON.stringify({
-          status: dead ? "failed" : "pending",
-          attempts: nextAttempts,
-          next_retry_at: new Date(now + backoffSec * 1000).toISOString(),
-          last_error: String(r.desc || `TG ${r.code}`).slice(0, 200),
-          updated_at: new Date(now).toISOString(),
-        }),
-      }).catch(() => {});
+  let attempted = 0;
+  if (Array.isArray(rows) && rows.length) {
+    attempted = rows.length;
+    for (const item of rows) {
+      const method = item.kind === "telegram_photo" ? "sendPhoto" : "sendMessage";
+      const r = await telegramRaw(env, method, item.payload || {}).catch((e) => ({ ok: false, code: 502, desc: e?.message || "tg_error" }));
+      const now = Date.now();
+      if (r.ok) {
+        sent++;
+        await dbRequest(env, `maz_outbox?id=eq.${item.id}`, {
+          method: "PATCH",
+          headers: { Prefer: "return=minimal" },
+          body: JSON.stringify({
+            status: "sent",
+            sent_at: new Date(now).toISOString(),
+            last_error: null,
+            updated_at: new Date(now).toISOString(),
+          }),
+        }).catch(() => {});
+      } else if (r.code === 403 || /blocked|deactivated|chat not found/i.test(r.desc || "")) {
+        await dbRequest(env, `maz_outbox?id=eq.${item.id}`, {
+          method: "PATCH",
+          headers: { Prefer: "return=minimal" },
+          body: JSON.stringify({
+            status: "blocked",
+            attempts: Number(item.attempts || 0) + 1,
+            last_error: String(r.desc || `TG ${r.code}`).slice(0, 200),
+            updated_at: new Date(now).toISOString(),
+          }),
+        }).catch(() => {});
+      } else if (r.code === 429) {
+        const waitSec = Math.max(2, Math.min(45, Number(r.retry_after || 3)));
+        await dbRequest(env, `maz_outbox?id=eq.${item.id}`, {
+          method: "PATCH",
+          headers: { Prefer: "return=minimal" },
+          body: JSON.stringify({
+            next_retry_at: new Date(now + waitSec * 1000).toISOString(),
+            last_error: `429 retry_after=${waitSec}s`,
+            updated_at: new Date(now).toISOString(),
+          }),
+        }).catch(() => {});
+        break;
+      } else {
+        const nextAttempts = Number(item.attempts || 0) + 1;
+        const dead = nextAttempts >= 6;
+        const backoffSec = Math.min(300, Math.pow(3, nextAttempts) * 5);
+        await dbRequest(env, `maz_outbox?id=eq.${item.id}`, {
+          method: "PATCH",
+          headers: { Prefer: "return=minimal" },
+          body: JSON.stringify({
+            status: dead ? "failed" : "pending",
+            attempts: nextAttempts,
+            next_retry_at: new Date(now + backoffSec * 1000).toISOString(),
+            last_error: String(r.desc || `TG ${r.code}`).slice(0, 200),
+            updated_at: new Date(now).toISOString(),
+          }),
+        }).catch(() => {});
+      }
     }
   }
-  return { attempted: rows.length, sent };
+  const fbRes = await drainOutboxKvFallback(env, Math.max(1, limit - attempted)).catch(() => ({ attempted: 0, sent: 0 }));
+  return { attempted: attempted + fbRes.attempted, sent: sent + fbRes.sent };
 }
 
 async function scheduleRelayAndDrain(env, ctx) {
@@ -1059,23 +1352,11 @@ function buildUsersFilter(url) {
   return params.join("&");
 }
 
-async function apiUsers(env, url) {
-  const pageSize = 25;
-  const page = Math.max(0, Number(url.searchParams.get("page") || 0) || 0);
-  const filter = buildUsersFilter(url);
-  const baseQuery = filter ? `${filter}&` : "";
-
-  const total = await dbCount(env, "maz_waitlist", filter);
-  const rowsRaw =
-    (await dbRequest(
-      env,
-      `maz_waitlist?${baseQuery}select=telegram_user_id,first_name,username,status,screening_stage,total_score,app_access_granted,policy_accepted_at,screening_invited,phone_number,created_at&order=created_at.desc&limit=${pageSize}&offset=${page * pageSize}`
-    )) || [];
-
-  const rows = rowsRaw.map((r) => ({
+function projectUserRow(r) {
+  return {
     telegram_user_id: r.telegram_user_id,
-    first_name: r.first_name,
-    username: r.username,
+    first_name: r.first_name || null,
+    username: r.username || null,
     status: r.status,
     screening_stage: r.screening_stage || "not_started",
     total_score: Number(r.total_score || 0),
@@ -1084,19 +1365,55 @@ async function apiUsers(env, url) {
     screening_invited: !!r.screening_invited,
     phone: maskPhone(r.phone_number),
     created_at: r.created_at,
-  }));
+  };
+}
 
-  return J({ total, page_size: pageSize, rows });
+async function apiUsers(env, url) {
+  const pageSize = 25;
+  const page = Math.max(0, Number(url.searchParams.get("page") || 0) || 0);
+  const filter = buildUsersFilter(url);
+  const baseQuery = filter ? `${filter}&` : "";
+
+  try {
+    const [total, rowsRaw] = await Promise.all([
+      dbCount(env, "maz_waitlist", filter),
+      fetchWaitlistMerged(env, `${baseQuery}order=created_at.desc&limit=${pageSize}&offset=${page * pageSize}`),
+    ]);
+    return J({ total, page_size: pageSize, rows: rowsRaw.map(projectUserRow) });
+  } catch (e) {
+    if (!e?.missingColumn && e?.status !== 400) throw e;
+    const status = url.searchParams.get("status") || "";
+    const stage = url.searchParams.get("stage") || "";
+    const qRaw = (url.searchParams.get("q") || "").trim().toLowerCase();
+    const baseFilter = VALID_STATUSES.includes(status) ? `status=eq.${status}&` : "";
+    const allRows = await fetchWaitlistMerged(env, `${baseFilter}order=created_at.desc&limit=500`);
+    const filtered = allRows.filter((r) => {
+      if (VALID_STAGES.includes(stage) && (r.screening_stage || "not_started") !== stage) return false;
+      return matchesSearchQ(r, qRaw);
+    });
+    const slice = filtered.slice(page * pageSize, (page + 1) * pageSize);
+    return J({ total: filtered.length, page_size: pageSize, rows: slice.map(projectUserRow) });
+  }
 }
 
 async function apiUsersExport(env, url, admin) {
   const filter = buildUsersFilter(url);
   const baseQuery = filter ? `${filter}&` : "";
-  const rows =
-    (await dbRequest(
-      env,
-      `maz_waitlist?${baseQuery}select=telegram_user_id,first_name,username,lang,status,screening_stage,total_score,app_access_granted,phone_number,referred_by,verified_at,admitted_at,created_at&order=created_at.desc&limit=5000`
-    )) || [];
+  let rows = [];
+  try {
+    rows = await fetchWaitlistMerged(env, `${baseQuery}order=created_at.desc&limit=5000`);
+  } catch (e) {
+    if (!e?.missingColumn && e?.status !== 400) throw e;
+    const status = url.searchParams.get("status") || "";
+    const stage = url.searchParams.get("stage") || "";
+    const qRaw = (url.searchParams.get("q") || "").trim().toLowerCase();
+    const baseFilter = VALID_STATUSES.includes(status) ? `status=eq.${status}&` : "";
+    const allRows = await fetchWaitlistMerged(env, `${baseFilter}order=created_at.desc&limit=5000`);
+    rows = allRows.filter((r) => {
+      if (VALID_STAGES.includes(stage) && (r.screening_stage || "not_started") !== stage) return false;
+      return matchesSearchQ(r, qRaw);
+    });
+  }
 
   const lines = [
     ["telegram_user_id", "first_name", "username", "lang", "status", "screening_stage", "total_score", "app_access_granted", "phone_masked", "referred_by", "verified_at", "admitted_at", "created_at"].join(","),
@@ -1145,16 +1462,32 @@ async function apiUserMessage(request, env, targetId, admin, ctx) {
   if (!row) return jsonErr("کاربر یافت نشد.", 404);
 
   const text = rawText.replace(/\{name\}/g, row.first_name || "عضو گرامی");
-  await dbRequest(env, "casper_relay_messages", {
-    method: "POST",
-    headers: { Prefer: "return=minimal" },
-    body: JSON.stringify({
-      telegram_user_id: targetId,
-      sender_role: "admin",
-      body: text,
-      delivered_to_tg: true,
-    }),
-  }).catch(() => {});
+  try {
+    await dbRequest(env, "casper_relay_messages", {
+      method: "POST",
+      headers: { Prefer: "return=minimal" },
+      body: JSON.stringify({
+        telegram_user_id: targetId,
+        sender_role: "admin",
+        body: text,
+        delivered_to_tg: true,
+      }),
+    });
+  } catch (e) {
+    if (e?.missingTable) {
+      const list = await kvReadJsonArray(env, `relay:${targetId}`);
+      list.push({
+        id: Date.now(),
+        telegram_user_id: targetId,
+        sender_role: "admin",
+        body: text,
+        delivered_to_tg: true,
+        created_at: new Date().toISOString(),
+      });
+      if (list.length > 100) list.splice(0, list.length - 100);
+      await kvSet(env, `relay:${targetId}`, JSON.stringify(list)).catch(() => {});
+    }
+  }
 
   const direct = await telegramRaw(env, "sendMessage", { chat_id: targetId, text });
   if (!direct.ok) {
@@ -1173,45 +1506,42 @@ async function apiUserReveal(env, targetId, admin) {
 }
 
 async function apiUserErase(env, targetId, admin) {
-  const cur = (await dbRequest(env, `maz_waitlist?telegram_user_id=eq.${encodeURIComponent(targetId)}&select=session_version`))?.[0];
+  const cur = await dbGetUserAdmin(env, targetId);
   const nextVer = Number(cur?.session_version || 1) + 1;
-  await dbRequest(env, `maz_waitlist?telegram_user_id=eq.${encodeURIComponent(targetId)}`, {
-    method: "PATCH",
-    headers: { Prefer: "return=minimal" },
-    body: JSON.stringify({
-      first_name: null,
-      username: null,
-      phone_number: null,
-      otp_hash: null,
-      otp_expires_at: null,
-      attempts: 0,
-      consent_at: null,
-      verified_at: null,
-      invite_at: null,
-      screening_stage: "not_started",
-      screening_goal: null,
-      screening_motivation: null,
-      screening_evidence: null,
-      screening_commitment: null,
-      signal_score: 0,
-      ai_score: null,
-      ai_verdict: null,
-      ai_summary: null,
-      total_score: 0,
-      admitted_at: null,
-      admitted_day: null,
-      app_access_granted: false,
-      policy_version: null,
-      policy_accepted_at: null,
-      policy_signature: null,
-      screening_invited: false,
-      screening_invited_at: null,
-      admin_note: null,
-      session_version: nextVer,
-      status: "declined",
-      updated_at: new Date().toISOString(),
-    }),
+  await dbPatchUserAdmin(env, targetId, {
+    first_name: null,
+    username: null,
+    phone_number: null,
+    otp_hash: null,
+    otp_expires_at: null,
+    attempts: 0,
+    consent_at: null,
+    verified_at: null,
+    invite_at: null,
+    screening_stage: "not_started",
+    screening_goal: null,
+    screening_motivation: null,
+    screening_evidence: null,
+    screening_commitment: null,
+    signal_score: 0,
+    ai_score: null,
+    ai_verdict: null,
+    ai_summary: null,
+    total_score: 0,
+    admitted_at: null,
+    admitted_day: null,
+    app_access_granted: false,
+    policy_version: null,
+    policy_accepted_at: null,
+    policy_signature: null,
+    screening_invited: false,
+    screening_invited_at: null,
+    admin_note: null,
+    session_version: nextVer,
+    status: "declined",
+    updated_at: new Date().toISOString(),
   });
+  await kvSet(env, `u_meta:${targetId}`, "{}").catch(() => {});
   await writeAudit(env, admin.label, "erase_user", targetId, {});
   return J({ ok: true });
 }
@@ -1289,11 +1619,11 @@ async function apiPhoto(request, env) {
 
 async function apiBroadcastsList(env) {
   const broadcasts =
-    (await dbRequest(env, "maz_broadcasts?select=*&order=id.desc&limit=25")) || [];
+    (await dbRequest(env, "maz_broadcasts?select=*&order=id.desc&limit=25").catch(() => [])) || [];
   const rows = [];
   for (const b of broadcasts) {
     const targets =
-      (await dbRequest(env, `maz_broadcast_targets?broadcast_id=eq.${b.id}&select=status`)) || [];
+      (await dbRequest(env, `maz_broadcast_targets?broadcast_id=eq.${b.id}&select=status`).catch(() => [])) || [];
     const counts = { pending: 0, sent: 0, blocked: 0, failed: 0 };
     for (const t of targets) {
       if (counts[t.status] !== undefined) counts[t.status]++;
@@ -1864,8 +2194,14 @@ async function apiBotTexts(env, admin) {
 }
 
 async function apiAudit(env) {
-  const rows = (await dbRequest(env, "maz_audit_log?select=*&order=created_at.desc&limit=50")) || [];
-  return J({ rows });
+  try {
+    const rows = (await dbRequest(env, "maz_audit_log?select=*&order=created_at.desc&limit=50")) || [];
+    return J({ rows });
+  } catch (e) {
+    if (!e?.missingTable) throw e;
+    const rows = await kvReadJsonArray(env, "audit_fallback");
+    return J({ rows: rows.slice(0, 50) });
+  }
 }
 
 // ============================================================================
@@ -1978,7 +2314,25 @@ async function dbRequest(env, path, options = {}) {
     ...(sig && !options.signal ? { signal: sig } : {}),
   });
   if (!r.ok) {
-    throw new Error(`Supabase HTTP ${r.status}`);
+    const errTxt = await r.text().catch(() => "");
+    let errJson = null;
+    try {
+      errJson = errTxt ? JSON.parse(errTxt) : null;
+    } catch {}
+    const pgCode = String(errJson?.code || "");
+    const msg = String(errJson?.message || errTxt || "");
+    const mCol =
+      msg.match(/Could not find the '([^']+)' column of '[^']+' in the schema cache/i) ||
+      msg.match(/column "([^"]+)" of relation "[^"]+" does not exist/i) ||
+      msg.match(/column [^.]+\.([a-zA-Z0-9_]+) does not exist/i);
+    const missingColumn = mCol ? mCol[1] : null;
+    const missingTable = r.status === 404 || pgCode === "PGRST205" || /Could not find the table/i.test(msg);
+    const err = new Error(`Supabase HTTP ${r.status}`);
+    err.status = r.status;
+    err.pgCode = pgCode;
+    err.missingColumn = missingColumn;
+    err.missingTable = missingTable;
+    throw err;
   }
   if (r.status === 204) return null;
   const txt = await r.text();
@@ -1995,7 +2349,25 @@ async function dbCount(env, table, query = "") {
     headers,
     ...(sig ? { signal: sig } : {}),
   });
-  if (!r.ok) throw new Error(`Supabase HTTP ${r.status}`);
+  if (!r.ok) {
+    const errTxt = await r.text().catch(() => "");
+    let errJson = null;
+    try {
+      errJson = errTxt ? JSON.parse(errTxt) : null;
+    } catch {}
+    const pgCode = String(errJson?.code || "");
+    const msg = String(errJson?.message || errTxt || "");
+    const mCol =
+      msg.match(/Could not find the '([^']+)' column of '[^']+' in the schema cache/i) ||
+      msg.match(/column "([^"]+)" of relation "[^"]+" does not exist/i) ||
+      msg.match(/column [^.]+\.([a-zA-Z0-9_]+) does not exist/i);
+    const err = new Error(`Supabase HTTP ${r.status}`);
+    err.status = r.status;
+    err.pgCode = pgCode;
+    err.missingColumn = mCol ? mCol[1] : null;
+    err.missingTable = r.status === 404 || pgCode === "PGRST205" || /Could not find the table/i.test(msg);
+    throw err;
+  }
   return Number(r.headers.get("content-range")?.split("/")[1]) || 0;
 }
 
@@ -2016,17 +2388,128 @@ const kvSet = (env, key, value) =>
     body: JSON.stringify({ key, value: String(value), updated_at: new Date().toISOString() }),
   });
 
+async function kvReadJsonArray(env, key) {
+  try {
+    const raw = await kvGet(env, key);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function mergeUserMeta(sqlRow, metaRaw) {
+  if (!sqlRow) return null;
+  let meta = {};
+  if (metaRaw) {
+    try {
+      meta = JSON.parse(metaRaw) || {};
+    } catch {}
+  }
+  const merged = { ...sqlRow };
+  for (const [k, v] of Object.entries(meta)) {
+    if (v !== undefined && (!(k in merged) || merged[k] === null)) {
+      merged[k] = v;
+    }
+  }
+  return merged;
+}
+
+async function dbGetUserAdmin(env, id) {
+  const [rows, metaRaw] = await Promise.all([
+    dbRequest(env, `maz_waitlist?telegram_user_id=eq.${encodeURIComponent(id)}&select=*`),
+    kvGet(env, `u_meta:${id}`).catch(() => null),
+  ]);
+  return mergeUserMeta(rows?.[0] || null, metaRaw);
+}
+
+async function fetchWaitlistMerged(env, query) {
+  const sqlRows = (await dbRequest(env, `maz_waitlist?${query}&select=*`)) || [];
+  if (!sqlRows.length) return [];
+  const keys = sqlRows.map((r) => `u_meta:${r.telegram_user_id}`);
+  const metas = {};
+  for (let i = 0; i < keys.length; i += 80) {
+    const chunk = keys.slice(i, i + 80);
+    const part = await kvGetMany(env, chunk).catch(() => ({}));
+    Object.assign(metas, part);
+  }
+  return sqlRows.map((r) => mergeUserMeta(r, metas[`u_meta:${r.telegram_user_id}`]));
+}
+
+async function dbPatchUserAdmin(env, id, patch) {
+  const q = `maz_waitlist?telegram_user_id=eq.${encodeURIComponent(String(id))}`;
+  let activePatch = { ...patch };
+  const stripped = {};
+  let sqlRows = null;
+
+  for (let i = 0; i < 32; i++) {
+    try {
+      if (!Object.keys(activePatch).length) {
+        sqlRows = await dbRequest(env, `${q}&select=*`);
+        break;
+      }
+      sqlRows = await dbRequest(env, q, {
+        method: "PATCH",
+        headers: { Prefer: "return=representation" },
+        body: JSON.stringify(activePatch),
+      });
+      break;
+    } catch (e) {
+      if (e?.missingColumn && Object.prototype.hasOwnProperty.call(activePatch, e.missingColumn)) {
+        stripped[e.missingColumn] = activePatch[e.missingColumn];
+        delete activePatch[e.missingColumn];
+        continue;
+      }
+      throw e;
+    }
+  }
+
+  const sqlRow = sqlRows?.[0] || null;
+  const existingMetaRaw = await kvGet(env, `u_meta:${id}`).catch(() => null);
+  let meta = {};
+  if (existingMetaRaw) {
+    try {
+      meta = JSON.parse(existingMetaRaw) || {};
+    } catch {}
+  }
+  let metaDirty = false;
+  for (const k of Object.keys(activePatch)) {
+    if (k in meta) {
+      delete meta[k];
+      metaDirty = true;
+    }
+  }
+  for (const [k, v] of Object.entries(stripped)) {
+    meta[k] = v;
+    metaDirty = true;
+  }
+  if (metaDirty) {
+    await kvSet(env, `u_meta:${id}`, JSON.stringify(meta)).catch(() => {});
+  }
+  return { ...(sqlRow || {}), ...meta, ...stripped };
+}
+
 async function writeAudit(env, adminEmail, action, targetId, details) {
-  await dbRequest(env, "maz_audit_log", {
-    method: "POST",
-    headers: { Prefer: "return=minimal" },
-    body: JSON.stringify({
-      admin_email: String(adminEmail || "admin"),
-      action: String(action),
-      target_id: targetId ? String(targetId) : null,
-      details: details || {},
-    }),
-  });
+  const row = {
+    admin_email: String(adminEmail || "admin"),
+    action: String(action),
+    target_id: targetId ? String(targetId) : null,
+    details: details || {},
+  };
+  try {
+    await dbRequest(env, "maz_audit_log", {
+      method: "POST",
+      headers: { Prefer: "return=minimal" },
+      body: JSON.stringify(row),
+    });
+  } catch (e) {
+    if (e?.missingTable) {
+      const logs = await kvReadJsonArray(env, "audit_fallback");
+      logs.unshift({ id: Date.now(), ...row, created_at: new Date().toISOString() });
+      if (logs.length > 50) logs.length = 50;
+      await kvSet(env, "audit_fallback", JSON.stringify(logs)).catch(() => {});
+    }
+  }
 }
 
 async function telegramRaw(env, method, payload) {
@@ -2069,7 +2552,7 @@ async function hmacRaw(key, msg) {
 }
 
 async function verifyTelegramInitData(env, raw) {
-  if (!env.TELEGRAM_BOT_TOKEN || !raw || raw.length > 4096) return null;
+  if (!env.TELEGRAM_BOT_TOKEN || !raw || raw.length > 8192) return null;
   const p = new URLSearchParams(raw);
   const hash = p.get("hash");
   if (!hash) return null;
@@ -2100,6 +2583,15 @@ const b64uDecode = (s) => {
   const pad = s.replace(/-/g, "+").replace(/_/g, "/") + "===".slice((s.length + 3) % 4);
   return Uint8Array.from(atob(pad), (c) => c.charCodeAt(0));
 };
+function decodeB64uUtf8(raw) {
+  try {
+    const clean = String(raw || "").trim();
+    if (!clean || clean.length > 16384) return "";
+    return new TextDecoder().decode(b64uDecode(clean));
+  } catch {
+    return "";
+  }
+}
 
 async function signToken(secret, payload) {
   const body = b64u(new TextEncoder().encode(JSON.stringify(payload)));
@@ -2146,7 +2638,7 @@ const HTML = String.raw`<!doctype html>
 <title>کاسپیر · میز گزینش و مدیریت</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Vazirmatn:wght@400;500;600;700;800&display=swap" media="print" onload="this.media='all'">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Vazirmatn:wght@400;500;600;700;800&display=swap">
 <script src="https://telegram.org/js/telegram-web-app.js" defer></script>
 <style>
 :root{
@@ -2259,11 +2751,16 @@ details{margin:8px 0}summary{cursor:pointer;color:var(--mu)}
 </head>
 <body>
 <div id="auth-gate" hidden>
- <div class="card" style="max-width:420px;width:100%">
+ <div class="card" style="max-width:440px;width:100%">
   <div class="wm" style="margin-bottom:8px;justify-content:center"><i></i>کاسپیر</div>
   <h2 id="ag-title">احراز هویت میز مدیریت</h2>
   <p id="ag-msg" class="mu">در حال بررسی نشست مدیریتی تلگرام...</p>
-  <button id="ag-retry" class="p" style="margin-top:10px" hidden>تلاش دوباره با تلگرام</button>
+  <button id="ag-retry" class="p" style="margin-top:10px;width:100%" hidden>تلاش دوباره با تلگرام</button>
+  <div style="margin-top:14px;padding-top:12px;border-top:1px solid var(--ln);text-align:right">
+   <label for="ag-token" class="mu" style="display:block;margin-bottom:6px">ورود دستی با لینک /panel یا توکن یک‌بارمصرف:</label>
+   <input id="ag-token" dir="ltr" class="mono" placeholder="https://.../login?t=... یا توکن">
+   <button id="ag-token-btn" style="margin-top:8px;width:100%">ورود با لینک یا توکن</button>
+  </div>
  </div>
 </div>
 
@@ -2451,6 +2948,30 @@ function el(t,c,x){var e=document.createElement(t);if(c)e.className=c;if(x!=null
 var NL=String.fromCharCode(10);
 /* Bearers strictly in JS memory; regular browsers rely on HttpOnly cookie */
 var authToken="";
+var rawTgInit="";
+function extractTgDataSync(){
+ try{
+  var h=new URLSearchParams((location.hash||"").replace(/^#/,"")).get("tgWebAppData");
+  if(h){rawTgInit=h;try{sessionStorage.setItem("casper_adm_tgd",h)}catch(e){}return h}
+  var s=new URLSearchParams(location.search||"").get("tgWebAppData");
+  if(s){rawTgInit=s;try{sessionStorage.setItem("casper_adm_tgd",s)}catch(e){}return s}
+  if(window.Telegram&&window.Telegram.WebApp&&window.Telegram.WebApp.initData){
+   rawTgInit=window.Telegram.WebApp.initData;
+   try{sessionStorage.setItem("casper_adm_tgd",rawTgInit)}catch(e){}
+   return rawTgInit;
+  }
+  return rawTgInit||sessionStorage.getItem("casper_adm_tgd")||"";
+ }catch(e){return rawTgInit||""}
+}
+extractTgDataSync();
+function b64uStr(str){
+ try{
+  var bytes=new TextEncoder().encode(String(str||""));
+  var bin="",i;
+  for(i=0;i<bytes.length;i++)bin+=String.fromCharCode(bytes[i]);
+  return btoa(bin).replace(/\+/g,"-").replace(/\//g,"_").replace(/=+$/,"");
+ }catch(e){return ""}
+}
 
 function syncTheme(){
  var tg=window.Telegram&&window.Telegram.WebApp;
@@ -2474,14 +2995,24 @@ function authHeaders(base){
  return h;
 }
 
+function showAuthGate(title,msg){
+ $("#ag-title").textContent=title||"نشست مدیریتی فعال نیست";
+ $("#ag-msg").textContent=msg||"در ربات تلگرام دستور /panel را ارسال کنید و لینک یا دکمه ورود را بزنید.";
+ $("#ag-retry").hidden=false;
+ $("#auth-gate").hidden=false;
+}
+
 function tryTelegramLogin(){
  var tg=window.Telegram&&window.Telegram.WebApp;
- var init=tg&&tg.initData?tg.initData:"";
+ var init=(tg&&tg.initData)||extractTgDataSync();
  if(!init)return Promise.resolve(false);
- try{tg.ready();tg.expand();syncTheme()}catch(e){}
+ try{if(tg){tg.ready();tg.expand();syncTheme()}}catch(e){}
+ var hdrs={"Content-Type":"application/json","X-MAZ-Admin":"1"};
+ var b64=b64uStr(init);
+ if(b64)hdrs["X-Tg-InitData-B64"]=b64;
  return fetch("/api/auth/telegram",{
   method:"POST",
-  headers:{"Content-Type":"application/json","X-MAZ-Admin":"1"},
+  headers:hdrs,
   body:JSON.stringify({initData:init})
  }).then(function(r){
   return r.json().catch(function(){return{}}).then(function(d){
@@ -2491,12 +3022,28 @@ function tryTelegramLogin(){
    return true;
   });
  }).catch(function(e){
-  $("#ag-title").textContent="دسترسی مدیریتی احراز نشد";
-  $("#ag-msg").textContent=e.message||"در ربات تلگرام دستور /panel را بفرستید و از دکمه جدید استفاده کنید.";
-  $("#ag-retry").hidden=false;
-  $("#auth-gate").hidden=false;
+  showAuthGate("دسترسی مدیریتی احراز نشد",e.message||"در ربات تلگرام دستور /panel را بفرستید و از دکمه یا لینک ورود استفاده کنید.");
   return false;
  });
+}
+
+function loginWithManualToken(raw){
+ var val=(raw||"").trim();
+ if(!val){toast("لینک یا توکن ورود را وارد کنید.",true);return Promise.resolve(false)}
+ return fetch("/api/auth/token",{
+  method:"POST",
+  headers:{"Content-Type":"application/json","X-MAZ-Admin":"1"},
+  body:JSON.stringify({token:val})
+ }).then(function(r){
+  return r.json().catch(function(){return{}}).then(function(d){
+   if(!r.ok||!d.session_token)throw new Error(d.error||"توکن نامعتبر یا منقضی شده است");
+   authToken=d.session_token;
+   $("#ag-token").value="";
+   $("#auth-gate").hidden=true;
+   toast("نشست مدیریتی فعال شد ✓");
+   return true;
+  });
+ }).catch(function(e){fail(e);return false});
 }
 
 function api(p,o,retried){
@@ -2509,10 +3056,7 @@ function api(p,o,retried){
   if(r.status===401&&!retried){
    return tryTelegramLogin().then(function(ok){
     if(ok)return api(p,o,true);
-    $("#ag-title").textContent="نشست مدیریتی فعال نیست";
-    $("#ag-msg").textContent="در ربات تلگرام دستور /panel را ارسال کنید و از دکمه یا لینک ورود استفاده کنید.";
-    $("#ag-retry").hidden=false;
-    $("#auth-gate").hidden=false;
+    showAuthGate("نشست مدیریتی فعال نیست","در ربات تلگرام دستور /panel را ارسال کنید و از دکمه یا لینک ورود استفاده کنید.");
     throw new Error("نشست مدیریتی معتبر نیست.");
    });
   }
@@ -2957,22 +3501,36 @@ $("#acs").onclick=function(){act("/api/settings",{admin_chat:$("#ac").value.trim
 $("#act").onclick=function(){api("/api/settings/test",{json:{}}).then(function(){toast("پیام آزمایشی ارسال شد ✓")}).catch(fail)};
 function audit(){api("/api/audit").then(function(d){var a=$("#au");a.textContent="";d.rows.slice(0,12).forEach(function(r){a.appendChild(el("div","",fdt(r.created_at)+" · "+r.admin_email+" · "+r.action))})}).catch(function(){})}
 
-$("#ag-retry").onclick=function(){tryTelegramLogin().then(function(ok){if(ok)go("curation")})};
-addEventListener("hashchange",function(){var h=(location.hash||"#curation").slice(1).replace(/[^a-z]/g,"")||"curation";if($("#v-"+h)&&$("#v-"+h).hidden)go(h)});
+function activeTab(){
+ var raw=(location.hash||"#curation").slice(1);
+ if(raw.indexOf("tgWebAppData")>=0)return "curation";
+ var h=raw.replace(/[^a-z]/g,"")||"curation";
+ return $("#v-"+h)?h:"curation";
+}
+$("#ag-retry").onclick=function(){tryTelegramLogin().then(function(ok){if(ok)go(activeTab())})};
+$("#ag-token-btn").onclick=function(){var b=this;b.disabled=true;loginWithManualToken($("#ag-token").value).then(function(ok){b.disabled=false;if(ok)go(activeTab())})};
+addEventListener("hashchange",function(){var h=activeTab();if($("#v-"+h)&&$("#v-"+h).hidden)go(h)});
 chips();
 (function boot(){
- var initHash=(location.hash||"#curation").slice(1).replace(/[^a-z]/g,"")||"curation";
- var tg=window.Telegram&&window.Telegram.WebApp;
- if(!authToken&&tg&&tg.initData){
+ var initHash=activeTab();
+ var init=extractTgDataSync();
+ if(!authToken&&init){
   $("#auth-gate").hidden=false;
   tryTelegramLogin().then(function(ok){if(ok)go(initHash)});
- }else{
-  go(initHash);
+  return;
  }
+ setTimeout(function(){
+  if(!authToken&&!$("#auth-gate").hidden&&window.Telegram&&window.Telegram.WebApp&&window.Telegram.WebApp.initData){
+   tryTelegramLogin().then(function(ok){if(ok)go(initHash)});
+  }
+ },250);
+ go(initHash);
 })();
 </script>
 </body>
 </html>
+
+
 
 
 
