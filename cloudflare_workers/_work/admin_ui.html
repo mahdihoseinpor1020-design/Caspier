@@ -446,10 +446,35 @@ function loginWithManualToken(raw){
  }).catch(function(e){fail(e);return false});
 }
 
+var viewCtrls={},admSwrMem={};
+function nextSignal(k){
+ try{if(viewCtrls[k])viewCtrls[k].abort()}catch(e){}
+ if(typeof AbortController==="function"){var c=new AbortController();viewCtrls[k]=c;return c.signal}
+ return undefined;
+}
+function admSwrSave(k,v){
+ admSwrMem[k]={ts:Date.now(),data:v};
+ try{localStorage.setItem("casper_adm_swr_v1_"+k,JSON.stringify({ts:Date.now(),data:v}))}catch(e){}
+}
+function admSwrRead(k){
+ var m=admSwrMem[k];
+ if(m&&Date.now()-m.ts<600000)return m.data;
+ try{
+  var raw=localStorage.getItem("casper_adm_swr_v1_"+k);
+  if(!raw)return null;
+  var p=JSON.parse(raw);
+  if(!p||Date.now()-Number(p.ts||0)>600000)return null;
+  admSwrMem[k]=p;
+  return p.data;
+ }catch(e){return null}
+}
+function isAbortErr(e){return Boolean(e&&(e.name==="AbortError"||String(e.message||"").indexOf("aborted")>=0))}
+
 function api(p,o,retried){
  o=o||{};
  var headers=authHeaders(o.json!==undefined?{"Content-Type":"application/json"}:o.form?{}:o.method==="POST"?{"Content-Type":"application/json"}:{});
  var fetchOpt={method:o.method||(o.json!==undefined||o.form?"POST":"GET"),headers:headers};
+ if(o.signal)fetchOpt.signal=o.signal;
  if(o.json!==undefined)fetchOpt.body=JSON.stringify(o.json);
  else if(o.form)fetchOpt.body=o.form;
  return fetch(p,fetchOpt).then(function(r){
@@ -469,7 +494,7 @@ function api(p,o,retried){
 }
 
 var tt;function toast(m,bad){var t=$("#toast");t.textContent=m;t.className=bad?"bad":"";t.hidden=false;clearTimeout(tt);tt=setTimeout(function(){t.hidden=true},3800)}
-function fail(e){toast(e.message||"خطا",true)}
+function fail(e){if(isAbortErr(e))return;toast((e&&e.message)||"خطا",true)}
 function fd(d){return d?new Date(d).toLocaleDateString("fa-IR"):"—"}
 function fdt(d){return d?new Date(d).toLocaleString("fa-IR"):"—"}
 
@@ -553,7 +578,7 @@ function go(id){
 $$(".tabs button").forEach(function(b){b.onclick=function(){go(b.getAttribute("data-t"))}});
 
 /* ---------- curation (verified waiting + invite_screening + 0-3/day + release) ---------- */
-var curStage="verified_waiting",curQ="",curQt;
+var curStage="verified_waiting",curQ="",curQt,curSnapshot=null;
 function renderCurationChips(counts){
  var f=$("#cfilters");f.textContent="";
  CF.forEach(function(pair){
@@ -565,127 +590,176 @@ function renderCurationChips(counts){
   f.appendChild(b);
  });
 }
-function curation(){
- var p=new URLSearchParams();p.set("stage",curStage);if(curQ)p.set("q",curQ);
- api("/api/curation?"+p).then(function(d){
-  renderCurationChips(d.counts||{});
-  var cap=Number(d.daily_cap!=null?d.daily_cap:3),adm=Number(d.today_admitted||0);
-  $("#cur-cap").value=String(cap);
-  $("#intake-phase").value=d.intake_phase||"verify_only";
-  $("#rel-mode").value=d.release_mode||"pre_launch_curated";
-  $("#cur-quota-sub").textContent="امروز ("+(d.today_day||"—")+"): "+fa(adm)+" نفر از سقف مجاز "+fa(cap)+" پذیرش روزانه انتخاب شده‌اند.";
-  $("#cur-quota-bar").style.width=(cap>0?Math.min(100,adm/cap*100):100)+"%";
+function matchesCurationFilter(r,stage){
+ if(!r)return false;
+ if(stage==="all")return true;
+ if(stage==="verified_waiting")return r.status==="verified"&&!r.screening_invited&&r.screening_stage!=="admitted";
+ if(stage==="in_progress")return ["not_started","q_goal","q_motivation","q_evidence","q_commitment","under_review"].indexOf(r.screening_stage||"not_started")>=0;
+ return (r.screening_stage||"")===stage;
+}
+function applyCurationDecisionLocal(userId,action,updatedRow){
+ if(!curSnapshot||!Array.isArray(curSnapshot.rows))return;
+ var uid=String(userId),prev=null,idx=-1,i;
+ for(i=0;i<curSnapshot.rows.length;i++){if(String(curSnapshot.rows[i].telegram_user_id)===uid){prev=curSnapshot.rows[i];idx=i;break}}
+ if(!prev)return;
+ var nextRow=updatedRow||Object.assign({},prev);
+ if(!updatedRow){
+  if(action==="invite_screening")nextRow.screening_invited=true;
+  else if(action==="admit"){nextRow.screening_stage="admitted";nextRow.app_access_granted=true;nextRow.screening_invited=true}
+  else if(action==="needs_evidence")nextRow.screening_stage="needs_evidence";
+  else if(action==="reject")nextRow.screening_stage="rejected";
+  else if(action==="grant_app")nextRow.app_access_granted=true;
+  else if(action==="revoke_app")nextRow.app_access_granted=false;
+ }
+ if(curSnapshot.counts){
+  CF.forEach(function(pair){
+   var k=pair[0];
+   if(k==="all")return;
+   var wasIn=matchesCurationFilter(prev,k),nowIn=matchesCurationFilter(nextRow,k);
+   if(wasIn&&!nowIn&&curSnapshot.counts[k]>0)curSnapshot.counts[k]--;
+   if(!wasIn&&nowIn)curSnapshot.counts[k]=(curSnapshot.counts[k]||0)+1;
+  });
+ }
+ if(action==="admit"&&prev.screening_stage!=="admitted"){
+  curSnapshot.today_admitted=Number(curSnapshot.today_admitted||0)+1;
+ }
+ if(matchesCurationFilter(nextRow,curStage))curSnapshot.rows[idx]=nextRow;
+ else curSnapshot.rows.splice(idx,1);
+ renderCurationView(curSnapshot);
+}
+function renderCurationView(d){
+ if(!d)return;
+ curSnapshot=d;
+ renderCurationChips(d.counts||{});
+ var cap=Number(d.daily_cap!=null?d.daily_cap:3),adm=Number(d.today_admitted||0);
+ $("#cur-cap").value=String(cap);
+ $("#intake-phase").value=d.intake_phase||"verify_only";
+ $("#rel-mode").value=d.release_mode||"pre_launch_curated";
+ $("#cur-quota-sub").textContent="امروز ("+(d.today_day||"—")+"): "+fa(adm)+" نفر از سقف مجاز "+fa(cap)+" پذیرش روزانه انتخاب شده‌اند.";
+ $("#cur-quota-bar").style.width=(cap>0?Math.min(100,adm/cap*100):100)+"%";
 
-  var l=$("#clist");l.textContent="";
-  if(!d.rows||!d.rows.length){l.appendChild(el("div","card mu","پرونده‌ای در این وضعیت یافت نشد."));return}
-  d.rows.forEach(function(r){
-   var box=el("div","dossier");
-   var head=el("div","dossier-head");
-   var left=el("div");
-   var title=el("b","",r.first_name||"عضو");
-   left.appendChild(title);
+ var l=$("#clist");l.textContent="";
+ if(!d.rows||!d.rows.length){l.appendChild(el("div","card mu","پرونده‌ای در این وضعیت یافت نشد."));return}
+ d.rows.forEach(function(r){
+  var box=el("div","dossier");
+  var head=el("div","dossier-head");
+  var left=el("div");
+  var title=el("b","",r.first_name||"عضو");
+  left.appendChild(title);
+  left.appendChild(document.createTextNode(" "));
+  left.appendChild(el("span","badge "+(r.screening_stage||""),SL[r.screening_stage]||r.screening_stage));
+  if(r.policy_accepted_at){
    left.appendChild(document.createTextNode(" "));
-   left.appendChild(el("span","badge "+(r.screening_stage||""),SL[r.screening_stage]||r.screening_stage));
-   if(r.policy_accepted_at){
-    left.appendChild(document.createTextNode(" "));
-    left.appendChild(el("span","badge admitted","منشور امضاشده"+(r.policy_signature?" · "+r.policy_signature:"")));
-   }else{
-    left.appendChild(document.createTextNode(" "));
-    left.appendChild(el("span","badge needs_evidence","در انتظار امضای منشور"));
-   }
-   if(r.screening_invited){
-    left.appendChild(document.createTextNode(" "));
-    left.appendChild(el("span","badge invited_scr","منتخب پرسش‌نامه"));
-   }
-   if(r.app_access_granted){left.appendChild(document.createTextNode(" "));left.appendChild(el("span","badge admitted","دسترسی اپ باز"))}
-   left.appendChild(el("div","mu mono",(r.username?"@"+r.username+" · ":"")+r.telegram_user_id+" · ثبت: "+fd(r.screening_submitted_at||r.created_at)));
+   left.appendChild(el("span","badge admitted","منشور امضاشده"+(r.policy_signature?" · "+r.policy_signature:"")));
+  }else{
+   left.appendChild(document.createTextNode(" "));
+   left.appendChild(el("span","badge needs_evidence","در انتظار امضای منشور"));
+  }
+  if(r.screening_invited){
+   left.appendChild(document.createTextNode(" "));
+   left.appendChild(el("span","badge invited_scr","منتخب پرسش‌نامه"));
+  }
+  if(r.app_access_granted){left.appendChild(document.createTextNode(" "));left.appendChild(el("span","badge admitted","دسترسی اپ باز"))}
+  left.appendChild(el("div","mu mono",(r.username?"@"+r.username+" · ":"")+r.telegram_user_id+" · ثبت: "+fd(r.screening_submitted_at||r.created_at)));
 
-   var sc=el("div","score-pill");
-   var sp1=el("span","","کیفیت پاسخ: ");sp1.appendChild(el("b","",fa(r.signal_score)));
-   var sp2=el("span","","هوش مصنوعی: ");sp2.appendChild(el("b","",r.ai_score!=null?fa(r.ai_score):"—"));
-   var sp3=el("span","","کل: ");sp3.appendChild(el("b","",fa(r.total_score)+"/۱۰۰"));
-   sc.appendChild(sp1);sc.appendChild(sp2);sc.appendChild(sp3);
-   head.appendChild(left);head.appendChild(sc);box.appendChild(head);
+  var sc=el("div","score-pill");
+  var sp1=el("span","","کیفیت پاسخ: ");sp1.appendChild(el("b","",fa(r.signal_score)));
+  var sp2=el("span","","هوش مصنوعی: ");sp2.appendChild(el("b","",r.ai_score!=null?fa(r.ai_score):"—"));
+  var sp3=el("span","","کل: ");sp3.appendChild(el("b","",fa(r.total_score)+"/۱۰۰"));
+  sc.appendChild(sp1);sc.appendChild(sp2);sc.appendChild(sp3);
+  head.appendChild(left);head.appendChild(sc);box.appendChild(head);
 
-   if(r.ai_summary){
-    var sum=el("div","mu",r.ai_summary);sum.style.marginTop="8px";sum.style.color="var(--tx)";box.appendChild(sum);
-   }
-   if(r.admin_note){
-    var an=el("div","mu","یادداشت ادمین: "+r.admin_note);an.style.marginTop="4px";an.style.color="var(--acc)";box.appendChild(an);
-   }
+  if(r.ai_summary){
+   var sum=el("div","mu",r.ai_summary);sum.style.marginTop="8px";sum.style.color="var(--tx)";box.appendChild(sum);
+  }
+  if(r.admin_note){
+   var an=el("div","mu","یادداشت ادمین: "+r.admin_note);an.style.marginTop="4px";an.style.color="var(--acc)";box.appendChild(an);
+  }
 
-   var qa=el("div","qa-grid");
-   [["هدف مشخص",r.screening_goal],["انگیزه شخصی",r.screening_motivation],["تعهد هفتگی",r.screening_commitment]].forEach(function(it){
-    if(!it[1])return;
-    var q=el("div","qa-item");q.appendChild(el("label","",it[0]));q.appendChild(el("p","",it[1]));qa.appendChild(q);
-   });
-   if(qa.childNodes.length)box.appendChild(qa);
+  var qa=el("div","qa-grid");
+  [["هدف مشخص",r.screening_goal],["انگیزه شخصی",r.screening_motivation],["تعهد هفتگی",r.screening_commitment]].forEach(function(it){
+   if(!it[1])return;
+   var q=el("div","qa-item");q.appendChild(el("label","",it[0]));q.appendChild(el("p","",it[1]));qa.appendChild(q);
+  });
+  if(qa.childNodes.length)box.appendChild(qa);
 
-   var acts=el("div","acts");
-   if(!r.screening_invited&&r.screening_stage!=="admitted"){
-    var bSel=el("button","p span2","انتخاب برای پرسش‌نامه (ارسال «شما انتخاب شدید»)");
-    bSel.onclick=function(){
-     openTextModal("انتخاب "+ (r.first_name||"")+" برای پرسش‌نامه","با تایید، پرسش‌نامه ۳ مرحله‌ای برای این کاربر باز شده و پیام «شما انتخاب شدید!» برای او ارسال می‌شود.","یادداشت اختصاصی برای کاربر (اختیاری)",false,"","ارسال پیام انتخاب و بازکردن پرسش‌نامه",function(note){
-      api("/api/curation/"+r.telegram_user_id+"/decide",{json:{action:"invite_screening",note:note}}).then(function(res){notifyDelivery(res,"انتخاب و پیام انتخاب ثبت شد");curation()}).catch(fail);
-     });
-    };
-    acts.appendChild(bSel);
-   }
-   if(r.screening_stage!=="admitted"){
-    var bAdmit=el("button","ok span2","پذیرش و گشودن اپ اصلی");
-    bAdmit.onclick=function(){
-     openTextModal("پذیرش نهایی "+ (r.first_name||""),"با تایید، ۱ سهمیه از سقف روزانه ۰ تا ۳ نفر مصرف شده و دسترسی نسخه اصلی باز می‌شود.","یادداشت خوش‌آمدگویی برای کاربر (اختیاری)",false,"","تایید پذیرش",function(note){
-      api("/api/curation/"+r.telegram_user_id+"/decide",{json:{action:"admit",grant_app_access:true,note:note}}).then(function(res){notifyDelivery(res,"پذیرش ثبت و به کاربر اطلاع داده شد");curation()}).catch(fail);
-     });
-    };
-    acts.appendChild(bAdmit);
-   }
-   var bEv=el("button","","درخواست تکمیل پاسخ");
-   bEv.onclick=function(){
-    openTextModal("درخواست تکمیل توضیحات","بازخورد دقیق شما به تلگرام و پرونده کاربر فرستاده می‌شود تا پاسخ را اصلاح کند.","چه توضیح یا جزئیاتی نیاز است؟",true,r.admin_note||"","ارسال درخواست",function(note){
-     api("/api/curation/"+r.telegram_user_id+"/decide",{json:{action:"needs_evidence",note:note}}).then(function(res){notifyDelivery(res,"درخواست تکمیل پاسخ ثبت شد");curation()}).catch(fail);
+  var acts=el("div","acts");
+  if(!r.screening_invited&&r.screening_stage!=="admitted"){
+   var bSel=el("button","p span2","انتخاب برای پرسش‌نامه (ارسال «شما انتخاب شدید»)");
+   bSel.onclick=function(){
+    openTextModal("انتخاب "+ (r.first_name||"")+" برای پرسش‌نامه","با تایید، پرسش‌نامه ۳ مرحله‌ای برای این کاربر باز شده و پیام «شما انتخاب شدید!» برای او ارسال می‌شود.","یادداشت اختصاصی برای کاربر (اختیاری)",false,"","ارسال پیام انتخاب و بازکردن پرسش‌نامه",function(note){
+     api("/api/curation/"+r.telegram_user_id+"/decide",{json:{action:"invite_screening",note:note}}).then(function(res){notifyDelivery(res,"انتخاب و پیام انتخاب ثبت شد");applyCurationDecisionLocal(r.telegram_user_id,"invite_screening",res&&res.row);curation(true)}).catch(fail);
     });
    };
-   acts.appendChild(bEv);
-
-   var bToggle=el("button","",r.app_access_granted?"بستن دسترسی اپ":"گشودن مستقیم اپ");
-   bToggle.onclick=function(){
-    api("/api/curation/"+r.telegram_user_id+"/decide",{json:{action:r.app_access_granted?"revoke_app":"grant_app"}}).then(function(res){notifyDelivery(res,"وضعیت دسترسی اپ بروزرسانی شد");curation()}).catch(fail);
+   acts.appendChild(bSel);
+  }
+  if(r.screening_stage!=="admitted"){
+   var bAdmit=el("button","ok span2","پذیرش و گشودن اپ اصلی");
+   bAdmit.onclick=function(){
+    openTextModal("پذیرش نهایی "+ (r.first_name||""),"با تایید، ۱ سهمیه از سقف روزانه ۰ تا ۳ نفر مصرف شده و دسترسی نسخه اصلی باز می‌شود.","یادداشت خوش‌آمدگویی برای کاربر (اختیاری)",false,"","تایید پذیرش",function(note){
+     api("/api/curation/"+r.telegram_user_id+"/decide",{json:{action:"admit",grant_app_access:true,note:note}}).then(function(res){notifyDelivery(res,"پذیرش ثبت و به کاربر اطلاع داده شد");applyCurationDecisionLocal(r.telegram_user_id,"admit",res&&res.row);curation(true)}).catch(fail);
+    });
    };
-   acts.appendChild(bToggle);
+   acts.appendChild(bAdmit);
+  }
+  var bEv=el("button","","درخواست تکمیل پاسخ");
+  bEv.onclick=function(){
+   openTextModal("درخواست تکمیل توضیحات","بازخورد دقیق شما به تلگرام و پرونده کاربر فرستاده می‌شود تا پاسخ را اصلاح کند.","چه توضیح یا جزئیاتی نیاز است؟",true,r.admin_note||"","ارسال درخواست",function(note){
+    api("/api/curation/"+r.telegram_user_id+"/decide",{json:{action:"needs_evidence",note:note}}).then(function(res){notifyDelivery(res,"درخواست تکمیل پاسخ ثبت شد");applyCurationDecisionLocal(r.telegram_user_id,"needs_evidence",res&&res.row);curation(true)}).catch(fail);
+   });
+  };
+  acts.appendChild(bEv);
 
-   var bChat=el("button","","گفتگوی مستقیم");
-   bChat.onclick=function(){openRelayModal(r.telegram_user_id,r.first_name)};
-   acts.appendChild(bChat);
+  var bToggle=el("button","",r.app_access_granted?"بستن دسترسی اپ":"گشودن مستقیم اپ");
+  bToggle.onclick=function(){
+   var actName=r.app_access_granted?"revoke_app":"grant_app";
+   api("/api/curation/"+r.telegram_user_id+"/decide",{json:{action:actName}}).then(function(res){notifyDelivery(res,"وضعیت دسترسی اپ بروزرسانی شد");applyCurationDecisionLocal(r.telegram_user_id,actName,res&&res.row);curation(true)}).catch(fail);
+  };
+  acts.appendChild(bToggle);
 
-   if(r.screening_stage!=="rejected"){
-    var bRej=el("button","d","رد پرونده");
-    bRej.onclick=function(){
-     openTextModal("رد پرونده "+ (r.first_name||""),"دلیل رد (اختیاری) — پیام محترمانه فوراً به تلگرام ارسال می‌شود.","دلیل کوتاه (اختیاری)",false,"","ثبت رد پرونده",function(note){
-      api("/api/curation/"+r.telegram_user_id+"/decide",{json:{action:"reject",note:note}}).then(function(res){notifyDelivery(res,"پرونده رد شد");curation()}).catch(fail);
-     });
-    };
-    acts.appendChild(bRej);
-   }
-   box.appendChild(acts);
-   l.appendChild(box);
-  });
+  var bChat=el("button","","گفتگوی مستقیم");
+  bChat.onclick=function(){openRelayModal(r.telegram_user_id,r.first_name)};
+  acts.appendChild(bChat);
+
+  if(r.screening_stage!=="rejected"){
+   var bRej=el("button","d","رد پرونده");
+   bRej.onclick=function(){
+    openTextModal("رد پرونده "+ (r.first_name||""),"دلیل رد (اختیاری) — پیام محترمانه فوراً به تلگرام ارسال می‌شود.","دلیل کوتاه (اختیاری)",false,"","ثبت رد پرونده",function(note){
+     api("/api/curation/"+r.telegram_user_id+"/decide",{json:{action:"reject",note:note}}).then(function(res){notifyDelivery(res,"پرونده رد شد");applyCurationDecisionLocal(r.telegram_user_id,"reject",res&&res.row);curation(true)}).catch(fail);
+    });
+   };
+   acts.appendChild(bRej);
+  }
+  box.appendChild(acts);
+  l.appendChild(box);
+ });
+}
+function curation(silent){
+ var p=new URLSearchParams();p.set("stage",curStage);if(curQ)p.set("q",curQ);
+ var swrKey="cur_"+curStage+"_"+curQ;
+ if(!silent){
+  var cached=admSwrRead(swrKey);
+  if(cached)renderCurationView(cached);
+ }
+ api("/api/curation?"+p,{signal:nextSignal("curation")}).then(function(d){
+  admSwrSave(swrKey,d);
+  renderCurationView(d);
  }).catch(fail);
 }
-$("#cq").oninput=function(e){clearTimeout(curQt);curQt=setTimeout(function(){curQ=e.target.value;curation()},300)};
-$("#cref").onclick=curation;
+$("#cq").oninput=function(e){clearTimeout(curQt);curQt=setTimeout(function(){curQ=e.target.value;curation()},280)};
+$("#cref").onclick=function(){curation()};
 $("#cur-cap").onchange=function(){
- api("/api/settings",{json:{daily_admission_cap:Number(this.value)}}).then(function(){toast("سقف پذیرش روزانه ذخیره شد ✓");curation()}).catch(fail);
+ api("/api/settings",{json:{daily_admission_cap:Number(this.value)}}).then(function(){toast("سقف پذیرش روزانه ذخیره شد ✓");curation(true)}).catch(fail);
 };
 $("#intake-phase").onchange=function(){
- api("/api/settings",{json:{intake_phase:this.value}}).then(function(){toast("وضعیت مرحله پرسش‌نامه ذخیره شد ✓");curation()}).catch(fail);
+ api("/api/settings",{json:{intake_phase:this.value}}).then(function(){toast("وضعیت مرحله پرسش‌نامه ذخیره شد ✓");curation(true)}).catch(fail);
 };
 $("#rel-mode").onchange=function(){
- api("/api/settings",{json:{main_app_release_mode:this.value}}).then(function(){toast("حالت انتشار نسخه اصلی ذخیره شد ✓");curation()}).catch(fail);
+ api("/api/settings",{json:{main_app_release_mode:this.value}}).then(function(){toast("حالت انتشار نسخه اصلی ذخیره شد ✓");curation(true)}).catch(fail);
 };
 $("#btn-selftest").onclick=function(){
  openConfirm("بازنشانی پرونده ادمین برای تست کامل؟","پرونده تلگرام خودتان به مرحله ۱ پرسش‌نامه برمی‌گردد تا تمام فیلترها و تایید نهایی را از صفر تجربه کنید.","شروع تست زنده",false,function(){
-  api("/api/admin/self-test",{json:{}}).then(function(res){notifyDelivery(res,"حالت تست فعال شد؛ /start یا مینی‌اپ را باز کنید");curation()}).catch(fail);
+  api("/api/admin/self-test",{json:{}}).then(function(res){notifyDelivery(res,"حالت تست فعال شد؛ /start یا مینی‌اپ را باز کنید");curation(true)}).catch(fail);
  });
 };
 
@@ -693,73 +767,83 @@ $("#btn-selftest").onclick=function(){
 var st="",pg=0,q="",qt;
 function chips(){var c=$("#uf");c.textContent="";[""].concat(FUN).forEach(function(k){var b=el("button","chip",k?L[k]:"همه");b.setAttribute("aria-pressed",String(st===k));b.onclick=function(){st=k;pg=0;chips();users()};c.appendChild(b)})}
 function qs(){var p=new URLSearchParams();if(st)p.set("status",st);if(q)p.set("q",q);return p}
-function users(){
+function renderUsersList(d){
+ if(!d)return;
+ var l=$("#ul");l.textContent="";
+ if(!d.rows||!d.rows.length)l.appendChild(el("div","card mu","کاربری با این فیلتر پیدا نشد."));
+ (d.rows||[]).forEach(function(r){
+  var u=el("div","u"),a=el("div"),b=el("div"),ac=el("div","ua"),pc=el("span","mu mono",r.phone||"—");
+  a.appendChild(el("b","",r.first_name||"—"));
+  a.appendChild(el("div","mu mono",(r.username?"@"+r.username+" · ":"")+r.telegram_user_id));
+  b.appendChild(el("span","badge "+r.status,L[r.status]||r.status));
+  b.appendChild(document.createTextNode(" "));
+  b.appendChild(el("span","badge "+(r.screening_stage||""),SL[r.screening_stage]||r.screening_stage));
+  if(r.policy_accepted){b.appendChild(document.createTextNode(" "));b.appendChild(el("span","badge admitted","منشور امضاشده"))}
+  b.appendChild(document.createTextNode(" "));b.appendChild(pc);
+  b.appendChild(el("div","mu","ثبت: "+fd(r.created_at)+" · امتیاز: "+fa(r.total_score)));
+
+  if(!r.screening_invited&&r.status==="verified"){
+   var selB=el("button","ok span2","انتخاب برای پرسش‌نامه");
+   selB.onclick=function(){
+    api("/api/curation/"+r.telegram_user_id+"/decide",{json:{action:"invite_screening"}}).then(function(res){notifyDelivery(res,"پیام «شما انتخاب شدید» ثبت شد");users(true)}).catch(fail);
+   };
+   ac.appendChild(selB);
+  }
+
+  var rel=el("button","p","رله و گفتگوی مستقیم");
+  rel.onclick=function(){openRelayModal(r.telegram_user_id,r.first_name)};
+  ac.appendChild(rel);
+
+  var m=el("button","","ارسال پیام تکی");
+  m.onclick=function(){
+   openTextModal("پیام تکی به "+(r.first_name||""),"برای نام کاربر می‌توانید {name} بنویسید.","متن پیام...",true,"","ارسال پیام",function(val){
+    if(val)api("/api/users/"+r.telegram_user_id+"/message",{json:{text:val}}).then(function(res){notifyDelivery(res,"پیام ارسال شد");audit()}).catch(fail);
+   });
+  };
+  ac.appendChild(m);
+
+  var tgBtn=el("button","",r.app_access_granted?"بستن اپ اصلی":"بازکردن اپ اصلی");
+  tgBtn.onclick=function(){
+   api("/api/curation/"+r.telegram_user_id+"/decide",{json:{action:r.app_access_granted?"revoke_app":"grant_app"}}).then(function(res){notifyDelivery(res,"دسترسی اپ تغییر کرد");users(true)}).catch(fail);
+  };
+  ac.appendChild(tgBtn);
+
+  if(r.phone){
+   var v=el("button","","نمایش شماره");
+   v.onclick=function(){
+    openConfirm("نمایش کامل شماره؟","مشاهده شماره کامل در گزارش حسابرسی ادمین ثبت می‌شود.","نمایش شماره",false,function(){
+     api("/api/users/"+r.telegram_user_id+"/reveal",{json:{}}).then(function(x){pc.textContent=x.phone;v.remove();audit()}).catch(fail);
+    });
+   };
+   ac.appendChild(v);
+  }
+  var e=el("button","d","پاک‌سازی");
+  e.onclick=function(){
+   openConfirm("پاک‌سازی کامل پرونده؟","تمام اطلاعات این کاربر پاک و نشست او بسته می‌شود. این کار برگشت‌ناپذیر است.","پاک‌سازی دائمی",true,function(){
+    api("/api/users/"+r.telegram_user_id+"/erase",{json:{}}).then(function(){toast("پاک شد");users(true)}).catch(fail);
+   });
+  };
+  ac.appendChild(e);
+
+  u.appendChild(a);u.appendChild(b);u.appendChild(ac);l.appendChild(u);
+ });
+ var pages=Math.max(1,Math.ceil((d.total||0)/(d.page_size||25)));
+ $("#ui").textContent="صفحه "+fa(pg+1)+" از "+fa(pages)+" · "+fa(d.total||0)+" نفر";
+ $("#up").disabled=pg<=0;$("#un").disabled=pg+1>=pages;
+}
+function users(silent){
  var p=qs();p.set("page",pg);
- api("/api/users?"+p).then(function(d){
-  var l=$("#ul");l.textContent="";
-  if(!d.rows.length)l.appendChild(el("div","card mu","کاربری با این فیلتر پیدا نشد."));
-  d.rows.forEach(function(r){
-   var u=el("div","u"),a=el("div"),b=el("div"),ac=el("div","ua"),pc=el("span","mu mono",r.phone||"—");
-   a.appendChild(el("b","",r.first_name||"—"));
-   a.appendChild(el("div","mu mono",(r.username?"@"+r.username+" · ":"")+r.telegram_user_id));
-   b.appendChild(el("span","badge "+r.status,L[r.status]||r.status));
-   b.appendChild(document.createTextNode(" "));
-   b.appendChild(el("span","badge "+(r.screening_stage||""),SL[r.screening_stage]||r.screening_stage));
-   if(r.policy_accepted){b.appendChild(document.createTextNode(" "));b.appendChild(el("span","badge admitted","منشور امضاشده"))}
-   b.appendChild(document.createTextNode(" "));b.appendChild(pc);
-   b.appendChild(el("div","mu","ثبت: "+fd(r.created_at)+" · امتیاز: "+fa(r.total_score)));
-
-   if(!r.screening_invited&&r.status==="verified"){
-    var selB=el("button","ok span2","انتخاب برای پرسش‌نامه");
-    selB.onclick=function(){
-     api("/api/curation/"+r.telegram_user_id+"/decide",{json:{action:"invite_screening"}}).then(function(res){notifyDelivery(res,"پیام «شما انتخاب شدید» ثبت شد");users()}).catch(fail);
-    };
-    ac.appendChild(selB);
-   }
-
-   var rel=el("button","p","رله و گفتگوی مستقیم");
-   rel.onclick=function(){openRelayModal(r.telegram_user_id,r.first_name)};
-   ac.appendChild(rel);
-
-   var m=el("button","","ارسال پیام تکی");
-   m.onclick=function(){
-    openTextModal("پیام تکی به "+(r.first_name||""),"برای نام کاربر می‌توانید {name} بنویسید.","متن پیام...",true,"","ارسال پیام",function(val){
-     if(val)api("/api/users/"+r.telegram_user_id+"/message",{json:{text:val}}).then(function(res){notifyDelivery(res,"پیام ارسال شد");audit()}).catch(fail);
-    });
-   };
-   ac.appendChild(m);
-
-   var tgBtn=el("button","",r.app_access_granted?"بستن اپ اصلی":"بازکردن اپ اصلی");
-   tgBtn.onclick=function(){
-    api("/api/curation/"+r.telegram_user_id+"/decide",{json:{action:r.app_access_granted?"revoke_app":"grant_app"}}).then(function(res){notifyDelivery(res,"دسترسی اپ تغییر کرد");users()}).catch(fail);
-   };
-   ac.appendChild(tgBtn);
-
-   if(r.phone){
-    var v=el("button","","نمایش شماره");
-    v.onclick=function(){
-     openConfirm("نمایش کامل شماره؟","مشاهده شماره کامل در گزارش حسابرسی ادمین ثبت می‌شود.","نمایش شماره",false,function(){
-      api("/api/users/"+r.telegram_user_id+"/reveal",{json:{}}).then(function(x){pc.textContent=x.phone;v.remove();audit()}).catch(fail);
-     });
-    };
-    ac.appendChild(v);
-   }
-   var e=el("button","d","پاک‌سازی");
-   e.onclick=function(){
-    openConfirm("پاک‌سازی کامل پرونده؟","تمام اطلاعات این کاربر پاک و نشست او بسته می‌شود. این کار برگشت‌ناپذیر است.","پاک‌سازی دائمی",true,function(){
-     api("/api/users/"+r.telegram_user_id+"/erase",{json:{}}).then(function(){toast("پاک شد");users()}).catch(fail);
-    });
-   };
-   ac.appendChild(e);
-
-   u.appendChild(a);u.appendChild(b);u.appendChild(ac);l.appendChild(u);
-  });
-  var pages=Math.max(1,Math.ceil(d.total/d.page_size));
-  $("#ui").textContent="صفحه "+fa(pg+1)+" از "+fa(pages)+" · "+fa(d.total)+" نفر";
-  $("#up").disabled=pg<=0;$("#un").disabled=pg+1>=pages;
+ var swrKey="usr_"+st+"_"+pg+"_"+q;
+ if(!silent){
+  var cached=admSwrRead(swrKey);
+  if(cached)renderUsersList(cached);
+ }
+ api("/api/users?"+p,{signal:nextSignal("users")}).then(function(d){
+  admSwrSave(swrKey,d);
+  renderUsersList(d);
  }).catch(fail);
 }
-$("#uq").oninput=function(e){clearTimeout(qt);qt=setTimeout(function(){q=e.target.value;pg=0;users()},300)};
+$("#uq").oninput=function(e){clearTimeout(qt);qt=setTimeout(function(){q=e.target.value;pg=0;users()},280)};
 $("#up").onclick=function(){pg--;users()};$("#un").onclick=function(){pg++;users()};
 $("#ux").onclick=function(){
  fetch("/api/export?"+qs(),{headers:authHeaders()}).then(function(r){if(!r.ok)throw new Error("خطا در دریافت فایل");return r.blob()}).then(function(b){
@@ -808,66 +892,94 @@ $("#snd").onclick=function(){
 var driving={};
 function drive(id){if(driving[id])return;driving[id]=true;(function loop(){api("/api/broadcasts/"+id+"/tick",{json:{}}).then(function(r){bl();if(r.done||r.stop){driving[id]=false;return}setTimeout(loop,(r.wait?r.wait*1000:900))}).catch(function(){driving[id]=false})})()}
 var BS={draft:"پیش‌نویس",scheduled:"زمان‌بندی‌شده",sending:"در حال ارسال",paused:"متوقف",done:"تمام‌شده",cancelled:"لغوشده"};
-function bl(){
- api("/api/broadcasts").then(function(d){
-  var l=$("#bl");l.textContent="";if(!d.rows.length)l.appendChild(el("div","card mu","هنوز پیامی ثبت نشده است."));
-  d.rows.forEach(function(r){
-   var c=r.counts||{},tot=0,k;for(k in c)tot+=c[k];var done=(c.sent||0)+(c.failed||0)+(c.blocked||0),x=el("div","bc"),bar=el("div","bar"),i=el("i");i.style.width=(tot?done/tot*100:0)+"%";bar.appendChild(i);
-   var t=el("div","row");t.appendChild(el("b","","#"+r.id+" "+r.body+(r.photo?" [تصویر]":"")));x.appendChild(t);x.appendChild(el("div","mu",(BS[r.status]||r.status)+(tot?" · "+fa(c.sent||0)+" موفق · "+fa(c.blocked||0)+" مسدود · "+fa(c.failed||0)+" خطا · "+fa(tot-done)+" مانده":"")));x.appendChild(bar);
-   var a=el("div","ba");function B(txt,fn,cls){var b=el("button",cls||"",txt);b.onclick=fn;a.appendChild(b)}
-   if(r.status==="sending"){B("ادامه ارسال",function(){drive(r.id)},"p");B("توقف",function(){api("/api/broadcasts/"+r.id+"/pause",{json:{}}).then(bl)})}
-   if(r.status==="paused")B("ادامه",function(){api("/api/broadcasts/"+r.id+"/resume",{json:{}}).then(function(){bl();drive(r.id)})},"p");
-   if(["draft","scheduled","sending","paused"].indexOf(r.status)>=0)B("لغو",function(){openConfirm("لغو ارسال همگانی؟","ادامه ارسال متوقف خواهد شد.","لغو ارسال",true,function(){api("/api/broadcasts/"+r.id+"/cancel",{json:{}}).then(bl)})},"d");
-   if((c.failed||0)>0&&["done","paused"].indexOf(r.status)>=0)B("تلاش دوباره ("+fa(c.failed)+")",function(){api("/api/broadcasts/"+r.id+"/retry",{json:{}}).then(function(){bl();drive(r.id)})});
-   if(tot)B("دریافت CSV",function(){
-    fetch("/api/broadcasts/"+r.id+"/export",{headers:authHeaders()}).then(function(res){return res.blob()}).then(function(b){var ln=document.createElement("a");ln.href=URL.createObjectURL(b);ln.download="broadcast-"+r.id+".csv";ln.click()});
-   });
-   x.appendChild(a);l.appendChild(x);
+function renderBroadcasts(d){
+ if(!d)return;
+ var l=$("#bl");l.textContent="";if(!d.rows||!d.rows.length)l.appendChild(el("div","card mu","هنوز پیامی ثبت نشده است."));
+ (d.rows||[]).forEach(function(r){
+  var c=r.counts||{},tot=0,k;for(k in c)tot+=c[k];var done=(c.sent||0)+(c.failed||0)+(c.blocked||0),x=el("div","bc"),bar=el("div","bar"),i=el("i");i.style.width=(tot?done/tot*100:0)+"%";bar.appendChild(i);
+  var t=el("div","row");t.appendChild(el("b","","#"+r.id+" "+r.body+(r.photo?" [تصویر]":"")));x.appendChild(t);x.appendChild(el("div","mu",(BS[r.status]||r.status)+(tot?" · "+fa(c.sent||0)+" موفق · "+fa(c.blocked||0)+" مسدود · "+fa(c.failed||0)+" خطا · "+fa(tot-done)+" مانده":"")));x.appendChild(bar);
+  var a=el("div","ba");function B(txt,fn,cls){var b=el("button",cls||"",txt);b.onclick=fn;a.appendChild(b)}
+  if(r.status==="sending"){B("ادامه ارسال",function(){drive(r.id)},"p");B("توقف",function(){api("/api/broadcasts/"+r.id+"/pause",{json:{}}).then(bl)})}
+  if(r.status==="paused")B("ادامه",function(){api("/api/broadcasts/"+r.id+"/resume",{json:{}}).then(function(){bl();drive(r.id)})},"p");
+  if(["draft","scheduled","sending","paused"].indexOf(r.status)>=0)B("لغو",function(){openConfirm("لغو ارسال همگانی؟","ادامه ارسال متوقف خواهد شد.","لغو ارسال",true,function(){api("/api/broadcasts/"+r.id+"/cancel",{json:{}}).then(bl)})},"d");
+  if((c.failed||0)>0&&["done","paused"].indexOf(r.status)>=0)B("تلاش دوباره ("+fa(c.failed)+")",function(){api("/api/broadcasts/"+r.id+"/retry",{json:{}}).then(function(){bl();drive(r.id)})});
+  if(tot)B("دریافت CSV",function(){
+   fetch("/api/broadcasts/"+r.id+"/export",{headers:authHeaders()}).then(function(res){return res.blob()}).then(function(b){var ln=document.createElement("a");ln.href=URL.createObjectURL(b);ln.download="broadcast-"+r.id+".csv";ln.click()});
   });
+  x.appendChild(a);l.appendChild(x);
+ });
+}
+function bl(){
+ var cached=admSwrRead("bl");
+ if(cached)renderBroadcasts(cached);
+ api("/api/broadcasts",{signal:nextSignal("bl")}).then(function(d){
+  admSwrSave("bl",d);
+  renderBroadcasts(d);
  }).catch(function(){});
 }
 
 /* ---------- health, stats & outbox ---------- */
+function renderHealth(d){
+ if(!d||!d.checks)return;
+ var h=$("#hl");h.textContent="";var ok=d.checks.filter(function(c){return c.ok}).length;
+ $("#hc").textContent=fa(ok)+" از "+fa(d.checks.length)+" مورد آماده";
+ $("#hp").style.width=(ok/d.checks.length*100)+"%";
+ d.checks.forEach(function(c){
+  var r=el("div","hrow"),i=el("div","hi "+(c.ok?"ok":"no"),c.ok?"✓":"!"),b=el("div");
+  b.appendChild(el("div","",c.name));if(!c.ok||c.hint)b.appendChild(el("p","",c.hint));
+  r.appendChild(i);r.appendChild(b);h.appendChild(r);
+ });
+}
 function health(){
- var h=$("#hl");h.textContent="در حال بررسی...";
- api("/api/health").then(function(d){
-  h.textContent="";var ok=d.checks.filter(function(c){return c.ok}).length;
-  $("#hc").textContent=fa(ok)+" از "+fa(d.checks.length)+" مورد آماده";
-  $("#hp").style.width=(ok/d.checks.length*100)+"%";
-  d.checks.forEach(function(c){
-   var r=el("div","hrow"),i=el("div","hi "+(c.ok?"ok":"no"),c.ok?"✓":"!"),b=el("div");
-   b.appendChild(el("div","",c.name));if(!c.ok||c.hint)b.appendChild(el("p","",c.hint));
-   r.appendChild(i);r.appendChild(b);h.appendChild(r);
-  });
- }).catch(function(e){h.textContent="بررسی ناموفق بود.";fail(e)});
+ var cached=admSwrRead("health");
+ if(cached)renderHealth(cached);
+ else $("#hl").textContent="در حال بررسی...";
+ api("/api/health",{signal:nextSignal("health")}).then(function(d){
+  admSwrSave("health",d);
+  renderHealth(d);
+ }).catch(function(e){if(!isAbortErr(e)&&!cached){$("#hl").textContent="بررسی ناموفق بود.";fail(e)}});
 }
 $("#hb").onclick=health;
 
+function renderStats(d){
+ if(!d)return;
+ var b=d.by_status||{},T=0,mx=1;FUN.forEach(function(k){T+=b[k]||0;mx=Math.max(mx,b[k]||0)});
+ $("#s1").textContent=fa(T);$("#s2").textContent=fa(b.verified);$("#s4").textContent=fa(d.referred);
+ var dl=d.daily||[],sum=0,m=1;dl.forEach(function(x){sum+=x.n;m=Math.max(m,x.n)});$("#s3").textContent=fa(sum);
+ var f=$("#fun");f.textContent="";FUN.forEach(function(k){var r=el("div","fun"),bar=el("div","bar"),i=el("i");i.style.width=((b[k]||0)/mx*100)+"%";if(k==="declined")i.style.background="var(--bad)";bar.appendChild(i);r.appendChild(el("span","",L[k]));r.appendChild(bar);r.appendChild(el("b","",fa(b[k])));f.appendChild(r)});
+ var s=$("#sp");s.textContent="";dl.forEach(function(x){var i=el("i");i.style.height=(x.n/m*100)+"%";i.title=fd(x.d)+": "+x.n;s.appendChild(i)});
+}
 function stats(){
- api("/api/stats").then(function(d){
-  var b=d.by_status||{},T=0,mx=1;FUN.forEach(function(k){T+=b[k]||0;mx=Math.max(mx,b[k]||0)});
-  $("#s1").textContent=fa(T);$("#s2").textContent=fa(b.verified);$("#s4").textContent=fa(d.referred);
-  var dl=d.daily||[],sum=0,m=1;dl.forEach(function(x){sum+=x.n;m=Math.max(m,x.n)});$("#s3").textContent=fa(sum);
-  var f=$("#fun");f.textContent="";FUN.forEach(function(k){var r=el("div","fun"),bar=el("div","bar"),i=el("i");i.style.width=((b[k]||0)/mx*100)+"%";if(k==="declined")i.style.background="var(--bad)";bar.appendChild(i);r.appendChild(el("span","",L[k]));r.appendChild(bar);r.appendChild(el("b","",fa(b[k])));f.appendChild(r)});
-  var s=$("#sp");s.textContent="";dl.forEach(function(x){var i=el("i");i.style.height=(x.n/m*100)+"%";i.title=fd(x.d)+": "+x.n;s.appendChild(i)});
+ var cached=admSwrRead("stats");
+ if(cached)renderStats(cached);
+ api("/api/stats",{signal:nextSignal("stats")}).then(function(d){
+  admSwrSave("stats",d);
+  renderStats(d);
  }).catch(fail);
 }
 
+function renderOutbox(d){
+ if(!d)return;
+ var c=d.counts||{},t=d.telemetry||{};
+ $("#ob-meta").textContent="در صف: "+fa(c.pending)+" · ارسال‌شده: "+fa(c.sent)+" · خطادار: "+fa(c.failed)+" · مسدود: "+fa(c.blocked)+(t.bot_poll_at?" · آخرین همگام‌سازی: "+fdt(t.bot_poll_at):"")+(t.bot_last_error?" · آخرین خطا: "+t.bot_last_error:"");
+ var l=$("#ob-list");l.textContent="";
+ if(!d.rows||!d.rows.length){l.appendChild(el("div","mu","صف پیام خالی است."));return}
+ d.rows.slice(0,15).forEach(function(r){
+  var row=el("div","hrow");
+  row.appendChild(el("span","badge "+(r.status==="sent"?"admitted":r.status==="failed"?"rejected":""),r.status));
+  var info=el("div");info.style.flex="1";
+  info.appendChild(el("div","",r.kind+" → "+r.target_chat_id+" (تلاش: "+fa(r.attempts)+")"));
+  if(r.last_error)info.appendChild(el("p","",r.last_error));
+  row.appendChild(info);
+  l.appendChild(row);
+ });
+}
 function outbox(){
- api("/api/outbox").then(function(d){
-  var c=d.counts||{},t=d.telemetry||{};
-  $("#ob-meta").textContent="در صف: "+fa(c.pending)+" · ارسال‌شده: "+fa(c.sent)+" · خطادار: "+fa(c.failed)+" · مسدود: "+fa(c.blocked)+(t.bot_poll_at?" · آخرین همگام‌سازی: "+fdt(t.bot_poll_at):"")+(t.bot_last_error?" · آخرین خطا: "+t.bot_last_error:"");
-  var l=$("#ob-list");l.textContent="";
-  if(!d.rows||!d.rows.length){l.appendChild(el("div","mu","صف پیام خالی است."));return}
-  d.rows.slice(0,15).forEach(function(r){
-   var row=el("div","hrow");
-   row.appendChild(el("span","badge "+(r.status==="sent"?"admitted":r.status==="failed"?"rejected":""),r.status));
-   var info=el("div");info.style.flex="1";
-   info.appendChild(el("div","",r.kind+" → "+r.target_chat_id+" (تلاش: "+fa(r.attempts)+")"));
-   if(r.last_error)info.appendChild(el("p","",r.last_error));
-   row.appendChild(info);
-   l.appendChild(row);
-  });
+ var cached=admSwrRead("outbox");
+ if(cached)renderOutbox(cached);
+ api("/api/outbox",{signal:nextSignal("outbox")}).then(function(d){
+  admSwrSave("outbox",d);
+  renderOutbox(d);
  }).catch(function(){});
 }
 $("#ob-ref").onclick=outbox;

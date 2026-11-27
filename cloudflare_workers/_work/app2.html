@@ -779,7 +779,9 @@ function apiJson(path, opts) {
     copyObj.initData = d;
     bodyObj = copyObj;
   }
-  return fetch(path, { method: opts.method || "GET", headers: h, body: bodyObj ? JSON.stringify(bodyObj) : undefined })
+  var fetchOpts = { method: opts.method || "GET", headers: h, body: bodyObj ? JSON.stringify(bodyObj) : undefined };
+  if (opts.signal) fetchOpts.signal = opts.signal;
+  return fetch(path, fetchOpts)
     .then(function (r) { return r.json().catch(function () { return {}; }).then(function (j) { if (!r.ok) throw new Error(j.error || ("خطا " + r.status)); return j; }); });
 }
 function makeCheckHalo() {
@@ -875,35 +877,65 @@ function relayCard(d) {
   mh.appendChild(E("h3", "", "ارتباط مستقیم با تیم مدیریت"));
   mh.appendChild(E("span", "pill", "رله دوطرفه"));
   rc.appendChild(mh);
-  var box = E("div", "chat-box"); box.appendChild(E("small", "", "در حال بارگذاری گفتگو..."));
+  var box = E("div", "chat-box");
+  var curMsgs = subCacheRead("relay") || [];
+  function renderMsgs(list) {
+    box.textContent = "";
+    if (!list || !list.length) {
+      box.appendChild(E("small", "", "هنوز پیامی ثبت نشده است. اگر سوال یا مستندی دارید همین‌جا بفرستید."));
+      return;
+    }
+    list.forEach(function (m) {
+      var b = E("div", "chat-b " + (m.sender_role === "admin" ? "admin" : "member"));
+      b.appendChild(document.createTextNode(m.body));
+      b.appendChild(E("small", "", (m.sender_role === "admin" ? "مدیریت کاسپیر" : "شما") + " · " + new Date(m.created_at || Date.now()).toLocaleTimeString("fa-IR", { hour: "2-digit", minute: "2-digit" })));
+      box.appendChild(b);
+    });
+    box.scrollTop = box.scrollHeight;
+  }
+  if (curMsgs.length) renderMsgs(curMsgs);
+  else box.appendChild(E("small", "", "در حال بارگذاری گفتگو..."));
   rc.appendChild(box);
   var inp = E("textarea"); inp.style.minHeight = "74px"; inp.placeholder = "پیام یا توضیح تکمیلی برای ادمین بنویسید...";
   rc.appendChild(inp);
   var errEl = E("div", "err-box"); errEl.hidden = true; rc.appendChild(errEl);
   function refresh() {
     apiJson("/api/workspace/relay").then(function (res) {
-      box.textContent = "";
-      if (!res.messages || !res.messages.length) {
-        box.appendChild(E("small", "", "هنوز پیامی ثبت نشده است. اگر سوال یا مستندی دارید همین‌جا بفرستید."));
-        return;
+      curMsgs = Array.isArray(res.messages) ? res.messages : [];
+      subCacheSave("relay", curMsgs);
+      renderMsgs(curMsgs);
+    }).catch(function () {
+      if (!curMsgs.length) {
+        box.textContent = "";
+        box.appendChild(E("small", "", "عدم دسترسی موقت به تاریخچه رله."));
       }
-      res.messages.forEach(function (m) {
-        var b = E("div", "chat-b " + (m.sender_role === "admin" ? "admin" : "member"));
-        b.appendChild(document.createTextNode(m.body));
-        b.appendChild(E("small", "", (m.sender_role === "admin" ? "مدیریت کاسپیر" : "شما") + " · " + new Date(m.created_at).toLocaleTimeString("fa-IR", { hour: "2-digit", minute: "2-digit" })));
-        box.appendChild(b);
-      });
-      box.scrollTop = box.scrollHeight;
-    }).catch(function () { box.textContent = ""; box.appendChild(E("small", "", "عدم دسترسی موقت به تاریخچه رله.")); });
+    });
   }
   refresh();
   var sb = btn("ارسال پیام به تیم گزینش", "g", function () {
     var v = inp.value.trim(); errEl.hidden = true;
     if (!v) { errEl.textContent = "لطفاً متن پیام را بنویسید."; errEl.hidden = false; return; }
+    var prevMsgs = curMsgs.slice();
+    var optMsg = { id: "tmp-" + Date.now(), sender_role: "member", body: v, created_at: new Date().toISOString() };
+    curMsgs = curMsgs.concat([optMsg]);
+    renderMsgs(curMsgs);
+    inp.value = "";
     sb.disabled = true;
-    apiJson("/api/workspace/relay", { method: "POST", body: { body: v } }).then(function () {
-      inp.value = ""; sb.disabled = false; hap("ok"); refresh();
-    }).catch(function (e) { sb.disabled = false; errEl.textContent = e.message || "خطا در ارسال"; errEl.hidden = false; });
+    apiJson("/api/workspace/relay", { method: "POST", body: { body: v } }).then(function (res) {
+      sb.disabled = false; hap("ok");
+      if (res && res.message && res.message.id) {
+        curMsgs = prevMsgs.concat([res.message]);
+        subCacheSave("relay", curMsgs);
+        renderMsgs(curMsgs);
+      } else {
+        refresh();
+      }
+    }).catch(function (e) {
+      curMsgs = prevMsgs;
+      renderMsgs(curMsgs);
+      inp.value = v;
+      sb.disabled = false; errEl.textContent = e.message || "خطا در ارسال"; errEl.hidden = false;
+    });
   });
   sb.style.marginTop = "10px"; rc.appendChild(sb);
   return rc;
@@ -1149,13 +1181,76 @@ function renderMainWorkspace(ui, d) {
         outBox.appendChild(document.createTextNode(res.analysis)); outBox.dataset.val = res.analysis; outBox.hidden = false; hap("ok");
       }).catch(function (e) { bAn.disabled = false; bAn.textContent = "تحلیل ساختاری / هوشمند"; err.textContent = e.message; err.hidden = false; });
     });
+    var curNotes = subCacheRead("notes") || [];
+    var nList = E("div");
+    function renderNotesList(notes) {
+      nList.textContent = "";
+      if (!notes || !notes.length) { nList.appendChild(E("small", "", "هنوز یادداشتی ذخیره نشده است.")); return; }
+      notes.forEach(function (n) {
+        var it = E("div", "note-item");
+        var rw = E("div", "mhead"); rw.appendChild(E("h4", "", n.title));
+        var db = btn("حذف", "d", function () {
+          var prevNotes = curNotes.slice();
+          curNotes = curNotes.filter(function (x) { return String(x.id) !== String(n.id); });
+          subCacheSave("notes", curNotes);
+          renderNotesList(curNotes);
+          if (String(n.id).indexOf("tmp-") === 0) return;
+          apiJson("/api/workspace/notes/" + n.id, { method: "DELETE" }).then(function () {
+            hap("ok");
+          }).catch(function (e) {
+            curNotes = prevNotes;
+            subCacheSave("notes", curNotes);
+            renderNotesList(curNotes);
+            err.textContent = (e && e.message) || "حذف یادداشت ناموفق بود.";
+            err.hidden = false;
+          });
+        });
+        db.style.flex = "none"; db.style.minHeight = "32px"; db.style.padding = "2px 12px"; db.style.fontSize = "11.5px";
+        rw.appendChild(db); it.appendChild(rw);
+        it.appendChild(E("p", "", n.body));
+        if (n.ai_analysis) { var ap = E("div", "callout"); ap.style.marginTop = "8px"; ap.appendChild(document.createTextNode(n.ai_analysis)); it.appendChild(ap); }
+        nList.appendChild(it);
+      });
+    }
+    function loadNotes() {
+      apiJson("/api/workspace/notes").then(function (res) {
+        curNotes = Array.isArray(res.notes) ? res.notes : [];
+        subCacheSave("notes", curNotes);
+        renderNotesList(curNotes);
+      }).catch(function () {
+        if (!curNotes.length) {
+          nList.textContent = "";
+          nList.appendChild(E("small", "", "خطا در بارگذاری یادداشت‌ها."));
+        }
+      });
+    }
     var bSv = btn("ذخیره در کارپوشه", "", function () {
       var title = tInp.value.trim(), body = bInp.value.trim(); err.hidden = true;
       if (!title || !body) { err.textContent = "عنوان و متن یادداشت لازم است."; err.hidden = false; return; }
+      var analysisVal = outBox.dataset.val || null;
+      var prevNotes = curNotes.slice();
+      var optNote = { id: "tmp-" + Date.now(), title: title, body: body, ai_analysis: analysisVal, created_at: new Date().toISOString() };
+      curNotes = [optNote].concat(curNotes);
+      renderNotesList(curNotes);
+      tInp.value = ""; bInp.value = ""; outBox.hidden = true; outBox.dataset.val = "";
       bSv.disabled = true;
-      apiJson("/api/workspace/notes", { method: "POST", body: { title: title, body: body, ai_analysis: outBox.dataset.val || null } }).then(function () {
-        bSv.disabled = false; tInp.value = ""; bInp.value = ""; outBox.hidden = true; outBox.dataset.val = ""; hap("ok"); loadNotes();
-      }).catch(function (e) { bSv.disabled = false; err.textContent = e.message; err.hidden = false; });
+      apiJson("/api/workspace/notes", { method: "POST", body: { title: title, body: body, ai_analysis: analysisVal } }).then(function (res) {
+        bSv.disabled = false; hap("ok");
+        if (res && res.note) {
+          curNotes = [res.note].concat(prevNotes);
+          subCacheSave("notes", curNotes);
+          renderNotesList(curNotes);
+        } else {
+          loadNotes();
+        }
+      }).catch(function (e) {
+        bSv.disabled = false;
+        curNotes = prevNotes;
+        renderNotesList(curNotes);
+        tInp.value = title; bInp.value = body;
+        if (analysisVal) { outBox.dataset.val = analysisVal; outBox.hidden = false; }
+        err.textContent = e.message; err.hidden = false;
+      });
     });
     bs.appendChild(bAn); bs.appendChild(bSv);
     sc.appendChild(tInp); sc.appendChild(bInp); sc.appendChild(outBox); sc.appendChild(err); sc.appendChild(bs);
@@ -1164,24 +1259,10 @@ function renderMainWorkspace(ui, d) {
     var nl = E("div", "gallery-sec in");
     nl.appendChild(E("div", "hairline"));
     nl.appendChild(E("h3", "", "بایگانی یادداشت‌های من"));
-    var nList = E("div"); nList.appendChild(E("small", "", "در حال دریافت...")); nl.appendChild(nList);
+    if (curNotes.length) renderNotesList(curNotes);
+    else nList.appendChild(E("small", "", "در حال دریافت..."));
+    nl.appendChild(nList);
     ui.appendChild(nl);
-    function loadNotes() {
-      apiJson("/api/workspace/notes").then(function (res) {
-        nList.textContent = "";
-        if (!res.notes || !res.notes.length) { nList.appendChild(E("small", "", "هنوز یادداشتی ذخیره نشده است.")); return; }
-        res.notes.forEach(function (n) {
-          var it = E("div", "note-item");
-          var rw = E("div", "mhead"); rw.appendChild(E("h4", "", n.title));
-          var db = btn("حذف", "d", function () { apiJson("/api/workspace/notes/" + n.id, { method: "DELETE" }).then(loadNotes); });
-          db.style.flex = "none"; db.style.minHeight = "32px"; db.style.padding = "2px 12px"; db.style.fontSize = "11.5px";
-          rw.appendChild(db); it.appendChild(rw);
-          it.appendChild(E("p", "", n.body));
-          if (n.ai_analysis) { var ap = E("div", "callout"); ap.style.marginTop = "8px"; ap.appendChild(document.createTextNode(n.ai_analysis)); it.appendChild(ap); }
-          nList.appendChild(it);
-        });
-      }).catch(function () { nList.textContent = ""; nList.appendChild(E("small", "", "خطا در بارگذاری یادداشت‌ها.")); });
-    }
     loadNotes();
   } else if (curTab === "circle") {
     head(ui, "ارتباط مستقیم و نشان‌ها", "مدال‌های کلکسیونی، رمز دعوت اختصاصی و پیام‌رسانی مستقیم با مدیریت.", null);
@@ -1329,35 +1410,102 @@ function initData() {
     return sessionStorage.getItem("tgd") || "";
   } catch (e) { return ""; }
 }
+function tgUserIdHint() {
+  try {
+    if (curData && curData.telegram_user_id) return String(curData.telegram_user_id);
+    var raw = initData();
+    if (!raw) return "anon";
+    var u = new URLSearchParams(raw).get("user");
+    if (!u) return "anon";
+    var parsed = JSON.parse(u);
+    return parsed && parsed.id ? String(parsed.id) : "anon";
+  } catch (e) { return "anon"; }
+}
+function subCacheSave(kind, val) {
+  try {
+    var key = "casper_" + kind + "_v2_" + tgUserIdHint();
+    localStorage.setItem(key, JSON.stringify({ ts: Date.now(), data: val }));
+  } catch (e) {}
+}
+function subCacheRead(kind) {
+  try {
+    var key = "casper_" + kind + "_v2_" + tgUserIdHint();
+    var raw = localStorage.getItem(key);
+    if (!raw) return null;
+    var parsed = JSON.parse(raw);
+    if (!parsed || (Date.now() - Number(parsed.ts || 0) > 7 * 86400000)) return null;
+    return parsed.data;
+  } catch (e) { return null; }
+}
 function cacheSave(j) {
   try {
     if (j && j.status && j.status !== "channel_required") {
       var slim = {};
       for (var k in j) { if (Object.prototype.hasOwnProperty.call(j, k) && k !== "phone_number") slim[k] = j[k]; }
-      sessionStorage.setItem("casper_me_cache", JSON.stringify(slim));
+      var serialized = JSON.stringify(slim);
+      sessionStorage.setItem("casper_me_cache", serialized);
+      var uid = j.telegram_user_id ? String(j.telegram_user_id) : tgUserIdHint();
+      localStorage.setItem("casper_swr_v2_" + uid, JSON.stringify({ ts: Date.now(), data: slim }));
     }
   } catch (e) {}
 }
-function cacheRead() { try { var s = sessionStorage.getItem("casper_me_cache"); return s ? JSON.parse(s) : null; } catch (e) { return null; } }
+function cacheRead() {
+  try {
+    var s = sessionStorage.getItem("casper_me_cache");
+    if (s) return JSON.parse(s);
+  } catch (e) {}
+  try {
+    var uid = tgUserIdHint();
+    var raw = localStorage.getItem("casper_swr_v2_" + uid);
+    if (!raw) return null;
+    var parsed = JSON.parse(raw);
+    if (!parsed || !parsed.data || (Date.now() - Number(parsed.ts || 0) > 7 * 86400000)) return null;
+    return parsed.data;
+  } catch (e) { return null; }
+}
+
+var inFlightLoad = null, prefetchedUid = "";
+function prefetchWorkspace(d) {
+  if (!d || !d.main_app_unlocked || !d.telegram_user_id) return;
+  var uid = String(d.telegram_user_id);
+  if (prefetchedUid === uid) return;
+  prefetchedUid = uid;
+  Promise.all([
+    apiJson("/api/workspace/notes").then(function (res) {
+      if (res && Array.isArray(res.notes)) subCacheSave("notes", res.notes);
+    }).catch(function () {}),
+    apiJson("/api/workspace/relay").then(function (res) {
+      if (res && Array.isArray(res.messages)) subCacheSave("relay", res.messages);
+    }).catch(function () {})
+  ]);
+}
 
 function load(check, onFailBtn) {
   var d = initData();
-  if (!d) { var ui = $("#ui"); ui.textContent = ""; head(ui, "برنامه را از داخل تلگرام باز کنید", "در ربات تلگرام دستور /me یا دکمه ورود به کاسپیر را بزنید.", null); return; }
+  if (!d) { var ui = $("#ui"); ui.textContent = ""; head(ui, "برنامه را از داخل تلگرام باز کنید", "در ربات تلگرام دستور /me یا دکمه ورود به کاسپیر را بزنید.", null); return Promise.resolve(); }
   if (!check) {
     var cached = cacheRead();
-    if (cached) show(cached);
+    if (cached) {
+      show(cached);
+      prefetchWorkspace(cached);
+    }
+    if (inFlightLoad) return inFlightLoad;
   }
   var hdr = { "Content-Type": "text/plain" }, b64 = b64uStr(d);
   if (b64) hdr["X-Tg-InitData-B64"] = b64;
-  fetch("/api/me" + (check ? "?check=1" : ""), { method: "POST", headers: hdr, body: d })
+  var req = fetch("/api/me" + (check ? "?check=1" : ""), { method: "POST", headers: hdr, body: d })
     .then(function (r) { return r.json().then(function (j) { return { ok: r.ok, j: j }; }); })
     .then(function (x) {
       if (x.ok) {
         cacheSave(x.j);
         show(x.j);
+        prefetchWorkspace(x.j);
         if (x.j && x.j.status === "channel_required" && onFailBtn) { onFailBtn(); post("web_app_trigger_haptic_feedback", { type: "notification", notification_type: "warning" }); }
       } else { fail(x.j && x.j.error ? x.j.error : "نشست شما منقضی شده است"); if (onFailBtn) onFailBtn(); }
-    }, function () { if (!cacheRead()) fail("ارتباط با سرور برقرار نشد"); if (onFailBtn) onFailBtn(); });
+    }, function () { if (!cacheRead()) fail("ارتباط با سرور برقرار نشد"); if (onFailBtn) onFailBtn(); })
+    .then(function () { inFlightLoad = null; }, function () { inFlightLoad = null; });
+  inFlightLoad = req;
+  return req;
 }
 
 load(false);

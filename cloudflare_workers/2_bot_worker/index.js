@@ -9,8 +9,153 @@ const SEC = {
   "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
 };
 
+class LruCache {
+  constructor(maxEntries = 10000) {
+    this.maxEntries = maxEntries;
+    this.map = new Map();
+  }
+  get(key) {
+    const e = this.map.get(key);
+    if (!e) return undefined;
+    if (e.exp && e.exp <= Date.now()) {
+      this.map.delete(key);
+      return undefined;
+    }
+    this.map.delete(key);
+    this.map.set(key, e);
+    return e.val;
+  }
+  set(key, val, ttlMs = 60_000) {
+    if (this.map.has(key)) this.map.delete(key);
+    else if (this.map.size >= this.maxEntries) {
+      const first = this.map.keys().next().value;
+      if (first !== undefined) this.map.delete(first);
+    }
+    this.map.set(key, { val, exp: ttlMs > 0 ? Date.now() + ttlMs : 0 });
+  }
+  delete(key) {
+    this.map.delete(key);
+  }
+  clear() {
+    this.map.clear();
+  }
+}
+
+async function mapLimit(items, limit, worker) {
+  const list = Array.isArray(items) ? items : [...items];
+  const results = new Array(list.length);
+  if (!list.length) return results;
+  const cap = Math.max(1, Math.min(limit || 1, list.length));
+  let idx = 0;
+  async function run() {
+    while (true) {
+      const i = idx++;
+      if (i >= list.length) break;
+      results[i] = await worker(list[i], i);
+    }
+  }
+  await Promise.all(Array.from({ length: cap }, run));
+  return results;
+}
+
+function singleFlight(map, key, fn) {
+  if (map.has(key)) return map.get(key);
+  const p = Promise.resolve()
+    .then(fn)
+    .finally(() => {
+      if (map.get(key) === p) map.delete(key);
+    });
+  map.set(key, p);
+  return p;
+}
+
+let _lastFetchRef = null;
+const channelCache = new LruCache(10000);
+const channelResolvedIdCache = new Map();
+const channelInFlight = new Map();
+const menuSyncedUsers = new Set();
+const hits = new Map();
+let globalTgPauseUntil = 0;
+
+const CONFIG_KV_KEYS = new Set([
+  "required_channel",
+  "app_download_url",
+  "public_url",
+  "admin_chat",
+  "main_app_release_mode",
+  "daily_admission_cap",
+  "intake_phase",
+  "bot_mode",
+]);
+let kvConfigCache = null;
+let kvConfigCacheAt = 0;
+let kvConfigInFlight = null;
+
+function invalidateKvConfig() {
+  kvConfigCache = null;
+  kvConfigCacheAt = 0;
+  chKvCacheAt = 0;
+  appUrlCacheAt = 0;
+  modeCacheAt = 0;
+}
+
+function checkIsolateEpoch() {
+  if (typeof fetch === "function" && _lastFetchRef !== fetch) {
+    _lastFetchRef = fetch;
+    invalidateKvConfig();
+    kvConfigInFlight = null;
+    channelCache.clear();
+    channelResolvedIdCache.clear();
+    channelInFlight.clear();
+    chKvCache = null;
+    appUrlCache = null;
+    urlCache = null;
+    cachedBotName = null;
+    modeCacheVal = null;
+    menuSyncedUsers.clear();
+    hits.clear();
+    globalTgPauseUntil = 0;
+  }
+}
+
+async function getKvConfig(env, force = false) {
+  checkIsolateEpoch();
+  const now = Date.now();
+  if (!force && kvConfigCache && now - kvConfigCacheAt < 25_000) {
+    return kvConfigCache;
+  }
+  if (kvConfigInFlight) return kvConfigInFlight;
+  kvConfigInFlight = (async () => {
+    try {
+      const kv = (await kvGetMany(env, [...CONFIG_KV_KEYS]).catch(() => null)) || {};
+      kvConfigCache = kv;
+      kvConfigCacheAt = Date.now();
+      if (kv.required_channel !== undefined) {
+        chKvCache = kv.required_channel;
+        chKvCacheAt = kvConfigCacheAt;
+      }
+      if (kv.app_download_url !== undefined) {
+        appUrlCache = validHttpsUrl(kv.app_download_url);
+        appUrlCacheAt = kvConfigCacheAt;
+      }
+      if (kv.public_url && !env.PUBLIC_URL) {
+        urlCache = String(kv.public_url).replace(/\/$/, "");
+      }
+      if (kv.bot_mode) {
+        modeCacheVal = kv.bot_mode;
+        modeCacheAt = kvConfigCacheAt;
+      }
+      return kv;
+    } finally {
+      kvConfigInFlight = null;
+    }
+  })();
+  return kvConfigInFlight;
+}
+
 export default {
   async fetch(request, env, ctx) {
+    checkIsolateEpoch();
     const r = await route(request, env, ctx);
     const h = new Headers(r.headers);
     for (const k in SEC) h.set(k, SEC[k]);
@@ -18,6 +163,7 @@ export default {
   },
 
   async scheduled(event, env, ctx) {
+    checkIsolateEpoch();
     ctx.waitUntil(
       runScheduledCycle(env, ctx).catch(async (e) => {
         const msg = String(e?.message || "scheduled_unknown").slice(0, 220);
@@ -166,16 +312,18 @@ async function enqueueOutboxKvFallback(env, row) {
   }
 }
 
-async function enqueueOutbox(env, chatId, kind, payload, dedupKey = null) {
+async function enqueueOutbox(env, chatId, kind, payload, dedupKey = null, priority = 2) {
+  const nowIso = new Date().toISOString();
   const row = {
     target_chat_id: String(chatId),
     kind: String(kind || "telegram_message"),
     payload: { chat_id: String(chatId), ...(payload || {}) },
+    priority: Math.max(1, Math.min(3, Number(priority) || 2)),
     status: "pending",
     attempts: 0,
-    next_retry_at: new Date().toISOString(),
+    next_retry_at: nowIso,
     ...(dedupKey ? { dedup_key: String(dedupKey).slice(0, 120) } : {}),
-    updated_at: new Date().toISOString(),
+    updated_at: nowIso,
   };
   const path = dedupKey ? "casper_outbox?on_conflict=dedup_key" : "casper_outbox";
   try {
@@ -187,6 +335,21 @@ async function enqueueOutbox(env, chatId, kind, payload, dedupKey = null) {
       body: JSON.stringify(row),
     });
   } catch (e) {
+    if (e?.missingColumn === "priority") {
+      const legacyRow = { ...row };
+      delete legacyRow.priority;
+      try {
+        return await dbRequest(env, path, {
+          method: "POST",
+          headers: {
+            Prefer: dedupKey ? "resolution=ignore-duplicates,return=representation" : "return=representation",
+          },
+          body: JSON.stringify(legacyRow),
+        });
+      } catch (e2) {
+        if (e2?.missingTable) return enqueueOutboxKvFallback(env, legacyRow);
+      }
+    }
     if (e?.missingTable) {
       return enqueueOutboxKvFallback(env, row);
     }
@@ -195,7 +358,7 @@ async function enqueueOutbox(env, chatId, kind, payload, dedupKey = null) {
   }
 }
 
-async function sendAndGuarantee(env, chatId, kind, payload) {
+async function sendAndGuarantee(env, chatId, kind, payload, priority = 1) {
   const fullPayload = { chat_id: chatId, ...(payload || {}) };
   const direct = await tgRaw(env, "sendMessage", fullPayload, 8500);
   if (direct.ok) return direct.result;
@@ -204,7 +367,7 @@ async function sendAndGuarantee(env, chatId, kind, payload) {
     throw new Error(direct.desc || `Telegram ${direct.code}`);
   }
   await outboxErrorNote(env, `direct send failed (${direct.code}): ${direct.desc}`);
-  await enqueueOutbox(env, chatId, kind, payload, null);
+  await enqueueOutbox(env, chatId, kind, payload, null, priority);
   return null;
 }
 
@@ -252,28 +415,70 @@ async function drainOutboxKvFallback(env, limit = 10) {
   }
 }
 
-async function drainOutbox(env, limit = 15) {
+async function drainOutbox(env, limit = 25, maxPriority = 3) {
+  if (Date.now() < globalTgPauseUntil) {
+    return { attempted: 0, sent: 0, paused: true };
+  }
   const nowIso = new Date(Date.now() + 5000).toISOString();
   let rows = null;
   let tableMissing = false;
+  let claimedByRpc = false;
+
   try {
-    rows = await dbRequest(
-      env,
-      `casper_outbox?status=eq.pending&next_retry_at=lte.${encodeURIComponent(nowIso)}&select=*&order=id.asc&limit=${limit}`,
-      { method: "GET" }
-    );
+    const claimed = await dbRpc(env, "casper_claim_outbox", {
+      p_limit: Math.max(1, Math.min(100, Number(limit) || 25)),
+      p_worker_id: `bot_${randomHex(4)}`,
+      p_lease_sec: 45,
+      p_max_priority: Math.max(1, Math.min(3, Number(maxPriority) || 3)),
+    });
+    if (Array.isArray(claimed)) {
+      rows = claimed;
+      claimedByRpc = true;
+    }
   } catch (e) {
     if (e?.missingTable) tableMissing = true;
-    else rows = null;
+    else if (!e?.missingRpc && !e?.missingColumn && e?.status !== 404 && e?.status !== 400) {
+      rows = null;
+    }
+  }
+
+  if (!tableMissing && rows === null) {
+    try {
+      rows = await dbRequest(
+        env,
+        `casper_outbox?status=eq.pending&next_retry_at=lte.${encodeURIComponent(nowIso)}&select=*&order=id.asc&limit=${limit}`,
+        { method: "GET" }
+      );
+    } catch (e) {
+      if (e?.missingTable) tableMissing = true;
+      else rows = null;
+    }
   }
   if (tableMissing) return drainOutboxKvFallback(env, limit);
   if (!Array.isArray(rows) || !rows.length) return { attempted: 0, sent: 0 };
 
   let sent = 0;
-  for (const item of rows) {
+  const clearLock = claimedByRpc ? { locked_by: null, locked_until: null } : {};
+
+  await mapLimit(rows, 8, async (item) => {
+    const now = Date.now();
+    if (now < globalTgPauseUntil) {
+      await dbRequest(env, `casper_outbox?id=eq.${item.id}`, {
+        method: "PATCH",
+        headers: { Prefer: "return=minimal" },
+        body: JSON.stringify({
+          status: "pending",
+          next_retry_at: new Date(globalTgPauseUntil).toISOString(),
+          ...clearLock,
+          updated_at: new Date(now).toISOString(),
+        }),
+      }).catch(() => {});
+      return;
+    }
+
     const method = item.kind === "telegram_photo" ? "sendPhoto" : "sendMessage";
     const r = await tgRaw(env, method, item.payload || {}, 8500);
-    const now = Date.now();
+    const doneAt = Date.now();
     if (r.ok) {
       sent++;
       await dbRequest(env, `casper_outbox?id=eq.${item.id}`, {
@@ -281,9 +486,10 @@ async function drainOutbox(env, limit = 15) {
         headers: { Prefer: "return=minimal" },
         body: JSON.stringify({
           status: "sent",
-          sent_at: new Date(now).toISOString(),
+          sent_at: new Date(doneAt).toISOString(),
           last_error: null,
-          updated_at: new Date(now).toISOString(),
+          ...clearLock,
+          updated_at: new Date(doneAt).toISOString(),
         }),
       }).catch(() => {});
     } else if (r.code === 403 || /blocked|deactivated|chat not found/i.test(r.desc || "")) {
@@ -294,21 +500,24 @@ async function drainOutbox(env, limit = 15) {
           status: "blocked",
           attempts: Number(item.attempts || 0) + 1,
           last_error: String(r.desc || `TG ${r.code}`).slice(0, 200),
-          updated_at: new Date(now).toISOString(),
+          ...clearLock,
+          updated_at: new Date(doneAt).toISOString(),
         }),
       }).catch(() => {});
     } else if (r.code === 429) {
       const waitSec = Math.max(2, Math.min(45, Number(r.retry_after || 3)));
+      globalTgPauseUntil = Math.max(globalTgPauseUntil, doneAt + waitSec * 1000);
       await dbRequest(env, `casper_outbox?id=eq.${item.id}`, {
         method: "PATCH",
         headers: { Prefer: "return=minimal" },
         body: JSON.stringify({
-          next_retry_at: new Date(now + waitSec * 1000).toISOString(),
+          status: "pending",
+          next_retry_at: new Date(doneAt + waitSec * 1000).toISOString(),
           last_error: `429 retry_after=${waitSec}s`,
-          updated_at: new Date(now).toISOString(),
+          ...clearLock,
+          updated_at: new Date(doneAt).toISOString(),
         }),
       }).catch(() => {});
-      break;
     } else {
       const nextAttempts = Number(item.attempts || 0) + 1;
       const dead = nextAttempts >= 6;
@@ -319,13 +528,15 @@ async function drainOutbox(env, limit = 15) {
         body: JSON.stringify({
           status: dead ? "failed" : "pending",
           attempts: nextAttempts,
-          next_retry_at: new Date(now + backoffSec * 1000).toISOString(),
+          next_retry_at: new Date(doneAt + backoffSec * 1000).toISOString(),
           last_error: String(r.desc || `TG ${r.code}`).slice(0, 200),
-          updated_at: new Date(now).toISOString(),
+          ...clearLock,
+          updated_at: new Date(doneAt).toISOString(),
         }),
       }).catch(() => {});
     }
-  }
+  });
+
   return { attempted: rows.length, sent };
 }
 
@@ -344,17 +555,10 @@ function normalizeChannelRef(rawInput) {
   return raw.startsWith("@") ? raw : `@${raw}`;
 }
 
-let chKvCache = null;
-let chKvCacheAt = 0;
 async function resolveChannelConfig(env) {
   const envVal = env.REQUIRED_CHANNEL ? normalizeChannelRef(env.REQUIRED_CHANNEL) : null;
-  let kvVal = chKvCache;
-  const now = Date.now();
-  if (now - chKvCacheAt >= 30_000) {
-    kvVal = await kvGet(env, "required_channel").catch(() => null);
-    chKvCache = kvVal;
-    chKvCacheAt = now;
-  }
+  const kv = await getKvConfig(env).catch(() => ({}));
+  const kvVal = kv.required_channel !== undefined ? kv.required_channel : chKvCache;
   const rawKv = kvVal && String(kvVal).trim() ? normalizeChannelRef(kvVal) : null;
   const cleanKv = rawKv && rawKv.toLowerCase() === "@yourcaspier" ? null : rawKv;
   const chatId = cleanKv || envVal || DEFAULT_CHANNEL;
@@ -380,9 +584,6 @@ function isAdminUser(env, userId) {
   return ids.includes(String(userId));
 }
 
-const channelCache = new Map();
-const channelResolvedIdCache = new Map();
-
 function isActiveMemberStatus(result) {
   const st = result?.status || "";
   return (
@@ -396,78 +597,74 @@ function isActiveMemberStatus(result) {
 async function checkChannelMembership(env, userId, bypassCache = false) {
   const cfg = await resolveChannelConfig(env);
   const key = `${cfg.chatId}:${String(userId)}`;
-  const kvCacheKey = `ch_ok:${key}`;
-  const now = Date.now();
 
   if (!bypassCache) {
     const cached = channelCache.get(key);
-    if (cached && cached.exp > now) {
-      return { ok: true, status: cached.status, channel: cfg.handle, url: cfg.url };
+    if (cached) {
+      return cached.ok
+        ? { ok: true, status: cached.status, channel: cfg.handle, url: cfg.url }
+        : { ok: false, apiError: false, status: cached.status || "left", channel: cfg.handle, url: cfg.url };
     }
-    const kvCached = await kvGet(env, kvCacheKey).catch(() => null);
-    if (kvCached) {
-      const expMs = Number(kvCached.split(":")[1] || 0);
-      if (expMs > now) {
-        const st = kvCached.split(":")[0] || "member";
-        channelCache.set(key, { status: st, exp: expMs });
-        return { ok: true, status: st, channel: cfg.handle, url: cfg.url };
+  }
+
+  const runProbe = async () => {
+    const uidArg = /^\d+$/.test(String(userId)) ? Number(userId) : String(userId);
+    let targetChat = channelResolvedIdCache.get(cfg.chatId) || cfg.chatId;
+    let r = await tgRaw(env, "getChatMember", { chat_id: targetChat, user_id: uidArg }, 6500);
+
+    if (!r.ok && r.code === 400 && /chat not found/i.test(r.desc || "") && targetChat === cfg.chatId) {
+      const chatInfo = await tgRaw(env, "getChat", { chat_id: cfg.chatId }, 5000);
+      if (chatInfo.ok && chatInfo.result?.id) {
+        targetChat = chatInfo.result.id;
+        channelResolvedIdCache.set(cfg.chatId, targetChat);
+        r = await tgRaw(env, "getChatMember", { chat_id: targetChat, user_id: uidArg }, 6500);
       }
     }
-  }
 
-  const uidArg = /^\d+$/.test(String(userId)) ? Number(userId) : String(userId);
-  let targetChat = channelResolvedIdCache.get(cfg.chatId) || cfg.chatId;
-  let r = await tgRaw(env, "getChatMember", { chat_id: targetChat, user_id: uidArg }, 6500);
-
-  if (!r.ok && r.code === 400 && /chat not found/i.test(r.desc || "") && targetChat === cfg.chatId) {
-    const chatInfo = await tgRaw(env, "getChat", { chat_id: cfg.chatId }, 5000);
-    if (chatInfo.ok && chatInfo.result?.id) {
-      targetChat = chatInfo.result.id;
-      channelResolvedIdCache.set(cfg.chatId, targetChat);
+    if (!r.ok && (bypassCache || r.code >= 500 || r.code === 429)) {
+      await sleep(r.code === 429 ? Math.min(700, Number(r.retry_after || 1) * 300) : 220);
       r = await tgRaw(env, "getChatMember", { chat_id: targetChat, user_id: uidArg }, 6500);
     }
-  }
 
-  if (!r.ok && (bypassCache || r.code >= 500 || r.code === 429)) {
-    await sleep(r.code === 429 ? Math.min(700, Number(r.retry_after || 1) * 300) : 220);
-    r = await tgRaw(env, "getChatMember", { chat_id: targetChat, user_id: uidArg }, 6500);
-  }
+    if (!r.ok) {
+      const configError =
+        r.code === 403 ||
+        /member list is inaccessible|chat not found|bot is not a member|not enough rights|CHANNEL_INVALID/i.test(
+          r.desc || ""
+        );
+      return {
+        ok: false,
+        status: "unknown",
+        apiError: true,
+        configError,
+        code: r.code,
+        reason: r.desc || `tg_${r.code}`,
+        channel: cfg.handle,
+        url: cfg.url,
+      };
+    }
 
-  if (!r.ok) {
-    const configError =
-      r.code === 403 ||
-      /member list is inaccessible|chat not found|bot is not a member|not enough rights|CHANNEL_INVALID/i.test(
-        r.desc || ""
-      );
-    return {
-      ok: false,
-      status: "unknown",
-      apiError: true,
-      configError,
-      code: r.code,
-      reason: r.desc || `tg_${r.code}`,
-      channel: cfg.handle,
-      url: cfg.url,
-    };
-  }
+    if (!isActiveMemberStatus(r.result) && bypassCache) {
+      await sleep(240);
+      const retry = await tgRaw(env, "getChatMember", { chat_id: targetChat, user_id: uidArg }, 6500);
+      if (retry.ok) r = retry;
+    }
 
-  if (!isActiveMemberStatus(r.result) && bypassCache) {
-    await sleep(240);
-    const retry = await tgRaw(env, "getChatMember", { chat_id: targetChat, user_id: uidArg }, 6500);
-    if (retry.ok) r = retry;
-  }
+    const st = r.result?.status || "";
+    if (isActiveMemberStatus(r.result)) {
+      channelCache.set(key, { ok: true, status: st }, 90_000);
+      return { ok: true, status: st, channel: cfg.handle, url: cfg.url };
+    }
 
-  const st = r.result?.status || "";
-  if (isActiveMemberStatus(r.result)) {
-    const exp = Date.now() + 60_000;
-    if (channelCache.size > 3000) channelCache.clear();
-    channelCache.set(key, { status: st, exp });
-    await kvSet(env, kvCacheKey, `${st}:${exp}`).catch(() => {});
-    return { ok: true, status: st, channel: cfg.handle, url: cfg.url };
-  }
+    channelCache.set(key, { ok: false, status: st || "left" }, 8_000);
+    return { ok: false, apiError: false, status: st || "left", channel: cfg.handle, url: cfg.url };
+  };
 
-  channelCache.delete(key);
-  return { ok: false, apiError: false, status: st || "left", channel: cfg.handle, url: cfg.url };
+  if (bypassCache) {
+    channelCache.delete(key);
+    return runProbe();
+  }
+  return singleFlight(channelInFlight, key, runProbe);
 }
 
 async function sendChannelGate(env, chatId, name, customLead = "", memberResult = null, userId = null) {
@@ -504,10 +701,13 @@ async function sendChannelGate(env, chatId, name, customLead = "", memberResult 
 // Health & Webhook-Free Polling + Scheduled Cycle
 // ============================================================================
 
+let chKvCache = null;
+let chKvCacheAt = 0;
+
 async function runScheduledCycle(env, ctx) {
   const [pollRes, outboxRes] = await Promise.all([
     pollLoop(env, { budgetMs: 18500, maxLoops: 12 }, ctx),
-    drainOutbox(env, 20),
+    drainOutbox(env, 30, 3),
   ]);
   await kvSetMany(env, {
     bot_last_cycle_at: new Date().toISOString(),
@@ -588,10 +788,11 @@ async function handlePollNow(request, env, ctx, url) {
 
     const isAsyncRelay = url?.searchParams?.get("async") === "1";
     const isDrainOnly = url?.searchParams?.get("drain") === "1";
+    const reqMaxPrio = Math.max(1, Math.min(3, Number(url?.searchParams?.get("priority") || 3)));
     const reqBudget = Math.min(18000, Math.max(3000, Number(url?.searchParams?.get("budget") || 13500)));
 
     if (isDrainOnly) {
-      const ob = await drainOutbox(env, 25);
+      const ob = await drainOutbox(env, 30, reqMaxPrio);
       return J({ ok: true, drain_only: true, outbox_attempted: ob.attempted, outbox_sent: ob.sent });
     }
 
@@ -600,7 +801,7 @@ async function handlePollNow(request, env, ctx, url) {
       modeCacheAt = Date.now();
       const job = Promise.all([
         pollLoop(env, { budgetMs: reqBudget, forcePoll: true }, ctx),
-        drainOutbox(env, 20),
+        drainOutbox(env, 25, 3),
       ]).catch(async (e) => {
         const msg = String(e?.message || "relay_error").slice(0, 200);
         console.error("poll relay error:", msg);
@@ -617,7 +818,7 @@ async function handlePollNow(request, env, ctx, url) {
     modeCacheAt = Date.now();
     const [res, ob] = await Promise.all([
       pollLoop(env, { budgetMs: 8000, maxLoops: 3, timeoutSec: 0, forcePoll: true }, ctx),
-      drainOutbox(env, 25),
+      drainOutbox(env, 25, 3),
     ]);
     return J({ ok: true, ...res, outbox_attempted: ob.attempted, outbox_sent: ob.sent });
   } catch (e) {
@@ -638,20 +839,18 @@ async function processUpdatesConcurrently(ups, env, ctx) {
     byUser.get(uid).push(u);
   }
   let count = 0;
-  await Promise.allSettled(
-    [...byUser.values()].map(async (userUps) => {
-      for (const u of userUps) {
-        try {
-          await handleUpdate(u, env, ctx);
-          count++;
-        } catch (e) {
-          const msg = String(e?.message || "update_failed").slice(0, 180);
-          console.error("update failed:", msg);
-          await kvSet(env, "bot_last_error", `${new Date().toISOString()} · update error: ${msg}`).catch(() => {});
-        }
+  await mapLimit([...byUser.values()], 20, async (userUps) => {
+    for (const u of userUps) {
+      try {
+        await handleUpdate(u, env, ctx);
+        count++;
+      } catch (e) {
+        const msg = String(e?.message || "update_failed").slice(0, 180);
+        console.error("update failed:", msg);
+        await kvSet(env, "bot_last_error", `${new Date().toISOString()} · update error: ${msg}`).catch(() => {});
       }
-    })
-  );
+    }
+  });
   return count;
 }
 
@@ -669,6 +868,7 @@ async function pollLoop(env, opts = {}, ctx = null) {
     const maxLoops = Number(opts.maxLoops || 12);
     const t0 = Date.now();
     const deadline = t0 + budget;
+    const owner = `w_${randomHex(6)}`;
 
     const kv = await kvGetMany(env, [
       "bot_mode",
@@ -677,6 +877,7 @@ async function pollLoop(env, opts = {}, ctx = null) {
       "public_url",
       "app_download_url",
       "required_channel",
+      "tg_poll_lease",
     ]).catch(() => ({}));
 
     if (kv.public_url && !env.PUBLIC_URL) urlCache = kv.public_url.replace(/\/$/, "");
@@ -697,6 +898,21 @@ async function pollLoop(env, opts = {}, ctx = null) {
     const mode = opts.forcePoll ? "poll" : kvMode || env.BOT_MODE || "poll";
     if (mode === "webhook") return { processed: 0, offset: 0, skipped: "webhook" };
 
+    if (!opts.forcePoll && kv.tg_poll_lease) {
+      try {
+        const curLease = JSON.parse(kv.tg_poll_lease);
+        if (curLease && Number(curLease.exp || 0) > Date.now() && curLease.owner !== owner) {
+          return { processed: 0, offset: Number(kv.tg_offset || 0) || 0, skipped: "leased" };
+        }
+      } catch {}
+    }
+
+    await kvSet(
+      env,
+      "tg_poll_lease",
+      JSON.stringify({ owner, exp: Date.now() + Math.min(24_000, budget + 3000) })
+    ).catch(() => {});
+
     let offset = Number(kv.tg_offset || 0) || 0;
     const initialOffset = offset;
     const lastPollMs = kv.bot_poll_at ? Date.parse(kv.bot_poll_at) : 0;
@@ -705,65 +921,69 @@ async function pollLoop(env, opts = {}, ctx = null) {
     let loops = 0;
     let processed = 0;
 
-    while (loops < maxLoops && Date.now() < deadline - 1800) {
-      loops++;
-      const remainSec = Math.floor((deadline - Date.now()) / 1000) - 2;
-      const secs =
-        opts.timeoutSec !== undefined
-          ? Math.max(0, Math.min(5, Number(opts.timeoutSec)))
-          : Math.max(0, Math.min(5, remainSec));
+    try {
+      while (loops < maxLoops && Date.now() < deadline - 1800) {
+        loops++;
+        const remainSec = Math.floor((deadline - Date.now()) / 1000) - 2;
+        const secs =
+          opts.timeoutSec !== undefined
+            ? Math.max(0, Math.min(5, Number(opts.timeoutSec)))
+            : Math.max(0, Math.min(5, remainSec));
 
-      const r = await tgRaw(
-        env,
-        "getUpdates",
-        {
-          offset,
-          timeout: secs,
-          limit: 40,
-          allowed_updates: ["message", "callback_query"],
-        },
-        (secs + 5) * 1000
-      );
+        const r = await tgRaw(
+          env,
+          "getUpdates",
+          {
+            offset,
+            timeout: secs,
+            limit: 100,
+            allowed_updates: ["message", "callback_query"],
+          },
+          (secs + 5) * 1000
+        );
 
-      if (!r.ok && r.code === 409 && !cleared) {
-        cleared = true;
-        await tgRaw(env, "deleteWebhook", { drop_pending_updates: false }, 5000);
-        continue;
+        if (!r.ok && r.code === 409 && !cleared) {
+          cleared = true;
+          await tgRaw(env, "deleteWebhook", { drop_pending_updates: false }, 5000);
+          continue;
+        }
+        if (!r.ok) {
+          const errTxt = `getUpdates ${r.code}: ${r.desc || "failed"}`;
+          console.error(errTxt);
+          await kvSet(env, "bot_last_error", `${new Date().toISOString()} · ${errTxt.slice(0, 180)}`).catch(() => {});
+          return { processed, offset, error: r.desc || `tg_${r.code}` };
+        }
+
+        const ups = r.result || [];
+        if (!ups.length) {
+          if (secs <= 0) break;
+          continue;
+        }
+
+        for (const u of ups) {
+          offset = Math.max(offset, u.update_id + 1);
+        }
+        // Persist offset immediately so crashes/timeouts cannot cause duplicate delivery
+        await kvSetMany(env, {
+          tg_offset: offset,
+          bot_poll_at: new Date().toISOString(),
+          bot_last_error: "",
+        }).catch(() => {});
+        pollMarked = true;
+
+        processed += await processUpdatesConcurrently(ups, env, ctx);
       }
-      if (!r.ok) {
-        const errTxt = `getUpdates ${r.code}: ${r.desc || "failed"}`;
-        console.error(errTxt);
-        await kvSet(env, "bot_last_error", `${new Date().toISOString()} · ${errTxt.slice(0, 180)}`).catch(() => {});
-        return { processed, offset, error: r.desc || `tg_${r.code}` };
-      }
 
-      const ups = r.result || [];
-      if (!ups.length) {
-        if (secs <= 0) break;
-        continue;
+      if (!pollMarked && (!lastPollMs || Date.now() - lastPollMs > 25_000 || offset !== initialOffset)) {
+        await kvSetMany(env, {
+          ...(offset !== initialOffset ? { tg_offset: offset } : {}),
+          bot_poll_at: new Date().toISOString(),
+        }).catch(() => {});
       }
-
-      for (const u of ups) {
-        offset = Math.max(offset, u.update_id + 1);
-      }
-      // Persist offset immediately so crashes/timeouts cannot cause duplicate delivery
-      await kvSetMany(env, {
-        tg_offset: offset,
-        bot_poll_at: new Date().toISOString(),
-        bot_last_error: "",
-      }).catch(() => {});
-      pollMarked = true;
-
-      processed += await processUpdatesConcurrently(ups, env, ctx);
+      return { processed, offset };
+    } finally {
+      await kvSet(env, "tg_poll_lease", JSON.stringify({ owner, exp: 0 })).catch(() => {});
     }
-
-    if (!pollMarked && (!lastPollMs || Date.now() - lastPollMs > 25_000 || offset !== initialOffset)) {
-      await kvSetMany(env, {
-        ...(offset !== initialOffset ? { tg_offset: offset } : {}),
-        bot_poll_at: new Date().toISOString(),
-      }).catch(() => {});
-    }
-    return { processed, offset };
   })();
 
   activePollPromise = run;
@@ -1082,7 +1302,8 @@ async function runStageTwoEvaluation(env, row, ctx = null) {
   // Notify admin on new ready_for_admin candidate
   if (nextStage === "ready_for_admin") {
     const adminIds = (env.ADMIN_TELEGRAM_IDS || "").split(",").map((x) => x.trim()).filter(Boolean);
-    const kvAdmin = await kvGet(env, "admin_chat").catch(() => null);
+    const kv = await getKvConfig(env).catch(() => ({}));
+    const kvAdmin = kv.admin_chat || null;
     const targets = new Set([...adminIds, ...(kvAdmin ? [kvAdmin] : [])]);
     const alertJob = (async () => {
       for (const tid of targets) {
@@ -1093,9 +1314,9 @@ async function runStageTwoEvaluation(env, row, ctx = null) {
             `👤 نام: ${row.first_name || "عضو"}${row.username ? ` (@${row.username})` : ""}\n` +
             `📝 خلاصه: ${summaryFa}\n\n` +
             "👈 برای بررسی و تصمیم (سهمیه ۰ تا ۳ نفر در روز)، وارد پنل شوید یا /panel بزنید.",
-        });
+        }, null, 1);
       }
-      await drainOutbox(env, 5).catch(() => {});
+      await drainOutbox(env, 10, 1).catch(() => {});
     })();
     if (ctx?.waitUntil) ctx.waitUntil(alertJob);
   }
@@ -1124,7 +1345,7 @@ function resolveDailyCap(rawVal) {
 }
 
 async function resolveAccessContext(env, row) {
-  const kv = await kvGetMany(env, ["main_app_release_mode", "daily_admission_cap", "intake_phase"]).catch(() => ({}));
+  const kv = await getKvConfig(env).catch(() => ({}));
   const releaseMode = kv.main_app_release_mode === "open_to_admitted" ? "open_to_admitted" : "pre_launch_curated";
   const intakePhase = kv.intake_phase === "screening_open" ? "screening_open" : "verify_only";
   const stage = row?.screening_stage || "not_started";
@@ -1726,7 +1947,7 @@ async function handleContact(message, env, ctx = null) {
   }
 
   const now = new Date().toISOString();
-  const intakePhaseVal = await kvGet(env, "intake_phase").catch(() => null);
+  const intakePhaseVal = (await getKvConfig(env).catch(() => ({}))).intake_phase || null;
   const openImmediately =
     intakePhaseVal === "screening_open" && Boolean(row.policy_accepted_at && row.policy_signature);
   const nextStage =
@@ -1778,7 +1999,7 @@ async function handleContact(message, env, ctx = null) {
             `✨ یکی از همراهانی که معرفی کردید در کاسپیر تایید اولیه شد!` +
             (n ? ` تا اینجا ${fa(n)} همراه تاییدشده از مسیر شما پیوسته‌اند.` : "") +
             (MS[n] ? `\n\n${MS[n]}` : ""),
-        }).catch(() => {});
+        }, null, 1).catch(() => {});
       })()
     : Promise.resolve();
 
@@ -1801,7 +2022,27 @@ async function homeRows(env) {
   return rows;
 }
 
-const menuSyncedUsers = new Set();
+async function fetchMemberSnapshot(env, id, row) {
+  try {
+    const snap = await dbRpc(env, "casper_member_snapshot", { p_uid: String(id) });
+    if (snap && typeof snap === "object") {
+      const pos = Math.max(1, Number(snap.position || 1));
+      const total = Math.max(pos, Number(snap.total_verified || pos));
+      const refs = Math.max(0, Number(snap.referrals || 0));
+      return { pos, total, refs };
+    }
+  } catch {}
+  const mine = encodeURIComponent(row.verified_at || row.updated_at || new Date().toISOString());
+  let [pos, total, refs] = await Promise.all([
+    dbCount(env, `status=eq.verified&verified_at=lte.${mine}`).catch(() => 0),
+    dbCount(env, "status=eq.verified").catch(() => 0),
+    dbCount(env, `referred_by=eq.${encodeURIComponent(id)}&status=eq.verified`).catch(() => 0),
+  ]);
+  pos = Math.max(1, pos);
+  total = Math.max(pos, total);
+  return { pos, total, refs };
+}
+
 async function sendHome(env, chatId, row, text, ctx = null) {
   const [base, rows] = await Promise.all([publicUrl(env), homeRows(env)]);
   if (base.startsWith("https://") && !menuSyncedUsers.has(String(chatId))) {
@@ -1842,13 +2083,11 @@ function stageLabelFa(stage) {
 
 async function sendStatusCard(env, chatId, row, ctx = null) {
   const id = String(row.telegram_user_id);
-  const mine = encodeURIComponent(row.verified_at || row.updated_at || new Date().toISOString());
-  const [pos, refs, access] = await Promise.all([
-    dbCount(env, `status=eq.verified&verified_at=lte.${mine}`).catch(() => 1),
-    dbCount(env, `referred_by=eq.${encodeURIComponent(id)}&status=eq.verified`).catch(() => 0),
+  const [snap, access] = await Promise.all([
+    fetchMemberSnapshot(env, id, row),
     resolveAccessContext(env, row),
   ]);
-  const c = { verified: row.status === "verified", position: Math.max(1, pos), referrals: refs, invited: !!row.invite_at };
+  const c = { verified: row.status === "verified", position: snap.pos, referrals: snap.refs, invited: !!row.invite_at };
   const unlockedCount = MEDALS.filter((m) => m.test(c)).length;
   const policyText = access.policyAccepted
     ? `✅ امضاشده (${row.policy_signature || "تاییدشده"})`
@@ -1861,19 +2100,15 @@ async function sendStatusCard(env, chatId, row, ctx = null) {
     `🎯 وضعیت گزینش: ${stageLabelFa(row.screening_stage)}\n` +
     (Number(row.total_score || 0) > 0 ? `📈 شاخص کیفیت پاسخ‌ها: ${fa(row.total_score)} از ۱۰۰\n` : "") +
     `🏅 نشان‌های کسب‌شده: ${fa(unlockedCount)} از ۶ نشان\n` +
-    `🤝 معرفی‌های موفق: ${fa(refs)} همراه\n` +
+    `🤝 معرفی‌های موفق: ${fa(snap.refs)} همراه\n` +
     (access.mainAppUnlocked ? "\n🚀 دسترسی نسخه اصلی: فعال و آماده استفاده" : "\n⏳ دسترسی نسخه اصلی: پس از پذیرش نهایی مدیریت باز می‌شود");
   return sendHome(env, chatId, row, summary, ctx);
 }
 
 async function sendMedalsCard(env, chatId, row) {
   const id = String(row.telegram_user_id);
-  const mine = encodeURIComponent(row.verified_at || row.updated_at || new Date().toISOString());
-  const [pos, refs] = await Promise.all([
-    dbCount(env, `status=eq.verified&verified_at=lte.${mine}`).catch(() => 1),
-    dbCount(env, `referred_by=eq.${encodeURIComponent(id)}&status=eq.verified`).catch(() => 0),
-  ]);
-  const c = { verified: row.status === "verified", position: Math.max(1, pos), referrals: refs, invited: !!row.invite_at };
+  const snap = await fetchMemberSnapshot(env, id, row);
+  const c = { verified: row.status === "verified", position: snap.pos, referrals: snap.refs, invited: !!row.invite_at };
   const titles = {
     member: "عضو کاسپیر",
     pioneer: "پیشگام نخستین",
@@ -2032,7 +2267,8 @@ async function handleBotSupportRelay(env, chatId, row, rawText, ctx = null, from
     await kvSet(env, `relay:${userId}`, JSON.stringify(list));
   }
   const adminIds = (env.ADMIN_TELEGRAM_IDS || "").split(",").map((x) => x.trim()).filter(Boolean);
-  const kvAdmin = await kvGet(env, "admin_chat").catch(() => null);
+  const kv = await getKvConfig(env).catch(() => ({}));
+  const kvAdmin = kv.admin_chat || null;
   const targets = new Set([...adminIds, ...(kvAdmin ? [kvAdmin] : [])]);
   const notifyJob = (async () => {
     for (const tid of targets) {
@@ -2042,9 +2278,9 @@ async function handleBotSupportRelay(env, chatId, row, rawText, ctx = null, from
           `📩 پیام جدید از ${row.first_name || "عضو"} (${userId})${row.username ? ` @${row.username}` : ""}:\n\n` +
           `«${text}»\n\n` +
           "👈 برای پاسخ مستقیم، در پنل ادمین بخش «رله مستقیم» را باز کنید.",
-      });
+      }, null, 1);
     }
-    await drainOutbox(env, 5).catch(() => {});
+    await drainOutbox(env, 10, 1).catch(() => {});
   })();
   if (ctx?.waitUntil) ctx.waitUntil(notifyJob);
 
@@ -2531,22 +2767,20 @@ async function buildUnifiedClientPayload(env, user, row, member, appUrl) {
   let total = 0;
   let refs = 0;
   if (status === "verified") {
-    const mine = encodeURIComponent(row.verified_at || row.updated_at || new Date().toISOString());
-    [pos, total, refs] = await Promise.all([
-      dbCount(env, `status=eq.verified&verified_at=lte.${mine}`).catch(() => 0),
-      dbCount(env, "status=eq.verified").catch(() => 0),
-      dbCount(env, `referred_by=eq.${encodeURIComponent(id)}&status=eq.verified`).catch(() => 0),
-    ]);
-    pos = Math.max(1, pos);
-    total = Math.max(pos, total);
+    const snap = await fetchMemberSnapshot(env, id, row);
+    pos = snap.pos;
+    total = snap.total;
+    refs = snap.refs;
   }
 
   const invited = !!row?.invite_at;
   const code = inviteCode(id);
-  const bot = await botUsername(env).catch(() => null);
+  const [bot, access] = await Promise.all([
+    botUsername(env).catch(() => null),
+    resolveAccessContext(env, row),
+  ]);
   const nextMilestone = [1, 5, 10].find((x) => x > refs) || null;
   const c = { verified: status === "verified", position: pos, referrals: refs, invited };
-  const access = await resolveAccessContext(env, row);
   const screeningStage = row?.screening_stage || "not_started";
 
   return {
@@ -3110,7 +3344,8 @@ async function handleWorkspaceRelaySend(request, env, ctx = null) {
     }
 
     const adminIds = (env.ADMIN_TELEGRAM_IDS || "").split(",").map((x) => x.trim()).filter(Boolean);
-    const kvAdmin = await kvGet(env, "admin_chat").catch(() => null);
+    const kv = await getKvConfig(env).catch(() => ({}));
+    const kvAdmin = kv.admin_chat || null;
     const targets = new Set([...adminIds, ...(kvAdmin ? [kvAdmin] : [])]);
     const notifyJob = (async () => {
       for (const tid of targets) {
@@ -3119,9 +3354,9 @@ async function handleWorkspaceRelaySend(request, env, ctx = null) {
             `پیام مستقیم از ${auth.row.first_name || "عضو"} (${auth.id}):\n\n` +
             `${text}\n\n` +
             "برای پاسخ، از بخش «اعضا و رله» در پنل مدیریت اقدام کنید.",
-        });
+        }, null, 1);
       }
-      await drainOutbox(env, 5).catch(() => {});
+      await drainOutbox(env, 10, 1).catch(() => {});
     })();
     if (ctx?.waitUntil) ctx.waitUntil(notifyJob);
 
@@ -3292,7 +3527,6 @@ async function verifyInitData(env, raw) {
   }
 }
 
-const hits = new Map();
 function limited(id, maxPerMin = 40) {
   const now = Date.now();
   const h = (hits.get(id) || []).filter((t) => now - t < 60000);
@@ -3467,14 +3701,9 @@ async function resolveAppUrl(env) {
     ? `https://github.com/${repoClean}/releases/download/latest-apk/Casper-Release.apk`
     : null;
   const fromEnv = validHttpsUrl(env.APP_DOWNLOAD_URL) || repoRelease;
-  const now = Date.now();
-  if (now - appUrlCacheAt < 30_000 && appUrlCache !== undefined) {
-    return appUrlCache || fromEnv || null;
-  }
-  const fromKv = await kvGet(env, "app_download_url").catch(() => null);
-  appUrlCache = validHttpsUrl(fromKv);
-  appUrlCacheAt = now;
-  return appUrlCache || fromEnv || null;
+  const kv = await getKvConfig(env).catch(() => ({}));
+  const fromKv = kv.app_download_url !== undefined ? validHttpsUrl(kv.app_download_url) : appUrlCache;
+  return fromKv || fromEnv || null;
 }
 
 const inviteCode = (id) => {
@@ -3506,12 +3735,16 @@ let urlCache = null;
 function noteOrigin(env, origin, ctx) {
   if (env.PUBLIC_URL || urlCache === origin || !origin.startsWith("https://")) return;
   urlCache = origin;
+  invalidateKvConfig();
   ctx?.waitUntil?.(kvSet(env, "public_url", origin).catch(() => {}));
 }
 
 async function publicUrl(env) {
   if (env.PUBLIC_URL) return env.PUBLIC_URL.replace(/\/$/, "");
-  if (urlCache === null) urlCache = (await kvGet(env, "public_url").catch(() => null)) || "";
+  if (urlCache === null) {
+    const kv = await getKvConfig(env).catch(() => ({}));
+    urlCache = kv.public_url ? String(kv.public_url).replace(/\/$/, "") : "";
+  }
   return urlCache;
 }
 
@@ -3679,6 +3912,45 @@ async function dbRequest(env, path, options = {}) {
   return text ? JSON.parse(text) : null;
 }
 
+async function dbRpc(env, fnName, params = {}) {
+  const { url, key } = supabaseConfig(env);
+  const headers = { apikey: key, "Content-Type": "application/json" };
+  if (!key.startsWith("sb_secret_")) headers.Authorization = `Bearer ${key}`;
+  const sig = fetchTimeoutSignal(9000);
+  const response = await fetch(`${url}/rest/v1/rpc/${fnName}`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify(params || {}),
+    ...(sig ? { signal: sig } : {}),
+  });
+  if (!response.ok) {
+    const errTxt = await response.text().catch(() => "");
+    let errJson = null;
+    try {
+      errJson = errTxt ? JSON.parse(errTxt) : null;
+    } catch {}
+    const pgCode = String(errJson?.code || "");
+    const msg = String(errJson?.message || errTxt || "");
+    const missingRpc =
+      response.status === 404 ||
+      pgCode === "PGRST202" ||
+      pgCode === "42883" ||
+      /Could not find the function/i.test(msg);
+    const missingTable = pgCode === "PGRST205" || /Could not find the table/i.test(msg);
+    const missingColumn = /column [^ ]+ does not exist/i.test(msg) ? "unknown" : null;
+    const err = new Error(`Supabase RPC ${fnName} HTTP ${response.status}`);
+    err.status = response.status;
+    err.pgCode = pgCode;
+    err.missingRpc = missingRpc;
+    err.missingTable = missingTable;
+    err.missingColumn = missingColumn;
+    throw err;
+  }
+  if (response.status === 204) return null;
+  const text = await response.text();
+  return text ? JSON.parse(text) : null;
+}
+
 function mergeUserMeta(sqlRow, metaRaw) {
   if (!sqlRow) return null;
   let meta = {};
@@ -3697,11 +3969,13 @@ function mergeUserMeta(sqlRow, metaRaw) {
 }
 
 async function dbGetUser(env, id) {
-  const [rows, metaRaw] = await Promise.all([
-    dbRequest(env, `${TABLE}?telegram_user_id=eq.${encodeURIComponent(id)}&select=*`, { method: "GET" }),
-    kvGet(env, `u_meta:${id}`).catch(() => null),
-  ]);
+  const rows = await dbRequest(env, `${TABLE}?telegram_user_id=eq.${encodeURIComponent(id)}&select=*`, { method: "GET" });
   const sqlRow = rows?.[0] || null;
+  if (!sqlRow) return null;
+  if ("screening_stage" in sqlRow && "policy_version" in sqlRow && "screening_invited" in sqlRow) {
+    return sqlRow;
+  }
+  const metaRaw = await kvGet(env, `u_meta:${id}`).catch(() => null);
   return mergeUserMeta(sqlRow, metaRaw);
 }
 
@@ -3736,6 +4010,12 @@ async function dbPatchUser(env, id, patch, extraFilter = "") {
   if (Array.isArray(sqlRows) && sqlRows.length === 0) return null;
   const sqlRow = sqlRows?.[0] || null;
   if (!sqlRow && extraFilter) return null;
+
+  const hasMigratedCols =
+    sqlRow && "screening_stage" in sqlRow && "policy_version" in sqlRow && "screening_invited" in sqlRow;
+  if (hasMigratedCols && !Object.keys(stripped).length) {
+    return sqlRow;
+  }
 
   const existingMetaRaw = await kvGet(env, `u_meta:${id}`).catch(() => null);
   let meta = {};
@@ -3778,19 +4058,24 @@ async function kvGetMany(env, keys) {
   for (const r of rows) out[r.key] = r.value;
   return out;
 }
-const kvSet = (env, key, value) =>
-  dbRequest(env, "casper_kv?on_conflict=key", {
+const kvSet = (env, key, value) => {
+  if (CONFIG_KV_KEYS.has(key)) invalidateKvConfig();
+  return dbRequest(env, "casper_kv?on_conflict=key", {
     method: "POST",
     headers: { Prefer: "resolution=merge-duplicates,return=minimal" },
     body: JSON.stringify({ key, value: String(value), updated_at: new Date().toISOString() }),
   });
+};
 async function kvSetMany(env, entries) {
   const now = new Date().toISOString();
-  const body = Object.entries(entries).map(([key, value]) => ({
-    key,
-    value: String(value),
-    updated_at: now,
-  }));
+  const body = Object.entries(entries).map(([key, value]) => {
+    if (CONFIG_KV_KEYS.has(key)) invalidateKvConfig();
+    return {
+      key,
+      value: String(value),
+      updated_at: now,
+    };
+  });
   if (!body.length) return;
   return dbRequest(env, "casper_kv?on_conflict=key", {
     method: "POST",
@@ -4629,7 +4914,9 @@ function apiJson(path, opts) {
     copyObj.initData = d;
     bodyObj = copyObj;
   }
-  return fetch(path, { method: opts.method || "GET", headers: h, body: bodyObj ? JSON.stringify(bodyObj) : undefined })
+  var fetchOpts = { method: opts.method || "GET", headers: h, body: bodyObj ? JSON.stringify(bodyObj) : undefined };
+  if (opts.signal) fetchOpts.signal = opts.signal;
+  return fetch(path, fetchOpts)
     .then(function (r) { return r.json().catch(function () { return {}; }).then(function (j) { if (!r.ok) throw new Error(j.error || ("خطا " + r.status)); return j; }); });
 }
 function makeCheckHalo() {
@@ -4725,35 +5012,65 @@ function relayCard(d) {
   mh.appendChild(E("h3", "", "ارتباط مستقیم با تیم مدیریت"));
   mh.appendChild(E("span", "pill", "رله دوطرفه"));
   rc.appendChild(mh);
-  var box = E("div", "chat-box"); box.appendChild(E("small", "", "در حال بارگذاری گفتگو..."));
+  var box = E("div", "chat-box");
+  var curMsgs = subCacheRead("relay") || [];
+  function renderMsgs(list) {
+    box.textContent = "";
+    if (!list || !list.length) {
+      box.appendChild(E("small", "", "هنوز پیامی ثبت نشده است. اگر سوال یا مستندی دارید همین‌جا بفرستید."));
+      return;
+    }
+    list.forEach(function (m) {
+      var b = E("div", "chat-b " + (m.sender_role === "admin" ? "admin" : "member"));
+      b.appendChild(document.createTextNode(m.body));
+      b.appendChild(E("small", "", (m.sender_role === "admin" ? "مدیریت کاسپیر" : "شما") + " · " + new Date(m.created_at || Date.now()).toLocaleTimeString("fa-IR", { hour: "2-digit", minute: "2-digit" })));
+      box.appendChild(b);
+    });
+    box.scrollTop = box.scrollHeight;
+  }
+  if (curMsgs.length) renderMsgs(curMsgs);
+  else box.appendChild(E("small", "", "در حال بارگذاری گفتگو..."));
   rc.appendChild(box);
   var inp = E("textarea"); inp.style.minHeight = "74px"; inp.placeholder = "پیام یا توضیح تکمیلی برای ادمین بنویسید...";
   rc.appendChild(inp);
   var errEl = E("div", "err-box"); errEl.hidden = true; rc.appendChild(errEl);
   function refresh() {
     apiJson("/api/workspace/relay").then(function (res) {
-      box.textContent = "";
-      if (!res.messages || !res.messages.length) {
-        box.appendChild(E("small", "", "هنوز پیامی ثبت نشده است. اگر سوال یا مستندی دارید همین‌جا بفرستید."));
-        return;
+      curMsgs = Array.isArray(res.messages) ? res.messages : [];
+      subCacheSave("relay", curMsgs);
+      renderMsgs(curMsgs);
+    }).catch(function () {
+      if (!curMsgs.length) {
+        box.textContent = "";
+        box.appendChild(E("small", "", "عدم دسترسی موقت به تاریخچه رله."));
       }
-      res.messages.forEach(function (m) {
-        var b = E("div", "chat-b " + (m.sender_role === "admin" ? "admin" : "member"));
-        b.appendChild(document.createTextNode(m.body));
-        b.appendChild(E("small", "", (m.sender_role === "admin" ? "مدیریت کاسپیر" : "شما") + " · " + new Date(m.created_at).toLocaleTimeString("fa-IR", { hour: "2-digit", minute: "2-digit" })));
-        box.appendChild(b);
-      });
-      box.scrollTop = box.scrollHeight;
-    }).catch(function () { box.textContent = ""; box.appendChild(E("small", "", "عدم دسترسی موقت به تاریخچه رله.")); });
+    });
   }
   refresh();
   var sb = btn("ارسال پیام به تیم گزینش", "g", function () {
     var v = inp.value.trim(); errEl.hidden = true;
     if (!v) { errEl.textContent = "لطفاً متن پیام را بنویسید."; errEl.hidden = false; return; }
+    var prevMsgs = curMsgs.slice();
+    var optMsg = { id: "tmp-" + Date.now(), sender_role: "member", body: v, created_at: new Date().toISOString() };
+    curMsgs = curMsgs.concat([optMsg]);
+    renderMsgs(curMsgs);
+    inp.value = "";
     sb.disabled = true;
-    apiJson("/api/workspace/relay", { method: "POST", body: { body: v } }).then(function () {
-      inp.value = ""; sb.disabled = false; hap("ok"); refresh();
-    }).catch(function (e) { sb.disabled = false; errEl.textContent = e.message || "خطا در ارسال"; errEl.hidden = false; });
+    apiJson("/api/workspace/relay", { method: "POST", body: { body: v } }).then(function (res) {
+      sb.disabled = false; hap("ok");
+      if (res && res.message && res.message.id) {
+        curMsgs = prevMsgs.concat([res.message]);
+        subCacheSave("relay", curMsgs);
+        renderMsgs(curMsgs);
+      } else {
+        refresh();
+      }
+    }).catch(function (e) {
+      curMsgs = prevMsgs;
+      renderMsgs(curMsgs);
+      inp.value = v;
+      sb.disabled = false; errEl.textContent = e.message || "خطا در ارسال"; errEl.hidden = false;
+    });
   });
   sb.style.marginTop = "10px"; rc.appendChild(sb);
   return rc;
@@ -4999,13 +5316,76 @@ function renderMainWorkspace(ui, d) {
         outBox.appendChild(document.createTextNode(res.analysis)); outBox.dataset.val = res.analysis; outBox.hidden = false; hap("ok");
       }).catch(function (e) { bAn.disabled = false; bAn.textContent = "تحلیل ساختاری / هوشمند"; err.textContent = e.message; err.hidden = false; });
     });
+    var curNotes = subCacheRead("notes") || [];
+    var nList = E("div");
+    function renderNotesList(notes) {
+      nList.textContent = "";
+      if (!notes || !notes.length) { nList.appendChild(E("small", "", "هنوز یادداشتی ذخیره نشده است.")); return; }
+      notes.forEach(function (n) {
+        var it = E("div", "note-item");
+        var rw = E("div", "mhead"); rw.appendChild(E("h4", "", n.title));
+        var db = btn("حذف", "d", function () {
+          var prevNotes = curNotes.slice();
+          curNotes = curNotes.filter(function (x) { return String(x.id) !== String(n.id); });
+          subCacheSave("notes", curNotes);
+          renderNotesList(curNotes);
+          if (String(n.id).indexOf("tmp-") === 0) return;
+          apiJson("/api/workspace/notes/" + n.id, { method: "DELETE" }).then(function () {
+            hap("ok");
+          }).catch(function (e) {
+            curNotes = prevNotes;
+            subCacheSave("notes", curNotes);
+            renderNotesList(curNotes);
+            err.textContent = (e && e.message) || "حذف یادداشت ناموفق بود.";
+            err.hidden = false;
+          });
+        });
+        db.style.flex = "none"; db.style.minHeight = "32px"; db.style.padding = "2px 12px"; db.style.fontSize = "11.5px";
+        rw.appendChild(db); it.appendChild(rw);
+        it.appendChild(E("p", "", n.body));
+        if (n.ai_analysis) { var ap = E("div", "callout"); ap.style.marginTop = "8px"; ap.appendChild(document.createTextNode(n.ai_analysis)); it.appendChild(ap); }
+        nList.appendChild(it);
+      });
+    }
+    function loadNotes() {
+      apiJson("/api/workspace/notes").then(function (res) {
+        curNotes = Array.isArray(res.notes) ? res.notes : [];
+        subCacheSave("notes", curNotes);
+        renderNotesList(curNotes);
+      }).catch(function () {
+        if (!curNotes.length) {
+          nList.textContent = "";
+          nList.appendChild(E("small", "", "خطا در بارگذاری یادداشت‌ها."));
+        }
+      });
+    }
     var bSv = btn("ذخیره در کارپوشه", "", function () {
       var title = tInp.value.trim(), body = bInp.value.trim(); err.hidden = true;
       if (!title || !body) { err.textContent = "عنوان و متن یادداشت لازم است."; err.hidden = false; return; }
+      var analysisVal = outBox.dataset.val || null;
+      var prevNotes = curNotes.slice();
+      var optNote = { id: "tmp-" + Date.now(), title: title, body: body, ai_analysis: analysisVal, created_at: new Date().toISOString() };
+      curNotes = [optNote].concat(curNotes);
+      renderNotesList(curNotes);
+      tInp.value = ""; bInp.value = ""; outBox.hidden = true; outBox.dataset.val = "";
       bSv.disabled = true;
-      apiJson("/api/workspace/notes", { method: "POST", body: { title: title, body: body, ai_analysis: outBox.dataset.val || null } }).then(function () {
-        bSv.disabled = false; tInp.value = ""; bInp.value = ""; outBox.hidden = true; outBox.dataset.val = ""; hap("ok"); loadNotes();
-      }).catch(function (e) { bSv.disabled = false; err.textContent = e.message; err.hidden = false; });
+      apiJson("/api/workspace/notes", { method: "POST", body: { title: title, body: body, ai_analysis: analysisVal } }).then(function (res) {
+        bSv.disabled = false; hap("ok");
+        if (res && res.note) {
+          curNotes = [res.note].concat(prevNotes);
+          subCacheSave("notes", curNotes);
+          renderNotesList(curNotes);
+        } else {
+          loadNotes();
+        }
+      }).catch(function (e) {
+        bSv.disabled = false;
+        curNotes = prevNotes;
+        renderNotesList(curNotes);
+        tInp.value = title; bInp.value = body;
+        if (analysisVal) { outBox.dataset.val = analysisVal; outBox.hidden = false; }
+        err.textContent = e.message; err.hidden = false;
+      });
     });
     bs.appendChild(bAn); bs.appendChild(bSv);
     sc.appendChild(tInp); sc.appendChild(bInp); sc.appendChild(outBox); sc.appendChild(err); sc.appendChild(bs);
@@ -5014,24 +5394,10 @@ function renderMainWorkspace(ui, d) {
     var nl = E("div", "gallery-sec in");
     nl.appendChild(E("div", "hairline"));
     nl.appendChild(E("h3", "", "بایگانی یادداشت‌های من"));
-    var nList = E("div"); nList.appendChild(E("small", "", "در حال دریافت...")); nl.appendChild(nList);
+    if (curNotes.length) renderNotesList(curNotes);
+    else nList.appendChild(E("small", "", "در حال دریافت..."));
+    nl.appendChild(nList);
     ui.appendChild(nl);
-    function loadNotes() {
-      apiJson("/api/workspace/notes").then(function (res) {
-        nList.textContent = "";
-        if (!res.notes || !res.notes.length) { nList.appendChild(E("small", "", "هنوز یادداشتی ذخیره نشده است.")); return; }
-        res.notes.forEach(function (n) {
-          var it = E("div", "note-item");
-          var rw = E("div", "mhead"); rw.appendChild(E("h4", "", n.title));
-          var db = btn("حذف", "d", function () { apiJson("/api/workspace/notes/" + n.id, { method: "DELETE" }).then(loadNotes); });
-          db.style.flex = "none"; db.style.minHeight = "32px"; db.style.padding = "2px 12px"; db.style.fontSize = "11.5px";
-          rw.appendChild(db); it.appendChild(rw);
-          it.appendChild(E("p", "", n.body));
-          if (n.ai_analysis) { var ap = E("div", "callout"); ap.style.marginTop = "8px"; ap.appendChild(document.createTextNode(n.ai_analysis)); it.appendChild(ap); }
-          nList.appendChild(it);
-        });
-      }).catch(function () { nList.textContent = ""; nList.appendChild(E("small", "", "خطا در بارگذاری یادداشت‌ها.")); });
-    }
     loadNotes();
   } else if (curTab === "circle") {
     head(ui, "ارتباط مستقیم و نشان‌ها", "مدال‌های کلکسیونی، رمز دعوت اختصاصی و پیام‌رسانی مستقیم با مدیریت.", null);
@@ -5179,35 +5545,102 @@ function initData() {
     return sessionStorage.getItem("tgd") || "";
   } catch (e) { return ""; }
 }
+function tgUserIdHint() {
+  try {
+    if (curData && curData.telegram_user_id) return String(curData.telegram_user_id);
+    var raw = initData();
+    if (!raw) return "anon";
+    var u = new URLSearchParams(raw).get("user");
+    if (!u) return "anon";
+    var parsed = JSON.parse(u);
+    return parsed && parsed.id ? String(parsed.id) : "anon";
+  } catch (e) { return "anon"; }
+}
+function subCacheSave(kind, val) {
+  try {
+    var key = "casper_" + kind + "_v2_" + tgUserIdHint();
+    localStorage.setItem(key, JSON.stringify({ ts: Date.now(), data: val }));
+  } catch (e) {}
+}
+function subCacheRead(kind) {
+  try {
+    var key = "casper_" + kind + "_v2_" + tgUserIdHint();
+    var raw = localStorage.getItem(key);
+    if (!raw) return null;
+    var parsed = JSON.parse(raw);
+    if (!parsed || (Date.now() - Number(parsed.ts || 0) > 7 * 86400000)) return null;
+    return parsed.data;
+  } catch (e) { return null; }
+}
 function cacheSave(j) {
   try {
     if (j && j.status && j.status !== "channel_required") {
       var slim = {};
       for (var k in j) { if (Object.prototype.hasOwnProperty.call(j, k) && k !== "phone_number") slim[k] = j[k]; }
-      sessionStorage.setItem("casper_me_cache", JSON.stringify(slim));
+      var serialized = JSON.stringify(slim);
+      sessionStorage.setItem("casper_me_cache", serialized);
+      var uid = j.telegram_user_id ? String(j.telegram_user_id) : tgUserIdHint();
+      localStorage.setItem("casper_swr_v2_" + uid, JSON.stringify({ ts: Date.now(), data: slim }));
     }
   } catch (e) {}
 }
-function cacheRead() { try { var s = sessionStorage.getItem("casper_me_cache"); return s ? JSON.parse(s) : null; } catch (e) { return null; } }
+function cacheRead() {
+  try {
+    var s = sessionStorage.getItem("casper_me_cache");
+    if (s) return JSON.parse(s);
+  } catch (e) {}
+  try {
+    var uid = tgUserIdHint();
+    var raw = localStorage.getItem("casper_swr_v2_" + uid);
+    if (!raw) return null;
+    var parsed = JSON.parse(raw);
+    if (!parsed || !parsed.data || (Date.now() - Number(parsed.ts || 0) > 7 * 86400000)) return null;
+    return parsed.data;
+  } catch (e) { return null; }
+}
+
+var inFlightLoad = null, prefetchedUid = "";
+function prefetchWorkspace(d) {
+  if (!d || !d.main_app_unlocked || !d.telegram_user_id) return;
+  var uid = String(d.telegram_user_id);
+  if (prefetchedUid === uid) return;
+  prefetchedUid = uid;
+  Promise.all([
+    apiJson("/api/workspace/notes").then(function (res) {
+      if (res && Array.isArray(res.notes)) subCacheSave("notes", res.notes);
+    }).catch(function () {}),
+    apiJson("/api/workspace/relay").then(function (res) {
+      if (res && Array.isArray(res.messages)) subCacheSave("relay", res.messages);
+    }).catch(function () {})
+  ]);
+}
 
 function load(check, onFailBtn) {
   var d = initData();
-  if (!d) { var ui = $("#ui"); ui.textContent = ""; head(ui, "برنامه را از داخل تلگرام باز کنید", "در ربات تلگرام دستور /me یا دکمه ورود به کاسپیر را بزنید.", null); return; }
+  if (!d) { var ui = $("#ui"); ui.textContent = ""; head(ui, "برنامه را از داخل تلگرام باز کنید", "در ربات تلگرام دستور /me یا دکمه ورود به کاسپیر را بزنید.", null); return Promise.resolve(); }
   if (!check) {
     var cached = cacheRead();
-    if (cached) show(cached);
+    if (cached) {
+      show(cached);
+      prefetchWorkspace(cached);
+    }
+    if (inFlightLoad) return inFlightLoad;
   }
   var hdr = { "Content-Type": "text/plain" }, b64 = b64uStr(d);
   if (b64) hdr["X-Tg-InitData-B64"] = b64;
-  fetch("/api/me" + (check ? "?check=1" : ""), { method: "POST", headers: hdr, body: d })
+  var req = fetch("/api/me" + (check ? "?check=1" : ""), { method: "POST", headers: hdr, body: d })
     .then(function (r) { return r.json().then(function (j) { return { ok: r.ok, j: j }; }); })
     .then(function (x) {
       if (x.ok) {
         cacheSave(x.j);
         show(x.j);
+        prefetchWorkspace(x.j);
         if (x.j && x.j.status === "channel_required" && onFailBtn) { onFailBtn(); post("web_app_trigger_haptic_feedback", { type: "notification", notification_type: "warning" }); }
       } else { fail(x.j && x.j.error ? x.j.error : "نشست شما منقضی شده است"); if (onFailBtn) onFailBtn(); }
-    }, function () { if (!cacheRead()) fail("ارتباط با سرور برقرار نشد"); if (onFailBtn) onFailBtn(); });
+    }, function () { if (!cacheRead()) fail("ارتباط با سرور برقرار نشد"); if (onFailBtn) onFailBtn(); })
+    .then(function () { inFlightLoad = null; }, function () { inFlightLoad = null; });
+  inFlightLoad = req;
+  return req;
 }
 
 load(false);

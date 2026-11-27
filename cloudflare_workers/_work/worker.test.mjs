@@ -113,7 +113,14 @@ function makeMockBackend({ unmigratedSchema = false } = {}) {
   const sentMessages = [];
   const answeredCallbacks = [];
   const auditLogs = [];
+  const broadcasts = [];
+  const broadcastTargets = [];
+  const getChatMemberCalls = [];
+  const kvWriteKeys = [];
+  const rpcCalls = [];
   let failAnswerCallback = false;
+  let rateLimitSendCount = 0;
+  let rateLimitRetryAfter = 1;
   let nextIdSeq = 1;
 
   const env = {
@@ -207,6 +214,7 @@ function makeMockBackend({ unmigratedSchema = false } = {}) {
       }
       if (method === "getChatMember") {
         const uid = String(body.user_id || "");
+        getChatMemberCalls.push(uid);
         if (uid === "999") {
           return new Response(JSON.stringify({ ok: true, result: { status: "administrator" } }), { status: 200 });
         }
@@ -225,10 +233,23 @@ function makeMockBackend({ unmigratedSchema = false } = {}) {
       }
       if (method === "getUpdates") {
         const off = Number(body.offset || 0);
-        const batch = pendingUpdates.filter((up) => up.update_id >= off);
+        const lim = Number(body.limit || 100);
+        const batch = pendingUpdates.filter((up) => up.update_id >= off).slice(0, lim);
         return new Response(JSON.stringify({ ok: true, result: batch }), { status: 200 });
       }
       if (method === "sendMessage") {
+        if (rateLimitSendCount > 0) {
+          rateLimitSendCount--;
+          return new Response(
+            JSON.stringify({
+              ok: false,
+              error_code: 429,
+              description: `Too Many Requests: retry after ${rateLimitRetryAfter}`,
+              parameters: { retry_after: rateLimitRetryAfter },
+            }),
+            { status: 429 }
+          );
+        }
         sentMessages.push(body);
         return new Response(JSON.stringify({ ok: true, result: { message_id: sentMessages.length } }), { status: 200 });
       }
@@ -236,6 +257,111 @@ function makeMockBackend({ unmigratedSchema = false } = {}) {
     }
 
     if (u.hostname === "mock.supabase.co") {
+      if (u.pathname.startsWith("/rest/v1/rpc/")) {
+        const fnName = u.pathname.replace("/rest/v1/rpc/", "");
+        const body = init.body ? JSON.parse(init.body) : {};
+        rpcCalls.push({ fnName, body });
+        if (unmigratedSchema) {
+          return new Response(
+            JSON.stringify({ code: "PGRST202", message: `Could not find the function public.${fnName} in the schema cache` }),
+            { status: 404 }
+          );
+        }
+        if (fnName === "casper_member_snapshot") {
+          const uid = String(body.p_uid || "");
+          const verified = [...waitlist.values()].filter((r) => r.status === "verified");
+          const me = waitlist.get(uid);
+          const myTime = me?.verified_at || me?.updated_at || new Date().toISOString();
+          const pos = Math.max(1, verified.filter((r) => String(r.verified_at || r.updated_at || "") <= String(myTime)).length);
+          const refs = verified.filter((r) => String(r.referred_by || "") === uid).length;
+          return new Response(JSON.stringify({ position: pos, total_verified: Math.max(pos, verified.length), referrals: refs }), { status: 200 });
+        }
+        if (fnName === "casper_admin_stats") {
+          const rows = [...waitlist.values()];
+          const by_status = { invited: 0, awaiting_contact: 0, verified: 0, declined: 0 };
+          const by_stage = { ready_for_admin: 0, needs_evidence: 0, admitted: 0, rejected: 0 };
+          let referred = 0;
+          for (const r of rows) {
+            if (r.status === "awaiting_otp" || r.status === "awaiting_contact") by_status.awaiting_contact++;
+            else if (r.status in by_status) by_status[r.status]++;
+            if ((r.screening_stage || "") in by_stage) by_stage[r.screening_stage]++;
+            if (r.status === "verified" && r.referred_by) referred++;
+          }
+          const obCounts = { pending: 0, processing: 0, sent: 0, blocked: 0, failed: 0 };
+          for (const o of outbox) if (o.status in obCounts) obCounts[o.status]++;
+          return new Response(JSON.stringify({ by_status, by_stage, referred, daily: [], outbox_counts: obCounts }), { status: 200 });
+        }
+        if (fnName === "casper_curation_summary") {
+          const todayDay = String(body.p_today_day || "");
+          const rows = [...waitlist.values()];
+          const inProg = new Set(["q_goal", "q_motivation", "q_evidence", "q_commitment", "under_review"]);
+          const counts = { verified_waiting: 0, ready_for_admin: 0, needs_evidence: 0, admitted: 0, rejected: 0, in_progress: 0 };
+          let today_admitted = 0;
+          for (const r of rows) {
+            const sg = r.screening_stage || "not_started";
+            if (r.status === "verified" && sg === "not_started") counts.verified_waiting++;
+            if (sg in counts) counts[sg]++;
+            if (inProg.has(sg)) counts.in_progress++;
+            if (sg === "admitted" && r.admitted_day === todayDay) today_admitted++;
+          }
+          return new Response(JSON.stringify({ today_admitted, counts }), { status: 200 });
+        }
+        if (fnName === "casper_claim_outbox") {
+          const lim = Math.max(1, Number(body.p_limit || 25));
+          const maxPrio = Number(body.p_max_priority || 3);
+          const nowIso = new Date().toISOString();
+          const eligible = outbox
+            .filter(
+              (o) =>
+                (o.status === "pending" || (o.status === "processing" && String(o.locked_until || "") <= nowIso)) &&
+                Number(o.priority ?? 2) <= maxPrio &&
+                (!o.next_retry_at || String(o.next_retry_at) <= nowIso)
+            )
+            .sort((a, b) => Number(a.priority ?? 2) - Number(b.priority ?? 2) || a.id - b.id)
+            .slice(0, lim);
+          for (const o of eligible) {
+            o.status = "processing";
+            o.locked_by = body.p_worker_id || "mock";
+            o.locked_until = new Date(Date.now() + Number(body.p_lease_sec || 45) * 1000).toISOString();
+          }
+          return new Response(JSON.stringify(eligible), { status: 200 });
+        }
+        if (fnName === "casper_enqueue_broadcast_targets") {
+          const bid = Number(body.p_broadcast_id);
+          const statuses = Array.isArray(body.p_statuses) ? body.p_statuses : ["verified"];
+          let added = 0;
+          for (const m of waitlist.values()) {
+            if (!statuses.includes(m.status)) continue;
+            if (broadcastTargets.some((t) => t.broadcast_id === bid && t.telegram_user_id === m.telegram_user_id)) continue;
+            broadcastTargets.push({
+              id: nextIdSeq++,
+              broadcast_id: bid,
+              telegram_user_id: m.telegram_user_id,
+              first_name: m.first_name || null,
+              lang: m.lang || "fa",
+              status: "pending",
+              error: null,
+            });
+            added++;
+          }
+          return new Response(JSON.stringify(added), { status: 200 });
+        }
+        if (fnName === "casper_broadcasts_summary") {
+          const lim = Number(body.p_limit || 25);
+          const list = [...broadcasts]
+            .sort((a, b) => b.id - a.id)
+            .slice(0, lim)
+            .map((b) => {
+              const counts = { pending: 0, sent: 0, blocked: 0, failed: 0 };
+              for (const t of broadcastTargets) {
+                if (t.broadcast_id === b.id && t.status in counts) counts[t.status]++;
+              }
+              return { id: b.id, body: b.body, status: b.status, photo: !!b.photo_file_id, counts, created_at: b.created_at };
+            });
+          return new Response(JSON.stringify(list), { status: 200 });
+        }
+      }
+
       const table = u.pathname.replace("/rest/v1/", "");
       const method = (init.method || "GET").toUpperCase();
       const body = init.body ? JSON.parse(init.body) : null;
@@ -263,7 +389,10 @@ function makeMockBackend({ unmigratedSchema = false } = {}) {
         if (method === "POST") {
           const items = Array.isArray(body) ? body : [body];
           for (const item of items) {
-            if (item && item.key !== undefined) kv.set(item.key, String(item.value));
+            if (item && item.key !== undefined) {
+              kv.set(item.key, String(item.value));
+              kvWriteKeys.push(String(item.key));
+            }
           }
           return new Response(null, { status: 204 });
         }
@@ -283,8 +412,38 @@ function makeMockBackend({ unmigratedSchema = false } = {}) {
         return new Response(JSON.stringify(auditLogs), { status: 200 });
       }
 
-      if (table === "casper_broadcasts" || table === "casper_broadcast_targets") {
-        return new Response(JSON.stringify([]), { status: 200, headers: { "content-range": "0-0/0" } });
+      if (table === "casper_broadcasts") {
+        if (method === "GET") {
+          const rows = applyFilters(broadcasts, u.searchParams);
+          return new Response(JSON.stringify(rows), { status: 200, headers: { "content-range": `0-${Math.max(0, rows.length - 1)}/${rows.length}` } });
+        }
+        if (method === "POST") {
+          const row = { id: nextIdSeq++, created_at: new Date().toISOString(), ...body };
+          broadcasts.push(row);
+          return new Response(JSON.stringify([row]), { status: 201 });
+        }
+        if (method === "PATCH") {
+          const rows = applyFilters(broadcasts, u.searchParams);
+          for (const r of rows) Object.assign(r, body);
+          return new Response(JSON.stringify(rows), { status: 200 });
+        }
+      }
+
+      if (table === "casper_broadcast_targets") {
+        if (method === "GET") {
+          const rows = applyFilters(broadcastTargets, u.searchParams);
+          return new Response(JSON.stringify(rows), { status: 200, headers: { "content-range": `0-${Math.max(0, rows.length - 1)}/${rows.length}` } });
+        }
+        if (method === "POST") {
+          const items = Array.isArray(body) ? body : [body];
+          for (const item of items) broadcastTargets.push({ id: nextIdSeq++, ...item });
+          return new Response(JSON.stringify(items), { status: 201 });
+        }
+        if (method === "PATCH") {
+          const rows = applyFilters(broadcastTargets, u.searchParams);
+          for (const r of rows) Object.assign(r, body);
+          return new Response(JSON.stringify(rows), { status: 200 });
+        }
       }
 
       if (table === "casper_outbox") {
@@ -446,8 +605,17 @@ function makeMockBackend({ unmigratedSchema = false } = {}) {
     sentMessages,
     answeredCallbacks,
     auditLogs,
+    broadcasts,
+    broadcastTargets,
+    getChatMemberCalls,
+    kvWriteKeys,
+    rpcCalls,
     setFailAnswerCallback(v) {
       failAnswerCallback = !!v;
+    },
+    setRateLimitNextSends(count, retryAfterSec = 1) {
+      rateLimitSendCount = Number(count || 0);
+      rateLimitRetryAfter = Number(retryAfterSec || 1);
     },
     trackCtx,
     drainWaitTasks,
@@ -1375,6 +1543,260 @@ test("Expanded Telegram Bot commands (/medals, /rules, /help, /note, /notes, fre
     assert.ok(
       sentMessages.some((m) => m.reply_markup?.inline_keyboard?.flat()?.some((btn) => btn.callback_data === "casper_stop_confirm"))
     );
+  } finally {
+    await drainWaitTasks();
+    globalThis.fetch = prevFetch;
+  }
+});
+
+test("High-concurrency pollLoop (25 parallel users), distributed poll lease, L1 channel cache, and zero ch_ok KV writes", async () => {
+  const {
+    env,
+    waitlist,
+    kv,
+    channelMembers,
+    pendingUpdates,
+    sentMessages,
+    getChatMemberCalls,
+    kvWriteKeys,
+    rpcCalls,
+    trackCtx,
+    drainWaitTasks,
+    mockFetch,
+  } = makeMockBackend();
+  const prevFetch = globalThis.fetch;
+  globalThis.fetch = mockFetch;
+  try {
+    for (let i = 1; i <= 25; i++) {
+      const uid = String(900000 + i);
+      channelMembers.add(uid);
+      waitlist.set(uid, {
+        telegram_user_id: uid,
+        first_name: `کاربر_${i}`,
+        status: "verified",
+        policy_version: "2026-11",
+        policy_accepted_at: "2026-11-26T10:00:00Z",
+        policy_signature: `امضا_${i}`,
+        screening_stage: "not_started",
+        screening_invited: false,
+        session_version: 1,
+        created_at: "2026-11-26T10:00:00Z",
+      });
+      pendingUpdates.push({
+        update_id: 5000 + i,
+        message: {
+          chat: { id: Number(uid), type: "private" },
+          from: { id: Number(uid), first_name: `کاربر_${i}` },
+          text: "/help",
+        },
+      });
+    }
+
+    const pollRes = await bot.fetch(
+      new Request("https://bot.casper.test/api/poll-now", {
+        method: "POST",
+        headers: { "X-Telegram-Bot-Api-Secret-Token": env.WEBHOOK_SECRET },
+      }),
+      env,
+      trackCtx
+    );
+    assert.equal(pollRes.status, 200);
+    const pollJson = await pollRes.json();
+    assert.equal(pollJson.processed, 25);
+    assert.equal(sentMessages.length, 25);
+    const lease = JSON.parse(kv.get("tg_poll_lease") || "{}");
+    assert.equal(lease.exp, 0);
+
+    // L1 memory cache for checkChannelMembership avoids DB writes to ch_ok:* and deduplicates repeated checks
+    const initB64 = Buffer.from(
+      buildTelegramInitData(env.TELEGRAM_BOT_TOKEN, { id: 900001, first_name: "کاربر_1" }),
+      "utf8"
+    ).toString("base64url");
+    for (let r = 0; r < 3; r++) {
+      const meRes = await bot.fetch(
+        new Request("https://bot.casper.test/api/me", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "X-Tg-InitData-B64": initB64 },
+          body: JSON.stringify({}),
+        }),
+        env,
+        trackCtx
+      );
+      assert.equal(meRes.status, 200);
+    }
+    const callsForUser = getChatMemberCalls.filter((id) => id === "900001").length;
+    assert.equal(callsForUser, 1, "Expected L1 cache to prevent redundant getChatMember calls");
+    assert.equal(
+      kvWriteKeys.filter((k) => k.startsWith("ch_ok:")).length,
+      0,
+      "Expected ZERO ch_ok:* writes to casper_kv"
+    );
+    assert.ok(rpcCalls.some((c) => c.fnName === "casper_member_snapshot"));
+  } finally {
+    await drainWaitTasks();
+    globalThis.fetch = prevFetch;
+  }
+});
+
+test("Priority outbox claiming (casper_claim_outbox RPC), 429 Retry-After circuit pause, and SQL RPC admin fast paths + res.row", async () => {
+  const {
+    env,
+    waitlist,
+    outbox,
+    sentMessages,
+    rpcCalls,
+    broadcastTargets,
+    setRateLimitNextSends,
+    trackCtx,
+    drainWaitTasks,
+    mockFetch,
+  } = makeMockBackend();
+  const prevFetch = globalThis.fetch;
+  globalThis.fetch = mockFetch;
+  try {
+    waitlist.set("444555666", {
+      telegram_user_id: "444555666",
+      first_name: "نازنین",
+      username: "nazanin_k",
+      status: "verified",
+      screening_stage: "not_started",
+      screening_invited: false,
+      policy_version: "2026-11",
+      policy_accepted_at: "2026-11-26T09:00:00Z",
+      policy_signature: "نازنین",
+      session_version: 1,
+      created_at: "2026-11-26T09:00:00Z",
+    });
+
+    const nowIso = new Date().toISOString();
+    outbox.push(
+      { id: 101, target_chat_id: "444555666", kind: "bulk", priority: 3, payload: { text: "بسته عادی" }, status: "pending", attempts: 0, max_attempts: 5, next_retry_at: nowIso },
+      { id: 102, target_chat_id: "444555666", kind: "dm", priority: 1, payload: { text: "پیام فوری اولویت یک" }, status: "pending", attempts: 0, max_attempts: 5, next_retry_at: nowIso }
+    );
+
+    const adminInit = buildTelegramInitData(env.TELEGRAM_BOT_TOKEN, { id: 123456719, first_name: "آرش" });
+    const adminAuth = await admin.fetch(
+      new Request("https://admin.casper.test/api/auth/telegram", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Caspier-Admin": "1" },
+        body: JSON.stringify({ initData: adminInit }),
+      }),
+      env,
+      trackCtx
+    );
+    const { session_token: adminBearer } = await adminAuth.json();
+
+    // Flush via Admin Outbox endpoint (claims ordered by priority ASC via casper_claim_outbox)
+    const flushRes = await admin.fetch(
+      new Request("https://admin.casper.test/api/outbox/flush", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${adminBearer}`, "X-Caspier-Admin": "1", "Content-Type": "application/json" },
+        body: JSON.stringify({ retry_failed: true }),
+      }),
+      env,
+      trackCtx
+    );
+    assert.equal(flushRes.status, 200);
+    assert.ok(rpcCalls.some((c) => c.fnName === "casper_claim_outbox"));
+    assert.equal(sentMessages[0].text, "پیام فوری اولویت یک");
+    assert.equal(sentMessages[1].text, "بسته عادی");
+
+    // Simulate Telegram 429 Retry-After on next outbox flush
+    outbox.push({
+      id: 103,
+      target_chat_id: "444555666",
+      kind: "dm",
+      priority: 1,
+      payload: { text: "تست محدودیت ریت" },
+      status: "pending",
+      attempts: 0,
+      max_attempts: 5,
+      next_retry_at: nowIso,
+    });
+    setRateLimitNextSends(1, 3);
+    const pausedFlush = await admin.fetch(
+      new Request("https://admin.casper.test/api/outbox/flush", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${adminBearer}`, "X-Caspier-Admin": "1", "Content-Type": "application/json" },
+        body: JSON.stringify({}),
+      }),
+      env,
+      trackCtx
+    );
+    assert.equal(pausedFlush.status, 200);
+    const item103 = outbox.find((o) => o.id === 103);
+    assert.equal(item103.status, "pending", "429 must return item to pending cleanly");
+    assert.ok(String(item103.last_error || "").includes("429"), "Expected 429 retry metadata");
+
+    // Admin RPCs: stats, curation + optimistic row return, broadcast enqueue & summary
+    const statsRes = await admin.fetch(
+      new Request("https://admin.casper.test/api/stats", {
+        headers: { Authorization: `Bearer ${adminBearer}`, "X-Caspier-Admin": "1" },
+      }),
+      env,
+      trackCtx
+    );
+    assert.equal(statsRes.status, 200);
+    assert.ok(rpcCalls.some((c) => c.fnName === "casper_admin_stats"));
+
+    const curRes = await admin.fetch(
+      new Request("https://admin.casper.test/api/curation?stage=verified_waiting", {
+        headers: { Authorization: `Bearer ${adminBearer}`, "X-Caspier-Admin": "1" },
+      }),
+      env,
+      trackCtx
+    );
+    assert.equal(curRes.status, 200);
+    assert.ok(rpcCalls.some((c) => c.fnName === "casper_curation_summary"));
+
+    const decRes = await admin.fetch(
+      new Request("https://admin.casper.test/api/curation/444555666/decide", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${adminBearer}`, "X-Caspier-Admin": "1", "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "invite_screening", note: "تبریک" }),
+      }),
+      env,
+      trackCtx
+    );
+    assert.equal(decRes.status, 200);
+    const decJson = await decRes.json();
+    assert.equal(decJson.row?.telegram_user_id, "444555666");
+    assert.equal(decJson.row?.screening_invited, true);
+
+    const bcCreate = await admin.fetch(
+      new Request("https://admin.casper.test/api/broadcasts", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${adminBearer}`, "X-Caspier-Admin": "1", "Content-Type": "application/json" },
+        body: JSON.stringify({ body: "سلام {name}", statuses: ["verified"] }),
+      }),
+      env,
+      trackCtx
+    );
+    assert.equal(bcCreate.status, 200);
+    const { id: bcId } = await bcCreate.json();
+
+    const bcStart = await admin.fetch(
+      new Request(`https://admin.casper.test/api/broadcasts/${bcId}/start`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${adminBearer}`, "X-Caspier-Admin": "1", "Content-Type": "application/json" },
+        body: JSON.stringify({ skip_test: true }),
+      }),
+      env,
+      trackCtx
+    );
+    assert.equal(bcStart.status, 200);
+    assert.ok(rpcCalls.some((c) => c.fnName === "casper_enqueue_broadcast_targets"));
+    assert.ok(broadcastTargets.length >= 2);
+
+    const bcList = await admin.fetch(
+      new Request("https://admin.casper.test/api/broadcasts", {
+        headers: { Authorization: `Bearer ${adminBearer}`, "X-Caspier-Admin": "1" },
+      }),
+      env,
+      trackCtx
+    );
+    assert.equal(bcList.status, 200);
+    assert.ok(rpcCalls.some((c) => c.fnName === "casper_broadcasts_summary"));
   } finally {
     await drainWaitTasks();
     globalThis.fetch = prevFetch;

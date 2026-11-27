@@ -14,6 +14,7 @@ import com.example.data.WaitlistState
 import com.example.data.toAsciiDigits
 import com.example.data.toPersianDigits
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -127,12 +128,32 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     init {
         viewModelScope.launch {
             val saved = prefs.storedSession.first()
-            if (!saved.telegramUserId.isNullOrBlank()) {
+            val uid = saved.telegramUserId
+            if (!uid.isNullOrBlank()) {
                 _sessionState.value = AppSessionState.Authenticated(
-                    telegramUserId = saved.telegramUserId,
+                    telegramUserId = uid,
                     phoneNumber = saved.phoneNumber,
                 )
-                loadWaitlist(saved.telegramUserId, saved.phoneNumber)
+                val cachedState = prefs.getCachedWaitlistSnapshot(uid)
+                if (cachedState != null) {
+                    val hydrated = if (cachedState.phoneNumber.isNullOrBlank() && !saved.phoneNumber.isNullOrBlank()) {
+                        cachedState.copy(phoneNumber = saved.phoneNumber)
+                    } else {
+                        cachedState
+                    }
+                    val cachedNotes = prefs.getCachedNotesSnapshot(uid)
+                    val cachedRelay = prefs.getCachedRelaySnapshot(uid)
+                    if (!cachedNotes.isNullOrEmpty() || !cachedRelay.isNullOrEmpty()) {
+                        _workspaceState.update { ws ->
+                            ws.copy(
+                                notes = cachedNotes ?: ws.notes,
+                                relayMessages = cachedRelay ?: ws.relayMessages,
+                            )
+                        }
+                    }
+                    applyMemberState(hydrated, persistSnapshot = false, triggerBackgroundWorkspaceSync = false)
+                }
+                loadWaitlist(uid, saved.phoneNumber)
             } else {
                 _sessionState.value = AppSessionState.Unauthenticated
             }
@@ -316,21 +337,35 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         phone: String?,
         forceChannelCheck: Boolean = false,
     ) {
-        _waitlistState.value = WaitlistUiState.Loading
+        val hasWarmState = _waitlistState.value is WaitlistUiState.Success
+        if (!hasWarmState) {
+            _waitlistState.value = WaitlistUiState.Loading
+        }
         repository.loadWaitlistState(telegramUserId, phone, forceChannelCheck = forceChannelCheck).fold(
             onSuccess = { state ->
                 applyMemberState(state)
             },
             onFailure = { e ->
-                _waitlistState.value = WaitlistUiState.Error(
-                    e.message ?: "دریافت وضعیت پرونده با خطا روبه‌رو شد."
-                )
+                if (_waitlistState.value !is WaitlistUiState.Success) {
+                    _waitlistState.value = WaitlistUiState.Error(
+                        e.message ?: "دریافت وضعیت پرونده با خطا روبه‌رو شد."
+                    )
+                } else if (forceChannelCheck) {
+                    _toastMessage.value = e.message ?: "به‌روزرسانی وضعیت انجام نشد."
+                }
             },
         )
     }
 
-    private fun applyMemberState(state: WaitlistState) {
+    private fun applyMemberState(
+        state: WaitlistState,
+        persistSnapshot: Boolean = true,
+        triggerBackgroundWorkspaceSync: Boolean = true,
+    ) {
         _waitlistState.value = WaitlistUiState.Success(state)
+        if (persistSnapshot && !state.channelRequired) {
+            viewModelScope.launch { prefs.saveWaitlistSnapshot(state) }
+        }
         _policyForm.update { form ->
             val prefill = state.policySignature?.takeIf { it.isNotBlank() }
                 ?: state.name.takeIf { it.isNotBlank() && it != "عضو کاسپیر" }.orEmpty()
@@ -347,11 +382,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 commitment = form.commitment.ifBlank { state.screeningAnswers.commitment },
             )
         }
-        if (state.mainAppUnlocked) {
-            loadWorkspaceNotes()
-            loadRelayMessages()
-        } else if (!state.channelRequired) {
-            loadRelayMessages()
+        if (triggerBackgroundWorkspaceSync) {
+            if (state.mainAppUnlocked) {
+                viewModelScope.launch {
+                    coroutineScope {
+                        launch { syncWorkspaceNotesInternal() }
+                        launch { syncRelayMessagesInternal() }
+                    }
+                }
+            } else if (!state.channelRequired) {
+                loadRelayMessages()
+            }
         }
     }
 
@@ -497,16 +538,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun loadWorkspaceNotes() {
         viewModelScope.launch {
-            _workspaceState.update { it.copy(isLoadingNotes = true) }
-            repository.loadWorkspaceNotes().fold(
-                onSuccess = { items ->
-                    _workspaceState.update { it.copy(isLoadingNotes = false, notes = items) }
-                },
-                onFailure = {
-                    _workspaceState.update { it.copy(isLoadingNotes = false) }
-                },
-            )
+            syncWorkspaceNotesInternal()
         }
+    }
+
+    private suspend fun syncWorkspaceNotesInternal() {
+        val hasWarmNotes = _workspaceState.value.notes.isNotEmpty()
+        if (!hasWarmNotes) {
+            _workspaceState.update { it.copy(isLoadingNotes = true) }
+        }
+        repository.loadWorkspaceNotes().fold(
+            onSuccess = { items ->
+                _workspaceState.update { it.copy(isLoadingNotes = false, notes = items) }
+                val uid = (_sessionState.value as? AppSessionState.Authenticated)?.telegramUserId
+                if (!uid.isNullOrBlank()) {
+                    prefs.saveNotesSnapshot(uid, items)
+                }
+            },
+            onFailure = {
+                _workspaceState.update { it.copy(isLoadingNotes = false) }
+            },
+        )
     }
 
     fun onNoteTitleChange(value: String) {
@@ -530,22 +582,44 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         if (ws.isSavingNote) return
+        val analysisSnapshot = ws.analyzeResult
+        val prevNotes = ws.notes
+        val tempId = -System.currentTimeMillis()
+        val optimisticNote = MemberNoteItem(
+            id = tempId,
+            title = title,
+            body = body,
+            aiAnalysis = analysisSnapshot,
+        )
+        _workspaceState.update {
+            it.copy(
+                isSavingNote = true,
+                noteTitleInput = "",
+                noteBodyInput = "",
+                notes = listOf(optimisticNote) + prevNotes,
+            )
+        }
         viewModelScope.launch {
-            _workspaceState.update { it.copy(isSavingNote = true) }
-            repository.createWorkspaceNote(title, body, ws.analyzeResult).fold(
+            repository.createWorkspaceNote(title, body, analysisSnapshot).fold(
                 onSuccess = { created ->
+                    var nextList: List<MemberNoteItem> = emptyList()
                     _workspaceState.update {
-                        it.copy(
-                            isSavingNote = false,
-                            noteTitleInput = "",
-                            noteBodyInput = "",
-                            notes = listOf(created) + it.notes.filterNot { n -> n.id == created.id },
-                        )
+                        nextList = listOf(created) + it.notes.filterNot { n -> n.id == tempId || n.id == created.id }
+                        it.copy(isSavingNote = false, notes = nextList)
                     }
+                    val uid = (_sessionState.value as? AppSessionState.Authenticated)?.telegramUserId
+                    if (!uid.isNullOrBlank()) prefs.saveNotesSnapshot(uid, nextList)
                     _toastMessage.value = "یادداشت در کارپوشه ذخیره شد."
                 },
                 onFailure = { e ->
-                    _workspaceState.update { it.copy(isSavingNote = false) }
+                    _workspaceState.update {
+                        it.copy(
+                            isSavingNote = false,
+                            noteTitleInput = title,
+                            noteBodyInput = body,
+                            notes = prevNotes,
+                        )
+                    }
                     _toastMessage.value = e.message ?: "ذخیرهٔ یادداشت ناموفق بود."
                 },
             )
@@ -553,14 +627,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun deleteWorkspaceNote(noteId: Long) {
+        val prevNotes = _workspaceState.value.notes
+        val nextNotes = prevNotes.filterNot { it.id == noteId }
+        _workspaceState.update { it.copy(notes = nextNotes) }
+        if (noteId < 0L) return
         viewModelScope.launch {
             repository.deleteWorkspaceNote(noteId).fold(
                 onSuccess = {
-                    _workspaceState.update { ws ->
-                        ws.copy(notes = ws.notes.filterNot { it.id == noteId })
-                    }
+                    val uid = (_sessionState.value as? AppSessionState.Authenticated)?.telegramUserId
+                    if (!uid.isNullOrBlank()) prefs.saveNotesSnapshot(uid, nextNotes)
                 },
                 onFailure = { e ->
+                    _workspaceState.update { it.copy(notes = prevNotes) }
                     _toastMessage.value = e.message ?: "حذف یادداشت انجام نشد."
                 },
             )
@@ -596,16 +674,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun loadRelayMessages() {
         viewModelScope.launch {
-            _workspaceState.update { it.copy(isLoadingRelay = true) }
-            repository.loadRelayMessages().fold(
-                onSuccess = { msgs ->
-                    _workspaceState.update { it.copy(isLoadingRelay = false, relayMessages = msgs) }
-                },
-                onFailure = {
-                    _workspaceState.update { it.copy(isLoadingRelay = false) }
-                },
-            )
+            syncRelayMessagesInternal()
         }
+    }
+
+    private suspend fun syncRelayMessagesInternal() {
+        val hasWarmRelay = _workspaceState.value.relayMessages.isNotEmpty()
+        if (!hasWarmRelay) {
+            _workspaceState.update { it.copy(isLoadingRelay = true) }
+        }
+        repository.loadRelayMessages().fold(
+            onSuccess = { msgs ->
+                _workspaceState.update { it.copy(isLoadingRelay = false, relayMessages = msgs) }
+                val uid = (_sessionState.value as? AppSessionState.Authenticated)?.telegramUserId
+                if (!uid.isNullOrBlank()) {
+                    prefs.saveRelaySnapshot(uid, msgs)
+                }
+            },
+            onFailure = {
+                _workspaceState.update { it.copy(isLoadingRelay = false) }
+            },
+        )
     }
 
     fun onRelayInputChange(value: String) {
@@ -615,21 +704,40 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun sendRelayMessage() {
         val text = _workspaceState.value.relayInput.trim()
         if (text.isEmpty() || _workspaceState.value.isSendingRelay) return
+        val prevMsgs = _workspaceState.value.relayMessages
+        val tempId = -System.currentTimeMillis()
+        val optimisticMsg = RelayMessageItem(
+            id = tempId,
+            senderRole = "member",
+            body = text,
+        )
+        _workspaceState.update {
+            it.copy(
+                isSendingRelay = true,
+                relayInput = "",
+                relayMessages = prevMsgs + optimisticMsg,
+            )
+        }
         viewModelScope.launch {
-            _workspaceState.update { it.copy(isSendingRelay = true) }
             repository.sendRelayMessage(text).fold(
                 onSuccess = { msg ->
+                    var nextMsgs: List<RelayMessageItem> = emptyList()
                     _workspaceState.update {
-                        it.copy(
-                            isSendingRelay = false,
-                            relayInput = "",
-                            relayMessages = it.relayMessages + msg,
-                        )
+                        nextMsgs = it.relayMessages.filterNot { m -> m.id == tempId || m.id == msg.id } + msg
+                        it.copy(isSendingRelay = false, relayMessages = nextMsgs)
                     }
+                    val uid = (_sessionState.value as? AppSessionState.Authenticated)?.telegramUserId
+                    if (!uid.isNullOrBlank()) prefs.saveRelaySnapshot(uid, nextMsgs)
                     _toastMessage.value = "پیام شما در صف انتقال مستقیم به مدیریت ثبت شد."
                 },
                 onFailure = { e ->
-                    _workspaceState.update { it.copy(isSendingRelay = false) }
+                    _workspaceState.update {
+                        it.copy(
+                            isSendingRelay = false,
+                            relayInput = text,
+                            relayMessages = prevMsgs,
+                        )
+                    }
                     _toastMessage.value = e.message ?: "ارسال پیام ناموفق بود."
                 },
             )

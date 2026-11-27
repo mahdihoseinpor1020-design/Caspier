@@ -6,19 +6,23 @@ import androidx.test.core.app.ApplicationProvider
 import com.example.data.CasperRepository
 import com.example.data.CasperWorkerWaitlistResponse
 import com.example.data.MedalId
+import com.example.data.MemberNoteItem
 import com.example.data.OtpVerifyResponse
 import com.example.data.PolicySignRequest
 import com.example.data.RelayMessageDto
+import com.example.data.RelayMessageItem
 import com.example.data.ScreeningStage
 import com.example.data.ScreeningSubmitRequest
 import com.example.data.UserPreferencesRepository
 import com.example.data.WaitlistRowDto
+import com.example.data.WaitlistState
 import com.example.data.WaitlistStatus
 import com.example.data.WorkspaceAnalyzeResponse
 import com.example.data.WorkspaceNotesResponse
 import com.example.data.maskPhone
 import com.example.data.toAsciiDigits
 import com.example.data.toPersianDigits
+import kotlinx.coroutines.runBlocking
 import com.example.security.CompiledSecrets
 import com.example.security.SecurityShield
 import com.example.ui.theme.AppleDarkColors
@@ -246,5 +250,56 @@ class ExampleRobolectricTest {
 
         assertEquals("CSP-21I3TB", repo.deterministicInviteCode("123456719"))
         assertEquals("21I3TB", repo.rawInviteSlug("123456719"))
+    }
+
+    @Test
+    fun `user preferences repository persists swr snapshots safely without phone pii and clears on signout`() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val prefs = UserPreferencesRepository(context)
+        prefs.clearSession()
+
+        val state = WaitlistState(
+            telegramUserId = "424242",
+            phoneNumber = "+989121112233",
+            name = "کیانا",
+            status = WaitlistStatus.VERIFIED,
+            policyAccepted = true,
+            policySignature = "کیانا م",
+            screeningInvited = true,
+            screeningOpen = true,
+            mainAppUnlocked = true,
+            screeningStage = ScreeningStage.ADMITTED,
+            totalScore = 92,
+        )
+        prefs.saveWaitlistSnapshot(state)
+        prefs.saveNotesSnapshot(
+            "424242",
+            listOf(MemberNoteItem(id = 10L, title = "یادداشت فوری", body = "متن آزمایشی", aiAnalysis = "خلاصه"))
+        )
+        prefs.saveRelaySnapshot(
+            "424242",
+            listOf(RelayMessageItem(id = 20L, senderRole = "admin", body = "پیام مدیریت"))
+        )
+
+        val cached = prefs.getCachedWaitlistSnapshot("424242")
+        assertNotNull(cached)
+        assertNull(cached!!.phoneNumber)
+        assertEquals("کیانا", cached.name)
+        assertEquals(ScreeningStage.ADMITTED, cached.screeningStage)
+        assertTrue(cached.mainAppUnlocked)
+        assertNull(prefs.getCachedWaitlistSnapshot("999999"))
+
+        val cachedNotes = prefs.getCachedNotesSnapshot("424242")
+        assertEquals(1, cachedNotes?.size)
+        assertEquals("یادداشت فوری", cachedNotes?.first()?.title)
+
+        val cachedRelay = prefs.getCachedRelaySnapshot("424242")
+        assertEquals(1, cachedRelay?.size)
+        assertTrue(cachedRelay?.first()?.isFromAdmin == true)
+
+        prefs.clearSession()
+        assertNull(prefs.getCachedWaitlistSnapshot("424242"))
+        assertNull(prefs.getCachedNotesSnapshot("424242"))
+        assertNull(prefs.getCachedRelaySnapshot("424242"))
     }
 }
