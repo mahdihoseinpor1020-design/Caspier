@@ -20,20 +20,21 @@ enum class ScreeningStage(val raw: String, val labelFa: String) {
     NOT_STARTED("not_started", "آغاز گزینش"),
     Q_GOAL("q_goal", "پرسش ۱: هدف"),
     Q_MOTIVATION("q_motivation", "پرسش ۲: انگیزه"),
-    Q_EVIDENCE("q_evidence", "پرسش ۳: شواهد"),
-    Q_COMMITMENT("q_commitment", "پرسش ۴: تعهد"),
+    Q_COMMITMENT("q_commitment", "پرسش ۳: تعهد"),
     UNDER_REVIEW("under_review", "در حال ارزیابی سیستمی"),
     READY_FOR_ADMIN("ready_for_admin", "آمادهٔ انتخاب مدیریت"),
-    NEEDS_EVIDENCE("needs_evidence", "نیازمند تکمیل شواهد"),
+    NEEDS_EVIDENCE("needs_evidence", "نیازمند تکمیل توضیح"),
     ADMITTED("admitted", "پذیرفته‌شده"),
     REJECTED("rejected", "عدم پذیرش در این دوره");
 
     val needsQuestionnaire: Boolean
-        get() = this in setOf(NOT_STARTED, Q_GOAL, Q_MOTIVATION, Q_EVIDENCE, Q_COMMITMENT, NEEDS_EVIDENCE)
+        get() = this in setOf(NOT_STARTED, Q_GOAL, Q_MOTIVATION, Q_COMMITMENT, NEEDS_EVIDENCE)
 
     companion object {
-        fun fromRaw(value: String?): ScreeningStage =
-            entries.firstOrNull { it.raw == value } ?: NOT_STARTED
+        fun fromRaw(value: String?): ScreeningStage = when (value) {
+            "q_evidence" -> Q_COMMITMENT
+            else -> entries.firstOrNull { it.raw == value } ?: NOT_STARTED
+        }
     }
 }
 

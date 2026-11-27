@@ -240,7 +240,7 @@ function makeMockBackend({ unmigratedSchema = false } = {}) {
       const method = (init.method || "GET").toUpperCase();
       const body = init.body ? JSON.parse(init.body) : null;
 
-      if (table === "maz_kv") {
+      if (table === "casper_kv") {
         if (method === "GET") {
           const kParam = u.searchParams.get("key") || "";
           if (kParam.startsWith("in.(") && kParam.endsWith(")")) {
@@ -269,10 +269,10 @@ function makeMockBackend({ unmigratedSchema = false } = {}) {
         }
       }
 
-      if (table === "maz_audit_log") {
+      if (table === "casper_audit_log") {
         if (unmigratedSchema) {
           return new Response(
-            JSON.stringify({ code: "PGRST205", message: "Could not find the table 'public.maz_audit_log' in the schema cache" }),
+            JSON.stringify({ code: "PGRST205", message: "Could not find the table 'public.casper_audit_log' in the schema cache" }),
             { status: 404 }
           );
         }
@@ -283,14 +283,14 @@ function makeMockBackend({ unmigratedSchema = false } = {}) {
         return new Response(JSON.stringify(auditLogs), { status: 200 });
       }
 
-      if (table === "maz_broadcasts" || table === "maz_broadcast_targets") {
+      if (table === "casper_broadcasts" || table === "casper_broadcast_targets") {
         return new Response(JSON.stringify([]), { status: 200, headers: { "content-range": "0-0/0" } });
       }
 
-      if (table === "maz_outbox") {
+      if (table === "casper_outbox") {
         if (unmigratedSchema) {
           return new Response(
-            JSON.stringify({ code: "PGRST205", message: "Could not find the table 'public.maz_outbox' in the schema cache" }),
+            JSON.stringify({ code: "PGRST205", message: "Could not find the table 'public.casper_outbox' in the schema cache" }),
             { status: 404 }
           );
         }
@@ -366,14 +366,14 @@ function makeMockBackend({ unmigratedSchema = false } = {}) {
         }
       }
 
-      if (table === "maz_waitlist") {
+      if (table === "casper_members") {
         if (unmigratedSchema) {
           for (const [k, v] of u.searchParams.entries()) {
             if (k === "select" && v !== "*") {
               for (const col of v.split(",").map((s) => s.trim())) {
                 if (unmigratedCols.has(col)) {
                   return new Response(
-                    JSON.stringify({ code: "PGRST204", message: `Could not find the '${col}' column of 'maz_waitlist' in the schema cache` }),
+                    JSON.stringify({ code: "PGRST204", message: `Could not find the '${col}' column of 'casper_members' in the schema cache` }),
                     { status: 400 }
                   );
                 }
@@ -383,7 +383,7 @@ function makeMockBackend({ unmigratedSchema = false } = {}) {
               for (const col of unmigratedCols) {
                 if (v.includes(col)) {
                   return new Response(
-                    JSON.stringify({ code: "PGRST204", message: `Could not find the '${col}' column of 'maz_waitlist' in the schema cache` }),
+                    JSON.stringify({ code: "PGRST204", message: `Could not find the '${col}' column of 'casper_members' in the schema cache` }),
                     { status: 400 }
                   );
                 }
@@ -391,7 +391,7 @@ function makeMockBackend({ unmigratedSchema = false } = {}) {
             }
             if (unmigratedCols.has(k)) {
               return new Response(
-                JSON.stringify({ code: "PGRST204", message: `Could not find the '${k}' column of 'maz_waitlist' in the schema cache` }),
+                JSON.stringify({ code: "PGRST204", message: `Could not find the '${k}' column of 'casper_members' in the schema cache` }),
                 { status: 400 }
               );
             }
@@ -402,7 +402,7 @@ function makeMockBackend({ unmigratedSchema = false } = {}) {
               for (const col of Object.keys(item)) {
                 if (unmigratedCols.has(col)) {
                   return new Response(
-                    JSON.stringify({ code: "PGRST204", message: `Could not find the '${col}' column of 'maz_waitlist' in the schema cache` }),
+                    JSON.stringify({ code: "PGRST204", message: `Could not find the '${col}' column of 'casper_members' in the schema cache` }),
                     { status: 400 }
                   );
                 }
@@ -455,8 +455,9 @@ function makeMockBackend({ unmigratedSchema = false } = {}) {
   };
 }
 
-test("Mini App and Admin HTML bundles use Apple Porcelain/Midnight palette with ZERO AI tags, leaked tokens, or waitlist phrasing", () => {
+test("Mini App and Admin HTML bundles use Apple Porcelain/Midnight palette with ZERO AI tags, leaked tokens, maz naming, or waitlist phrasing", () => {
   const appHtml = fs.readFileSync(path.join(rootDir, "2_bot_worker", "app.html"), "utf8");
+  const botJs = fs.readFileSync(path.join(rootDir, "2_bot_worker", "index.js"), "utf8");
   assert.ok(!appHtml.includes("__C0__"));
   assert.ok(appHtml.includes("کاسپیر"));
   assert.ok(appHtml.includes("Vazirmatn"));
@@ -470,13 +471,21 @@ test("Mini App and Admin HTML bundles use Apple Porcelain/Midnight palette with 
   assert.ok(!appHtml.includes("صف انتظار"));
   assert.ok(!appHtml.includes("لیست انتظار"));
   assert.ok(!appHtml.includes("ویت لیست"));
+  assert.ok(!/\bmaz\b/i.test(appHtml) && !appHtml.includes("ماز") && !/maz_/i.test(appHtml));
+  assert.ok(!/maz_/i.test(botJs) && !botJs.includes("ماز"));
 
   const adminJs = fs.readFileSync(path.join(rootDir, "3_admin_worker", "admin.js"), "utf8");
   assert.ok(adminJs.includes("app_download_url"));
+  assert.ok(adminJs.includes(".ctrl-grid"));
+  assert.ok(adminJs.includes("کیفیت پاسخ"));
+  assert.ok(!adminJs.includes("سوابق و شواهد"));
   assert.ok(adminJs.includes("Vazirmatn"));
   assert.ok(adminJs.includes("/api/auth/telegram"));
   assert.ok(adminJs.includes("invite_screening"));
+  assert.ok(adminJs.includes("X-Caspier-Admin"));
   assert.ok(!adminJs.includes("casper_adm_tk"));
+  assert.ok(!adminJs.includes("X-MAZ-Admin"));
+  assert.ok(!/maz_/i.test(adminJs) && !adminJs.includes("ماز"));
   assert.ok(!adminJs.includes("#D9B370"));
   assert.ok(!adminJs.includes("فهرست انتظار"));
   assert.ok(!adminJs.includes("لیست انتظار"));
@@ -517,23 +526,57 @@ test("Android OTP lifecycle + 4-stage Screening + Invite + Opt-out revokes token
       new Request("https://bot.casper.test/api/screening/submit", {
         method: "POST",
         headers: { Authorization: `Bearer ${session_token}`, "Content-Type": "application/json" },
-        body: JSON.stringify({ goal: "کوتاه", motivation: "x", evidence: "y", commitment: "z" }),
+        body: JSON.stringify({ goal: "کوتاه", motivation: "x", commitment: "z" }),
       }),
       env,
       trackCtx
     );
     assert.equal(weakScr.status, 400);
 
-    // Submit strong concrete screening -> moves to ready_for_admin
+    // Submit single-word repetitive garbage -> rejected at 400 validation
+    const repeatScr = await bot.fetch(
+      new Request("https://bot.casper.test/api/screening/submit", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${session_token}`, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          goal: "تست تست تست تست تست تست تست تست",
+          motivation: "سلام سلام خوبه خوبه تست تست تست تست",
+          commitment: "انشاالله ببینیم چی میشه تست تست تست",
+        }),
+      }),
+      env,
+      trackCtx
+    );
+    assert.equal(repeatScr.status, 400);
+
+    // Submit multi-word vague filler text -> accepted with low score (<= 28) & needs_evidence
+    const spamScr = await bot.fetch(
+      new Request("https://bot.casper.test/api/screening/submit", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${session_token}`, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          goal: "سلام خیلی خوبه ببینیم چی میشه اینجا فقط نگاه میکنم",
+          motivation: "الان فعلا همینجوری سلام خوبه ببینیم چی میشه بعدا",
+          commitment: "انشالله حالا ببینیم چی میشه خوبه فعلا مشخص نیست",
+        }),
+      }),
+      env,
+      trackCtx
+    );
+    assert.equal(spamScr.status, 200);
+    const spamJson = await spamScr.json();
+    assert.equal(spamJson.screening_stage, "needs_evidence");
+    assert.ok(spamJson.total_score <= 28, `Expected filler spam score <= 28, got ${spamJson.total_score}`);
+
+    // Submit strong natural Persian screening WITHOUT any URL or GitHub link -> ready_for_admin & high score (>= 65)
     const strongScr = await bot.fetch(
       new Request("https://bot.casper.test/api/screening/submit", {
         method: "POST",
         headers: { Authorization: `Bearer ${session_token}`, "Content-Type": "application/json" },
         body: JSON.stringify({
-          goal: "طراحی و راه‌اندازی کارپوشه مهندسی محصول و ثبت تصمیمات فنی روزانه در فضای بسته تیمی",
-          motivation: "نیاز به محیطی آرام، دقیق و بدون حواس‌پرتی برای پایش مداوم پیشرفت نسخه‌های نرم‌افزاری دارم",
-          evidence: "https://github.com/arash-dev/caspier-core سابقه ۶ سال توسعه اندروید و سیستم‌های توزیع‌شده",
-          commitment: "هفته‌ای ۵ ساعت تست نسخه اندروید و گزارش مستند باگ‌ها و بازخورد طراحی",
+          goal: "می‌خواهم یک فضای منظم برای طراحی محصول و پیگیری کارهای روزانه تیمی بسازم تا تصمیم‌های مهم گم نشوند.",
+          motivation: "در پروژه‌های قبلی به خاطر پراکندگی پیام‌ها و نبود ابزار شفاف خیلی زمان از دست دادیم و دنبال محیطی آرام و دقیق هستم.",
+          commitment: "هر روز یک ساعت مشخص و هفته‌ای شش ساعت وقت می‌گذارم تا نسخه اندروید را تست کنم و گزارش دقیق بدهیم.",
         }),
       }),
       env,
@@ -542,7 +585,7 @@ test("Android OTP lifecycle + 4-stage Screening + Invite + Opt-out revokes token
     assert.equal(strongScr.status, 200);
     const scrJson = await strongScr.json();
     assert.equal(scrJson.screening_stage, "ready_for_admin");
-    assert.ok(scrJson.total_score >= 60);
+    assert.ok(scrJson.total_score >= 65, `Expected natural Persian score >= 65 without URLs, got ${scrJson.total_score}`);
     assert.match(scrJson.app_url, /^https:\/\/.*Casper-Release\.apk$/);
     await drainWaitTasks();
 
@@ -582,7 +625,7 @@ test("Admin Telegram WebApp initData auth + link-preview-safe /login + strict 0-
     const badAuth = await admin.fetch(
       new Request("https://admin.casper.test/api/auth/telegram", {
         method: "POST",
-        headers: { "Content-Type": "application/json", "X-MAZ-Admin": "1" },
+        headers: { "Content-Type": "application/json", "X-Caspier-Admin": "1" },
         body: JSON.stringify({ initData: nonAdminInit }),
       }),
       env,
@@ -595,7 +638,7 @@ test("Admin Telegram WebApp initData auth + link-preview-safe /login + strict 0-
     const goodAuth = await admin.fetch(
       new Request("https://admin.casper.test/api/auth/telegram", {
         method: "POST",
-        headers: { "Content-Type": "application/json", "X-MAZ-Admin": "1" },
+        headers: { "Content-Type": "application/json", "X-Caspier-Admin": "1" },
         body: JSON.stringify({ initData: adminInit }),
       }),
       env,
@@ -665,7 +708,7 @@ test("Admin Telegram WebApp initData auth + link-preview-safe /login + strict 0-
       const admRes = await admin.fetch(
         new Request(`https://admin.casper.test/api/curation/${id}/decide`, {
           method: "POST",
-          headers: { Authorization: `Bearer ${adminBearer}`, "X-MAZ-Admin": "1", "Content-Type": "application/json" },
+          headers: { Authorization: `Bearer ${adminBearer}`, "X-Caspier-Admin": "1", "Content-Type": "application/json" },
           body: JSON.stringify({ action: "admit", grant_app_access: true, note: "خوش آمدید" }),
         }),
         env,
@@ -679,7 +722,7 @@ test("Admin Telegram WebApp initData auth + link-preview-safe /login + strict 0-
     const fourthRes = await admin.fetch(
       new Request("https://admin.casper.test/api/curation/2004/decide", {
         method: "POST",
-        headers: { Authorization: `Bearer ${adminBearer}`, "X-MAZ-Admin": "1", "Content-Type": "application/json" },
+        headers: { Authorization: `Bearer ${adminBearer}`, "X-Caspier-Admin": "1", "Content-Type": "application/json" },
         body: JSON.stringify({ action: "admit", grant_app_access: true }),
       }),
       env,
@@ -694,7 +737,7 @@ test("Admin Telegram WebApp initData auth + link-preview-safe /login + strict 0-
     const selfTestRes = await admin.fetch(
       new Request("https://admin.casper.test/api/admin/self-test", {
         method: "POST",
-        headers: { Authorization: `Bearer ${adminBearer}`, "X-MAZ-Admin": "1", "Content-Type": "application/json" },
+        headers: { Authorization: `Bearer ${adminBearer}`, "X-Caspier-Admin": "1", "Content-Type": "application/json" },
         body: JSON.stringify({}),
       }),
       env,
@@ -721,7 +764,7 @@ test("Main Workspace Notes, Structured Analyzer, and Two-Way Admin Relay + Outbo
     const adminAuth = await admin.fetch(
       new Request("https://admin.casper.test/api/auth/telegram", {
         method: "POST",
-        headers: { "Content-Type": "application/json", "X-MAZ-Admin": "1" },
+        headers: { "Content-Type": "application/json", "X-Caspier-Admin": "1" },
         body: JSON.stringify({ initData: memberInit }),
       }),
       env,
@@ -774,7 +817,7 @@ test("Main Workspace Notes, Structured Analyzer, and Two-Way Admin Relay + Outbo
     const admReply = await admin.fetch(
       new Request("https://admin.casper.test/api/relay/123456719/reply", {
         method: "POST",
-        headers: { Authorization: `Bearer ${adminBearer}`, "X-MAZ-Admin": "1", "Content-Type": "application/json" },
+        headers: { Authorization: `Bearer ${adminBearer}`, "X-Caspier-Admin": "1", "Content-Type": "application/json" },
         body: JSON.stringify({ text: "دریافت شد، پرونده شما بررسی می‌شود." }),
       }),
       env,
@@ -845,10 +888,9 @@ test("Policy Charter digital signature + verify_only gating + Admin 'شما ان
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           initData: memberInit,
-          goal: "هدف آزمایشی بسیار دقیق و کامل برای تست سیستم گزینش",
-          motivation: "انگیزه واقعی برای آزمایش قوانین و خط مشی در برنامه",
-          evidence: "https://github.com/negin-dev/sample سابقه ۵ سال توسعه اندروید",
-          commitment: "هفته‌ای ۶ ساعت تست دقیق و گزارش خطاها",
+          goal: "هدف آزمایشی بسیار دقیق و کامل برای تست سیستم گزینش و ثبت خروجی مشخص",
+          motivation: "انگیزه واقعی برای آزمایش قوانین و خط مشی در برنامه با تمرکز کامل",
+          commitment: "هفته‌ای ۶ ساعت تست دقیق و گزارش مستمر برای بهبود سیستم",
         }),
       }),
       env,
@@ -891,10 +933,9 @@ test("Policy Charter digital signature + verify_only gating + Admin 'شما ان
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           initData: memberInit,
-          goal: "هدف آزمایشی بسیار دقیق و کامل برای تست سیستم گزینش",
-          motivation: "انگیزه واقعی برای آزمایش قوانین و خط مشی در برنامه",
-          evidence: "https://github.com/negin-dev/sample سابقه ۵ سال توسعه اندروید",
-          commitment: "هفته‌ای ۶ ساعت تست دقیق و گزارش خطاها",
+          goal: "هدف آزمایشی بسیار دقیق و کامل برای تست سیستم گزینش و ثبت خروجی مشخص",
+          motivation: "انگیزه واقعی برای آزمایش قوانین و خط مشی در برنامه با تمرکز کامل",
+          commitment: "هفته‌ای ۶ ساعت تست دقیق و گزارش مستمر برای بهبود سیستم",
         }),
       }),
       env,
@@ -906,7 +947,7 @@ test("Policy Charter digital signature + verify_only gating + Admin 'شما ان
     const adminAuth = await admin.fetch(
       new Request("https://admin.casper.test/api/auth/telegram", {
         method: "POST",
-        headers: { "Content-Type": "application/json", "X-MAZ-Admin": "1" },
+        headers: { "Content-Type": "application/json", "X-Caspier-Admin": "1" },
         body: JSON.stringify({ initData: adminInit }),
       }),
       env,
@@ -916,8 +957,8 @@ test("Policy Charter digital signature + verify_only gating + Admin 'شما ان
     const invRes = await admin.fetch(
       new Request("https://admin.casper.test/api/curation/777888999/decide", {
         method: "POST",
-        headers: { Authorization: `Bearer ${adminBearer}`, "X-MAZ-Admin": "1", "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "invite_screening", note: "لطفاً سوابق خود را ثبت کنید" }),
+        headers: { Authorization: `Bearer ${adminBearer}`, "X-Caspier-Admin": "1", "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "invite_screening", note: "لطفاً سه پرسش را با دقت پاسخ دهید" }),
       }),
       env,
       trackCtx
@@ -934,10 +975,9 @@ test("Policy Charter digital signature + verify_only gating + Admin 'شما ان
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           initData: memberInit,
-          goal: "هدف آزمایشی بسیار دقیق و کامل برای تست سیستم گزینش",
-          motivation: "انگیزه واقعی برای آزمایش قوانین و خط مشی در برنامه",
-          evidence: "https://github.com/negin-dev/sample سابقه ۵ سال توسعه اندروید",
-          commitment: "هفته‌ای ۶ ساعت تست دقیق و گزارش خطاها",
+          goal: "هدف آزمایشی بسیار دقیق و کامل برای تست سیستم گزینش و ثبت خروجی مشخص",
+          motivation: "انگیزه واقعی برای آزمایش قوانین و خط مشی در برنامه با تمرکز کامل",
+          commitment: "هفته‌ای ۶ ساعت تست دقیق و گزارش مستمر برای بهبود سیستم",
         }),
       }),
       env,
@@ -962,7 +1002,7 @@ test("Policy Charter digital signature + verify_only gating + Admin 'شما ان
     const badDateRes = await admin.fetch(
       new Request("https://admin.casper.test/api/broadcasts", {
         method: "POST",
-        headers: { Authorization: `Bearer ${adminBearer}`, "X-MAZ-Admin": "1", "Content-Type": "application/json" },
+        headers: { Authorization: `Bearer ${adminBearer}`, "X-Caspier-Admin": "1", "Content-Type": "application/json" },
         body: JSON.stringify({ body: "پیام تست", statuses: ["verified"], joined_after: "2026-99-99" }),
       }),
       env,
@@ -1030,7 +1070,7 @@ test("Unmigrated Supabase schema (PGRST204/PGRST205) still works seamlessly acro
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          "X-MAZ-Admin": "1",
+          "X-Caspier-Admin": "1",
           "X-Tg-InitData-B64": adminInitB64,
           Origin: "https://web.telegram.org",
         },
@@ -1062,7 +1102,7 @@ test("Unmigrated Supabase schema (PGRST204/PGRST205) still works seamlessly acro
     const tokenAuthRes = await admin.fetch(
       new Request("https://admin.casper.test/api/auth/token", {
         method: "POST",
-        headers: { "Content-Type": "application/json", "X-MAZ-Admin": "1", Origin: "https://web.telegram.org" },
+        headers: { "Content-Type": "application/json", "X-Caspier-Admin": "1", Origin: "https://web.telegram.org" },
         body: JSON.stringify({ token: panelUrl }),
       }),
       env,
@@ -1072,7 +1112,7 @@ test("Unmigrated Supabase schema (PGRST204/PGRST205) still works seamlessly acro
     const tokenAuthReplay = await admin.fetch(
       new Request("https://admin.casper.test/api/auth/token", {
         method: "POST",
-        headers: { "Content-Type": "application/json", "X-MAZ-Admin": "1", Origin: "https://web.telegram.org" },
+        headers: { "Content-Type": "application/json", "X-Caspier-Admin": "1", Origin: "https://web.telegram.org" },
         body: JSON.stringify({ token: panelUrl }),
       }),
       env,
@@ -1080,7 +1120,7 @@ test("Unmigrated Supabase schema (PGRST204/PGRST205) still works seamlessly acro
     );
     assert.equal(tokenAuthReplay.status, 401);
 
-    // Missing X-MAZ-Admin CSRF header rejected (403)
+    // Missing X-Caspier-Admin CSRF header rejected (403)
     const csrfReject = await admin.fetch(
       new Request("https://admin.casper.test/api/admin/self-test", {
         method: "POST",
@@ -1095,7 +1135,7 @@ test("Unmigrated Supabase schema (PGRST204/PGRST205) still works seamlessly acro
     // 4. Admin curation default tab (verified_waiting) returns signed user via KV fallback
     const curListRes = await admin.fetch(
       new Request("https://admin.casper.test/api/curation?stage=verified_waiting", {
-        headers: { Authorization: `Bearer ${adminBearer}`, "X-MAZ-Admin": "1" },
+        headers: { Authorization: `Bearer ${adminBearer}`, "X-Caspier-Admin": "1" },
       }),
       env,
       trackCtx
@@ -1104,11 +1144,11 @@ test("Unmigrated Supabase schema (PGRST204/PGRST205) still works seamlessly acro
     const curList = await curListRes.json();
     assert.ok(curList.rows.some((r) => r.telegram_user_id === "777888999" && r.policy_signature === "نگین رضایی"));
 
-    // 5. Invite screening + 4Q submit + admit under unmigrated schema
+    // 5. Invite screening + 3Q submit + admit under unmigrated schema
     const invRes = await admin.fetch(
       new Request("https://admin.casper.test/api/curation/777888999/decide", {
         method: "POST",
-        headers: { Authorization: `Bearer ${adminBearer}`, "X-MAZ-Admin": "1", "Content-Type": "application/json" },
+        headers: { Authorization: `Bearer ${adminBearer}`, "X-Caspier-Admin": "1", "Content-Type": "application/json" },
         body: JSON.stringify({ action: "invite_screening", note: "پروفایل شما برای تست باز شد" }),
       }),
       env,
@@ -1122,10 +1162,9 @@ test("Unmigrated Supabase schema (PGRST204/PGRST205) still works seamlessly acro
         method: "POST",
         headers: { "Content-Type": "application/json", "X-Tg-InitData-B64": memberInitB64 },
         body: JSON.stringify({
-          goal: "هدف آزمایشی بسیار دقیق برای تست ساختار فال‌بک در پایگاه‌داده",
-          motivation: "انگیزه واقعی برای بررسی بی‌نقص بودن جریان تایید و گزینش",
-          evidence: "https://github.com/negin-dev/caspier-qa سابقه ۵ سال تست نرم‌افزار",
-          commitment: "هفته‌ای ۵ ساعت تست مستمر و ثبت جزئیات فنی",
+          goal: "هدف آزمایشی بسیار دقیق برای تست ساختار فال‌بک در پایگاه‌داده و ارزیابی کیفی",
+          motivation: "انگیزه واقعی برای بررسی بی‌نقص بودن جریان تایید و گزینش در محیط عملیاتی",
+          commitment: "هفته‌ای ۵ ساعت تست مستمر و ثبت جزئیات فنی و طراحی",
         }),
       }),
       env,
@@ -1136,7 +1175,7 @@ test("Unmigrated Supabase schema (PGRST204/PGRST205) still works seamlessly acro
     const admitRes = await admin.fetch(
       new Request("https://admin.casper.test/api/curation/777888999/decide", {
         method: "POST",
-        headers: { Authorization: `Bearer ${adminBearer}`, "X-MAZ-Admin": "1", "Content-Type": "application/json" },
+        headers: { Authorization: `Bearer ${adminBearer}`, "X-Caspier-Admin": "1", "Content-Type": "application/json" },
         body: JSON.stringify({ action: "admit", grant_app_access: true, note: "خوش آمدید" }),
       }),
       env,
@@ -1150,7 +1189,7 @@ test("Unmigrated Supabase schema (PGRST204/PGRST205) still works seamlessly acro
       new Request("https://bot.casper.test/api/workspace/notes", {
         method: "POST",
         headers: { "Content-Type": "application/json", "X-Tg-InitData-B64": memberInitB64 },
-        body: JSON.stringify({ title: "یادداشت بدون مهاجرت", body: "ذخیره خودکار در کارپوشه روی maz_kv" }),
+        body: JSON.stringify({ title: "یادداشت بدون مهاجرت", body: "ذخیره خودکار در کارپوشه روی casper_kv" }),
       }),
       env,
       trackCtx
@@ -1181,7 +1220,7 @@ test("Unmigrated Supabase schema (PGRST204/PGRST205) still works seamlessly acro
     const relayReply = await admin.fetch(
       new Request("https://admin.casper.test/api/relay/777888999/reply", {
         method: "POST",
-        headers: { Authorization: `Bearer ${adminBearer}`, "X-MAZ-Admin": "1", "Content-Type": "application/json" },
+        headers: { Authorization: `Bearer ${adminBearer}`, "X-Caspier-Admin": "1", "Content-Type": "application/json" },
         body: JSON.stringify({ text: "پیام تستی از پنل روی اسکیمای قدیمی" }),
       }),
       env,
@@ -1192,7 +1231,7 @@ test("Unmigrated Supabase schema (PGRST204/PGRST205) still works seamlessly acro
 
     const obRes = await admin.fetch(
       new Request("https://admin.casper.test/api/outbox", {
-        headers: { Authorization: `Bearer ${adminBearer}`, "X-MAZ-Admin": "1" },
+        headers: { Authorization: `Bearer ${adminBearer}`, "X-Caspier-Admin": "1" },
       }),
       env,
       trackCtx
@@ -1205,7 +1244,7 @@ test("Unmigrated Supabase schema (PGRST204/PGRST205) still works seamlessly acro
     const flushRes = await admin.fetch(
       new Request("https://admin.casper.test/api/outbox/flush", {
         method: "POST",
-        headers: { Authorization: `Bearer ${adminBearer}`, "X-MAZ-Admin": "1", "Content-Type": "application/json" },
+        headers: { Authorization: `Bearer ${adminBearer}`, "X-Caspier-Admin": "1", "Content-Type": "application/json" },
         body: JSON.stringify({ retry_failed: true }),
       }),
       env,
@@ -1216,7 +1255,7 @@ test("Unmigrated Supabase schema (PGRST204/PGRST205) still works seamlessly acro
     const selfTestRes = await admin.fetch(
       new Request("https://admin.casper.test/api/admin/self-test", {
         method: "POST",
-        headers: { Authorization: `Bearer ${adminBearer}`, "X-MAZ-Admin": "1", "Content-Type": "application/json" },
+        headers: { Authorization: `Bearer ${adminBearer}`, "X-Caspier-Admin": "1", "Content-Type": "application/json" },
         body: JSON.stringify({}),
       }),
       env,
@@ -1227,7 +1266,7 @@ test("Unmigrated Supabase schema (PGRST204/PGRST205) still works seamlessly acro
     for (const ep of ["/api/users", "/api/stats", "/api/audit"]) {
       const r = await admin.fetch(
         new Request(`https://admin.casper.test${ep}`, {
-          headers: { Authorization: `Bearer ${adminBearer}`, "X-MAZ-Admin": "1" },
+          headers: { Authorization: `Bearer ${adminBearer}`, "X-Caspier-Admin": "1" },
         }),
         env,
         trackCtx
@@ -1239,5 +1278,108 @@ test("Unmigrated Supabase schema (PGRST204/PGRST205) still works seamlessly acro
     globalThis.fetch = prevFetch;
   }
 });
+
+test("Admin-to-user messages deliver INSTANTLY via direct Telegram or ?drain=1 relay even without TELEGRAM_BOT_TOKEN on Admin Worker", async () => {
+  const { env, waitlist, sentMessages, outbox, trackCtx, drainWaitTasks, mockFetch } = makeMockBackend();
+  const prevFetch = globalThis.fetch;
+  globalThis.fetch = mockFetch;
+  try {
+    waitlist.set("555666777", {
+      telegram_user_id: "555666777",
+      first_name: "سارا",
+      status: "verified",
+      screening_stage: "ready_for_admin",
+      session_version: 1,
+      created_at: new Date().toISOString(),
+    });
+
+    const adminInit = buildTelegramInitData(env.TELEGRAM_BOT_TOKEN, { id: 123456719, first_name: "آرش" });
+    const adminAuth = await admin.fetch(
+      new Request("https://admin.casper.test/api/auth/telegram", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Caspier-Admin": "1" },
+        body: JSON.stringify({ initData: adminInit }),
+      }),
+      env,
+      trackCtx
+    );
+    const { session_token: adminBearer } = await adminAuth.json();
+
+    // Remove TELEGRAM_BOT_TOKEN from adminEnv ONLY (bot handler in mockFetch still keeps full env.TELEGRAM_BOT_TOKEN)
+    const adminOnlyEnv = { ...env, TELEGRAM_BOT_TOKEN: "" };
+
+    const msgRes = await admin.fetch(
+      new Request("https://admin.casper.test/api/users/555666777/message", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${adminBearer}`, "X-Caspier-Admin": "1", "Content-Type": "application/json" },
+        body: JSON.stringify({ text: "پیام فوری بدون نیاز به زدن start" }),
+      }),
+      adminOnlyEnv,
+      trackCtx
+    );
+    assert.equal(msgRes.status, 200);
+    const msgJson = await msgRes.json();
+    assert.equal(msgJson.delivered_now, true);
+    assert.ok(sentMessages.some((m) => String(m.chat_id) === "555666777" && String(m.text || "").includes("پیام فوری")));
+    assert.ok(outbox.every((o) => o.target_chat_id !== "555666777" || o.status === "sent"));
+  } finally {
+    await drainWaitTasks();
+    globalThis.fetch = prevFetch;
+  }
+});
+
+test("Expanded Telegram Bot commands (/medals, /rules, /help, /note, /notes, free-text relay & /stop confirmation) work cleanly", async () => {
+  const { env, waitlist, sentMessages, relayMessages, trackCtx, drainWaitTasks, mockFetch } = makeMockBackend();
+  const prevFetch = globalThis.fetch;
+  globalThis.fetch = mockFetch;
+  try {
+    waitlist.get("123456719").screening_stage = "admitted";
+    waitlist.get("123456719").app_access_granted = true;
+
+    const sendCmd = async (text) => {
+      const res = await bot.fetch(
+        new Request("https://bot.casper.test/", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "X-Telegram-Bot-Api-Secret-Token": env.WEBHOOK_SECRET },
+          body: JSON.stringify({
+            message: { chat: { id: 123456719, type: "private" }, from: { id: 123456719, first_name: "آرش" }, text },
+          }),
+        }),
+        env,
+        trackCtx
+      );
+      assert.equal(res.status, 200);
+    };
+
+    await sendCmd("/medals");
+    assert.ok(sentMessages.some((m) => String(m.text || "").includes("نشان‌ها")));
+
+    await sendCmd("/rules");
+    assert.ok(sentMessages.some((m) => String(m.text || "").includes("منشور، قوانین و حریم خصوصی کاسپیر")));
+
+    await sendCmd("/help");
+    assert.ok(sentMessages.some((m) => String(m.text || "").includes("راهنمای هوشمند ربات کاسپیر")));
+
+    await sendCmd("/note یادداشت آزمایشی مستقیم از ربات کاسپیر");
+    assert.ok(sentMessages.some((m) => String(m.text || "").includes("در کارپوشه کاسپیر ذخیره شد")));
+
+    await sendCmd("/notes");
+    assert.ok(sentMessages.some((m) => String(m.text || "").includes("یادداشت آزمایشی مستقیم از ربات کاسپیر")));
+
+    await sendCmd("سلام، یک پرسش درباره زمان انتشار نسخه جدید دارم.");
+    await drainWaitTasks();
+    assert.ok(relayMessages.some((r) => String(r.body || "").includes("زمان انتشار")));
+    assert.ok(sentMessages.some((m) => String(m.text || "").includes("به تیم مدیریت کاسپیر ارسال شد")));
+
+    await sendCmd("/stop");
+    assert.ok(
+      sentMessages.some((m) => m.reply_markup?.inline_keyboard?.flat()?.some((btn) => btn.callback_data === "casper_stop_confirm"))
+    );
+  } finally {
+    await drainWaitTasks();
+    globalThis.fetch = prevFetch;
+  }
+});
+
 
 

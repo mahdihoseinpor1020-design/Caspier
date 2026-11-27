@@ -285,7 +285,7 @@ textarea{min-height:110px;resize:vertical}
   color:var(--acc);background:var(--field-bg);border:1px solid var(--acc-border);
   border-radius:16px;padding:11px 14px;margin:12px 0;
 }
-.steps{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin:8px 0 14px}
+.steps{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin:8px 0 14px}
 .step-dot{height:4px;border-radius:999px;background:var(--ln);transition:background .35s var(--ease)}
 .step-dot.on{background:var(--acc)}
 .step-dot.done{background:var(--ok)}
@@ -796,12 +796,11 @@ function makeCheckHalo() {
 }
 
 var curData = null, curTab = "hub", wizStep = 0;
-var wizDraft = { goal: "", motivation: "", evidence: "", commitment: "" };
+var wizDraft = { goal: "", motivation: "", commitment: "" };
 var WIZ_META = [
-  { key: "goal", title: "گام ۱ از ۴ · هدف دقیق شما", hint: "چه نیاز یا مسئله واقعی را می‌خواهید در کاسپیر حل کنید؟ توضیح کوتاه اما دقیق بنویسید.", ph: "مثال: برای مدیریت پروژه فنی و مستندسازی روزانه تصمیمات تیم...", min: 20 },
-  { key: "motivation", title: "گام ۲ از ۴ · انگیزه شخصی", hint: "چرا در این مقطع متقاضی پیوستن به کاسپیر هستید و چرا حضور فعال برای شما مهم است؟", ph: "انگیزه واقعی خود را بدون کلیشه‌های تکراری بنویسید...", min: 24 },
-  { key: "evidence", title: "گام ۳ از ۴ · سوابق و شواهد مستند", hint: "لینک گیت‌هاب، وب‌سایت، نمونه کار، شناسه کاری یا توضیح قابل بررسی از فعالیت خود وارد کنید.", ph: "https://github.com/... یا توضیح مستند سوابق", min: 20 },
-  { key: "commitment", title: "گام ۴ از ۴ · تعهد مشارکت هفتگی", hint: "سهمیه پذیرش ۰ تا ۳ نفر در روز است. هفته‌ای چند ساعت مشارکت و بازخورد دقیق ارائه می‌دهید؟", ph: "مثال: هفته‌ای ۴ ساعت تست نسخه و گزارش فنی...", min: 18 }
+  { key: "goal", title: "گام ۱ از ۳ · هدف دقیق شما", hint: "چه چیزی می‌خواهید با کاسپیر بسازید یا مدیریت کنید و اولین کاربرد واقعی آن برای شما چیست؟", ph: "مثال: برای هماهنگی کارهای فنی تیم و ثبت یادداشت‌های روزانه پروژه...", min: 16 },
+  { key: "motivation", title: "گام ۲ از ۳ · انگیزه شخصی", hint: "چه مسئله، نیاز یا دغدغه‌ای باعث شده در این مقطع متقاضی پیوستن به کاسپیر باشید؟", ph: "انگیزه واقعی خود را با بیان روشن و بدون کلیشه بنویسید...", min: 18 },
+  { key: "commitment", title: "گام ۳ از ۳ · تعهد مشارکت هفتگی", hint: "سهمیه پذیرش ۰ تا ۳ نفر در روز است. هفته‌ای چند ساعت مشارکت و چه بازخوردی ارائه می‌دهید؟", ph: "مثال: هفته‌ای ۴ ساعت تست نسخه اندروید و گزارش خطاها...", min: 14 }
 ];
 
 function inviteCard(d) {
@@ -992,7 +991,6 @@ function renderScreeningWizard(ui, d) {
   if (d.screening_answers) {
     if (!wizDraft.goal && d.screening_answers.goal) wizDraft.goal = d.screening_answers.goal;
     if (!wizDraft.motivation && d.screening_answers.motivation) wizDraft.motivation = d.screening_answers.motivation;
-    if (!wizDraft.evidence && d.screening_answers.evidence) wizDraft.evidence = d.screening_answers.evidence;
     if (!wizDraft.commitment && d.screening_answers.commitment) wizDraft.commitment = d.screening_answers.commitment;
   }
   var c = E("div", "glass-vessel accent in");
@@ -1009,7 +1007,7 @@ function renderScreeningWizard(ui, d) {
   }
 
   var stepRow = E("div", "steps");
-  for (var i = 0; i < 4; i++) {
+  for (var i = 0; i < 3; i++) {
     stepRow.appendChild(E("div", "step-dot" + (i < wizStep ? " done" : i === wizStep ? " on" : "")));
   }
   c.appendChild(stepRow);
@@ -1029,7 +1027,7 @@ function renderScreeningWizard(ui, d) {
   if (wizStep > 0) {
     bs.appendChild(btn("مرحله قبل", "g", function () { wizDraft[meta.key] = ta.value; wizStep--; show(curData); }));
   }
-  if (wizStep < 3) {
+  if (wizStep < 2) {
     bs.appendChild(btn("تایید و گام بعد", "", function () {
       var val = ta.value.replace(/\s+/g, " ").trim();
       if (val.length < meta.min) { errBox.textContent = "لطفاً حداقل " + fa(meta.min) + " نویسه توضیح دقیق بنویسید."; errBox.hidden = false; return; }
@@ -1069,7 +1067,7 @@ function renderReviewStatus(ui, d) {
       : "پرونده از فیلتر اولیه عبور کرده است"));
 
   if (st === "ready_for_admin" || st === "under_review") {
-    c.appendChild(E("p", "", "درخواست شما شامل هدف، انگیزه و شواهد بررسی شده و نزد مدیریت است. روزانه بین ۰ تا ۳ نفر به نسخه اصلی راه می‌یابند."));
+    c.appendChild(E("p", "", "درخواست شما شامل هدف، انگیزه و برنامه مشارکت بررسی شده و نزد مدیریت است. روزانه بین ۰ تا ۳ نفر به نسخه اصلی راه می‌یابند."));
   } else if (st === "admitted") {
     c.appendChild(E("p", "", d.main_app_unlocked
       ? "دسترسی شما به فضای کار اصلی باز است."
@@ -1080,7 +1078,7 @@ function renderReviewStatus(ui, d) {
 
   var scores = E("div", "passport");
   var s1 = E("div", "pcol"), s2 = E("div", "pcol"), pd = E("div", "pdiv");
-  s1.appendChild(E("small", "", "امتیاز سیگنال و شواهد")); s1.appendChild(E("div", "num", fa(d.signal_score)));
+  s1.appendChild(E("small", "", "امتیاز کیفیت پاسخ‌ها")); s1.appendChild(E("div", "num", fa(d.signal_score)));
   s2.appendChild(E("small", "", "امتیاز ترکیبی پرونده")); s2.appendChild(E("div", "num cobalt", fa(d.total_score) + "/۱۰۰"));
   scores.appendChild(s1); scores.appendChild(pd); scores.appendChild(s2);
   c.appendChild(scores);
@@ -1203,7 +1201,7 @@ function renderMainWorkspace(ui, d) {
       var rb = btn("شروع تست کامل با حساب خودم", "g", function () {
         rb.disabled = true; stErr.hidden = true;
         apiJson("/api/admin/self-test", { method: "POST", body: {} }).then(function (u) {
-          wizDraft = { goal: "", motivation: "", evidence: "", commitment: "" }; wizStep = 0; curTab = "hub";
+          wizDraft = { goal: "", motivation: "", commitment: "" }; wizStep = 0; curTab = "hub";
           cacheSave(u); show(u);
         }).catch(function (e) { rb.disabled = false; stErr.textContent = (e && e.message) || "خطا در اجرای تست مدیر"; stErr.hidden = false; });
       });
@@ -1266,7 +1264,7 @@ function show(d) {
       renderVerifyOnlyView(ui, d);
     } else if (canShowWizard) {
       $("#ed-badge").textContent = "پرسش‌نامه گزینش";
-      head(ui, tehranGreeting() + "؛ شما انتخاب شدید", "اکنون پرسش‌نامه ارزیابی چهارمرحله‌ای برای شما باز است؛ پذیرش نهایی بین ۰ تا ۳ نفر در روز است.", nm);
+      head(ui, tehranGreeting() + "؛ شما انتخاب شدید", "اکنون پرسش‌نامه ارزیابی سه‌مرحله‌ای برای شما باز است؛ پذیرش نهایی بین ۰ تا ۳ نفر در روز است.", nm);
       renderScreeningWizard(ui, d);
     } else {
       $("#ed-badge").textContent = "نتیجه ارزیابی";
@@ -1288,7 +1286,7 @@ function show(d) {
       var bTest = btn("شروع تست کامل از مرحله ۱", "g", function () {
         bTest.disabled = true; stErr2.hidden = true;
         apiJson("/api/admin/self-test", { method: "POST", body: {} }).then(function (u) {
-          wizDraft = { goal: "", motivation: "", evidence: "", commitment: "" }; wizStep = 0; cacheSave(u); show(u);
+          wizDraft = { goal: "", motivation: "", commitment: "" }; wizStep = 0; cacheSave(u); show(u);
         }).catch(function (e) { bTest.disabled = false; stErr2.textContent = (e && e.message) || "خطا در اجرای تست مدیر"; stErr2.hidden = false; });
       });
       bTest.style.marginTop = "12px"; ad.appendChild(stErr2); ad.appendChild(bTest); ui.appendChild(ad);

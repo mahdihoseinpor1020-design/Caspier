@@ -1,7 +1,7 @@
-const TABLE = "maz_waitlist";
+const TABLE = "casper_members";
 const DEFAULT_CHANNEL = "@CaspierChannel";
 const POLICY_VERSION = "2026-11";
-const SHARE_TEXT = "عضویت من در برنامه کاسپیر ثبت شد؛ از این نشانی مستقیم می‌توانید مسیر گزینش را آغاز کنید:";
+const SHARE_TEXT = "✨ دعوت‌نامه ویژه عضویت و گزینش در کاسپیر؛ از این نشانی مستقیم مسیر خود را آغاز کنید:";
 const SEC = {
   "Strict-Transport-Security": "max-age=31536000; includeSubDomains",
   "X-Content-Type-Options": "nosniff",
@@ -30,6 +30,14 @@ export default {
 
 function resStatus(r) {
   return Number.isInteger(r?.status) ? r.status : 200;
+}
+
+function escapeHtml(s) {
+  return String(s ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
 }
 
 async function route(request, env, ctx) {
@@ -169,7 +177,7 @@ async function enqueueOutbox(env, chatId, kind, payload, dedupKey = null) {
     ...(dedupKey ? { dedup_key: String(dedupKey).slice(0, 120) } : {}),
     updated_at: new Date().toISOString(),
   };
-  const path = dedupKey ? "maz_outbox?on_conflict=dedup_key" : "maz_outbox";
+  const path = dedupKey ? "casper_outbox?on_conflict=dedup_key" : "casper_outbox";
   try {
     return await dbRequest(env, path, {
       method: "POST",
@@ -213,7 +221,7 @@ async function drainOutboxKvFallback(env, limit = 10) {
     for (const item of list) {
       if (attempted >= limit) break;
       if (item.status !== "pending") continue;
-      if (item.next_retry_at && Date.parse(item.next_retry_at) > now) continue;
+      if (item.next_retry_at && Date.parse(item.next_retry_at) > now + 5000) continue;
       attempted++;
       const method = item.kind === "telegram_photo" ? "sendPhoto" : "sendMessage";
       const r = await tgRaw(env, method, item.payload || {}, 8500);
@@ -245,13 +253,13 @@ async function drainOutboxKvFallback(env, limit = 10) {
 }
 
 async function drainOutbox(env, limit = 15) {
-  const nowIso = new Date().toISOString();
+  const nowIso = new Date(Date.now() + 5000).toISOString();
   let rows = null;
   let tableMissing = false;
   try {
     rows = await dbRequest(
       env,
-      `maz_outbox?status=eq.pending&next_retry_at=lte.${encodeURIComponent(nowIso)}&select=*&order=id.asc&limit=${limit}`,
+      `casper_outbox?status=eq.pending&next_retry_at=lte.${encodeURIComponent(nowIso)}&select=*&order=id.asc&limit=${limit}`,
       { method: "GET" }
     );
   } catch (e) {
@@ -268,7 +276,7 @@ async function drainOutbox(env, limit = 15) {
     const now = Date.now();
     if (r.ok) {
       sent++;
-      await dbRequest(env, `maz_outbox?id=eq.${item.id}`, {
+      await dbRequest(env, `casper_outbox?id=eq.${item.id}`, {
         method: "PATCH",
         headers: { Prefer: "return=minimal" },
         body: JSON.stringify({
@@ -279,7 +287,7 @@ async function drainOutbox(env, limit = 15) {
         }),
       }).catch(() => {});
     } else if (r.code === 403 || /blocked|deactivated|chat not found/i.test(r.desc || "")) {
-      await dbRequest(env, `maz_outbox?id=eq.${item.id}`, {
+      await dbRequest(env, `casper_outbox?id=eq.${item.id}`, {
         method: "PATCH",
         headers: { Prefer: "return=minimal" },
         body: JSON.stringify({
@@ -291,7 +299,7 @@ async function drainOutbox(env, limit = 15) {
       }).catch(() => {});
     } else if (r.code === 429) {
       const waitSec = Math.max(2, Math.min(45, Number(r.retry_after || 3)));
-      await dbRequest(env, `maz_outbox?id=eq.${item.id}`, {
+      await dbRequest(env, `casper_outbox?id=eq.${item.id}`, {
         method: "PATCH",
         headers: { Prefer: "return=minimal" },
         body: JSON.stringify({
@@ -305,7 +313,7 @@ async function drainOutbox(env, limit = 15) {
       const nextAttempts = Number(item.attempts || 0) + 1;
       const dead = nextAttempts >= 6;
       const backoffSec = Math.min(300, Math.pow(3, nextAttempts) * 5);
-      await dbRequest(env, `maz_outbox?id=eq.${item.id}`, {
+      await dbRequest(env, `casper_outbox?id=eq.${item.id}`, {
         method: "PATCH",
         headers: { Prefer: "return=minimal" },
         body: JSON.stringify({
@@ -465,27 +473,27 @@ async function checkChannelMembership(env, userId, bypassCache = false) {
 async function sendChannelGate(env, chatId, name, customLead = "", memberResult = null, userId = null) {
   const ch = memberResult?.channel || channelHandle(env);
   const url = memberResult?.url || channelUrl(env);
-  const lead = customLead || `${name ? `${name}، ` : ""}پیش از ادامه در کاسپیر`;
+  const lead = customLead || `👋 ${name ? `${name} عزیز، ` : ""}پیش از آغاز مسیر در کاسپیر`;
   const diagNote =
     memberResult?.apiError && userId && isAdminUser(env, userId)
-      ? `\n\nتشخیص خطای ادمین (${memberResult.code || "ERR"}): ${memberResult.reason}`
+      ? `\n\n🛠 تشخیص خطای ادمین (${memberResult.code || "ERR"}): ${memberResult.reason}`
       : memberResult?.apiError
-        ? "\n\nاستعلام وضعیت عضویت با تاخیر موقت روبه‌رو شده است؛ چند ثانیه بعد دوباره «بررسی عضویت» را بزنید."
+        ? "\n\n⏳ استعلام وضعیت عضویت با تاخیر موقت روبه‌رو شده است؛ چند ثانیه بعد دوباره دکمهٔ «بررسی و ادامه» را بزنید."
         : "";
   return sendMessage(
     env,
     chatId,
     `${lead}\n\n` +
-      `برای ورود به مراحل گزینش و دریافت نسخه‌های رسمی برنامه کاسپیر، عضویت در کانال رسمی الزامی است:\n\n` +
-      `${ch}\n\n` +
-      "پس از عضویت در کانال، دکمهٔ «عضو شدم · بررسی و ادامه» را بزنید." +
+      `🛡 برای ورود به مراحل گزینش، ارتباط با تیم و دریافت نسخه‌های رسمی کاسپیر، حضور در کانال رسمی الزامی است:\n\n` +
+      `📢 ${ch}\n\n` +
+      "👇 پس از عضویت، دکمهٔ زیر را بزنید تا بلافاصله ادامه بدهیم." +
       diagNote,
     {
       disable_web_page_preview: true,
       reply_markup: {
         inline_keyboard: [
-          [{ text: `عضویت در کانال رسمی (${ch})`, url }],
-          [{ text: "عضو شدم · بررسی و ادامه", callback_data: "maz_check_channel" }],
+          [{ text: `📢 عضویت در کانال رسمی (${ch})`, url }],
+          [{ text: "✅ عضو شدم · بررسی و ادامه", callback_data: "casper_check_channel" }],
         ],
       },
     }
@@ -532,7 +540,7 @@ async function handleHealth(env) {
     const cfg = await resolveChannelConfig(env);
     const [appUrl, outboxPending] = await Promise.all([
       resolveAppUrl(env).catch(() => null),
-      tableCount(env, "maz_outbox", "status=eq.pending").catch(() => 0),
+      tableCount(env, "casper_outbox", "status=eq.pending").catch(() => 0),
     ]);
     return J({
       ok: true,
@@ -579,14 +587,20 @@ async function handlePollNow(request, env, ctx, url) {
     }
 
     const isAsyncRelay = url?.searchParams?.get("async") === "1";
+    const isDrainOnly = url?.searchParams?.get("drain") === "1";
     const reqBudget = Math.min(18000, Math.max(3000, Number(url?.searchParams?.get("budget") || 13500)));
+
+    if (isDrainOnly) {
+      const ob = await drainOutbox(env, 25);
+      return J({ ok: true, drain_only: true, outbox_attempted: ob.attempted, outbox_sent: ob.sent });
+    }
 
     if (isAsyncRelay) {
       modeCacheVal = "poll";
       modeCacheAt = Date.now();
       const job = Promise.all([
         pollLoop(env, { budgetMs: reqBudget, forcePoll: true }, ctx),
-        drainOutbox(env, 15),
+        drainOutbox(env, 20),
       ]).catch(async (e) => {
         const msg = String(e?.message || "relay_error").slice(0, 200);
         console.error("poll relay error:", msg);
@@ -603,9 +617,9 @@ async function handlePollNow(request, env, ctx, url) {
     modeCacheAt = Date.now();
     const [res, ob] = await Promise.all([
       pollLoop(env, { budgetMs: 8000, maxLoops: 3, timeoutSec: 0, forcePoll: true }, ctx),
-      drainOutbox(env, 20),
+      drainOutbox(env, 25),
     ]);
-    return J({ ok: true, ...res, outbox_sent: ob.sent });
+    return J({ ok: true, ...res, outbox_attempted: ob.attempted, outbox_sent: ob.sent });
   } catch (e) {
     console.error("poll-now error:", e?.message || "unknown");
     return J({ error: e?.message || "خطا در بررسی صف پیام‌ها" }, 500);
@@ -768,51 +782,85 @@ const SCREENING_STEPS = [
   {
     stage: "q_goal",
     key: "screening_goal",
-    num: "۱ از ۴",
+    num: "۱ از ۳",
     title: "هدف مشخص شما از عضویت در کاسپیر",
     prompt:
-      "مرحله ۱ از ۴ — هدف مشخص\n\n" +
-      "دقیق و روشن بنویسید چرا می‌خواهید وارد نسخه اصلی کاسپیر شوید و اولین کاری که در آن انجام می‌دهید چیست؟ (پاسخ‌های کلی پذیرفته نمی‌شوند.)",
-    minLen: 20,
-    minWords: 4,
+      "🎯 گام ۱ از ۳ — هدف مشخص\n\n" +
+      "با زبان ساده و روشن بنویسید دقیقاً چه چیزی را می‌خواهید با کاسپیر بسازید، منظم کنید یا پیش ببرید؛ اولین کاربرد واقعی آن برایتان چیست؟",
+    minLen: 16,
+    minWords: 3,
   },
   {
     stage: "q_motivation",
     key: "screening_motivation",
-    num: "۲ از ۴",
-    title: "انگیزه واقعی و مسئله اصلی",
+    num: "۲ از ۳",
+    title: "انگیزه واقعی و چرایی حضور",
     prompt:
-      "مرحله ۲ از ۴ — انگیزه و چرایی\n\n" +
-      "چه مسئله، نیاز یا خلائی باعث شده به سراغ کاسپیر بیایید و چرا اکنون برای شما مهم است؟",
-    minLen: 24,
-    minWords: 5,
-  },
-  {
-    stage: "q_evidence",
-    key: "screening_evidence",
-    num: "۳ از ۴",
-    title: "سوابق و شواهد قابل راستی‌آزمایی",
-    prompt:
-      "مرحله ۳ از ۴ — سوابق و شواهد\n\n" +
-      "سابقه کاری، مهارت یا شاهد عینی خود را بنویسید (لینک گیت‌هاب، وب‌سایت، نمونه کار، شناسه کاربری یا شرح مستند فعالیت).",
-    minLen: 20,
-    minWords: 3,
+      "💡 گام ۲ از ۳ — انگیزه و چرایی\n\n" +
+      "چه چالش، تجربه یا نیاز واقعی باعث شده امروز به سراغ کاسپیر بیایید و چرا حل کردن آن برایتان اولویت دارد؟",
+    minLen: 18,
+    minWords: 4,
   },
   {
     stage: "q_commitment",
     key: "screening_commitment",
-    num: "۴ از ۴",
-    title: "تعهد مشارکت در دوره گزینشی",
+    num: "۳ از ۳",
+    title: "تعهد و نحوه مشارکت در دوره گزینشی",
     prompt:
-      "مرحله ۴ از ۴ — تعهد نهایی\n\n" +
-      "سهمیه پذیرش محدود به حداکثر ۳ نفر در روز است. هفته‌ای چند ساعت مشارکت عملی خواهید داشت و چه بازخورد یا ارزشی به جمع می‌افزایید؟",
-    minLen: 18,
-    minWords: 4,
+      "🤝 گام ۳ از ۳ — تعهد و همراهی\n\n" +
+      "به دلیل حفظ کیفیت، پذیرش روزانه بین ۰ تا حداکثر ۳ نفر است. در هفته چند ساعت همراهی عملی دارید و چه بازخورد یا ارزشی به جمع می‌افزایید؟",
+    minLen: 14,
+    minWords: 3,
   },
 ];
 
 function nextStepForStage(stage) {
+  if (stage === "q_evidence") return SCREENING_STEPS[2];
   return SCREENING_STEPS.find((s) => s.stage === stage) || null;
+}
+
+function normalizeFa(text) {
+  return String(text || "")
+    .replace(/ي/g, "ی")
+    .replace(/ك/g, "ک")
+    .replace(/[\u200c\u200f]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function tokenizeWords(text) {
+  return normalizeFa(text)
+    .toLowerCase()
+    .replace(/[.,،؛:!?؟()\[\]«»"'\-_/\\|]+/g, " ")
+    .split(/\s+/)
+    .filter((w) => w.length >= 2);
+}
+
+function jaccardSimilarity(a, b) {
+  const sa = new Set(tokenizeWords(a));
+  const sb = new Set(tokenizeWords(b));
+  if (!sa.size || !sb.size) return 0;
+  let inter = 0;
+  for (const w of sa) {
+    if (sb.has(w)) inter++;
+  }
+  return inter / Math.max(1, sa.size + sb.size - inter);
+}
+
+function isLowQualitySpamText(raw) {
+  const norm = normalizeFa(raw);
+  if (!norm) return true;
+  if (/(.)\1{4,}/.test(norm)) return true;
+  if (/^(qwerty|asdfgh|zxcvbn|ضصثقف|شسیبل|12345|۰۱۲۳۴)/i.test(norm.replace(/\s+/g, ""))) return true;
+  const words = tokenizeWords(norm);
+  if (words.length < 3) return true;
+  const uniq = new Set(words);
+  if (uniq.size / words.length < 0.45 && words.length >= 5) return true;
+  const fillerRe = /^(?:تست|آزمایشی?|سلام|خوبه|خوب|خیلی|عالیه|عالی|ندارم|هیچی|نمیدونم|نمی‌دانم|همینجوری|باشه|حالا|ببینیم|میشه|می‌شه|چیزی|فعلا|انشاالله|انشالله|test|ok|hi|none|nothing)+$/;
+  const fillerHits = words.filter((w) => fillerRe.test(w)).length;
+  if (words.length <= 5 && fillerHits === words.length) return true;
+  if (fillerHits / words.length >= 0.55) return true;
+  return false;
 }
 
 function validateScreeningAnswer(step, rawText, otherTexts = []) {
@@ -823,11 +871,14 @@ function validateScreeningAnswer(step, rawText, otherTexts = []) {
       error: `پاسخ این بخش باید حداقل ${fa(step.minLen)} نویسه و دارای توضیح مشخص باشد.`,
     };
   }
-  if (/^(.)\1{5,}$/.test(txt) || /(.)\1{7,}/.test(txt)) {
+  if (/(.)\1{4,}/.test(normalizeFa(txt))) {
     return { ok: false, error: "پاسخ نامعتبر یا تکراری است؛ لطفاً توضیح واقعی و روشن بنویسید." };
   }
-  const words = txt.split(/\s+/).filter((w) => w.length >= 2);
-  const uniq = new Set(words.map((w) => w.toLowerCase()));
+  if (/^(qwerty|asdfgh|zxcvbn|ضصثقف|شسیبل|12345|۰۱۲۳۴)/i.test(normalizeFa(txt).replace(/\s+/g, ""))) {
+    return { ok: false, error: "پاسخ نامفهوم است؛ لطفاً توضیح واقعی به زبان روشن بنویسید." };
+  }
+  const words = tokenizeWords(txt);
+  const uniq = new Set(words);
   if (words.length < step.minWords || uniq.size < Math.max(2, step.minWords - 1)) {
     return {
       ok: false,
@@ -835,50 +886,93 @@ function validateScreeningAnswer(step, rawText, otherTexts = []) {
     };
   }
   for (const prev of otherTexts) {
-    if (prev && prev.trim().toLowerCase() === txt.toLowerCase()) {
+    if (!prev) continue;
+    if (normalizeFa(prev).toLowerCase() === normalizeFa(txt).toLowerCase() || jaccardSimilarity(prev, txt) >= 0.72) {
       return { ok: false, error: "پاسخ تکراری قابل قبول نیست؛ هر پرسش نیاز به پاسخ مستقل دارد." };
     }
   }
   return { ok: true, value: txt.slice(0, 1200) };
 }
 
+function analyzeDeterministicSignals(row) {
+  const g = normalizeFa(row.screening_goal);
+  const m = normalizeFa(row.screening_motivation);
+  const c = normalizeFa(row.screening_commitment);
+
+  const gWords = tokenizeWords(g);
+  const mWords = tokenizeWords(m);
+  const cWords = tokenizeWords(c);
+  const combinedWords = [...gWords, ...mWords, ...cWords];
+  const uniqCombined = new Set(combinedWords);
+
+  const dupGM = jaccardSimilarity(g, m);
+  const dupMC = jaccardSimilarity(m, c);
+  const dupGC = jaccardSimilarity(g, c);
+
+  const isSpam =
+    isLowQualitySpamText(g) ||
+    isLowQualitySpamText(m) ||
+    isLowQualitySpamText(c) ||
+    dupGM >= 0.72 ||
+    dupMC >= 0.72 ||
+    dupGC >= 0.72 ||
+    (combinedWords.length >= 12 && uniqCombined.size / combinedWords.length < 0.42);
+
+  // Pillar 1: Goal Clarity (0..35)
+  let goalPts = 0;
+  const gUniq = new Set(gWords).size;
+  if (gWords.length >= 12 && gUniq >= 10) goalPts += 21;
+  else if (gWords.length >= 7 && gUniq >= 6) goalPts += 17;
+  else if (gWords.length >= 4 && gUniq >= 3) goalPts += 11;
+  else if (gWords.length >= 2) goalPts += 5;
+
+  const goalIntentHits = (g.match(/(?:می‌?خواهم|می‌?خوام|قصد|تصمیم|ساخت|طراحی|توسعه|مدیریت|برنامه|تحلیل|یادگیری|همکاری|تیم|پروژه|سیستم|بهبود|نرم|ابزار|مستند|بررسی|ایده|سفارش|کار|اپ)/g) || []).length;
+  goalPts += Math.min(10, goalIntentHits * 4);
+  if (/[،؛.:\n]/.test(g) || /\s(?:و|تا|برای|در)\s/.test(g)) goalPts += 4;
+  goalPts = Math.min(35, goalPts);
+
+  // Pillar 2: Motivation Depth (0..35)
+  let motPts = 0;
+  const mUniq = new Set(mWords).size;
+  if (mWords.length >= 12 && mUniq >= 10) motPts += 20;
+  else if (mWords.length >= 7 && mUniq >= 6) motPts += 16;
+  else if (mWords.length >= 4 && mUniq >= 3) motPts += 10;
+  else if (mWords.length >= 2) motPts += 5;
+
+  const motCauseHits = (m.match(/(?:چون|زیرا|دلیل|برای اینکه|باعث|مشکل|چالش|مسئله|نیاز|دغدغه|تجربه|کیفیت|تمرکز|امنیت|سرعت|نظم|دقیق|واقعی|مدت|مقطع|حواس|هدفمند|ارزش)/g) || []).length;
+  motPts += Math.min(11, motCauseHits * 4);
+  if (/(?:من|ما|تیم|کارم|شغل|مسیر|روزانه|همیشه|قبلا|فعلی)/.test(m)) motPts += 4;
+  motPts = Math.min(35, motPts);
+
+  // Pillar 3: Commitment Specificity (0..30)
+  let comPts = 0;
+  const cUniq = new Set(cWords).size;
+  if (cWords.length >= 10 && cUniq >= 8) comPts += 14;
+  else if (cWords.length >= 6 && cUniq >= 5) comPts += 11;
+  else if (cWords.length >= 3 && cUniq >= 3) comPts += 7;
+  else if (cWords.length >= 2) comPts += 4;
+
+  const hasTimeSpec = /\d|[۰-۹]|(?:یک|دو|سه|چهار|پنج|شش|هفت|هشت|ده|روزانه|هفتگی|ساعت|روز|هفته|ماه|منظم)/.test(c);
+  if (hasTimeSpec) comPts += 8;
+  const contribHits = (c.match(/(?:تست|بازخورد|گزارش|پیشنهاد|مشارکت|همفکری|بررسی|کمک|ارسال|ثبت|بهبود|نقد|محتوا|فنی|باگ|خطا)/g) || []).length;
+  comPts += Math.min(8, contribHits * 4);
+  comPts = Math.min(30, comPts);
+
+  // Account & social credibility bonus (+5 max)
+  const bonus = (row.username ? 2 : 0) + (row.referred_by ? 3 : 0);
+
+  let rawScore = Math.max(0, Math.min(100, Math.round(goalPts + motPts + comPts + bonus)));
+  if (isSpam) rawScore = Math.min(25, rawScore);
+
+  return {
+    score: rawScore,
+    isSpam,
+    pillars: { goal: goalPts, motivation: motPts, commitment: comPts },
+  };
+}
+
 function scoreDeterministicSignals(row) {
-  const g = String(row.screening_goal || "").trim();
-  const m = String(row.screening_motivation || "").trim();
-  const e = String(row.screening_evidence || "").trim();
-  const c = String(row.screening_commitment || "").trim();
-  const combined = `${g} ${m} ${e} ${c}`.trim();
-
-  let score = 0;
-
-  // Depth & lexical variety across the 4 responses
-  const allWords = combined.split(/\s+/).filter((w) => w.length >= 2);
-  const uniqWords = new Set(allWords.map((w) => w.toLowerCase()));
-  const diversity = allWords.length ? uniqWords.size / allWords.length : 0;
-
-  if (g.length >= 45) score += 14; else if (g.length >= 20) score += 8;
-  if (m.length >= 50) score += 14; else if (m.length >= 24) score += 8;
-  if (e.length >= 45) score += 14; else if (e.length >= 20) score += 8;
-  if (c.length >= 30) score += 10; else if (c.length >= 18) score += 6;
-
-  if (diversity >= 0.65 && allWords.length >= 24) score += 12;
-  else if (diversity >= 0.45 && allWords.length >= 14) score += 6;
-
-  // Concrete verifiable evidence markers (URLs, GitHub, handles, numeric metrics)
-  if (/https?:\/\/[^\s]+/i.test(e)) score += 12;
-  if (/(github\.com|gitlab\.com|t\.me\/|@[a-z0-9_]{3,}|linkedin\.com)/i.test(e)) score += 8;
-  if (/\d/.test(c) || /ساعت|روز|هفته|تست|بازخورد|پروژه/.test(c)) score += 6;
-
-  // Account & social trust signals
-  if (row.username) score += 4;
-  if (row.phone_number) score += 4;
-  if (row.referred_by) score += 6;
-
-  // Penalties for copy-paste / overly generic buzzword fillers
-  if (/تست|آزمایشی|سلام|خوب است|عالیه/.test(g) && g.length < 30) score -= 12;
-  if (g.toLowerCase() === m.toLowerCase()) score -= 20;
-
-  return Math.max(0, Math.min(100, Math.round(score)));
+  return analyzeDeterministicSignals(row).score;
 }
 
 async function evaluateWithGemini(env, row, signalScore) {
@@ -886,15 +980,15 @@ async function evaluateWithGemini(env, row, signalScore) {
   if (!apiKey || apiKey.length < 15) return null;
 
   const prompt = [
-    "You are the strict admissions evaluator for Caspier, an invite-only product selecting 0 to 3 members per day.",
-    "Evaluate the applicant's 4 Persian/English answers strictly. Penalize vague generic claims, fluff, or AI-generated boilerplate. Reward specific concrete goals, lived motivation, and verifiable real-world evidence.",
-    `Signals score (0-100): ${signalScore}`,
+    "You are the thoughtful, human-centric admissions evaluator for Caspier, an invite-only product selecting 0 to 3 members per day.",
+    "Evaluate the applicant's 3 Persian/English answers fairly and critically based on genuine human clarity, coherent intent, sincere personal motivation, and realistic commitment.",
+    "IMPORTANT: Do NOT penalize applicants for lacking external URLs, GitHub links, or resumes/CVs — there is no resume requirement. Penalize only generic copy-paste fluff, gibberish, or empty buzzwords.",
+    `Structural quality signal (0-100): ${signalScore}`,
     `Username present: ${Boolean(row.username)}, Referred: ${Boolean(row.referred_by)}`,
     `1) Goal: ${row.screening_goal || ""}`,
     `2) Motivation: ${row.screening_motivation || ""}`,
-    `3) Evidence: ${row.screening_evidence || ""}`,
-    `4) Commitment: ${row.screening_commitment || ""}`,
-    'Return strict JSON with keys: {"ai_score": integer 0..100, "verdict": "strong"|"borderline"|"needs_evidence"|"reject", "summary_fa": "2 short dignified Persian sentences summarizing quality for Admin", "missing_fa": "1 concise Persian sentence if needs_evidence else empty string"}.',
+    `3) Commitment: ${row.screening_commitment || ""}`,
+    'Return strict JSON with keys: {"ai_score": integer 0..100, "verdict": "strong"|"borderline"|"needs_evidence"|"reject", "summary_fa": "2 short dignified Persian sentences summarizing quality for Admin", "missing_fa": "1 concise Persian sentence asking for clearer explanation if verdict is needs_evidence else empty string"}.',
   ].join("\n");
 
   const sig = fetchTimeoutSignal(9000);
@@ -927,9 +1021,9 @@ async function evaluateWithGemini(env, row, signalScore) {
     const aiScore = Math.max(0, Math.min(100, Math.round(Number(parsed.ai_score || 0))));
     const verdict = ["strong", "borderline", "needs_evidence", "reject"].includes(parsed.verdict)
       ? parsed.verdict
-      : aiScore >= 70
+      : aiScore >= 68
         ? "strong"
-        : aiScore >= 42
+        : aiScore >= 40
           ? "borderline"
           : "needs_evidence";
     return {
@@ -944,26 +1038,31 @@ async function evaluateWithGemini(env, row, signalScore) {
 }
 
 async function runStageTwoEvaluation(env, row, ctx = null) {
-  const signalScore = scoreDeterministicSignals(row);
+  const sigAnalysis = analyzeDeterministicSignals(row);
+  const signalScore = sigAnalysis.score;
   const aiRes = await evaluateWithGemini(env, row, signalScore).catch(() => null);
 
-  const totalScore = aiRes
-    ? Math.round(signalScore * 0.4 + aiRes.ai_score * 0.6)
+  let totalScore = aiRes
+    ? Math.round(signalScore * 0.3 + aiRes.ai_score * 0.7)
     : signalScore;
+  if (sigAnalysis.isSpam) {
+    totalScore = Math.min(28, totalScore);
+  }
 
   const needsMore =
-    totalScore < 38 ||
-    (aiRes && (aiRes.ai_verdict === "reject" || (aiRes.ai_verdict === "needs_evidence" && totalScore < 52)));
+    sigAnalysis.isSpam ||
+    totalScore < 34 ||
+    (aiRes && (aiRes.ai_verdict === "reject" || (aiRes.ai_verdict === "needs_evidence" && totalScore < 44)));
 
   const nextStage = needsMore ? "needs_evidence" : "ready_for_admin";
   const summaryFa =
     aiRes?.ai_summary ||
     (needsMore
-      ? "پاسخ‌ها یا شواهد ارائه‌شده برای عبور از فیلتر اولیه کافی نبود و نیاز به مستندات دقیق‌تر دارد."
-      : `ارزیابی سیگنال‌ها و شواهد انجام شد (امتیاز ترکیبی ${fa(totalScore)} از ۱۰۰). پرونده آماده تصمیم‌گیری ادمین است.`);
+      ? "پاسخ‌ها بسیار کوتاه، تکراری یا نامفهوم است و برای بررسی ادمین نیازمند توضیح شفاف‌تر است."
+      : `ارزیابی کیفیت پاسخ‌ها انجام شد (امتیاز ترکیبی ${fa(totalScore)} از ۱۰۰). پرونده آماده تصمیم‌گیری ادمین است.`);
 
   const adminFeedback = needsMore
-    ? aiRes?.missing_fa || "لطفاً هدف، انگیزه و به ویژه شواهد یا لینک نمونه کار خود را با جزئیات واقعی تکمیل و دوباره ارسال کنید."
+    ? aiRes?.missing_fa || "لطفاً هدف، انگیزه واقعی و نحوه مشارکت هفتگی خود را با جزئیات روشن‌تر و بدون عبارات تکراری بنویسید."
     : null;
 
   const now = new Date().toISOString();
@@ -990,10 +1089,10 @@ async function runStageTwoEvaluation(env, row, ctx = null) {
         if (String(tid) === String(row.telegram_user_id)) continue;
         await enqueueOutbox(env, tid, "admin_dossier_alert", {
           text:
-            `پرونده جدید آماده گزینش ادمین (${fa(totalScore)}/۱۰۰)\n` +
-            `نام: ${row.first_name || "عضو"}${row.username ? ` (@${row.username})` : ""}\n` +
-            `خلاصه: ${summaryFa}\n\n` +
-            "برای بررسی و تصمیم‌گیری (سهمیه ۰ تا ۳ نفر در روز)، در پنل یا دستور /panel اقدام کنید.",
+            `📥 پرونده جدید آماده تصمیم‌گیری ادمین (امتیاز ${fa(totalScore)}/۱۰۰)\n\n` +
+            `👤 نام: ${row.first_name || "عضو"}${row.username ? ` (@${row.username})` : ""}\n` +
+            `📝 خلاصه: ${summaryFa}\n\n` +
+            "👈 برای بررسی و تصمیم (سهمیه ۰ تا ۳ نفر در روز)، وارد پنل شوید یا /panel بزنید.",
         });
       }
       await drainOutbox(env, 5).catch(() => {});
@@ -1080,12 +1179,12 @@ async function handleUpdate(update, env, ctx = null) {
 
   if (message.chat.type !== "private") {
     if (cmd(/^\/start(?:@\w+)?(?:\s|$)/i)) {
-      await sendMessage(env, message.chat.id, "برای حفظ حریم خصوصی شمارهٔ شما، ثبت‌نام فقط در گفت‌وگوی خصوصی با ربات انجام می‌شود.");
+      await sendMessage(env, message.chat.id, "🔒 برای حفظ امنیت و حریم خصوصی شمارهٔ شما، ثبت‌نام و گزینش فقط در گفت‌وگوی خصوصی با ربات انجام می‌شود.");
     }
     return;
   }
 
-  if (cmd(/^\/stop(?:@\w+)?(?:\s|$)/i)) return handleStop(message, env);
+  if (cmd(/^\/stop(?:@\w+)?(?:\s|$)/i)) return handleStop(message, env, text);
   if (cmd(/^\/panel(?:@\w+)?(?:\s|$)/i)) return handlePanel(message, env);
   if (cmd(/^\/selftest(?:@\w+)?(?:\s|$)/i)) return handleBotSelfTest(message, env);
   if (cmd(/^\/start(?:@\w+)?(?:\s|$)/i)) return handleStart(message, env, ctx);
@@ -1096,7 +1195,7 @@ async function handleUpdate(update, env, ctx = null) {
   const memberRaw = await checkChannelMembership(env, userId, bypassCh);
   const adminBypassConfig = !memberRaw.ok && memberRaw.configError && isAdminUser(env, userId);
   const member = adminBypassConfig
-    ? { ...memberRaw, ok: true, adminConfigWarning: `توجه ادمین: ربات هنوز در کانال ${memberRaw.channel} ادمین نشده است (${memberRaw.reason}).` }
+    ? { ...memberRaw, ok: true, adminConfigWarning: `⚠️ توجه ادمین: ربات هنوز در کانال ${memberRaw.channel} ادمین نشده است (${memberRaw.reason}).` }
     : memberRaw;
   if (!member.ok) {
     return sendChannelGate(env, message.chat.id, name, "", member, userId);
@@ -1106,30 +1205,67 @@ async function handleUpdate(update, env, ctx = null) {
     return sendApkCard(env, message.chat.id);
   }
 
+  if (cmd(/^\/channel(?:@\w+)?(?:\s|$)/i)) {
+    return sendChannelCard(env, message.chat.id, member);
+  }
+
   if (cmd(/^\/site(?:@\w+)?(?:\s|$)/i)) {
     const site = siteUrl(env);
     return sendMessage(
       env,
       message.chat.id,
       site
-        ? "وب‌سایت رسمی کاسپیر آمادهٔ نمایش است:"
-        : "وب‌سایت رسمی کاسپیر در حال تکمیل نهایی است و به محض آماده‌شدن در همین بخش قرار می‌گیرد.",
-      site ? { reply_markup: { inline_keyboard: [[{ text: "باز کردن وب‌سایت کاسپیر", web_app: { url: site } }]] } } : {}
+        ? "🌐 وب‌سایت رسمی کاسپیر آمادهٔ نمایش است:"
+        : "🌐 وب‌سایت رسمی کاسپیر در حال تکمیل نهایی است و به محض آماده‌شدن در همین بخش قرار می‌گیرد.",
+      site ? { reply_markup: { inline_keyboard: [[{ text: "🌐 باز کردن وب‌سایت کاسپیر", web_app: { url: site } }]] } } : {}
     );
   }
 
-  if (cmd(/^\/(?:me|card)(?:@\w+)?(?:\s|$)/i)) {
+  if (cmd(/^\/rules(?:@\w+)?(?:\s|$)/i) || cmd(/^\/policy(?:@\w+)?(?:\s|$)/i)) {
+    const u = await dbGetUser(env, userId);
+    return sendRulesCard(env, message.chat.id, u);
+  }
+
+  if (cmd(/^\/help(?:@\w+)?(?:\s|$)/i) || cmd(/^\/guide(?:@\w+)?(?:\s|$)/i)) {
+    return sendHelpGuide(env, message.chat.id, isAdminUser(env, userId));
+  }
+
+  if (cmd(/^\/(?:me|card|status)(?:@\w+)?(?:\s|$)/i)) {
     const u = await dbGetUser(env, userId);
     return u?.status === "verified"
-      ? sendHome(env, message.chat.id, u, "پرونده عضویت و برنامه کاسپیر آماده است:", ctx)
-      : sendMessage(env, message.chat.id, "برای آغاز مسیر عضویت و گزینش، ابتدا دستور /start را ارسال کنید.");
+      ? sendStatusCard(env, message.chat.id, u, ctx)
+      : sendMessage(env, message.chat.id, "🌱 برای آغاز مسیر عضویت و گزینش در کاسپیر، ابتدا دستور /start را ارسال کنید.");
+  }
+
+  if (cmd(/^\/medals(?:@\w+)?(?:\s|$)/i)) {
+    const u = await dbGetUser(env, userId);
+    return u?.status === "verified"
+      ? sendMedalsCard(env, message.chat.id, u)
+      : sendMessage(env, message.chat.id, "🏅 کلکسیون نشان‌های فلزی پس از تایید اولیه با /start برای شما فعال می‌شود.");
   }
 
   if (cmd(/^\/invite(?:@\w+)?(?:\s|$)/i)) {
     const u = await dbGetUser(env, userId);
     return u?.status === "verified"
       ? revealInvite(env, message.chat.id, u)
-      : sendMessage(env, message.chat.id, "کد دعوت اختصاصی پس از ثبت اولیه باز می‌شود. برای شروع /start را بزنید.");
+      : sendMessage(env, message.chat.id, "🎟 رمز دعوت اختصاصی پس از ثبت اولیه باز می‌شود. برای شروع /start را بزنید.");
+  }
+
+  if (cmd(/^\/notes(?:@\w+)?(?:\s|$)/i)) {
+    const u = await dbGetUser(env, userId);
+    return handleBotNotesList(env, message.chat.id, u);
+  }
+
+  const noteAddMatch = text.match(/^\/note(?:@\w+)?(?:\s+([\s\S]+))?$/i);
+  if (noteAddMatch) {
+    const u = await dbGetUser(env, userId);
+    return handleBotNoteCreate(env, message.chat.id, u, noteAddMatch[1] || "");
+  }
+
+  const supportMatch = text.match(/^\/support(?:@\w+)?(?:\s+([\s\S]+))?$/i);
+  if (supportMatch) {
+    const u = await dbGetUser(env, userId);
+    return handleBotSupportRelay(env, message.chat.id, u, supportMatch[1] || "", ctx);
   }
 
   if (message.contact) return handleContact(message, env, ctx);
@@ -1138,33 +1274,30 @@ async function handleUpdate(update, env, ctx = null) {
     return handleStart(message, env, ctx, member);
   }
 
-  // Handle interactive text reply if user is inside Telegram screening step
   const existing = await dbGetUser(env, userId);
-  const currentStep = existing?.status === "verified" ? nextStepForStage(existing?.screening_stage) : null;
-  if (currentStep && text && !text.startsWith("/")) {
-    return handleBotScreeningAnswer(message, env, existing, currentStep, text, ctx);
+  if (existing?.status === "verified") {
+    const access = await resolveAccessContext(env, existing);
+    const currentStep = access.screeningOpen ? nextStepForStage(existing?.screening_stage) : null;
+    if (currentStep && text && !text.startsWith("/")) {
+      return handleBotScreeningAnswer(message, env, existing, currentStep, text, ctx);
+    }
+    if (text && !text.startsWith("/")) {
+      return handleBotSupportRelay(env, message.chat.id, existing, text, ctx, true);
+    }
   }
 
-  return sendMessage(
-    env,
-    message.chat.id,
-    "برای ادامه یکی از دستورهای زیر را انتخاب کنید:\n\n" +
-      "• /start — آغاز یا پیگیری گزینش و ورود به برنامه\n" +
-      "• /me — باز کردن برنامه کاسپیر و وضعیت پرونده\n" +
-      "• /invite — دریافت کلید دعوت اختصاصی\n" +
-      "• /apk — دریافت نسخه اندروید کاسپیر"
-  );
+  return sendHelpGuide(env, message.chat.id, isAdminUser(env, userId));
 }
 
 async function handleBotScreeningAnswer(message, env, row, step, text, ctx) {
   const chatId = message.chat.id;
   const userId = String(row.telegram_user_id);
-  const prevValues = [row.screening_goal, row.screening_motivation, row.screening_evidence, row.screening_commitment]
+  const prevValues = [row.screening_goal, row.screening_motivation, row.screening_commitment]
     .filter((_, idx) => idx < SCREENING_STEPS.findIndex((s) => s.stage === step.stage));
 
   const val = validateScreeningAnswer(step, text, prevValues);
   if (!val.ok) {
-    return sendMessage(env, chatId, `${val.error}\n\n${step.prompt}`);
+    return sendMessage(env, chatId, `✍️ ${val.error}\n\n${step.prompt}`);
   }
 
   const stepIndex = SCREENING_STEPS.findIndex((s) => s.stage === step.stage);
@@ -1178,23 +1311,23 @@ async function handleBotScreeningAnswer(message, env, row, step, text, ctx) {
   const updated = await dbPatchUser(env, userId, patch) || { ...row, ...patch };
 
   if (nextStep) {
-    return sendMessage(env, chatId, `ثبت شد.\n\n${nextStep.prompt}`);
+    return sendMessage(env, chatId, `✅ ثبت شد.\n\n${nextStep.prompt}`);
   }
 
-  await sendMessage(env, chatId, "پاسخ‌های شما ثبت شد. موتور راستی‌آزمایی چندمرحله‌ای در حال بررسی پرونده شماست...");
+  await sendMessage(env, chatId, "🔍 پاسخ‌های شما دریافت شد. موتور راستی‌آزمایی کاسپیر در حال بررسی دقت و انسجام پرونده است...");
   const evaluated = await runStageTwoEvaluation(env, updated, ctx);
   if (evaluated.screening_stage === "needs_evidence") {
     return sendMessage(
       env,
       chatId,
-      `پرونده شما برای عبور از فیلتر اولیه نیازمند تکمیل جزئیات است:\n\n${evaluated.admin_note || evaluated.ai_summary}\n\nبرای ویرایش و ارسال مجدد، مینی‌اپ یا نسخه اندروید را باز کنید و یا /start را بزنید.`
+      `✍️ پرونده شما پیش از ورود به مرحله گزینش نهایی نیازمند کمی توضیح روشن‌تر است:\n\n«${evaluated.admin_note || evaluated.ai_summary}»\n\n👈 می‌توانید همین‌جا پاسخ تازه بنویسید، /start بزنید یا مینی‌اپ/اپلیکیشن اندروید را باز کنید.`
     );
   }
   return sendHome(
     env,
     chatId,
     evaluated,
-    "ارزیابی اولیه با موفقیت گذرانده شد و پرونده شما برای تصمیم نهایی ادمین (سهمیه ۰ تا ۳ نفر در روز) ثبت گردید. هر دو محیط گزینش و نشان‌ها در برنامه قابل مشاهده است:",
+    "🎉 ارزیابی اولیه با موفقیت گذرانده شد!\n\nپرونده شما برای تصمیم‌گیری نهایی ادمین (سهمیه روزانه ۰ تا ۳ نفر) ثبت شد. هم‌اکنون وضعیت پرونده و نشان‌های شما در برنامه قابل مشاهده است:",
     ctx
   );
 }
@@ -1205,18 +1338,18 @@ async function sendApkCard(env, chatId) {
     return sendMessage(
       env,
       chatId,
-      "نسخهٔ رسمی اپلیکیشن اندروید کاسپیر به‌زودی منتشر می‌شود؛ به محض آماده شدن همین‌جا اطلاع می‌دهیم."
+      "📱 نسخهٔ رسمی اپلیکیشن اندروید کاسپیر به‌زودی منتشر می‌شود؛ به محض آماده شدن همین‌جا خبرتان می‌کنیم."
     );
   }
   return sendMessage(
     env,
     chatId,
-    "اپلیکیشن بومی اندروید کاسپیر آماده نصب است.\n\n" +
-      "در نسخه اندروید، علاوه بر گذرنامه گزینش و نشان‌های فلزی سه‌بعدی، پس از تایید دسترسی مستقیم به فضای کار اصلی کاسپیر خواهید داشت.",
+    "📱 اپلیکیشن بومی اندروید کاسپیر آمادهٔ نصب است!\n\n" +
+      "✨ در نسخه اندروید علاوه بر گذرنامه گزینش و کلکسیون نشان‌های فلزی سه‌بعدی، پس از پذیرش به فضای کار اصلی و یادداشت‌های اختصاصی دسترسی مستقیم دارید:",
     {
       disable_web_page_preview: true,
       reply_markup: {
-        inline_keyboard: [[{ text: "دریافت اپلیکیشن اندروید (APK)", url: apk }]],
+        inline_keyboard: [[{ text: "📲 دریافت اپلیکیشن اندروید (APK)", url: apk }]],
       },
     }
   );
@@ -1226,14 +1359,15 @@ async function sendWelcomeStep(env, chatId, name) {
   return sendMessage(
     env,
     chatId,
-    `${greeting()}، ${name}\n\n` +
-      "به درگاه گزینش و نسخه اصلی کاسپیر خوش آمدید. پذیرش در این مرحله به‌صورت گزینشی و با بررسی هدف، انگیزه و سوابق واقعی (حداکثر ۳ نفر در روز) انجام می‌شود.\n\n" +
-      "برای آغاز فرایند و تایید حساب، ادامه دهید؟",
+    `🌿 ${greeting()}، ${name} عزیز\n\n` +
+      "به درگاه گزینش و نسخه اصلی «کاسپیر» خوش آمدید.\n\n" +
+      "🎯 برای حفظ کیفیت فضا و احترام به همراهان واقعی، پذیرش در کاسپیر روزانه بین ۰ تا ۳ نفر و پس از بررسی انسانی انجام می‌شود.\n" +
+      "👇 برای تایید هویت اولیه و ساخت گذرنامه خودتان آماده‌اید؟",
     {
       reply_markup: {
         inline_keyboard: [
-          [{ text: "شروع احراز و گزینش", callback_data: "maz_register" }],
-          [{ text: "فعلاً نه", callback_data: "maz_decline" }],
+          [{ text: "🚀 شروع احراز و گزینش", callback_data: "casper_register" }],
+          [{ text: "🕊 فعلاً نه", callback_data: "casper_decline" }],
         ],
       },
     }
@@ -1244,12 +1378,12 @@ async function sendRequestContactPrompt(env, chatId, name) {
   return sendMessage(
     env,
     chatId,
-    `${name}، گام نخست ثبت شد\n\n` +
-      "برای تایید اصالت حساب و امکان ورود به اپلیکیشن اندروید و مینی‌اپ، شماره همراه متصل به همین اکانت تلگرام را از دکمه پایین ارسال کنید.\n\n" +
-      "شماره شما محرمانه نگه داشته می‌شود و هر زمان بخواهید با /stop به‌طور کامل پاک خواهد شد.",
+    `✅ ${name} عزیز، گام نخست با موفقیت ثبت شد.\n\n` +
+      "🔐 برای تایید اصالت حساب و همگام‌سازی ورود در اپلیکیشن اندروید و مینی‌اپ، شماره همراه متصل به همین اکانت تلگرام را از دکمهٔ پایین بفرستید.\n\n" +
+      "🛡 شماره شما کاملاً محرمانه می‌ماند و هر زمان بخواهید با دستور /stop به‌طور کامل پاک می‌شود:",
     {
       reply_markup: {
-        keyboard: [[{ text: "ارسال و تایید شماره من", request_contact: true }]],
+        keyboard: [[{ text: "📱 ارسال و تایید شماره من", request_contact: true }]],
         resize_keyboard: true,
         one_time_keyboard: true,
       },
@@ -1268,7 +1402,7 @@ async function handleStart(message, env, ctx = null, precheckedMember = null) {
   ]);
   const adminBypassConfig = !memberRaw.ok && memberRaw.configError && isAdminUser(env, userId);
   const member = adminBypassConfig
-    ? { ...memberRaw, ok: true, adminConfigWarning: `توجه ادمین: ربات هنوز در کانال ${memberRaw.channel} ادمین نشده است.` }
+    ? { ...memberRaw, ok: true, adminConfigWarning: `⚠️ توجه ادمین: ربات هنوز در کانال ${memberRaw.channel} ادمین نشده است.` }
     : memberRaw;
 
   let referrer = null;
@@ -1312,7 +1446,10 @@ async function handleStart(message, env, ctx = null, precheckedMember = null) {
         env,
         chatId,
         existing,
-        `${greeting()}، ${name}\n\nهویت حساب شما روی سرور تایید شده است. پیش از آغاز مرحله گزینش و نمایش پرونده، وارد برنامه کاسپیر شوید و «قوانین، مقررات و خط مشی» را مطالعه و امضا کنید:${warnLine}`,
+        `🌿 ${greeting()}، ${name} عزیز\n\n` +
+          "✅ هویت حساب شما روی سرور با موفقیت تایید شده است.\n" +
+          "📜 پیش از آغاز مرحله گزینش، وارد برنامه کاسپیر شوید و «قوانین، مقررات و خط مشی» را مطالعه و امضا کنید:" +
+          warnLine,
         ctx
       );
     }
@@ -1322,7 +1459,7 @@ async function handleStart(message, env, ctx = null, precheckedMember = null) {
         env,
         chatId,
         existing,
-        `${greeting()}، ${name}\n\nپرونده گزینش شما هنوز تکمیل نشده است. می‌توانید همین‌جا در چت پاسخ بدهید یا در برنامه فرم را پر کنید:${warnLine}`,
+        `🎯 ${greeting()}، ${name} عزیز\n\nپنجره گزینش برای شما باز است! می‌توانید پاسخ پرسش‌ها را همین‌جا در چت بنویسید یا فرم برنامه را پر کنید:${warnLine}`,
         ctx
       );
       return sendMessage(env, chatId, activeStep.prompt);
@@ -1334,7 +1471,7 @@ async function handleStart(message, env, ctx = null, precheckedMember = null) {
           env,
           chatId,
           existing,
-          `${greeting()}، ${name}\n\nاحراز اولیه و تعهدنامه شما فعال است. برای ورود به مرحله گزینش (۰ تا ۳ پذیرش روزانه)، ۴ پرسش دقیق زیر را تکمیل کنید (یا در برنامه پاسخ دهید):${warnLine}`,
+          `✨ ${greeting()}، ${name} عزیز\n\nتعهدنامه شما ثبت شده و نوبت گزینش شما آغاز شده است. به ۳ پرسش زیر صادقانه پاسخ دهید:${warnLine}`,
           ctx
         );
         return sendMessage(env, chatId, SCREENING_STEPS[0].prompt);
@@ -1343,7 +1480,7 @@ async function handleStart(message, env, ctx = null, precheckedMember = null) {
         env,
         chatId,
         existing,
-        `${greeting()}، ${name}\n\nحساب شما با موفقیت توسط سرور وریفای و ثبت شده است. پرسش‌های گزینش هنوز برای عموم فعال نشده‌اند؛ به محض انتخاب حساب شما از سوی مدیریت، پیام «شما انتخاب شدید» همین‌جا ارسال خواهد شد.${warnLine}`,
+        `🛡 ${greeting()}، ${name} عزیز\n\nحساب شما با موفقیت وریفای و ثبت شده است.\n⏳ پرسش‌های گزینش هنوز برای همه باز نشده‌اند؛ به محض انتخاب حساب شما از سوی مدیریت، پیام «✨ شما انتخاب شدید!» برایتان ارسال می‌شود.${warnLine}`,
         ctx
       );
     }
@@ -1351,7 +1488,7 @@ async function handleStart(message, env, ctx = null, precheckedMember = null) {
       env,
       chatId,
       existing,
-      `${greeting()}، ${name}\n\nبرنامه کاسپیر و وضعیت پرونده شما هم‌اکنون در دسترس است:${warnLine}`,
+      `✨ ${greeting()}، ${name} عزیز\n\nبرنامه کاسپیر و وضعیت لحظه‌ای پرونده شما آمادهٔ مشاهده است:${warnLine}`,
       ctx
     );
   }
@@ -1370,7 +1507,19 @@ async function handleCallback(cb, env, ctx = null) {
     return;
   }
 
-  if (data === "maz_check_channel") {
+  if (data === "casper_stop_confirm") {
+    await answerCallback(env, cb.id, "در حال پاک‌سازی پرونده...", false);
+    return executeAccountErase(env, chatId, userId, cb.message?.message_id);
+  }
+  if (data === "casper_stop_cancel") {
+    await answerCallback(env, cb.id, "حذف پرونده لغو شد", false);
+    if (cb.message?.message_id) {
+      await editMessage(env, chatId, cb.message.message_id, "💚 خیال‌تان راحت؛ هیچ اطلاعاتی حذف نشد و پرونده شما همچنان فعال است.");
+    }
+    return;
+  }
+
+  if (data === "casper_check_channel") {
     const [member, u] = await Promise.all([
       checkChannelMembership(env, userId, true),
       dbGetUser(env, userId),
@@ -1379,8 +1528,8 @@ async function handleCallback(cb, env, ctx = null) {
       const msgText = member.apiError
         ? isAdminUser(env, userId)
           ? `خطای تلگرام (${member.channel}): ${member.reason}`
-          : "استعلام عضویت موقتاً با تاخیر روبه‌رو شد؛ چند ثانیه بعد دوباره بررسی را بزنید."
-        : `هنوز عضویت شما در ${member.channel} ثبت نشده است. ابتدا در کانال عضو شوید و دوباره بررسی کنید.`;
+          : "⏳ استعلام عضویت موقتاً با تاخیر روبه‌رو شد؛ چند ثانیه بعد دوباره بررسی را بزنید."
+        : `📢 هنوز عضویت شما در ${member.channel} ثبت نشده است. ابتدا عضو کانال شوید و دوباره امتحان کنید.`;
       const ans = await tgRaw(env, "answerCallbackQuery", {
         callback_query_id: cb.id,
         text: msgText.slice(0, 195),
@@ -1392,9 +1541,9 @@ async function handleCallback(cb, env, ctx = null) {
       return;
     }
 
-    const ansPromise = answerCallback(env, cb.id, "عضویت شما تایید شد", false);
+    const ansPromise = answerCallback(env, cb.id, "✅ عضویت شما تایید شد", false);
     const editPromise = cb.message?.message_id
-      ? editMessage(env, chatId, cb.message.message_id, `عضویت شما در کانال رسمی کاسپیر (${member.channel}) تایید شد.`)
+      ? editMessage(env, chatId, cb.message.message_id, `✅ عضویت شما در کانال رسمی کاسپیر (${member.channel}) با موفقیت تایید شد.`)
       : Promise.resolve();
 
     let nextStepPromise;
@@ -1403,7 +1552,7 @@ async function handleCallback(cb, env, ctx = null) {
         env,
         chatId,
         u,
-        `${greeting()}، ${name}\n\nخوش برگشتید؛ پرونده شما در کاسپیر آماده نمایش است:`,
+        `🌿 ${greeting()}، ${name} عزیز\n\nخوش برگشتید؛ پرونده شما در کاسپیر آماده نمایش است:`,
         ctx
       );
     } else if (u?.status === "awaiting_contact" || u?.status === "awaiting_otp") {
@@ -1428,7 +1577,7 @@ async function handleCallback(cb, env, ctx = null) {
     return;
   }
 
-  if (data === "maz_decline") {
+  if (data === "casper_decline") {
     const [, changed] = await Promise.all([
       answerCallback(env, cb.id),
       dbRequest(
@@ -1458,7 +1607,7 @@ async function handleCallback(cb, env, ctx = null) {
       env,
       chatId,
       cb.message.message_id,
-      "انتخاب شما محترم است.\n\nپیامی برایتان ارسال نخواهد شد و هر زمان مایل بودید می‌توانید با /start برگردید."
+      "🕊 انتخاب شما کاملاً محترم است.\n\nپیامی برایتان ارسال نخواهد شد و هر زمان آماده بودید می‌توانید با /start برگردید."
     );
   }
 
@@ -1470,14 +1619,50 @@ async function handleCallback(cb, env, ctx = null) {
     return sendChannelGate(env, chatId, name, "", member, userId);
   }
 
-  if (data === "maz_invite") {
+  if (data === "casper_invite") {
     const u = await dbGetUser(env, userId);
     return u?.status === "verified"
       ? revealInvite(env, chatId, u)
-      : sendMessage(env, chatId, "کد دعوت اختصاصی پس از ثبت شماره باز می‌شود. برای شروع /start را بزنید.");
+      : sendMessage(env, chatId, "🎟 رمز دعوت اختصاصی پس از ثبت شماره باز می‌شود. برای شروع /start را بزنید.");
   }
 
-  if (data === "maz_register") {
+  if (data === "casper_status") {
+    const u = await dbGetUser(env, userId);
+    return u?.status === "verified"
+      ? sendStatusCard(env, chatId, u, ctx)
+      : sendMessage(env, chatId, "🌱 ابتدا با دستور /start حساب خود را ثبت کنید.");
+  }
+
+  if (data === "casper_medals") {
+    const u = await dbGetUser(env, userId);
+    return u?.status === "verified"
+      ? sendMedalsCard(env, chatId, u)
+      : sendMessage(env, chatId, "🏅 نشان‌ها پس از تایید اولیه با /start باز می‌شوند.");
+  }
+
+  if (data === "casper_rules") {
+    const u = await dbGetUser(env, userId);
+    return sendRulesCard(env, chatId, u);
+  }
+
+  if (data === "casper_notes") {
+    const u = await dbGetUser(env, userId);
+    return handleBotNotesList(env, chatId, u);
+  }
+
+  if (data === "casper_guide") {
+    return sendHelpGuide(env, chatId, isAdminUser(env, userId));
+  }
+
+  if (data === "casper_support") {
+    return sendMessage(
+      env,
+      chatId,
+      "💬 برای ارسال پیام به تیم گزینش و پشتیبانی کاسپیر، کافیست پیام‌تان را همین‌جا بنویسید (یا از دستور `/support متن پیام` استفاده کنید).\n\nپیام شما مستقیم در کارتابل مدیریت ثبت می‌شود و پاسخ همان‌جا برایتان می‌آید."
+    );
+  }
+
+  if (data === "casper_register") {
     const moved = await dbRequest(
       env,
       `${TABLE}?telegram_user_id=eq.${encodeURIComponent(userId)}&status=in.(invited,awaiting_contact)`,
@@ -1495,7 +1680,7 @@ async function handleCallback(cb, env, ctx = null) {
       return sendMessage(env, chatId, "این دکمه دیگر معتبر نیست. برای ادامه /start را بزنید.");
     }
     await Promise.allSettled([
-      editMessage(env, chatId, cb.message.message_id, "درخواست گزینش ثبت شد."),
+      editMessage(env, chatId, cb.message.message_id, "🚀 درخواست گزینش شما ثبت شد؛ گام بعدی احراز شماره است."),
       sendRequestContactPrompt(env, chatId, name),
     ]);
     return;
@@ -1512,7 +1697,7 @@ async function handleContact(message, env, ctx = null) {
     return sendMessage(
       env,
       chatId,
-      "برای حفظ امنیت حساب، فقط شماره متصل به همین اکانت تلگرام پذیرفته می‌شود. از دکمه «ارسال و تایید شماره من» در پایین صفحه استفاده کنید.",
+      "🛡 برای حفظ امنیت حساب، فقط شماره متصل به همین اکانت تلگرام پذیرفته می‌شود. از دکمه «📱 ارسال و تایید شماره من» در پایین صفحه استفاده کنید.",
       { reply_markup: { remove_keyboard: true } }
     );
   }
@@ -1526,7 +1711,7 @@ async function handleContact(message, env, ctx = null) {
   }
 
   if (!row || !["awaiting_contact", "awaiting_otp"].includes(row.status)) {
-    return sendMessage(env, chatId, "برای شروع ثبت‌نام، لطفاً دستور /start را ارسال کنید.", {
+    return sendMessage(env, chatId, "🌱 برای شروع ثبت‌نام، لطفاً دستور /start را ارسال کنید.", {
       reply_markup: { remove_keyboard: true },
     });
   }
@@ -1536,7 +1721,7 @@ async function handleContact(message, env, ctx = null) {
     return sendMessage(
       env,
       chatId,
-      "شماره به‌درستی خوانده نشد. لطفاً یک بار دیگر با دکمهٔ «ارسال و تایید شماره من» امتحان کنید."
+      "⚠️ شماره به‌درستی خوانده نشد. لطفاً یک بار دیگر با دکمهٔ «📱 ارسال و تایید شماره من» امتحان کنید."
     );
   }
 
@@ -1567,13 +1752,13 @@ async function handleContact(message, env, ctx = null) {
   if (!doneRow) return;
 
   const verifyLead = openImmediately
-    ? `${name}، هویت و شماره شما تایید شد.\n\nنشان اولیه «عضو کاسپیر» ثبت شد. اکنون ۴ پرسش گزینش را همین‌جا در ربات یا در برنامه تکمیل کنید:`
-    : `${name}، هویت و شماره شما توسط سرور با موفقیت وریفای و تایید شد.\n\n` +
-      "نشان اولیه «عضو کاسپیر» به نام شما ثبت شد. اکنون برنامه کاسپیر را باز کنید، قوانین و خط مشی را مطالعه و امضا نمایید؛ به محض انتخاب شدن شما از سوی مدیریت، پیام «شما انتخاب شدید» برایتان ارسال خواهد شد.";
+    ? `✅ ${name} عزیز، هویت و شماره شما با موفقیت تایید شد!\n\n🏅 نشان اولیه «عضو کاسپیر» به نام شما ثبت شد. اکنون ۳ پرسش گزینش را همین‌جا در ربات یا داخل برنامه تکمیل کنید:`
+    : `✅ ${name} عزیز، هویت و شماره شما توسط سرور با موفقیت وریفای و تایید شد!\n\n` +
+      "🏅 نشان اولیه «عضو کاسپیر» در کلکسیون شما ثبت گردید.\n📜 اکنون برنامه کاسپیر را باز کنید، قوانین و خط مشی را مطالعه و امضا نمایید؛ به محض انتخاب حساب شما از سوی مدیریت، پیام «✨ شما انتخاب شدید!» همین‌جا برایتان ارسال خواهد شد.";
 
   await sendMessage(env, chatId, verifyLead, { reply_markup: { remove_keyboard: true } });
 
-  const homePromise = sendHome(env, chatId, doneRow, "برنامه کاسپیر و وضعیت پرونده در دسترس است:", ctx);
+  const homePromise = sendHome(env, chatId, doneRow, "🚀 برنامه کاسپیر و وضعیت پرونده شما آماده است:", ctx);
   const firstQuestionPromise = openImmediately
     ? sendMessage(env, chatId, SCREENING_STEPS[0].prompt)
     : Promise.resolve();
@@ -1584,13 +1769,13 @@ async function handleContact(message, env, ctx = null) {
           `referred_by=eq.${encodeURIComponent(row.referred_by)}&status=eq.verified`
         ).catch(() => 0);
         const MS = {
-          1: "نشان «هم‌مسیر» در کلکسیون شما باز شد.",
-          5: "نشان «شاخص» برای حلقه ۵ نفره شما ثبت شد.",
-          10: "نشان «ستاره» به نام شما ثبت شد.",
+          1: "🤝 نشان «هم‌مسیر» در کلکسیون شما باز شد!",
+          5: "🌟 نشان «شاخص» برای حلقه ۵ نفره شما ثبت شد!",
+          10: "👑 نشان «ستاره» به افتخار ۱۰ معرفی تاییدشده به نام شما ثبت شد!",
         };
         await enqueueOutbox(env, row.referred_by, "referral_notice", {
           text:
-            `یکی از همراهانی که معرفی کردید در کاسپیر تایید اولیه شد.` +
+            `✨ یکی از همراهانی که معرفی کردید در کاسپیر تایید اولیه شد!` +
             (n ? ` تا اینجا ${fa(n)} همراه تاییدشده از مسیر شما پیوسته‌اند.` : "") +
             (MS[n] ? `\n\n${MS[n]}` : ""),
         }).catch(() => {});
@@ -1605,13 +1790,13 @@ async function homeRows(env) {
   const site = siteUrl(env);
   const rows = [];
   if (base.startsWith("https://")) {
-    rows.push([{ text: "ورود به برنامه کاسپیر و پرونده من", web_app: { url: `${base}/app` } }]);
+    rows.push([{ text: "🚀 ورود به برنامه کاسپیر و پرونده من", web_app: { url: `${base}/app` } }]);
   }
   if (apk) {
-    rows.push([{ text: "دریافت نسخه اندروید کاسپیر (APK)", url: apk }]);
+    rows.push([{ text: "📲 دریافت نسخه اندروید کاسپیر (APK)", url: apk }]);
   }
   if (site) {
-    rows.push([{ text: "وب‌سایت رسمی کاسپیر", web_app: { url: site } }]);
+    rows.push([{ text: "🌐 وب‌سایت رسمی کاسپیر", web_app: { url: site } }]);
   }
   return rows;
 }
@@ -1628,11 +1813,282 @@ async function sendHome(env, chatId, row, text, ctx = null) {
     }).catch(() => null);
     if (ctx?.waitUntil) ctx.waitUntil(menuJob);
   }
-  if (!row.invite_at) rows.push([{ text: "گشودن کد دعوت اختصاصی", callback_data: "maz_invite" }]);
+  const quickRow = [{ text: "📊 وضعیت پرونده", callback_data: "casper_status" }, { text: "🏅 نشان‌های من", callback_data: "casper_medals" }];
+  rows.push(quickRow);
+  const utilRow = [{ text: "📜 قوانین و خط مشی", callback_data: "casper_rules" }, { text: "💬 پیام به پشتیبانی", callback_data: "casper_support" }];
+  rows.push(utilRow);
+  if (!row.invite_at) rows.push([{ text: "🎟 گشودن رمز دعوت اختصاصی", callback_data: "casper_invite" }]);
   return sendMessage(env, chatId, text, {
     disable_web_page_preview: true,
     ...(rows.length ? { reply_markup: { inline_keyboard: rows } } : {}),
   });
+}
+
+function stageLabelFa(stage) {
+  const map = {
+    not_started: "⏳ منتظر دعوت و آغاز گزینش",
+    q_goal: "🎯 در حال پاسخ (گام ۱ از ۳: هدف)",
+    q_motivation: "💡 در حال پاسخ (گام ۲ از ۳: انگیزه)",
+    q_evidence: "🤝 در حال پاسخ (گام ۳ از ۳: تعهد)",
+    q_commitment: "🤝 در حال پاسخ (گام ۳ از ۳: تعهد)",
+    under_review: "🔍 در حال ارزیابی خودکار",
+    needs_evidence: "✍️ نیازمند تکمیل توضیح",
+    ready_for_admin: "⚖️ آماده تصمیم نهایی مدیریت (سهمیه ۰ تا ۳ نفر)",
+    admitted: "🎉 پذیرفته‌شده در حلقه منتخب کاسپیر",
+    rejected: "🕊 عدم پذیرش در نوبت فعلی",
+  };
+  return map[stage] || map.not_started;
+}
+
+async function sendStatusCard(env, chatId, row, ctx = null) {
+  const id = String(row.telegram_user_id);
+  const mine = encodeURIComponent(row.verified_at || row.updated_at || new Date().toISOString());
+  const [pos, refs, access] = await Promise.all([
+    dbCount(env, `status=eq.verified&verified_at=lte.${mine}`).catch(() => 1),
+    dbCount(env, `referred_by=eq.${encodeURIComponent(id)}&status=eq.verified`).catch(() => 0),
+    resolveAccessContext(env, row),
+  ]);
+  const c = { verified: row.status === "verified", position: Math.max(1, pos), referrals: refs, invited: !!row.invite_at };
+  const unlockedCount = MEDALS.filter((m) => m.test(c)).length;
+  const policyText = access.policyAccepted
+    ? `✅ امضاشده (${row.policy_signature || "تاییدشده"})`
+    : "📝 هنوز امضا نشده (وارد برنامه شوید)";
+  const summary =
+    `📊 وضعیت لحظه‌ای پرونده شما در کاسپیر\n\n` +
+    `👤 نام: ${row.first_name || "عضو کاسپیر"}\n` +
+    `🛡 هویت سرور: ✅ تاییدشده\n` +
+    `📜 تعهدنامه و خط مشی: ${policyText}\n` +
+    `🎯 وضعیت گزینش: ${stageLabelFa(row.screening_stage)}\n` +
+    (Number(row.total_score || 0) > 0 ? `📈 شاخص کیفیت پاسخ‌ها: ${fa(row.total_score)} از ۱۰۰\n` : "") +
+    `🏅 نشان‌های کسب‌شده: ${fa(unlockedCount)} از ۶ نشان\n` +
+    `🤝 معرفی‌های موفق: ${fa(refs)} همراه\n` +
+    (access.mainAppUnlocked ? "\n🚀 دسترسی نسخه اصلی: فعال و آماده استفاده" : "\n⏳ دسترسی نسخه اصلی: پس از پذیرش نهایی مدیریت باز می‌شود");
+  return sendHome(env, chatId, row, summary, ctx);
+}
+
+async function sendMedalsCard(env, chatId, row) {
+  const id = String(row.telegram_user_id);
+  const mine = encodeURIComponent(row.verified_at || row.updated_at || new Date().toISOString());
+  const [pos, refs] = await Promise.all([
+    dbCount(env, `status=eq.verified&verified_at=lte.${mine}`).catch(() => 1),
+    dbCount(env, `referred_by=eq.${encodeURIComponent(id)}&status=eq.verified`).catch(() => 0),
+  ]);
+  const c = { verified: row.status === "verified", position: Math.max(1, pos), referrals: refs, invited: !!row.invite_at };
+  const titles = {
+    member: "عضو کاسپیر",
+    pioneer: "پیشگام نخستین",
+    explorer: "کاشف",
+    companion: "هم‌مسیر",
+    bright: "شاخص",
+    star: "ستاره",
+  };
+  const unlockedCount = MEDALS.filter((m) => m.test(c)).length;
+  const lines = MEDALS.map((m) => {
+    const ok = m.test(c);
+    return `${ok ? "🏅" : "🔒"} ${titles[m.id] || m.id} — ${m.hint}`;
+  });
+  const rows = await homeRows(env);
+  rows.push([{ text: "🎟 دریافت رمز دعوت اختصاصی", callback_data: "casper_invite" }]);
+  return sendMessage(
+    env,
+    chatId,
+    `🏆 کلکسیون نشان‌های فلزی کاسپیر (${fa(unlockedCount)} از ۶ باز شده)\n\n${lines.join("\n")}\n\n✨ نمای سه‌بعدی و جزئیات هر جام داخل مینی‌اپ و اپلیکیشن اندروید در دسترس است.`,
+    { disable_web_page_preview: true, reply_markup: { inline_keyboard: rows } }
+  );
+}
+
+async function sendRulesCard(env, chatId, row) {
+  const base = await publicUrl(env);
+  const signedLine = row?.policy_accepted_at && row?.policy_signature
+    ? `\n\n✅ وضعیت شما: امضاشده توسط «${row.policy_signature}» (نسخه ${POLICY_VERSION})`
+    : "\n\n✍️ برای تکمیل و امضای دیجیتال منشور، از دکمه زیر وارد برنامه شوید.";
+  const buttons = [];
+  if (base.startsWith("https://")) {
+    buttons.push([{ text: "📜 مشاهده و امضا در برنامه کاسپیر", web_app: { url: `${base}/app` } }]);
+  }
+  return sendMessage(
+    env,
+    chatId,
+    `📜 منشور، قوانین و حریم خصوصی کاسپیر (نسخه ${POLICY_VERSION})\n\n` +
+      "۱. 🛡 حریم خصوصی واقعی: شماره همراه شما فقط برای احراز هویت و حفظ امنیت حساب استفاده می‌شود و هر زمان با /stop قابل پاک‌سازی است.\n" +
+      "۲. 🎯 پذیرش کیفی و انسانی: روزانه بین ۰ تا حداکثر ۳ نفر بر اساس صداقت هدف، انگیزه و همراهی واقعی انتخاب می‌شوند.\n" +
+      "۳. 🤝 احترام متقابل و شفافیت: هرگونه ارسال متن تکراری، فریب سیستم یا نقض آرامش جمعی باعث رد پرونده می‌شود." +
+      signedLine,
+    { disable_web_page_preview: true, ...(buttons.length ? { reply_markup: { inline_keyboard: buttons } } : {}) }
+  );
+}
+
+async function sendChannelCard(env, chatId, member) {
+  const ch = member?.channel || channelHandle(env);
+  const url = member?.url || channelUrl(env);
+  return sendMessage(
+    env,
+    chatId,
+    `📢 کانال رسمی کاسپیر\n\nشناسه کانال: ${ch}\n\nآخرین اطلاعیه‌ها، زمان باز شدن گزینش و به‌روزرسانی‌های اپلیکیشن فقط در همین کانال منتشر می‌شود:`,
+    {
+      disable_web_page_preview: true,
+      reply_markup: {
+        inline_keyboard: [
+          [{ text: `📢 ورود به ${ch}`, url }],
+          [{ text: "🔄 بررسی وضعیت عضویت", callback_data: "casper_check_channel" }],
+        ],
+      },
+    }
+  );
+}
+
+async function handleBotNotesList(env, chatId, row) {
+  if (!row || row.status !== "verified") {
+    return sendMessage(env, chatId, "🌱 ابتدا با دستور /start حساب خود را ثبت کنید.");
+  }
+  const access = await resolveAccessContext(env, row);
+  if (!access.mainAppUnlocked && !access.isAdmin) {
+    return sendMessage(env, chatId, "🔒 کارپوشه یادداشت‌ها پس از پذیرش نهایی در نسخه اصلی برایتان باز می‌شود.");
+  }
+  const userId = String(row.telegram_user_id);
+  let notes = [];
+  try {
+    notes =
+      (await dbRequest(
+        env,
+        `casper_member_notes?telegram_user_id=eq.${encodeURIComponent(userId)}&select=id,title,body,created_at&order=updated_at.desc&limit=5`,
+        { method: "GET" }
+      )) || [];
+  } catch (e) {
+    if (e?.missingTable) {
+      notes = (await kvReadJsonArray(env, `notes:${userId}`)).slice(0, 5);
+    }
+  }
+  const listTxt = notes.length
+    ? notes.map((n, i) => `${fa(i + 1)}. 📌 <b>${escapeHtml(n.title || "یادداشت")}</b>\n${escapeHtml(String(n.body || "").slice(0, 140))}`).join("\n\n")
+    : "📭 هنوز یادداشتی ثبت نکرده‌اید.";
+  return sendMessage(
+    env,
+    chatId,
+    `🗂 <b>آخرین یادداشت‌های کارپوشه کاسپیر</b>\n\n${listTxt}\n\n✍️ برای ثبت سریع یادداشت تازه بنویسید:\n<code>/note متن یادداشت شما</code>`,
+    { parse_mode: "HTML", disable_web_page_preview: true }
+  );
+}
+
+async function handleBotNoteCreate(env, chatId, row, rawBody) {
+  if (!row || row.status !== "verified") {
+    return sendMessage(env, chatId, "🌱 ابتدا با دستور /start حساب خود را ثبت کنید.");
+  }
+  const access = await resolveAccessContext(env, row);
+  if (!access.mainAppUnlocked && !access.isAdmin) {
+    return sendMessage(env, chatId, "🔒 ثبت یادداشت از ربات ویژه اعضای پذیرفته‌شده نسخه اصلی است.");
+  }
+  const noteBody = cleanUserText(rawBody, 2000);
+  if (noteBody.length < 3) {
+    return sendMessage(env, chatId, "✍️ متن یادداشت را جلوی دستور بنویسید؛ مثال:\n<code>/note هماهنگی تست نسخه اندروید ساعت ۱۸</code>", { parse_mode: "HTML" });
+  }
+  const title = noteBody.split(/\s+/).slice(0, 5).join(" ").slice(0, 64) || "یادداشت سریع";
+  const userId = String(row.telegram_user_id);
+  try {
+    await dbRequest(env, "casper_member_notes", {
+      method: "POST",
+      headers: { Prefer: "return=minimal" },
+      body: JSON.stringify({ telegram_user_id: userId, title, body: noteBody, ai_analysis: null }),
+    });
+  } catch (e) {
+    if (!e?.missingTable) throw e;
+    const list = await kvReadJsonArray(env, `notes:${userId}`);
+    const nowIso = new Date().toISOString();
+    list.unshift({ id: Date.now(), telegram_user_id: userId, title, body: noteBody, ai_analysis: null, created_at: nowIso, updated_at: nowIso });
+    if (list.length > 40) list.length = 40;
+    await kvSet(env, `notes:${userId}`, JSON.stringify(list));
+  }
+  return sendMessage(env, chatId, `✅ یادداشت «${title}» در کارپوشه کاسپیر ذخیره شد و در مینی‌اپ و اپلیکیشن اندروید هم قابل مشاهده است.`);
+}
+
+async function handleBotSupportRelay(env, chatId, row, rawText, ctx = null, fromFreeText = false) {
+  if (!row || row.status !== "verified") {
+    return sendMessage(env, chatId, "🌱 برای ارتباط با تیم گزینش، ابتدا با دستور /start حساب خود را ثبت و تایید کنید.");
+  }
+  const text = cleanUserText(rawText, 2000);
+  if (!text) {
+    return sendMessage(
+      env,
+      chatId,
+      "💬 پیام خود را برای تیم گزینش و پشتیبانی بنویسید؛ مثلاً:\n<code>/support سلام، یک سوال درباره زمان بررسی پرونده دارم</code>\n\nیا در همین چت مستقیم پیام بدهید.",
+      { parse_mode: "HTML" }
+    );
+  }
+  const userId = String(row.telegram_user_id);
+  if (limited(`relay:${userId}`, 12)) {
+    return sendMessage(env, chatId, "⏳ لطفاً چند لحظه صبر کنید و دوباره پیام ارسال کنید.");
+  }
+  try {
+    await dbRequest(env, "casper_relay_messages", {
+      method: "POST",
+      headers: { Prefer: "return=minimal" },
+      body: JSON.stringify({ telegram_user_id: userId, sender_role: "member", body: text, delivered_to_tg: false }),
+    });
+  } catch (e) {
+    if (!e?.missingTable) throw e;
+    const list = await kvReadJsonArray(env, `relay:${userId}`);
+    list.push({ id: Date.now(), telegram_user_id: userId, sender_role: "member", body: text, delivered_to_tg: false, created_at: new Date().toISOString() });
+    if (list.length > 100) list.splice(0, list.length - 100);
+    await kvSet(env, `relay:${userId}`, JSON.stringify(list));
+  }
+  const adminIds = (env.ADMIN_TELEGRAM_IDS || "").split(",").map((x) => x.trim()).filter(Boolean);
+  const kvAdmin = await kvGet(env, "admin_chat").catch(() => null);
+  const targets = new Set([...adminIds, ...(kvAdmin ? [kvAdmin] : [])]);
+  const notifyJob = (async () => {
+    for (const tid of targets) {
+      if (String(tid) === userId) continue;
+      await enqueueOutbox(env, tid, "member_relay_notice", {
+        text:
+          `📩 پیام جدید از ${row.first_name || "عضو"} (${userId})${row.username ? ` @${row.username}` : ""}:\n\n` +
+          `«${text}»\n\n` +
+          "👈 برای پاسخ مستقیم، در پنل ادمین بخش «رله مستقیم» را باز کنید.",
+      });
+    }
+    await drainOutbox(env, 5).catch(() => {});
+  })();
+  if (ctx?.waitUntil) ctx.waitUntil(notifyJob);
+
+  const replyLead = fromFreeText
+    ? "💬 پیام شما مستقیم به تیم مدیریت کاسپیر ارسال شد.\nپاسخ مدیریت همین‌جا و در کارپوشه برنامه برایتان می‌آید."
+    : "✅ پیام شما با موفقیت در رله مستقیم مدیریت ثبت و ارسال شد؛ به محض پاسخ تیم، همین‌جا اطلاع می‌گیرید.";
+  return sendMessage(env, chatId, replyLead, {
+    reply_markup: {
+      inline_keyboard: [
+        [{ text: "📊 وضعیت پرونده", callback_data: "casper_status" }, { text: "🏅 نشان‌ها", callback_data: "casper_medals" }],
+        [{ text: "📜 قوانین و خط مشی", callback_data: "casper_rules" }],
+      ],
+    },
+  });
+}
+
+async function sendHelpGuide(env, chatId, isAdmin = false) {
+  const adminLines = isAdmin
+    ? "\n\n🛡 دستورهای ویژه مدیریت:\n• /panel — ورود امن به میز مدیریت\n• /selftest — بازگردانی پرونده ادمین برای تست گزینش"
+    : "";
+  return sendMessage(
+    env,
+    chatId,
+    "🧭 راهنمای هوشمند ربات کاسپیر\n\n" +
+      "• /start — ورود، احراز و پیگیری گزینش\n" +
+      "• /status — مشاهده وضعیت لحظه‌ای پرونده و ورود به برنامه\n" +
+      "• /medals — مشاهده کلکسیون ۶ نشان فلزی کاسپیر\n" +
+      "• /invite — دریافت رمز و لینک دعوت اختصاصی\n" +
+      "• /notes و /note — مشاهده و ثبت سریع یادداشت در کارپوشه\n" +
+      "• /rules — مطالعه منشور، قوانین و تعهدنامه حریم خصوصی\n" +
+      "• /apk — دریافت مستقیم اپلیکیشن اندروید\n" +
+      "• /channel — دسترسی سریع به کانال رسمی\n" +
+      "• /support — گفت‌وگوی مستقیم با تیم مدیریت\n" +
+      "• /stop — لغو عضویت و حذف کامل اطلاعات" +
+      adminLines,
+    {
+      reply_markup: {
+        inline_keyboard: [
+          [{ text: "📊 وضعیت پرونده", callback_data: "casper_status" }, { text: "🏅 نشان‌های من", callback_data: "casper_medals" }],
+          [{ text: "📜 قوانین و خط مشی", callback_data: "casper_rules" }, { text: "💬 پیام به پشتیبانی", callback_data: "casper_support" }],
+        ],
+      },
+    }
+  );
 }
 
 async function revealInvite(env, chatId, row) {
@@ -1656,7 +2112,7 @@ async function revealInvite(env, chatId, row) {
   if (link) {
     rows.push([
       {
-        text: "ارسال دعوت‌نامه برای همراهان",
+        text: "📨 ارسال دعوت‌نامه برای همراهان",
         url: `https://t.me/share/url?url=${encodeURIComponent(link)}&text=${encodeURIComponent(SHARE_TEXT)}`,
       },
     ]);
@@ -1665,17 +2121,16 @@ async function revealInvite(env, chatId, row) {
   return sendMessage(
     env,
     chatId,
-    `رمز دعوت اختصاصی شما:\n\n` +
+    `🎟 <b>رمز دعوت اختصاصی شما در کاسپیر</b>\n\n` +
       `<code>CSP-${code}</code>\n\n` +
-      (link ? `نشانی مستقیم:\n${link}\n\n` : "") +
-      "هر همراهی که از این مسیر وارد شود به اعتبار پرونده شما افزوده می‌شود." +
-      (first ? "\n\nنشان «کاشف» هم‌اکنون در کلکسیون شما فعال شد." : ""),
+      (link ? `🔗 نشانی مستقیم:\n${link}\n\n` : "") +
+      "✨ هر همراهی که با لینک شما وارد شود، امتیاز اجتماعی و نشان‌های کلکسیون شما را ارتقا می‌دهد." +
+      (first ? "\n\n🏅 نشان «کاشف» هم‌اکنون در کلکسیون شما باز شد!" : ""),
     { parse_mode: "HTML", disable_web_page_preview: true, reply_markup: { inline_keyboard: rows } }
   );
 }
 
-async function handleStop(message, env) {
-  const userId = String(message.from.id);
+async function executeAccountErase(env, chatId, userId, messageId = null) {
   const existing = await dbGetUser(env, userId).catch(() => null);
   const nextVer = Number(existing?.session_version || 1) + 1;
   await dbPatchUser(env, userId, {
@@ -1712,11 +2167,35 @@ async function handleStop(message, env) {
     updated_at: new Date().toISOString(),
   });
   await kvSet(env, `u_meta:${userId}`, "{}").catch(() => {});
-  await sendMessage(
+  await dbRequest(env, `casper_member_notes?telegram_user_id=eq.${encodeURIComponent(userId)}`, { method: "DELETE" }).catch(() => {});
+  await dbRequest(env, `casper_relay_messages?telegram_user_id=eq.${encodeURIComponent(userId)}`, { method: "DELETE" }).catch(() => {});
+  await kvSet(env, `notes:${userId}`, "[]").catch(() => {});
+  await kvSet(env, `relay:${userId}`, "[]").catch(() => {});
+  const doneMsg = "🕊 درخواست شما با احترام انجام شد.\n\nتمام اطلاعات پرونده، یادداشت‌ها و شماره شما به‌طور کامل پاک شد و دیگر پیامی برایتان ارسال نمی‌شود. هر زمان آماده بودید با /start برگردید.";
+  if (messageId) {
+    await editMessage(env, chatId, messageId, doneMsg);
+    return;
+  }
+  await sendMessage(env, chatId, doneMsg, { reply_markup: { remove_keyboard: true } });
+}
+
+async function handleStop(message, env, rawText = "") {
+  const userId = String(message.from.id);
+  if (/confirm|تایید|تأیید/i.test(rawText)) {
+    return executeAccountErase(env, message.chat.id, userId, null);
+  }
+  return sendMessage(
     env,
     message.chat.id,
-    "درخواست شما انجام شد.\n\nتمام اطلاعات پرونده و شماره شما به‌طور کامل پاک شد و دیگر پیامی ارسال نمی‌شود. هر زمان مایل بودید، با /start می‌توانید دوباره شروع کنید.",
-    { reply_markup: { remove_keyboard: true } }
+    "⚠️ آیا مطمئن هستید که می‌خواهید پرونده، نشان‌ها و شماره خود را از کاسپیر به‌طور کامل پاک کنید؟\n\nاین کار غیرقابل بازگشت است:",
+    {
+      reply_markup: {
+        inline_keyboard: [
+          [{ text: "🗑 بله، پرونده و داده‌هایم پاک شود", callback_data: "casper_stop_confirm" }],
+          [{ text: "↩️ انصراف و بازگشت", callback_data: "casper_stop_cancel" }],
+        ],
+      },
+    }
   );
 }
 
@@ -1727,7 +2206,7 @@ async function handlePanel(message, env) {
     return sendMessage(
       env,
       message.chat.id,
-      "ADMIN_URL یا ADMIN_SESSION_SECRET (حداقل ۳۲ نویسه) تنظیم نشده است."
+      "⚠️ ADMIN_URL یا ADMIN_SESSION_SECRET (حداقل ۳۲ نویسه) تنظیم نشده است."
     );
   }
   const token = await signToken(env.ADMIN_SESSION_SECRET, {
@@ -1740,11 +2219,11 @@ async function handlePanel(message, env) {
   return sendMessage(
     env,
     message.chat.id,
-    `میز مدیریت کاسپیر آماده است.\n\nدکمه پایین به‌طور خودکار با نشست امن تلگرام باز می‌شود. برای باز کردن در مرورگر نیز این لینک ۵ دقیقه اعتبار دارد:\n${base}/login?t=${token}`,
+    `🛡 میز مدیریت کاسپیر آماده است!\n\nدکمهٔ پایین به‌طور خودکار با نشست امن تلگرام باز می‌شود. برای باز کردن در مرورگر نیز این لینک یک‌بارمصرف ۵ دقیقه اعتبار دارد:\n${base}/login?t=${token}`,
     {
       disable_web_page_preview: true,
       ...(base.startsWith("https://")
-        ? { reply_markup: { inline_keyboard: [[{ text: "باز کردن پنل مدیریت کاسپیر", web_app: { url: base } }]] } }
+        ? { reply_markup: { inline_keyboard: [[{ text: "🛡 باز کردن پنل مدیریت کاسپیر", web_app: { url: base } }]] } }
         : {}),
     }
   );
@@ -1776,7 +2255,7 @@ async function handleBotSelfTest(message, env) {
   await sendMessage(
     env,
     message.chat.id,
-    "حالت تست ادمین فعال شد: پرونده شما به مرحله ۱ پرسش‌نامه بازگشت و دسترسی مستقیم نسخه اصلی برای تست موقتاً بسته شد تا کل مراحل را خودتان تجربه و تایید کنید.\n\n" +
+    "🧪 حالت تست ادمین فعال شد!\n\nپرونده شما به گام ۱ پرسش‌نامه بازگشت و دسترسی مستقیم نسخه اصلی موقتاً بسته شد تا کل فرآیند گزینش را خودتان تجربه کنید.\n\n" +
       SCREENING_STEPS[0].prompt
   );
 }
@@ -1862,9 +2341,9 @@ async function handleOtpSend(request, env) {
     });
 
     const tgText =
-      "<b>کد ورود به برنامه کاسپیر</b>\n\n" +
+      "🔐 <b>کد ورود به برنامه کاسپیر</b>\n\n" +
       `کد یک‌بارمصرف: <code>${otp}</code>\n` +
-      "اعتبار این کد ۳ دقیقه است. اگر شما درخواست نداده‌اید، این پیام را نادیده بگیرید.";
+      "⏳ اعتبار این کد ۳ دقیقه است. اگر شما درخواست نداده‌اید، این پیام را نادیده بگیرید.";
 
     try {
       await sendAndGuarantee(env, row.telegram_user_id, "otp_code", {
@@ -2334,7 +2813,7 @@ async function handleScreeningSubmit(request, env, ctx = null) {
       return J({ error: `ابتدا عضویت در ${member.channel} را تکمیل کنید.`, channel_required: true }, 403);
     }
 
-    const answers = [body.goal, body.motivation, body.evidence, body.commitment].map((v) => cleanUserText(v, 1500));
+    const answers = [body.goal, body.motivation, body.commitment].map((v) => cleanUserText(v, 1500));
     const cleanValues = [];
     for (let i = 0; i < SCREENING_STEPS.length; i++) {
       const check = validateScreeningAnswer(SCREENING_STEPS[i], answers[i], cleanValues);
@@ -2348,8 +2827,8 @@ async function handleScreeningSubmit(request, env, ctx = null) {
     const saved = await dbPatchUser(env, id, {
       screening_goal: cleanValues[0],
       screening_motivation: cleanValues[1],
-      screening_evidence: cleanValues[2],
-      screening_commitment: cleanValues[3],
+      screening_evidence: null,
+      screening_commitment: cleanValues[2],
       screening_stage: "under_review",
       screening_submitted_at: now,
       updated_at: now,
@@ -2359,8 +2838,8 @@ async function handleScreeningSubmit(request, env, ctx = null) {
       ...row,
       screening_goal: cleanValues[0],
       screening_motivation: cleanValues[1],
-      screening_evidence: cleanValues[2],
-      screening_commitment: cleanValues[3],
+      screening_evidence: null,
+      screening_commitment: cleanValues[2],
     }, ctx);
 
     const appUrl = await resolveAppUrl(env).catch(() => null);
@@ -2760,7 +3239,7 @@ async function handleAppOptOut(request, env) {
     await kvSet(env, `u_meta:${id}`, "{}").catch(() => {});
 
     await sendAndGuarantee(env, id, "optout_confirm", {
-      text: "درخواست حذف پرونده از طریق اپلیکیشن ثبت شد و اطلاعات شما پاک گردید. هر زمان بخواهید با /start می‌توانید دوباره شروع کنید.",
+      text: "🕊 درخواست حذف پرونده از طریق اپلیکیشن ثبت شد و اطلاعات شما به‌طور کامل پاک گردید. هر زمان بخواهید با /start می‌توانید دوباره شروع کنید.",
     }).catch(() => null);
 
     return J({ ok: true, status: "declined", message: "اطلاعات شما با موفقیت پاک‌سازی شد." });
@@ -3289,18 +3768,18 @@ const dbUpsert = (env, row) =>
     body: JSON.stringify(row),
   });
 const kvGet = async (env, key) =>
-  (await dbRequest(env, `maz_kv?key=eq.${encodeURIComponent(key)}&select=value`, { method: "GET" }))?.[0]?.value ??
+  (await dbRequest(env, `casper_kv?key=eq.${encodeURIComponent(key)}&select=value`, { method: "GET" }))?.[0]?.value ??
   null;
 async function kvGetMany(env, keys) {
   if (!keys.length) return {};
   const list = keys.map((k) => encodeURIComponent(k)).join(",");
-  const rows = (await dbRequest(env, `maz_kv?key=in.(${list})&select=key,value`, { method: "GET" })) || [];
+  const rows = (await dbRequest(env, `casper_kv?key=in.(${list})&select=key,value`, { method: "GET" })) || [];
   const out = {};
   for (const r of rows) out[r.key] = r.value;
   return out;
 }
 const kvSet = (env, key, value) =>
-  dbRequest(env, "maz_kv?on_conflict=key", {
+  dbRequest(env, "casper_kv?on_conflict=key", {
     method: "POST",
     headers: { Prefer: "resolution=merge-duplicates,return=minimal" },
     body: JSON.stringify({ key, value: String(value), updated_at: new Date().toISOString() }),
@@ -3313,7 +3792,7 @@ async function kvSetMany(env, entries) {
     updated_at: now,
   }));
   if (!body.length) return;
-  return dbRequest(env, "maz_kv?on_conflict=key", {
+  return dbRequest(env, "casper_kv?on_conflict=key", {
     method: "POST",
     headers: { Prefer: "resolution=merge-duplicates,return=minimal" },
     body: JSON.stringify(body),
@@ -3656,7 +4135,7 @@ textarea{min-height:110px;resize:vertical}
   color:var(--acc);background:var(--field-bg);border:1px solid var(--acc-border);
   border-radius:16px;padding:11px 14px;margin:12px 0;
 }
-.steps{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin:8px 0 14px}
+.steps{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin:8px 0 14px}
 .step-dot{height:4px;border-radius:999px;background:var(--ln);transition:background .35s var(--ease)}
 .step-dot.on{background:var(--acc)}
 .step-dot.done{background:var(--ok)}
@@ -4167,12 +4646,11 @@ function makeCheckHalo() {
 }
 
 var curData = null, curTab = "hub", wizStep = 0;
-var wizDraft = { goal: "", motivation: "", evidence: "", commitment: "" };
+var wizDraft = { goal: "", motivation: "", commitment: "" };
 var WIZ_META = [
-  { key: "goal", title: "گام ۱ از ۴ · هدف دقیق شما", hint: "چه نیاز یا مسئله واقعی را می‌خواهید در کاسپیر حل کنید؟ توضیح کوتاه اما دقیق بنویسید.", ph: "مثال: برای مدیریت پروژه فنی و مستندسازی روزانه تصمیمات تیم...", min: 20 },
-  { key: "motivation", title: "گام ۲ از ۴ · انگیزه شخصی", hint: "چرا در این مقطع متقاضی پیوستن به کاسپیر هستید و چرا حضور فعال برای شما مهم است؟", ph: "انگیزه واقعی خود را بدون کلیشه‌های تکراری بنویسید...", min: 24 },
-  { key: "evidence", title: "گام ۳ از ۴ · سوابق و شواهد مستند", hint: "لینک گیت‌هاب، وب‌سایت، نمونه کار، شناسه کاری یا توضیح قابل بررسی از فعالیت خود وارد کنید.", ph: "https://github.com/... یا توضیح مستند سوابق", min: 20 },
-  { key: "commitment", title: "گام ۴ از ۴ · تعهد مشارکت هفتگی", hint: "سهمیه پذیرش ۰ تا ۳ نفر در روز است. هفته‌ای چند ساعت مشارکت و بازخورد دقیق ارائه می‌دهید؟", ph: "مثال: هفته‌ای ۴ ساعت تست نسخه و گزارش فنی...", min: 18 }
+  { key: "goal", title: "گام ۱ از ۳ · هدف دقیق شما", hint: "چه چیزی می‌خواهید با کاسپیر بسازید یا مدیریت کنید و اولین کاربرد واقعی آن برای شما چیست؟", ph: "مثال: برای هماهنگی کارهای فنی تیم و ثبت یادداشت‌های روزانه پروژه...", min: 16 },
+  { key: "motivation", title: "گام ۲ از ۳ · انگیزه شخصی", hint: "چه مسئله، نیاز یا دغدغه‌ای باعث شده در این مقطع متقاضی پیوستن به کاسپیر باشید؟", ph: "انگیزه واقعی خود را با بیان روشن و بدون کلیشه بنویسید...", min: 18 },
+  { key: "commitment", title: "گام ۳ از ۳ · تعهد مشارکت هفتگی", hint: "سهمیه پذیرش ۰ تا ۳ نفر در روز است. هفته‌ای چند ساعت مشارکت و چه بازخوردی ارائه می‌دهید؟", ph: "مثال: هفته‌ای ۴ ساعت تست نسخه اندروید و گزارش خطاها...", min: 14 }
 ];
 
 function inviteCard(d) {
@@ -4363,7 +4841,6 @@ function renderScreeningWizard(ui, d) {
   if (d.screening_answers) {
     if (!wizDraft.goal && d.screening_answers.goal) wizDraft.goal = d.screening_answers.goal;
     if (!wizDraft.motivation && d.screening_answers.motivation) wizDraft.motivation = d.screening_answers.motivation;
-    if (!wizDraft.evidence && d.screening_answers.evidence) wizDraft.evidence = d.screening_answers.evidence;
     if (!wizDraft.commitment && d.screening_answers.commitment) wizDraft.commitment = d.screening_answers.commitment;
   }
   var c = E("div", "glass-vessel accent in");
@@ -4380,7 +4857,7 @@ function renderScreeningWizard(ui, d) {
   }
 
   var stepRow = E("div", "steps");
-  for (var i = 0; i < 4; i++) {
+  for (var i = 0; i < 3; i++) {
     stepRow.appendChild(E("div", "step-dot" + (i < wizStep ? " done" : i === wizStep ? " on" : "")));
   }
   c.appendChild(stepRow);
@@ -4400,7 +4877,7 @@ function renderScreeningWizard(ui, d) {
   if (wizStep > 0) {
     bs.appendChild(btn("مرحله قبل", "g", function () { wizDraft[meta.key] = ta.value; wizStep--; show(curData); }));
   }
-  if (wizStep < 3) {
+  if (wizStep < 2) {
     bs.appendChild(btn("تایید و گام بعد", "", function () {
       var val = ta.value.replace(/\s+/g, " ").trim();
       if (val.length < meta.min) { errBox.textContent = "لطفاً حداقل " + fa(meta.min) + " نویسه توضیح دقیق بنویسید."; errBox.hidden = false; return; }
@@ -4440,7 +4917,7 @@ function renderReviewStatus(ui, d) {
       : "پرونده از فیلتر اولیه عبور کرده است"));
 
   if (st === "ready_for_admin" || st === "under_review") {
-    c.appendChild(E("p", "", "درخواست شما شامل هدف، انگیزه و شواهد بررسی شده و نزد مدیریت است. روزانه بین ۰ تا ۳ نفر به نسخه اصلی راه می‌یابند."));
+    c.appendChild(E("p", "", "درخواست شما شامل هدف، انگیزه و برنامه مشارکت بررسی شده و نزد مدیریت است. روزانه بین ۰ تا ۳ نفر به نسخه اصلی راه می‌یابند."));
   } else if (st === "admitted") {
     c.appendChild(E("p", "", d.main_app_unlocked
       ? "دسترسی شما به فضای کار اصلی باز است."
@@ -4451,7 +4928,7 @@ function renderReviewStatus(ui, d) {
 
   var scores = E("div", "passport");
   var s1 = E("div", "pcol"), s2 = E("div", "pcol"), pd = E("div", "pdiv");
-  s1.appendChild(E("small", "", "امتیاز سیگنال و شواهد")); s1.appendChild(E("div", "num", fa(d.signal_score)));
+  s1.appendChild(E("small", "", "امتیاز کیفیت پاسخ‌ها")); s1.appendChild(E("div", "num", fa(d.signal_score)));
   s2.appendChild(E("small", "", "امتیاز ترکیبی پرونده")); s2.appendChild(E("div", "num cobalt", fa(d.total_score) + "/۱۰۰"));
   scores.appendChild(s1); scores.appendChild(pd); scores.appendChild(s2);
   c.appendChild(scores);
@@ -4574,7 +5051,7 @@ function renderMainWorkspace(ui, d) {
       var rb = btn("شروع تست کامل با حساب خودم", "g", function () {
         rb.disabled = true; stErr.hidden = true;
         apiJson("/api/admin/self-test", { method: "POST", body: {} }).then(function (u) {
-          wizDraft = { goal: "", motivation: "", evidence: "", commitment: "" }; wizStep = 0; curTab = "hub";
+          wizDraft = { goal: "", motivation: "", commitment: "" }; wizStep = 0; curTab = "hub";
           cacheSave(u); show(u);
         }).catch(function (e) { rb.disabled = false; stErr.textContent = (e && e.message) || "خطا در اجرای تست مدیر"; stErr.hidden = false; });
       });
@@ -4637,7 +5114,7 @@ function show(d) {
       renderVerifyOnlyView(ui, d);
     } else if (canShowWizard) {
       $("#ed-badge").textContent = "پرسش‌نامه گزینش";
-      head(ui, tehranGreeting() + "؛ شما انتخاب شدید", "اکنون پرسش‌نامه ارزیابی چهارمرحله‌ای برای شما باز است؛ پذیرش نهایی بین ۰ تا ۳ نفر در روز است.", nm);
+      head(ui, tehranGreeting() + "؛ شما انتخاب شدید", "اکنون پرسش‌نامه ارزیابی سه‌مرحله‌ای برای شما باز است؛ پذیرش نهایی بین ۰ تا ۳ نفر در روز است.", nm);
       renderScreeningWizard(ui, d);
     } else {
       $("#ed-badge").textContent = "نتیجه ارزیابی";
@@ -4659,7 +5136,7 @@ function show(d) {
       var bTest = btn("شروع تست کامل از مرحله ۱", "g", function () {
         bTest.disabled = true; stErr2.hidden = true;
         apiJson("/api/admin/self-test", { method: "POST", body: {} }).then(function (u) {
-          wizDraft = { goal: "", motivation: "", evidence: "", commitment: "" }; wizStep = 0; cacheSave(u); show(u);
+          wizDraft = { goal: "", motivation: "", commitment: "" }; wizStep = 0; cacheSave(u); show(u);
         }).catch(function (e) { bTest.disabled = false; stErr2.textContent = (e && e.message) || "خطا در اجرای تست مدیر"; stErr2.hidden = false; });
       });
       bTest.style.marginTop = "12px"; ad.appendChild(stErr2); ad.appendChild(bTest); ui.appendChild(ad);

@@ -9,7 +9,7 @@ import retrofit2.http.Query
 
 interface SupabaseApi {
 
-    @GET("rest/v1/maz_waitlist")
+    @GET("rest/v1/casper_members")
     suspend fun getWaitlistUsers(
         @Query("select") select: String = "*",
         @Query("telegram_user_id") telegramUserIdFilter: String? = null,
@@ -23,35 +23,35 @@ interface SupabaseApi {
         @Header("Prefer") prefer: String? = null,
     ): Response<List<WaitlistRowDto>>
 
-    @PATCH("rest/v1/maz_waitlist")
+    @PATCH("rest/v1/casper_members")
     suspend fun patchWaitlistOtp(
         @Query("telegram_user_id") telegramUserIdFilter: String,
         @Body patch: WaitlistOtpPatchDto,
         @Header("Prefer") prefer: String = "return=representation",
     ): Response<List<WaitlistRowDto>>
 
-    @PATCH("rest/v1/maz_waitlist")
+    @PATCH("rest/v1/casper_members")
     suspend fun patchWaitlistVerified(
         @Query("telegram_user_id") telegramUserIdFilter: String,
         @Body patch: WaitlistVerifyPatchDto,
         @Header("Prefer") prefer: String = "return=representation",
     ): Response<List<WaitlistRowDto>>
 
-    @PATCH("rest/v1/maz_waitlist")
+    @PATCH("rest/v1/casper_members")
     suspend fun patchWaitlistInvite(
         @Query("telegram_user_id") telegramUserIdFilter: String,
         @Body patch: WaitlistInvitePatchDto,
         @Header("Prefer") prefer: String = "return=representation",
     ): Response<List<WaitlistRowDto>>
 
-    @PATCH("rest/v1/maz_waitlist")
+    @PATCH("rest/v1/casper_members")
     suspend fun patchWaitlistPolicy(
         @Query("telegram_user_id") telegramUserIdFilter: String,
         @Body patch: WaitlistPolicyPatchDto,
         @Header("Prefer") prefer: String = "return=representation",
     ): Response<List<WaitlistRowDto>>
 
-    @PATCH("rest/v1/maz_waitlist")
+    @PATCH("rest/v1/casper_members")
     suspend fun eraseWaitlistUser(
         @Query("telegram_user_id") telegramUserIdFilter: String,
         @Body patch: WaitlistErasePatchDto,

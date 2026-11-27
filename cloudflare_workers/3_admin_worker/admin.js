@@ -5,7 +5,7 @@ const SEC = {
   "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
 };
 
-const COOKIE_NAME = "maz_admin";
+const COOKIE_NAME = "caspier_admin";
 const SESSION_TTL_SEC = 28800; // 8 hours
 const VALID_STATUSES = ["invited", "awaiting_contact", "awaiting_otp", "verified", "declined"];
 const VALID_STAGES = ["not_started", "q_goal", "q_motivation", "q_evidence", "q_commitment", "under_review", "needs_evidence", "ready_for_admin", "admitted", "rejected"];
@@ -78,7 +78,7 @@ async function handleRequest(request, env, ctx) {
   }
 
   if (method === "POST") {
-    if (request.headers.get("X-MAZ-Admin") !== "1") {
+    if (request.headers.get("X-Caspier-Admin") !== "1") {
       return jsonErr("درخواست نامعتبر است (CSRF).", 403);
     }
     const origin = request.headers.get("Origin");
@@ -197,7 +197,7 @@ async function handleTelegramAuth(request, env, url) {
   if (!env.ADMIN_SESSION_SECRET || env.ADMIN_SESSION_SECRET.length < 32) {
     return jsonErr("ADMIN_SESSION_SECRET روی سرور تنظیم نشده است.", 500);
   }
-  if (request.headers.get("X-MAZ-Admin") !== "1") {
+  if (request.headers.get("X-Caspier-Admin") !== "1") {
     return jsonErr("درخواست نامعتبر است.", 403);
   }
   const origin = request.headers.get("Origin");
@@ -251,7 +251,7 @@ async function handleTokenAuth(request, env, url) {
   if (!env.ADMIN_SESSION_SECRET || env.ADMIN_SESSION_SECRET.length < 32) {
     return jsonErr("ADMIN_SESSION_SECRET روی سرور تنظیم نشده است.", 500);
   }
-  if (request.headers.get("X-MAZ-Admin") !== "1") {
+  if (request.headers.get("X-Caspier-Admin") !== "1") {
     return jsonErr("درخواست نامعتبر است.", 403);
   }
   const origin = request.headers.get("Origin");
@@ -451,7 +451,7 @@ async function apiHealth(env) {
 
   let dbOk = false;
   try {
-    await dbRequest(env, "maz_waitlist?select=telegram_user_id,screening_stage,app_access_granted&limit=1");
+    await dbRequest(env, "casper_members?select=telegram_user_id,screening_stage,app_access_granted&limit=1");
     dbOk = true;
   } catch {}
   checks.push({
@@ -463,11 +463,11 @@ async function apiHealth(env) {
   let tablesOk = false;
   try {
     await Promise.all([
-      dbRequest(env, "maz_broadcasts?select=id&limit=1"),
-      dbRequest(env, "maz_broadcast_targets?select=id&limit=1"),
-      dbRequest(env, "maz_audit_log?select=id&limit=1"),
-      dbRequest(env, "maz_kv?select=key&limit=1"),
-      dbRequest(env, "maz_outbox?select=id&limit=1"),
+      dbRequest(env, "casper_broadcasts?select=id&limit=1"),
+      dbRequest(env, "casper_broadcast_targets?select=id&limit=1"),
+      dbRequest(env, "casper_audit_log?select=id&limit=1"),
+      dbRequest(env, "casper_kv?select=key&limit=1"),
+      dbRequest(env, "casper_outbox?select=id&limit=1"),
       dbRequest(env, "casper_member_notes?select=id&limit=1"),
       dbRequest(env, "casper_relay_messages?select=id&limit=1"),
     ]);
@@ -476,7 +476,7 @@ async function apiHealth(env) {
   checks.push({
     name: "جدول‌های صف پیام، کارپوشه و ارتباط دوطرفه",
     ok: tablesOk,
-    hint: "اسکریپت کامل RUN_THIS_IN_SUPABASE.sql را در Supabase اجرا کنید تا جدول‌های maz_outbox و casper_* ساخته شوند.",
+    hint: "اسکریپت کامل RUN_THIS_IN_SUPABASE.sql را در Supabase اجرا کنید تا جدول‌های casper_* ساخته شوند.",
   });
 
   const kv = await kvGetMany(env, [
@@ -510,8 +510,8 @@ async function apiHealth(env) {
   let pendingOutbox = 0;
   let failedOutbox = 0;
   try {
-    pendingOutbox = await dbCount(env, "maz_outbox", "status=eq.pending");
-    failedOutbox = await dbCount(env, "maz_outbox", "status=eq.failed");
+    pendingOutbox = await dbCount(env, "casper_outbox", "status=eq.pending");
+    failedOutbox = await dbCount(env, "casper_outbox", "status=eq.failed");
   } catch {
     const fb = await kvReadJsonArray(env, "outbox_fallback");
     pendingOutbox = fb.filter((x) => x.status === "pending").length;
@@ -567,7 +567,7 @@ async function apiStats(env, admin) {
   const counts = await Promise.all(
     ["invited", "awaiting_contact", "awaiting_otp", "verified", "declined"].map(async (st) => [
       st,
-      await dbCount(env, "maz_waitlist", `status=eq.${st}`).catch(() => 0),
+      await dbCount(env, "casper_members", `status=eq.${st}`).catch(() => 0),
     ])
   );
   const by_status = Object.fromEntries(counts);
@@ -578,7 +578,7 @@ async function apiStats(env, admin) {
     const stageCounts = await Promise.all(
       ["ready_for_admin", "needs_evidence", "admitted", "rejected"].map(async (sg) => [
         sg,
-        await dbCount(env, "maz_waitlist", `screening_stage=eq.${sg}`),
+        await dbCount(env, "casper_members", `screening_stage=eq.${sg}`),
       ])
     );
     by_stage = Object.fromEntries(stageCounts);
@@ -589,14 +589,14 @@ async function apiStats(env, admin) {
       if (sg in by_stage) by_stage[sg]++;
     }
   }
-  const referred = await dbCount(env, "maz_waitlist", "status=eq.verified&referred_by=not.is.null").catch(() => 0);
+  const referred = await dbCount(env, "casper_members", "status=eq.verified&referred_by=not.is.null").catch(() => 0);
 
   const startDate = new Date(Date.now() - 13 * 86400_000);
   startDate.setUTCHours(0, 0, 0, 0);
   const rows =
     (await dbRequest(
       env,
-      `maz_waitlist?select=verified_at&status=eq.verified&verified_at=gte.${encodeURIComponent(startDate.toISOString())}`
+      `casper_members?select=verified_at&status=eq.verified&verified_at=gte.${encodeURIComponent(startDate.toISOString())}`
     ).catch(() => [])) || [];
 
   const buckets = new Map();
@@ -697,13 +697,13 @@ async function apiCurationList(env, url) {
 
   try {
     [todayAdmitted, readyCount, waitingCount, needsEvCount, admittedCount, rejectedCount, inProgCount] = await Promise.all([
-      dbCount(env, "maz_waitlist", `screening_stage=eq.admitted&admitted_day=eq.${encodeURIComponent(todayDay)}`),
-      dbCount(env, "maz_waitlist", "screening_stage=eq.ready_for_admin"),
-      dbCount(env, "maz_waitlist", "status=eq.verified&or=(screening_stage.eq.not_started,screening_stage.is.null)"),
-      dbCount(env, "maz_waitlist", "screening_stage=eq.needs_evidence"),
-      dbCount(env, "maz_waitlist", "screening_stage=eq.admitted"),
-      dbCount(env, "maz_waitlist", "screening_stage=eq.rejected"),
-      dbCount(env, "maz_waitlist", "screening_stage=in.(q_goal,q_motivation,q_evidence,q_commitment,under_review)"),
+      dbCount(env, "casper_members", `screening_stage=eq.admitted&admitted_day=eq.${encodeURIComponent(todayDay)}`),
+      dbCount(env, "casper_members", "screening_stage=eq.ready_for_admin"),
+      dbCount(env, "casper_members", "status=eq.verified&or=(screening_stage.eq.not_started,screening_stage.is.null)"),
+      dbCount(env, "casper_members", "screening_stage=eq.needs_evidence"),
+      dbCount(env, "casper_members", "screening_stage=eq.admitted"),
+      dbCount(env, "casper_members", "screening_stage=eq.rejected"),
+      dbCount(env, "casper_members", "screening_stage=in.(q_goal,q_motivation,q_evidence,q_commitment,under_review)"),
     ]);
 
     const filters = ["status=eq.verified"];
@@ -731,7 +731,7 @@ async function apiCurationList(env, url) {
     rows = rawRows.map(projectCurationRow);
   } catch (e) {
     if (!e?.missingColumn && e?.status !== 400) throw e;
-    // Schema-drift resilience: base DB lacks screening_* columns -> merge maz_kv u_meta & compute counts in memory
+    // Schema-drift resilience: base DB lacks screening_* columns -> merge casper_kv u_meta & compute counts in memory
     const allVerified = await fetchWaitlistMerged(env, "status=eq.verified&order=created_at.desc&limit=500");
     for (const r of allVerified) {
       const sg = r.screening_stage || "not_started";
@@ -783,7 +783,7 @@ async function apiCurationList(env, url) {
 
 async function countTodayAdmittedResilient(env, todayDay) {
   try {
-    return await dbCount(env, "maz_waitlist", `screening_stage=eq.admitted&admitted_day=eq.${encodeURIComponent(todayDay)}`);
+    return await dbCount(env, "casper_members", `screening_stage=eq.admitted&admitted_day=eq.${encodeURIComponent(todayDay)}`);
   } catch (e) {
     if (!e?.missingColumn && e?.status !== 400) throw e;
     const allVerified = await fetchWaitlistMerged(env, "status=eq.verified&limit=500");
@@ -825,10 +825,11 @@ async function apiCurationDecide(request, env, targetId, admin, ctx) {
       ...(note ? { admin_note: note } : {}),
     };
     notifyText =
-      "شما انتخاب شدید!\n\n" +
-      `${cur.first_name || "همراه گرامی"}، حساب شما برای ورود به مرحله پرسش‌نامه گزینش کاسپیر انتخاب شد.\n` +
-      "هم‌اکنون ربات (/start) یا مینی‌اپ/اپلیکیشن اندروید کاسپیر را باز کنید و ۴ پرسش اصلی را تکمیل نمایید." +
-      (note ? `\n\nیادداشت مدیریت: ${note}` : "");
+      "✨ شما انتخاب شدید!\n\n" +
+      `${cur.first_name || "همراه گرامی"} عزیز، درود 🌱\n` +
+      "از میان پرونده‌های بررسی‌شده، حساب شما برای ورود به گام گزینش کاسپیر برگزیده شد.\n\n" +
+      "🎯 کافیست همین حالا ربات (/start)، مینی‌اپ یا نسخه اندروید کاسپیر را باز کنید و به ۳ پرسش کوتاه و صادقانه درباره هدف، انگیزه و همراهی‌تان پاسخ دهید." +
+      (note ? `\n\n💬 پیام مدیریت:\n${note}` : "");
   } else if (action === "admit") {
     const kv = await kvGetMany(env, ["daily_admission_cap"]).catch(() => ({}));
     dailyCapCheck = resolveDailyCap(kv.daily_admission_cap);
@@ -851,14 +852,14 @@ async function apiCurationDecide(request, env, targetId, admin, ctx) {
       admin_note: note || null,
     };
     notifyText =
-      "شما انتخاب و پذیرفته شدید!\n\n" +
-      `${cur.first_name || "عضو گرامی"}، پرونده شما از سوی تیم گزینش کاسپیر پذیرفته شد.\n\n` +
+      "🎉 تبریک! شما انتخاب و پذیرفته شدید!\n\n" +
+      `${cur.first_name || "عضو گرامی"} عزیز، پاسخ‌های شما با دقت خوانده شد و پرونده‌تان در حلقه منتخب کاسپیر پذیرفته گردید.\n\n` +
       (grantApp
-        ? "دسترسی شما به نسخه اصلی برنامه کاسپیر هم‌اکنون فعال است؛ مینی‌اپ یا نسخه اندروید را باز کنید."
-        : "پرونده شما پذیرفته شد و هم‌زمان با گشایش دسترسی اصلی برایتان باز خواهد شد.") +
-      (note ? `\n\nیادداشت ادمین: ${note}` : "");
+        ? "🚀 دسترسی شما به فضای اصلی نسخه کاسپیر هم‌اکنون باز است؛ کافیست مینی‌اپ یا اپلیکیشن اندروید را باز کنید."
+        : "🛡️ پرونده شما تایید نهایی شد و هم‌زمان با گشایش پنجره دسترسی اصلی برایتان فعال می‌شود.") +
+      (note ? `\n\n💬 یادداشت تیم گزینش:\n${note}` : "");
   } else if (action === "needs_evidence") {
-    const cleanNote = note || "لطفاً توضیحات یا شواهد مستندتری درباره سوابق و انگیزه خود ثبت کنید.";
+    const cleanNote = note || "لطفاً هدف، انگیزه و میزان همراهی خود را کمی دقیق‌تر و شفاف‌تر بنویسید.";
     patch = {
       ...patch,
       screening_invited: true,
@@ -867,9 +868,9 @@ async function apiCurationDecide(request, env, targetId, admin, ctx) {
       admin_note: cleanNote,
     };
     notifyText =
-      `${cur.first_name || "همراه گرامی"}، بررسی پرونده شما در مرحله تکمیل شواهد است:\n\n` +
-      `${cleanNote}\n\n` +
-      "لطفاً مینی‌اپ یا اپلیکیشن اندروید کاسپیر را باز کرده و اطلاعات تکمیلی را ارسال کنید.";
+      `✍️ ${cur.first_name || "همراه گرامی"} عزیز، یک نکته برای تکمیل پرونده شما ثبت شد:\n\n` +
+      `«${cleanNote}»\n\n` +
+      "🎯 فرصت ویرایش و ارسال دوباره باز است؛ وارد ربات (/start) یا مینی‌اپ و اپلیکیشن اندروید شوید و پاسخ خود را کامل‌تر بنویسید.";
   } else if (action === "reject") {
     patch = {
       ...patch,
@@ -879,8 +880,9 @@ async function apiCurationDecide(request, env, targetId, admin, ctx) {
     };
     if (body?.notify !== false) {
       notifyText =
-        `${cur.first_name || "همراه گرامی"}، پرونده شما در این نوبت از گزینش روزانه کاسپیر انتخاب نشد.` +
-        (note ? `\n\nتوضیح: ${note}` : "");
+        `🕊 ${cur.first_name || "همراه گرامی"} عزیز، ممنون از وقتی که گذاشتید.\n\n` +
+        "به دلیل محدودیت شدید پذیرش روزانه (۰ تا ۳ نفر در روز)، در این نوبت امکان انتخاب پرونده شما فراهم نشد؛ اما عضویت و نشان‌های شما در کاسپیر محفوظ است." +
+        (note ? `\n\n💬 توضیح مدیریت:\n${note}` : "");
     }
   } else if (action === "grant_app") {
     patch = {
@@ -889,7 +891,7 @@ async function apiCurationDecide(request, env, targetId, admin, ctx) {
       ...(note ? { admin_note: note } : {}),
     };
     notifyText =
-      `${cur.first_name || "همراه گرامی"}، دسترسی مستقیم شما به محیط نسخه اصلی برنامه کاسپیر فعال شد. همین حالا برنامه را باز کنید.`;
+      `🚀 ${cur.first_name || "همراه گرامی"} عزیز، دسترسی مستقیم شما به نسخه اصلی کاسپیر هم‌اکنون فعال شد! برنامه یا مینی‌اپ را باز کنید.`;
   } else if (action === "revoke_app") {
     patch = {
       ...patch,
@@ -914,13 +916,24 @@ async function apiCurationDecide(request, env, targetId, admin, ctx) {
     }
   }
 
+  let delivery = { delivered_now: false, blocked: false, error: null };
   if (notifyText) {
-    await enqueueOutbox(env, targetId, `curation_${action}`, { text: notifyText });
-    await scheduleRelayAndDrain(env, ctx);
+    delivery = await deliverMessageNowOrRelay(env, ctx, targetId, `curation_${action}`, { text: notifyText });
   }
 
-  await writeAudit(env, admin.label, `curation_${action}`, targetId, { today_day: todayDay, note: note.slice(0, 120) });
-  return J({ ok: true, action, today_day: todayDay });
+  await writeAudit(env, admin.label, `curation_${action}`, targetId, {
+    today_day: todayDay,
+    note: note.slice(0, 120),
+    delivered_now: delivery.delivered_now,
+  });
+  return J({
+    ok: true,
+    action,
+    today_day: todayDay,
+    delivered_now: delivery.delivered_now,
+    blocked: delivery.blocked,
+    delivery_error: delivery.error,
+  });
 }
 
 async function apiAdminSelfTest(request, env, admin, ctx) {
@@ -953,15 +966,14 @@ async function apiAdminSelfTest(request, env, admin, ctx) {
     updated_at: nowIso,
   });
 
-  await enqueueOutbox(env, uid, "admin_self_test", {
+  const delivery = await deliverMessageNowOrRelay(env, ctx, uid, "admin_self_test", {
     text:
-      "تست زنده با حساب ادمین آغاز شد.\n\n" +
-      "پرونده شما به گام اول پرسش‌نامه بازگشت و دسترسی نسخه اصلی موقتاً بسته شد تا کل فرآیند ورودی، پرسش‌نامه، فیلتر و تایید نهایی را مستقیماً تجربه کنید.\n\n" +
-      "اکنون ربات (/start) یا مینی‌اپ/اپلیکیشن اندروید را باز کنید.",
+      "🧪 تست زنده با حساب ادمین آغاز شد!\n\n" +
+      "پرونده شما به گام اول پرسش‌نامه بازگشت و دسترسی نسخه اصلی موقتاً بسته شد تا کل فرآیند ورودی، پرسش‌نامه ۳ مرحله‌ای و پذیرش را خودتان تجربه و تایید کنید.\n\n" +
+      "👈 اکنون /start یا مینی‌اپ/اپلیکیشن اندروید را باز کنید.",
   });
-  await scheduleRelayAndDrain(env, ctx);
   await writeAudit(env, admin.label, "admin_self_test_reset", uid, { reset_policy: resetPolicy });
-  return J({ ok: true });
+  return J({ ok: true, delivered_now: delivery.delivered_now, blocked: delivery.blocked });
 }
 
 // ============================================================================
@@ -993,7 +1005,7 @@ async function apiRelayReply(request, env, targetId, admin, ctx) {
   if (!text) return jsonErr("متن پیام نامعتبر است.", 400);
 
   const cur = (
-    await dbRequest(env, `maz_waitlist?telegram_user_id=eq.${encodeURIComponent(targetId)}&select=telegram_user_id,first_name`)
+    await dbRequest(env, `casper_members?telegram_user_id=eq.${encodeURIComponent(targetId)}&select=telegram_user_id,first_name`)
   )?.[0];
   if (!cur) return jsonErr("کاربر یافت نشد.", 404);
 
@@ -1028,12 +1040,11 @@ async function apiRelayReply(request, env, targetId, admin, ctx) {
     await kvSet(env, `relay:${targetId}`, JSON.stringify(list));
   }
 
-  const outboxRow = await enqueueOutbox(env, targetId, "admin_relay_reply", {
-    text: `پیام از مدیریت کاسپیر:\n\n${text}`,
+  const delivery = await deliverMessageNowOrRelay(env, ctx, targetId, "admin_relay_reply", {
+    text: `💬 پیام مستقیم از تیم مدیریت کاسپیر:\n\n${text}\n\n✨ برای پاسخ می‌توانید همین‌جا بنویسید.`,
   });
 
-  const drainRes = await drainOutbox(env, 6).catch(() => ({ sent: 0 }));
-  if (drainRes.sent > 0 && savedRow) {
+  if (delivery.delivered_now && savedRow) {
     if (usedNativeTable && savedRow.id) {
       await dbRequest(env, `casper_relay_messages?id=eq.${savedRow.id}`, {
         method: "PATCH",
@@ -1043,12 +1054,13 @@ async function apiRelayReply(request, env, targetId, admin, ctx) {
     } else if (!usedNativeTable) {
       savedRow.delivered_to_tg = true;
     }
-  } else {
-    await scheduleRelayAndDrain(env, ctx);
   }
 
-  await writeAudit(env, admin.label, "relay_reply", targetId, { outbox_id: outboxRow?.[0]?.id || null });
-  return J({ ok: true, message: savedRow, delivered_now: drainRes.sent > 0 });
+  await writeAudit(env, admin.label, "relay_reply", targetId, {
+    outbox_id: delivery.queued_id || null,
+    delivered_now: delivery.delivered_now,
+  });
+  return J({ ok: true, message: savedRow, delivered_now: delivery.delivered_now, blocked: delivery.blocked });
 }
 
 async function apiOutboxList(env) {
@@ -1061,11 +1073,11 @@ async function apiOutboxList(env) {
   };
   try {
     const [pendingCount, sentCount, failedCount, blockedCount, recent] = await Promise.all([
-      dbCount(env, "maz_outbox", "status=eq.pending"),
-      dbCount(env, "maz_outbox", "status=eq.sent"),
-      dbCount(env, "maz_outbox", "status=eq.failed"),
-      dbCount(env, "maz_outbox", "status=eq.blocked"),
-      dbRequest(env, "maz_outbox?select=*&order=id.desc&limit=35"),
+      dbCount(env, "casper_outbox", "status=eq.pending"),
+      dbCount(env, "casper_outbox", "status=eq.sent"),
+      dbCount(env, "casper_outbox", "status=eq.failed"),
+      dbCount(env, "casper_outbox", "status=eq.blocked"),
+      dbRequest(env, "casper_outbox?select=*&order=id.desc&limit=35"),
     ]);
     return J({
       ok: true,
@@ -1092,7 +1104,7 @@ async function apiOutboxFlush(request, env, admin) {
   const body = parsed.data;
   if (body?.retry_failed) {
     try {
-      await dbRequest(env, "maz_outbox?status=eq.failed", {
+      await dbRequest(env, "casper_outbox?status=eq.failed", {
         method: "PATCH",
         headers: { Prefer: "return=minimal" },
         body: JSON.stringify({
@@ -1121,9 +1133,17 @@ async function apiOutboxFlush(request, env, admin) {
     }
   }
   const drain = await drainOutbox(env, 25);
-  await wakeBotPollNow(env).catch(() => {});
-  await writeAudit(env, admin.label, "outbox_flush", null, drain);
-  return J({ ok: true, ...drain });
+  let botSent = 0;
+  try {
+    const r = await wakeBotPollNow(env, false, 7000, "drain=1");
+    if (r && r.ok) {
+      const wd = await r.json().catch(() => ({}));
+      botSent = Number(wd.outbox_sent || 0);
+    }
+  } catch {}
+  const totalSent = Number(drain.sent || 0) + botSent;
+  await writeAudit(env, admin.label, "outbox_flush", null, { ...drain, bot_sent: botSent, total_sent: totalSent });
+  return J({ ok: true, attempted: Number(drain.attempted || 0) + botSent, sent: totalSent });
 }
 
 async function enqueueOutboxKvFallback(env, row) {
@@ -1151,7 +1171,7 @@ async function drainOutboxKvFallback(env, limit = 15) {
   for (const item of queue) {
     if (attempted >= limit) break;
     if (item.status !== "pending") continue;
-    if (item.next_retry_at && Date.parse(item.next_retry_at) > now) continue;
+    if (item.next_retry_at && Date.parse(item.next_retry_at) > now + 5000) continue;
     attempted++;
     const method = item.kind === "telegram_photo" ? "sendPhoto" : "sendMessage";
     const r = await telegramRaw(env, method, item.payload || {}).catch((e) => ({ ok: false, code: 502, desc: e?.message || "tg_error" }));
@@ -1195,18 +1215,21 @@ async function drainOutboxKvFallback(env, limit = 15) {
   return { attempted, sent };
 }
 
-async function enqueueOutbox(env, chatId, kind, payload, dedupKey = null) {
+async function enqueueOutbox(env, chatId, kind, payload, dedupKey = null, initialStatus = "pending", lastError = null) {
+  const nowIso = new Date().toISOString();
   const row = {
     target_chat_id: String(chatId),
     kind: String(kind || "telegram_message"),
     payload: { chat_id: String(chatId), ...(payload || {}) },
-    status: "pending",
-    attempts: 0,
-    next_retry_at: new Date().toISOString(),
+    status: initialStatus,
+    attempts: initialStatus === "pending" ? 0 : 1,
+    next_retry_at: nowIso,
+    ...(initialStatus === "sent" ? { sent_at: nowIso } : {}),
+    ...(lastError ? { last_error: String(lastError).slice(0, 200) } : {}),
     ...(dedupKey ? { dedup_key: String(dedupKey).slice(0, 120) } : {}),
-    updated_at: new Date().toISOString(),
+    updated_at: nowIso,
   };
-  const path = dedupKey ? "maz_outbox?on_conflict=dedup_key" : "maz_outbox";
+  const path = dedupKey ? "casper_outbox?on_conflict=dedup_key" : "casper_outbox";
   try {
     return await dbRequest(env, path, {
       method: "POST",
@@ -1222,13 +1245,13 @@ async function enqueueOutbox(env, chatId, kind, payload, dedupKey = null) {
 }
 
 async function drainOutbox(env, limit = 15) {
-  const nowIso = new Date().toISOString();
+  const nowIso = new Date(Date.now() + 5000).toISOString();
   let rows = null;
   let tableUnavailable = false;
   try {
     rows = await dbRequest(
       env,
-      `maz_outbox?status=eq.pending&next_retry_at=lte.${encodeURIComponent(nowIso)}&select=*&order=id.asc&limit=${limit}`
+      `casper_outbox?status=eq.pending&next_retry_at=lte.${encodeURIComponent(nowIso)}&select=*&order=id.asc&limit=${limit}`
     );
   } catch (e) {
     if (e?.missingTable) tableUnavailable = true;
@@ -1245,7 +1268,7 @@ async function drainOutbox(env, limit = 15) {
       const now = Date.now();
       if (r.ok) {
         sent++;
-        await dbRequest(env, `maz_outbox?id=eq.${item.id}`, {
+        await dbRequest(env, `casper_outbox?id=eq.${item.id}`, {
           method: "PATCH",
           headers: { Prefer: "return=minimal" },
           body: JSON.stringify({
@@ -1256,7 +1279,7 @@ async function drainOutbox(env, limit = 15) {
           }),
         }).catch(() => {});
       } else if (r.code === 403 || /blocked|deactivated|chat not found/i.test(r.desc || "")) {
-        await dbRequest(env, `maz_outbox?id=eq.${item.id}`, {
+        await dbRequest(env, `casper_outbox?id=eq.${item.id}`, {
           method: "PATCH",
           headers: { Prefer: "return=minimal" },
           body: JSON.stringify({
@@ -1268,7 +1291,7 @@ async function drainOutbox(env, limit = 15) {
         }).catch(() => {});
       } else if (r.code === 429) {
         const waitSec = Math.max(2, Math.min(45, Number(r.retry_after || 3)));
-        await dbRequest(env, `maz_outbox?id=eq.${item.id}`, {
+        await dbRequest(env, `casper_outbox?id=eq.${item.id}`, {
           method: "PATCH",
           headers: { Prefer: "return=minimal" },
           body: JSON.stringify({
@@ -1282,7 +1305,7 @@ async function drainOutbox(env, limit = 15) {
         const nextAttempts = Number(item.attempts || 0) + 1;
         const dead = nextAttempts >= 6;
         const backoffSec = Math.min(300, Math.pow(3, nextAttempts) * 5);
-        await dbRequest(env, `maz_outbox?id=eq.${item.id}`, {
+        await dbRequest(env, `casper_outbox?id=eq.${item.id}`, {
           method: "PATCH",
           headers: { Prefer: "return=minimal" },
           body: JSON.stringify({
@@ -1306,7 +1329,7 @@ async function scheduleRelayAndDrain(env, ctx) {
   else await job;
 }
 
-async function wakeBotPollNow(env, asyncMode = false, budget = 18000) {
+async function wakeBotPollNow(env, asyncMode = false, budget = 18000, extraQuery = "") {
   const kv = await kvGetMany(env, ["public_url"]).catch(() => ({}));
   const botUrl = String(kv.public_url || env.BOT_PUBLIC_URL || "").trim();
   if (!botUrl.startsWith("https://") || !env.ADMIN_SESSION_SECRET || env.ADMIN_SESSION_SECRET.length < 24) {
@@ -1316,13 +1339,77 @@ async function wakeBotPollNow(env, asyncMode = false, budget = 18000) {
     k: "admin_sync",
     e: Math.floor(Date.now() / 1000) + 60,
   });
-  const sig = typeof AbortSignal?.timeout === "function" ? AbortSignal.timeout(5500) : undefined;
-  const qs = asyncMode ? `?async=1&budget=${budget}` : "";
+  const sig = typeof AbortSignal?.timeout === "function" ? AbortSignal.timeout(6500) : undefined;
+  const cleanExtra = String(extraQuery || "").replace(/^[?&]+/, "");
+  const qs = asyncMode
+    ? `?async=1&budget=${budget}${cleanExtra ? `&${cleanExtra}` : ""}`
+    : cleanExtra
+      ? `?${cleanExtra}`
+      : "";
   return fetch(`${botUrl.replace(/\/$/, "")}/api/poll-now${qs}`, {
     method: "POST",
     headers: { "X-Admin-Sync": syncToken },
     ...(sig ? { signal: sig } : {}),
   });
+}
+
+async function deliverMessageNowOrRelay(env, ctx, chatId, kind, payload) {
+  const method = kind === "telegram_photo" ? "sendPhoto" : "sendMessage";
+  const msgPayload = { chat_id: String(chatId), ...(payload || {}) };
+
+  if (env.TELEGRAM_BOT_TOKEN) {
+    const direct = await telegramRaw(env, method, msgPayload).catch((e) => ({
+      ok: false,
+      code: 502,
+      desc: e?.message || "tg_error",
+    }));
+    if (direct.ok) {
+      await enqueueOutbox(env, chatId, kind, payload, null, "sent", null).catch(() => null);
+      return { delivered_now: true, blocked: false, queued_id: null, via: "direct", error: null };
+    }
+    const isBlocked = direct.code === 403 || /blocked|deactivated|chat not found/i.test(direct.desc || "");
+    if (isBlocked) {
+      await enqueueOutbox(env, chatId, kind, payload, null, "blocked", direct.desc || "blocked").catch(() => null);
+      return {
+        delivered_now: false,
+        blocked: true,
+        queued_id: null,
+        via: "direct",
+        error: "کاربر هنوز ربات را /start نزده یا ربات را مسدود کرده است.",
+      };
+    }
+  }
+
+  const queued = await enqueueOutbox(env, chatId, kind, payload);
+  const queuedId = queued?.[0]?.id || null;
+  let botSent = false;
+  let errHint = null;
+  try {
+    const wakeRes = await wakeBotPollNow(env, false, 7000, "drain=1");
+    if (wakeRes && wakeRes.ok) {
+      const wd = await wakeRes.json().catch(() => ({}));
+      if (Number(wd.outbox_sent || 0) > 0) botSent = true;
+    } else if (wakeRes) {
+      errHint = `bot_${wakeRes.status}`;
+    }
+  } catch (e) {
+    errHint = e?.message || "wake_error";
+  }
+
+  if (!botSent) {
+    const local = await drainOutbox(env, 12).catch(() => ({ sent: 0 }));
+    if (Number(local?.sent || 0) > 0) botSent = true;
+  }
+  if (!botSent) {
+    await scheduleRelayAndDrain(env, ctx);
+  }
+  return {
+    delivered_now: botSent,
+    blocked: false,
+    queued_id: queuedId,
+    via: botSent ? "bot_drain" : "queued",
+    error: botSent ? null : errHint,
+  };
 }
 
 // ============================================================================
@@ -1376,7 +1463,7 @@ async function apiUsers(env, url) {
 
   try {
     const [total, rowsRaw] = await Promise.all([
-      dbCount(env, "maz_waitlist", filter),
+      dbCount(env, "casper_members", filter),
       fetchWaitlistMerged(env, `${baseQuery}order=created_at.desc&limit=${pageSize}&offset=${page * pageSize}`),
     ]);
     return J({ total, page_size: pageSize, rows: rowsRaw.map(projectUserRow) });
@@ -1458,21 +1545,24 @@ async function apiUserMessage(request, env, targetId, admin, ctx) {
   const rawText = cleanUserText(body?.text, 4096);
   if (!rawText) return jsonErr("متن پیام نامعتبر است.", 400);
 
-  const row = (await dbRequest(env, `maz_waitlist?telegram_user_id=eq.${encodeURIComponent(targetId)}&select=telegram_user_id,first_name`))?.[0];
+  const row = (await dbRequest(env, `casper_members?telegram_user_id=eq.${encodeURIComponent(targetId)}&select=telegram_user_id,first_name`))?.[0];
   if (!row) return jsonErr("کاربر یافت نشد.", 404);
 
   const text = rawText.replace(/\{name\}/g, row.first_name || "عضو گرامی");
+  const delivery = await deliverMessageNowOrRelay(env, ctx, targetId, "admin_user_dm", { text });
+  let savedRow = null;
   try {
-    await dbRequest(env, "casper_relay_messages", {
+    const inserted = await dbRequest(env, "casper_relay_messages", {
       method: "POST",
-      headers: { Prefer: "return=minimal" },
+      headers: { Prefer: "return=representation" },
       body: JSON.stringify({
         telegram_user_id: targetId,
         sender_role: "admin",
         body: text,
-        delivered_to_tg: true,
+        delivered_to_tg: delivery.delivered_now,
       }),
     });
+    savedRow = inserted?.[0] || null;
   } catch (e) {
     if (e?.missingTable) {
       const list = await kvReadJsonArray(env, `relay:${targetId}`);
@@ -1481,25 +1571,29 @@ async function apiUserMessage(request, env, targetId, admin, ctx) {
         telegram_user_id: targetId,
         sender_role: "admin",
         body: text,
-        delivered_to_tg: true,
+        delivered_to_tg: delivery.delivered_now,
         created_at: new Date().toISOString(),
       });
       if (list.length > 100) list.splice(0, list.length - 100);
       await kvSet(env, `relay:${targetId}`, JSON.stringify(list)).catch(() => {});
     }
   }
-
-  const direct = await telegramRaw(env, "sendMessage", { chat_id: targetId, text });
-  if (!direct.ok) {
-    await enqueueOutbox(env, targetId, "admin_user_dm", { text });
-    await scheduleRelayAndDrain(env, ctx);
-  }
-  await writeAudit(env, admin.label, "user_dm", targetId, { queued: !direct.ok });
-  return J({ ok: true, queued: !direct.ok });
+  await writeAudit(env, admin.label, "user_dm", targetId, {
+    delivered_now: delivery.delivered_now,
+    blocked: delivery.blocked,
+    msg_id: savedRow?.id || null,
+  });
+  return J({
+    ok: true,
+    delivered_now: delivery.delivered_now,
+    queued: !delivery.delivered_now && !delivery.blocked,
+    blocked: delivery.blocked,
+    delivery_error: delivery.error,
+  });
 }
 
 async function apiUserReveal(env, targetId, admin) {
-  const row = (await dbRequest(env, `maz_waitlist?telegram_user_id=eq.${encodeURIComponent(targetId)}&select=phone_number`))?.[0];
+  const row = (await dbRequest(env, `casper_members?telegram_user_id=eq.${encodeURIComponent(targetId)}&select=phone_number`))?.[0];
   if (!row) return jsonErr("کاربر یافت نشد.", 404);
   await writeAudit(env, admin.label, "reveal_phone", targetId, {});
   return J({ ok: true, phone: row.phone_number || "—" });
@@ -1542,6 +1636,10 @@ async function apiUserErase(env, targetId, admin) {
     updated_at: new Date().toISOString(),
   });
   await kvSet(env, `u_meta:${targetId}`, "{}").catch(() => {});
+  await dbRequest(env, `casper_member_notes?telegram_user_id=eq.${encodeURIComponent(targetId)}`, { method: "DELETE" }).catch(() => {});
+  await dbRequest(env, `casper_relay_messages?telegram_user_id=eq.${encodeURIComponent(targetId)}`, { method: "DELETE" }).catch(() => {});
+  await kvSet(env, `notes:${targetId}`, "[]").catch(() => {});
+  await kvSet(env, `relay:${targetId}`, "[]").catch(() => {});
   await writeAudit(env, admin.label, "erase_user", targetId, {});
   return J({ ok: true });
 }
@@ -1576,7 +1674,7 @@ async function apiAudience(env, url) {
     url.searchParams.get("before")
   );
   if (!filter) return J({ total: 0 });
-  const total = await dbCount(env, "maz_waitlist", filter);
+  const total = await dbCount(env, "casper_members", filter);
   return J({ total });
 }
 
@@ -1619,11 +1717,11 @@ async function apiPhoto(request, env) {
 
 async function apiBroadcastsList(env) {
   const broadcasts =
-    (await dbRequest(env, "maz_broadcasts?select=*&order=id.desc&limit=25").catch(() => [])) || [];
+    (await dbRequest(env, "casper_broadcasts?select=*&order=id.desc&limit=25").catch(() => [])) || [];
   const rows = [];
   for (const b of broadcasts) {
     const targets =
-      (await dbRequest(env, `maz_broadcast_targets?broadcast_id=eq.${b.id}&select=status`).catch(() => [])) || [];
+      (await dbRequest(env, `casper_broadcast_targets?broadcast_id=eq.${b.id}&select=status`).catch(() => [])) || [];
     const counts = { pending: 0, sent: 0, blocked: 0, failed: 0 };
     for (const t of targets) {
       if (counts[t.status] !== undefined) counts[t.status]++;
@@ -1672,7 +1770,7 @@ async function apiBroadcastCreate(request, env, admin) {
     ? new Date(d.scheduled_at).toISOString()
     : null;
 
-  const inserted = await dbRequest(env, "maz_broadcasts", {
+  const inserted = await dbRequest(env, "casper_broadcasts", {
     method: "POST",
     headers: { Prefer: "return=representation" },
     body: JSON.stringify({
@@ -1730,7 +1828,7 @@ async function apiBroadcastTest(env, bid) {
   if (!adminChat) {
     return jsonErr("ابتدا در بخش «تنظیمات» شناسه تلگرام خود را ذخیره کنید.", 400);
   }
-  const bc = (await dbRequest(env, `maz_broadcasts?id=eq.${bid}&select=*`))?.[0];
+  const bc = (await dbRequest(env, `casper_broadcasts?id=eq.${bid}&select=*`))?.[0];
   if (!bc) return jsonErr("پیام یافت نشد.", 404);
 
   const r = await sendBroadcastOne(env, bc, {
@@ -1752,7 +1850,7 @@ async function populateTargetsForBroadcast(env, bc) {
   const recipients =
     (await dbRequest(
       env,
-      `maz_waitlist?${filter}&select=telegram_user_id,first_name,lang&limit=10000`
+      `casper_members?${filter}&select=telegram_user_id,first_name,lang&limit=10000`
     )) || [];
 
   for (let i = 0; i < recipients.length; i += 200) {
@@ -1763,7 +1861,7 @@ async function populateTargetsForBroadcast(env, bc) {
       lang: u.lang || null,
       status: "pending",
     }));
-    await dbRequest(env, "maz_broadcast_targets?on_conflict=broadcast_id,telegram_user_id", {
+    await dbRequest(env, "casper_broadcast_targets?on_conflict=broadcast_id,telegram_user_id", {
       method: "POST",
       headers: { Prefer: "resolution=ignore-duplicates,return=minimal" },
       body: JSON.stringify(chunk),
@@ -1773,7 +1871,7 @@ async function populateTargetsForBroadcast(env, bc) {
 }
 
 async function apiBroadcastStart(request, env, bid, admin) {
-  const bc = (await dbRequest(env, `maz_broadcasts?id=eq.${bid}&select=*`))?.[0];
+  const bc = (await dbRequest(env, `casper_broadcasts?id=eq.${bid}&select=*`))?.[0];
   if (!bc) return jsonErr("پیام یافت نشد.", 404);
 
   await populateTargetsForBroadcast(env, bc);
@@ -1781,7 +1879,7 @@ async function apiBroadcastStart(request, env, bid, admin) {
   const isFuture = bc.scheduled_at && Date.parse(bc.scheduled_at) > nowMs + 10_000;
   const nextStatus = isFuture ? "scheduled" : "sending";
 
-  await dbRequest(env, `maz_broadcasts?id=eq.${bid}`, {
+  await dbRequest(env, `casper_broadcasts?id=eq.${bid}`, {
     method: "PATCH",
     headers: { Prefer: "return=minimal" },
     body: JSON.stringify({
@@ -1791,34 +1889,38 @@ async function apiBroadcastStart(request, env, bid, admin) {
     }),
   });
   await writeAudit(env, admin.label, isFuture ? "broadcast_schedule" : "broadcast_start", String(bid), {});
-  return J({ ok: true, scheduled: !!isFuture });
+  let tick = null;
+  if (!isFuture) {
+    tick = await processBroadcastTick(env, bid, 22).catch(() => null);
+  }
+  return J({ ok: true, scheduled: !!isFuture, tick });
 }
 
 async function processBroadcastTick(env, bid, batchSize = 22) {
-  const bc = (await dbRequest(env, `maz_broadcasts?id=eq.${bid}&select=*`))?.[0];
+  const bc = (await dbRequest(env, `casper_broadcasts?id=eq.${bid}&select=*`))?.[0];
   if (!bc) return { done: true, stop: true };
   if (bc.status !== "sending") return { done: bc.status === "done", stop: true };
 
   let pending =
     (await dbRequest(
       env,
-      `maz_broadcast_targets?broadcast_id=eq.${bid}&status=eq.pending&select=*&order=id.asc&limit=${batchSize}`
+      `casper_broadcast_targets?broadcast_id=eq.${bid}&status=eq.pending&select=*&order=id.asc&limit=${batchSize}`
     )) || [];
 
   if (!pending.length) {
-    const anyTargets = await dbCount(env, "maz_broadcast_targets", `broadcast_id=eq.${bid}`).catch(() => 0);
+    const anyTargets = await dbCount(env, "casper_broadcast_targets", `broadcast_id=eq.${bid}`).catch(() => 0);
     if (anyTargets === 0) {
       await populateTargetsForBroadcast(env, bc);
       pending =
         (await dbRequest(
           env,
-          `maz_broadcast_targets?broadcast_id=eq.${bid}&status=eq.pending&select=*&order=id.asc&limit=${batchSize}`
+          `casper_broadcast_targets?broadcast_id=eq.${bid}&status=eq.pending&select=*&order=id.asc&limit=${batchSize}`
         )) || [];
     }
   }
 
   if (!pending.length) {
-    await dbRequest(env, `maz_broadcasts?id=eq.${bid}`, {
+    await dbRequest(env, `casper_broadcasts?id=eq.${bid}`, {
       method: "PATCH",
       headers: { Prefer: "return=minimal" },
       body: JSON.stringify({ status: "done", finished_at: new Date().toISOString(), updated_at: new Date().toISOString() }),
@@ -1830,7 +1932,7 @@ async function processBroadcastTick(env, bid, batchSize = 22) {
   for (const target of pending) {
     const r = await sendBroadcastOne(env, bc, target);
     if (r.ok) {
-      await dbRequest(env, `maz_broadcast_targets?id=eq.${target.id}`, {
+      await dbRequest(env, `casper_broadcast_targets?id=eq.${target.id}`, {
         method: "PATCH",
         headers: { Prefer: "return=minimal" },
         body: JSON.stringify({ status: "sent", sent_at: new Date().toISOString(), error: null }),
@@ -1839,13 +1941,13 @@ async function processBroadcastTick(env, bid, batchSize = 22) {
       retryAfter = Number(r.retry_after || 3);
       break;
     } else if (r.code === 403 || /blocked|deactivated|chat not found/i.test(r.desc || "")) {
-      await dbRequest(env, `maz_broadcast_targets?id=eq.${target.id}`, {
+      await dbRequest(env, `casper_broadcast_targets?id=eq.${target.id}`, {
         method: "PATCH",
         headers: { Prefer: "return=minimal" },
         body: JSON.stringify({ status: "blocked", error: String(r.desc || "blocked").slice(0, 180) }),
       });
     } else {
-      await dbRequest(env, `maz_broadcast_targets?id=eq.${target.id}`, {
+      await dbRequest(env, `casper_broadcast_targets?id=eq.${target.id}`, {
         method: "PATCH",
         headers: { Prefer: "return=minimal" },
         body: JSON.stringify({ status: "failed", error: String(r.desc || "error").slice(0, 180) }),
@@ -1853,9 +1955,9 @@ async function processBroadcastTick(env, bid, batchSize = 22) {
     }
   }
 
-  const remaining = await dbCount(env, "maz_broadcast_targets", `broadcast_id=eq.${bid}&status=eq.pending`);
+  const remaining = await dbCount(env, "casper_broadcast_targets", `broadcast_id=eq.${bid}&status=eq.pending`);
   if (remaining === 0) {
-    await dbRequest(env, `maz_broadcasts?id=eq.${bid}`, {
+    await dbRequest(env, `casper_broadcasts?id=eq.${bid}`, {
       method: "PATCH",
       headers: { Prefer: "return=minimal" },
       body: JSON.stringify({ status: "done", finished_at: new Date().toISOString(), updated_at: new Date().toISOString() }),
@@ -1870,7 +1972,7 @@ async function apiBroadcastTick(env, bid) {
 }
 
 async function apiBroadcastStatusChange(env, bid, status, admin, auditAction) {
-  await dbRequest(env, `maz_broadcasts?id=eq.${bid}`, {
+  await dbRequest(env, `casper_broadcasts?id=eq.${bid}`, {
     method: "PATCH",
     headers: { Prefer: "return=minimal" },
     body: JSON.stringify({ status, updated_at: new Date().toISOString() }),
@@ -1880,25 +1982,26 @@ async function apiBroadcastStatusChange(env, bid, status, admin, auditAction) {
 }
 
 async function apiBroadcastRetry(env, bid, admin) {
-  await dbRequest(env, `maz_broadcast_targets?broadcast_id=eq.${bid}&status=eq.failed`, {
+  await dbRequest(env, `casper_broadcast_targets?broadcast_id=eq.${bid}&status=eq.failed`, {
     method: "PATCH",
     headers: { Prefer: "return=minimal" },
     body: JSON.stringify({ status: "pending", error: null }),
   });
-  await dbRequest(env, `maz_broadcasts?id=eq.${bid}`, {
+  await dbRequest(env, `casper_broadcasts?id=eq.${bid}`, {
     method: "PATCH",
     headers: { Prefer: "return=minimal" },
     body: JSON.stringify({ status: "sending", updated_at: new Date().toISOString() }),
   });
   await writeAudit(env, admin.label, "broadcast_retry", String(bid), {});
-  return J({ ok: true });
+  const tick = await processBroadcastTick(env, bid, 22).catch(() => null);
+  return J({ ok: true, tick });
 }
 
 async function apiBroadcastExport(env, bid) {
   const rows =
     (await dbRequest(
       env,
-      `maz_broadcast_targets?broadcast_id=eq.${bid}&select=telegram_user_id,first_name,status,error,sent_at&order=id.asc&limit=10000`
+      `casper_broadcast_targets?broadcast_id=eq.${bid}&select=telegram_user_id,first_name,status,error,sent_at&order=id.asc&limit=10000`
     )) || [];
   const lines = [["telegram_user_id", "first_name", "status", "error", "sent_at"].join(",")];
   for (const r of rows) {
@@ -1929,19 +2032,19 @@ async function runCron(env, ctx) {
   const due =
     (await dbRequest(
       env,
-      `maz_broadcasts?status=eq.scheduled&scheduled_at=lte.${encodeURIComponent(nowIso)}&select=*`
+      `casper_broadcasts?status=eq.scheduled&scheduled_at=lte.${encodeURIComponent(nowIso)}&select=*`
     )) || [];
   for (const b of due) {
-    const existing = await dbCount(env, "maz_broadcast_targets", `broadcast_id=eq.${b.id}`).catch(() => 0);
+    const existing = await dbCount(env, "casper_broadcast_targets", `broadcast_id=eq.${b.id}`).catch(() => 0);
     if (existing === 0) await populateTargetsForBroadcast(env, b).catch(() => {});
-    await dbRequest(env, `maz_broadcasts?id=eq.${b.id}`, {
+    await dbRequest(env, `casper_broadcasts?id=eq.${b.id}`, {
       method: "PATCH",
       headers: { Prefer: "return=minimal" },
       body: JSON.stringify({ status: "sending", started_at: nowIso, updated_at: nowIso }),
     });
   }
 
-  const active = (await dbRequest(env, "maz_broadcasts?status=eq.sending&select=id&limit=3")) || [];
+  const active = (await dbRequest(env, "casper_broadcasts?status=eq.sending&select=id&limit=3")) || [];
   for (const b of active) {
     await processBroadcastTick(env, b.id, 22);
   }
@@ -2096,18 +2199,13 @@ async function apiBotTestChannel(env) {
 async function apiSettingsTest(env, ctx) {
   const adminChat = await kvGet(env, "admin_chat");
   if (!adminChat) return jsonErr("ابتدا شناسه عددی تلگرام را ذخیره کنید.", 400);
-  const r = await telegramRaw(env, "sendMessage", {
-    chat_id: adminChat,
-    text: "اتصال پنل مدیریت کاسپیر به حساب تلگرام شما با موفقیت آزمایش شد.",
+  const delivery = await deliverMessageNowOrRelay(env, ctx, adminChat, "settings_test", {
+    text: "✅ اتصال پنل مدیریت کاسپیر به حساب تلگرام شما با موفقیت آزمایش و تایید شد.",
   });
-  if (!r.ok) {
-    await enqueueOutbox(env, adminChat, "settings_test", {
-      text: "اتصال پنل مدیریت کاسپیر به حساب تلگرام شما با موفقیت آزمایش شد.",
-    });
-    await scheduleRelayAndDrain(env, ctx);
-    return J({ ok: true, queued: true });
+  if (delivery.blocked) {
+    return jsonErr("کاربر یا ادمین هنوز ربات را /start نزده یا ربات مسدود است.", 400);
   }
-  return J({ ok: true });
+  return J({ ok: true, delivered_now: delivery.delivered_now, queued: !delivery.delivered_now });
 }
 
 async function apiBotPolling(env, admin) {
@@ -2169,10 +2267,15 @@ async function apiBotCommands(env, admin) {
   await telegramCall(env, "setMyCommands", {
     commands: [
       { command: "start", description: "شروع گزینش و ورود به کاسپیر" },
-      { command: "me", description: "مشاهده پرونده و باز کردن برنامه" },
+      { command: "status", description: "مشاهده پرونده و باز کردن برنامه" },
+      { command: "medals", description: "مشاهده نشان‌های فلزی و پیشرفت" },
       { command: "invite", description: "دریافت رمز دعوت اختصاصی" },
+      { command: "notes", description: "یادداشت‌های سریع کارپوشه" },
+      { command: "rules", description: "مطالعه قوانین و تعهدنامه کاسپیر" },
       { command: "apk", description: "دریافت اپلیکیشن اندروید کاسپیر" },
-      { command: "site", description: "باز کردن وب‌سایت کاسپیر" },
+      { command: "channel", description: "کانال رسمی کاسپیر" },
+      { command: "support", description: "ارسال پیام مستقیم به تیم گزینش" },
+      { command: "help", description: "راهنمای کامل ربات و مراحل" },
       { command: "stop", description: "لغو عضویت و پاک‌سازی اطلاعات" },
     ],
   });
@@ -2182,12 +2285,13 @@ async function apiBotCommands(env, admin) {
 
 async function apiBotTexts(env, admin) {
   await telegramCall(env, "setMyShortDescription", {
-    short_description: "کاسپیر · درگاه گزینشی، کلکسیون نشان‌های فلزی و نسخه اصلی اندروید",
+    short_description: "✨ کاسپیر · درگاه گزینشی، کلکسیون نشان‌های فلزی و نسخه اصلی اندروید",
   });
   await telegramCall(env, "setMyDescription", {
     description:
-      "به درگاه رسمی گزینش و برنامه کاسپیر خوش آمدید.\n" +
-      "پذیرش در هر روز محدود به ۰ تا ۳ نفر پس از بررسی هدف، انگیزه و سوابق واقعی است. نسخه بومی اندروید (/apk) و مینی‌اپ همواره در دسترس شماست.",
+      "🌿 به درگاه رسمی گزینش و برنامه کاسپیر خوش آمدید.\n\n" +
+      "🎯 پذیرش هر روز محدود به ۰ تا ۳ نفر بر پایه هدف، انگیزه و تعهد واقعی است.\n" +
+      "📱 مینی‌اپ اختصاصی و نسخه بومی اندروید (/apk) همیشه در دسترس شماست.",
   });
   await writeAudit(env, admin.label, "bot_set_texts", null, {});
   return J({ ok: true });
@@ -2195,7 +2299,7 @@ async function apiBotTexts(env, admin) {
 
 async function apiAudit(env) {
   try {
-    const rows = (await dbRequest(env, "maz_audit_log?select=*&order=created_at.desc&limit=50")) || [];
+    const rows = (await dbRequest(env, "casper_audit_log?select=*&order=created_at.desc&limit=50")) || [];
     return J({ rows });
   } catch (e) {
     if (!e?.missingTable) throw e;
@@ -2372,17 +2476,17 @@ async function dbCount(env, table, query = "") {
 }
 
 const kvGet = async (env, key) =>
-  (await dbRequest(env, `maz_kv?key=eq.${encodeURIComponent(key)}&select=value`))?.[0]?.value ?? null;
+  (await dbRequest(env, `casper_kv?key=eq.${encodeURIComponent(key)}&select=value`))?.[0]?.value ?? null;
 async function kvGetMany(env, keys) {
   if (!keys.length) return {};
   const list = keys.map((k) => encodeURIComponent(k)).join(",");
-  const rows = (await dbRequest(env, `maz_kv?key=in.(${list})&select=key,value`)) || [];
+  const rows = (await dbRequest(env, `casper_kv?key=in.(${list})&select=key,value`)) || [];
   const out = {};
   for (const r of rows) out[r.key] = r.value;
   return out;
 }
 const kvSet = (env, key, value) =>
-  dbRequest(env, "maz_kv?on_conflict=key", {
+  dbRequest(env, "casper_kv?on_conflict=key", {
     method: "POST",
     headers: { Prefer: "resolution=merge-duplicates,return=minimal" },
     body: JSON.stringify({ key, value: String(value), updated_at: new Date().toISOString() }),
@@ -2417,14 +2521,14 @@ function mergeUserMeta(sqlRow, metaRaw) {
 
 async function dbGetUserAdmin(env, id) {
   const [rows, metaRaw] = await Promise.all([
-    dbRequest(env, `maz_waitlist?telegram_user_id=eq.${encodeURIComponent(id)}&select=*`),
+    dbRequest(env, `casper_members?telegram_user_id=eq.${encodeURIComponent(id)}&select=*`),
     kvGet(env, `u_meta:${id}`).catch(() => null),
   ]);
   return mergeUserMeta(rows?.[0] || null, metaRaw);
 }
 
 async function fetchWaitlistMerged(env, query) {
-  const sqlRows = (await dbRequest(env, `maz_waitlist?${query}&select=*`)) || [];
+  const sqlRows = (await dbRequest(env, `casper_members?${query}&select=*`)) || [];
   if (!sqlRows.length) return [];
   const keys = sqlRows.map((r) => `u_meta:${r.telegram_user_id}`);
   const metas = {};
@@ -2437,7 +2541,7 @@ async function fetchWaitlistMerged(env, query) {
 }
 
 async function dbPatchUserAdmin(env, id, patch) {
-  const q = `maz_waitlist?telegram_user_id=eq.${encodeURIComponent(String(id))}`;
+  const q = `casper_members?telegram_user_id=eq.${encodeURIComponent(String(id))}`;
   let activePatch = { ...patch };
   const stripped = {};
   let sqlRows = null;
@@ -2497,7 +2601,7 @@ async function writeAudit(env, adminEmail, action, targetId, details) {
     details: details || {},
   };
   try {
-    await dbRequest(env, "maz_audit_log", {
+    await dbRequest(env, "casper_audit_log", {
       method: "POST",
       headers: { Prefer: "return=minimal" },
       body: JSON.stringify(row),
@@ -2672,81 +2776,112 @@ html.dark{
   }
 }
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
-html,body{margin:0;background:radial-gradient(70% 40% at 50% -10%,var(--acc-tint),transparent 62%),var(--bg);color:var(--tx)}
-body{font:14.5px/1.8 "Vazirmatn",-apple-system,BlinkMacSystemFont,"SF Pro Text",Tahoma,sans-serif;padding-bottom:calc(96px + env(safe-area-inset-bottom));min-height:100vh;-webkit-font-smoothing:antialiased}
-.top{position:sticky;top:0;z-index:8;display:flex;align-items:center;gap:10px;padding:max(12px,env(safe-area-inset-top)) 18px 12px;background:var(--dock);backdrop-filter:blur(22px) saturate(165%);-webkit-backdrop-filter:blur(22px) saturate(165%);border-bottom:1px solid var(--ln)}
-.wm{font-weight:800;font-size:15px;color:var(--tx);display:inline-flex;align-items:center;gap:7px}
+html,body{margin:0;overflow-x:hidden;background:radial-gradient(70% 40% at 50% -10%,var(--acc-tint),transparent 62%),var(--bg);color:var(--tx)}
+body{font:14.5px/1.75 "Vazirmatn",-apple-system,BlinkMacSystemFont,"SF Pro Text",Tahoma,sans-serif;padding-bottom:calc(96px + env(safe-area-inset-bottom));min-height:100vh;-webkit-font-smoothing:antialiased}
+.top{position:sticky;top:0;z-index:8;display:flex;align-items:center;gap:8px;padding:max(10px,env(safe-area-inset-top)) 14px 10px;background:var(--dock);backdrop-filter:blur(22px) saturate(165%);-webkit-backdrop-filter:blur(22px) saturate(165%);border-bottom:1px solid var(--ln)}
+.wm{font-weight:800;font-size:15px;color:var(--tx);display:inline-flex;align-items:center;gap:7px;flex-shrink:0}
 .wm i{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--acc);box-shadow:0 0 0 4px var(--acc-tint)}
-.top .sub{color:var(--mu);font-size:12.5px;flex:1}
-.top a,.top button.ghost{color:var(--tx);font-size:12px;text-decoration:none;border:1px solid var(--ln);background:var(--s2);border-radius:999px;padding:4px 14px;min-height:34px;display:inline-flex;align-items:center;font-weight:600}
-main{max-width:1020px;margin:0 auto;padding:18px 16px 34px}
+.top .sub{color:var(--mu);font-size:12px;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.top a,.top button.ghost{color:var(--tx);font-size:12px;text-decoration:none;border:1px solid var(--ln);background:var(--s2);border-radius:999px;padding:4px 13px;min-height:36px;display:inline-flex;align-items:center;font-weight:600;flex-shrink:0}
+main{max-width:1020px;margin:0 auto;padding:12px 12px 28px}
 section.v[hidden]{display:none}
-h2{font-size:16px;font-weight:700;margin:0 0 10px;letter-spacing:-.01em;color:var(--tx)}
-h3{font-size:13px;margin:14px 0 6px;color:var(--mu);font-weight:600}
-.card,.dossier,.stat{background:var(--glass);backdrop-filter:blur(22px) saturate(165%);-webkit-backdrop-filter:blur(22px) saturate(165%);border:1px solid var(--ln);border-radius:24px;padding:18px;margin-bottom:14px;box-shadow:var(--shadow)}
+h2{font-size:15.5px;font-weight:700;margin:0 0 8px;letter-spacing:-.01em;color:var(--tx)}
+h3{font-size:13px;margin:12px 0 6px;color:var(--mu);font-weight:600}
+.card,.dossier,.stat{background:var(--glass);backdrop-filter:blur(22px) saturate(165%);-webkit-backdrop-filter:blur(22px) saturate(165%);border:1px solid var(--ln);border-radius:22px;padding:14px;margin-bottom:12px;box-shadow:var(--shadow)}
 .mu{color:var(--mu);font-size:12.5px}.mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px}
 .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
-.grid4{display:grid;grid-template-columns:repeat(2,1fr);gap:12px;margin-bottom:14px}
-.stat{padding:15px 16px;margin-bottom:0}
-.stat b{display:block;font-size:26px;line-height:1.2;font-variant-numeric:tabular-nums;color:var(--tx);letter-spacing:-.02em}
+.ctrl-grid{display:grid;grid-template-columns:1fr;gap:10px;border-top:1px solid var(--ln);padding-top:12px;margin-top:10px}
+.ctrl-field{display:flex;flex-direction:column;gap:4px;min-width:0}
+.ctrl-field label{font-size:12px;color:var(--mu);font-weight:600}
+.chips-scroll{display:flex;gap:7px;flex-wrap:wrap;align-items:center}
+.grid4{display:grid;grid-template-columns:repeat(2,1fr);gap:10px;margin-bottom:12px}
+.stat{padding:14px;margin-bottom:0}
+.stat b{display:block;font-size:24px;line-height:1.2;font-variant-numeric:tabular-nums;color:var(--tx);letter-spacing:-.02em}
 .stat span{color:var(--mu);font-size:12px}
 button,input,select,textarea{font:inherit;color:var(--tx)}
-button{min-height:42px;background:var(--s2);border:1px solid var(--ln);border-radius:999px;padding:7px 16px;cursor:pointer;font-weight:600;transition:transform .3s var(--spring),border-color .18s,opacity .18s}
+button{min-height:42px;background:var(--s2);border:1px solid var(--ln);border-radius:999px;padding:7px 14px;cursor:pointer;font-weight:600;font-size:13px;transition:transform .28s var(--spring),border-color .18s,opacity .18s}
 button:active:not(:disabled){transform:scale(.965)}
 button.p{background:var(--acc);color:#FFFFFF;border:0;font-weight:700;box-shadow:0 8px 18px -8px rgba(0,113,227,.45)}
 button.ok{background:var(--ok-bg);border:1px solid var(--ok-border);color:var(--ok);font-weight:700}
 button.d{border:1px solid var(--bad-border);color:var(--bad);background:var(--bad-bg)}
 button:disabled{opacity:.45;cursor:default}
 button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
-input,select,textarea{width:100%;background:var(--field);border:1px solid var(--ln2);border-radius:16px;padding:10px 14px;transition:border-color .2s,box-shadow .2s}
+input,select,textarea{width:100%;background:var(--field);border:1px solid var(--ln2);border-radius:16px;padding:10px 13px;transition:border-color .2s,box-shadow .2s}
 input:focus,select:focus,textarea:focus{border-color:var(--acc);box-shadow:0 0 0 3px var(--acc-tint)}
 textarea{min-height:105px;resize:vertical}
-.chip{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--ln);border-radius:999px;padding:5px 14px;cursor:pointer;background:var(--s1);min-height:36px;user-select:none;font-size:12.5px;color:var(--tx2)}
+.chip{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--ln);border-radius:999px;padding:5px 13px;cursor:pointer;background:var(--s1);min-height:38px;user-select:none;font-size:12.5px;color:var(--tx2)}
 .chip[aria-pressed=true],.chip.on{background:var(--acc-tint);border-color:var(--acc-border);color:var(--acc);font-weight:700}
 .chip input{width:auto;accent-color:var(--acc)}
-.badge{display:inline-block;border:1px solid var(--ln);border-radius:999px;padding:2px 10px;font-size:11.5px;color:var(--mu);background:var(--s2)}
+.badge{display:inline-block;border:1px solid var(--ln);border-radius:999px;padding:2px 9px;font-size:11px;color:var(--mu);background:var(--s2);margin:1px 0}
 .badge.admitted,.badge.verified{border-color:var(--ok-border);color:var(--ok);background:var(--ok-bg)}
 .badge.ready_for_admin,.badge.invited_scr{border-color:var(--acc-border);color:var(--acc);background:var(--acc-tint)}
 .badge.needs_evidence{border-color:var(--warn-border);color:var(--warn);background:var(--warn-bg)}
 .badge.rejected,.badge.declined{border-color:var(--bad-border);color:var(--bad);background:var(--bad-bg)}
 .bar{height:4px;border-radius:999px;background:var(--ln);overflow:hidden}
 .bar i{display:block;height:100%;background:var(--acc);border-radius:999px;transition:width .5s var(--ease)}
-.dossier-head{display:flex;justify-content:space-between;align-items:flex-start;gap:10px;flex-wrap:wrap;padding-bottom:12px;border-bottom:1px solid var(--ln)}
-.score-pill{display:inline-flex;gap:10px;background:var(--field);border:1px solid var(--ln);border-radius:999px;padding:4px 12px;font-size:12px}
+.dossier-head{display:flex;justify-content:space-between;align-items:flex-start;gap:10px;flex-wrap:wrap;padding-bottom:10px;border-bottom:1px solid var(--ln)}
+.score-pill{display:flex;gap:10px;justify-content:space-between;width:100%;background:var(--field);border:1px solid var(--ln);border-radius:14px;padding:6px 12px;font-size:12px}
 .score-pill b{color:var(--acc)}
 .qa-grid{display:grid;grid-template-columns:1fr;gap:10px;margin:12px 0}
-.qa-item{border-inline-start:2.5px solid var(--acc);padding:2px 12px 2px 0}
+.qa-item{border-inline-start:2.5px solid var(--acc);padding:2px 11px 2px 0}
 .qa-item label{display:block;font-size:11.5px;color:var(--acc);font-weight:700;margin-bottom:2px}
 .qa-item p{margin:0;font-size:13px;white-space:pre-wrap;word-break:break-word;color:var(--tx)}
+.acts{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-top:12px}
+.acts button{min-height:42px;padding:7px 10px;font-size:12.5px;white-space:normal;line-height:1.35}
+.acts button.span2{grid-column:1/-1}
 .hrow{display:flex;gap:10px;padding:9px 0;border-bottom:1px solid var(--ln);align-items:flex-start}
 .hrow:last-child{border:0}
 .hi{width:24px;height:24px;border-radius:50%;display:grid;place-items:center;font-size:12px;flex:none;margin-top:2px;font-weight:700}
 .hi.ok{background:var(--ok-bg);color:var(--ok)}.hi.no{background:var(--bad-bg);color:var(--bad)}
 .hrow p{margin:0;font-size:12.5px;color:var(--mu)}
-.fun{display:grid;grid-template-columns:108px 1fr 44px;gap:10px;align-items:center;margin:7px 0}
+.fun{display:grid;grid-template-columns:96px 1fr 40px;gap:8px;align-items:center;margin:7px 0;font-size:12.5px}
 .spark{display:flex;align-items:flex-end;gap:4px;height:66px;margin-top:8px}.spark i{flex:1;background:var(--acc);border-radius:4px 4px 0 0;min-height:3px;opacity:.85}
-.u{display:grid;grid-template-columns:1fr auto;gap:6px 10px;padding:15px 16px;border:1px solid var(--ln);border-radius:22px;margin-bottom:10px;background:var(--glass);box-shadow:var(--shadow)}
-.u .ua{grid-column:1/-1;display:flex;gap:6px;flex-wrap:wrap}.u .ua button{min-height:36px;font-size:12.5px;padding:4px 12px}
-.bc{padding:15px 16px;border:1px solid var(--ln);border-radius:22px;margin-bottom:10px;background:var(--glass)}.bc .ba{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px}.bc .ba button{min-height:36px;font-size:12.5px;padding:4px 12px}
+.u{display:grid;grid-template-columns:1fr;gap:8px;padding:14px;border:1px solid var(--ln);border-radius:20px;margin-bottom:10px;background:var(--glass);box-shadow:var(--shadow)}
+.u .ua{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px}.u .ua button{min-height:40px;font-size:12px;padding:5px 10px}.u .ua button.span2{grid-column:1/-1}
+.bc{padding:14px;border:1px solid var(--ln);border-radius:20px;margin-bottom:10px;background:var(--glass)}.bc .ba{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px}.bc .ba button{min-height:38px;font-size:12.5px;padding:5px 12px}
 .thumb{max-width:120px;max-height:120px;border-radius:16px;border:1px solid var(--ln);display:block;margin-top:8px}
-.tabs{position:fixed;left:50%;bottom:max(12px,env(safe-area-inset-bottom));transform:translateX(-50%);width:calc(100% - 24px);max-width:480px;z-index:9;display:grid;grid-template-columns:repeat(5,1fr);gap:3px;padding:5px;border-radius:999px;background:var(--dock);backdrop-filter:blur(26px) saturate(180%);-webkit-backdrop-filter:blur(26px) saturate(180%);border:1px solid var(--ln);box-shadow:var(--shadow)}
-.tabs button{border:0;background:transparent;border-radius:999px;min-height:48px;color:var(--mu);font-size:11.5px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;padding:4px 2px;transition:background .25s var(--ease),color .2s}
+.tabs{position:fixed;left:50%;bottom:max(10px,env(safe-area-inset-bottom));transform:translateX(-50%);width:calc(100% - 18px);max-width:480px;z-index:9;display:grid;grid-template-columns:repeat(5,1fr);gap:2px;padding:5px;border-radius:999px;background:var(--dock);backdrop-filter:blur(26px) saturate(180%);-webkit-backdrop-filter:blur(26px) saturate(180%);border:1px solid var(--ln);box-shadow:var(--shadow)}
+.tabs button{border:0;background:transparent;border-radius:999px;min-height:52px;color:var(--mu);font-size:10.5px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;padding:4px 2px;transition:background .25s var(--ease),color .2s}
+.tabs button svg{width:18px;height:18px;stroke:currentColor;stroke-width:1.9;fill:none;stroke-linecap:round;stroke-linejoin:round;flex:none}
 .tabs button[aria-current=true]{background:var(--acc-tint);color:var(--acc);font-weight:700}
 .modal-bg{position:fixed;inset:0;z-index:30;background:rgba(0,0,0,.46);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);display:grid;place-items:center;padding:16px}
 .modal-bg[hidden]{display:none}
-.modal-box{width:100%;max-width:460px;background:var(--s1);border:1px solid var(--ln);border-radius:26px;padding:18px;max-height:86vh;display:flex;flex-direction:column;gap:10px;box-shadow:var(--shadow)}
-.chat-list{max-height:280px;overflow-y:auto;display:flex;flex-direction:column;gap:8px;padding:6px 0}
-.chat-msg{padding:10px 13px;border-radius:18px;font-size:13px;max-width:86%;word-break:break-word;white-space:pre-wrap;line-height:1.7}
+.modal-box{width:100%;max-width:460px;background:var(--s1);border:1px solid var(--ln);border-radius:26px;padding:18px;max-height:86vh;overflow-y:auto;display:flex;flex-direction:column;gap:10px;box-shadow:var(--shadow)}
+.chat-list{max-height:260px;overflow-y:auto;display:flex;flex-direction:column;gap:8px;padding:6px 0}
+.chat-msg{padding:10px 13px;border-radius:18px;font-size:13px;max-width:88%;word-break:break-word;white-space:pre-wrap;line-height:1.7}
 .chat-msg.admin{align-self:flex-start;background:var(--acc-tint);border:1px solid var(--acc-border);border-bottom-right-radius:6px}
 .chat-msg.member{align-self:flex-end;background:var(--s2);border:1px solid var(--ln);border-bottom-left-radius:6px}
 .chat-msg small{display:block;font-size:10.5px;color:var(--mu);margin-top:3px}
-#toast{position:fixed;left:50%;bottom:calc(88px + env(safe-area-inset-bottom));transform:translateX(-50%);background:var(--tx);color:var(--bg);border-radius:999px;padding:9px 18px;font-weight:700;z-index:40;max-width:90vw;box-shadow:0 12px 30px rgba(0,0,0,.28)}
+#toast{position:fixed;left:50%;bottom:calc(88px + env(safe-area-inset-bottom));transform:translateX(-50%);background:var(--tx);color:var(--bg);border-radius:999px;padding:9px 18px;font-weight:700;z-index:40;max-width:92vw;text-align:center;font-size:13px;box-shadow:0 12px 30px rgba(0,0,0,.28)}
 #toast.bad{background:var(--bad);color:#fff}
 #toast[hidden]{display:none}
-#auth-gate{position:fixed;inset:0;z-index:35;background:var(--bg);display:grid;place-items:center;padding:24px;text-align:center}
+#auth-gate{position:fixed;inset:0;z-index:35;background:var(--bg);display:grid;place-items:center;padding:18px;text-align:center}
 #auth-gate[hidden]{display:none}
 details{margin:8px 0}summary{cursor:pointer;color:var(--mu)}
-@media(min-width:900px){body{padding:0 0 34px 0}.tabs{position:sticky;top:59px;left:auto;bottom:auto;transform:none;width:auto;max-width:none;border-radius:0;grid-template-columns:repeat(5,auto);justify-content:center;gap:6px;border:0;border-bottom:1px solid var(--ln);background:var(--dock);padding:8px;box-shadow:none}.tabs button{min-height:40px;flex-direction:row;gap:8px;padding:0 16px;border-radius:999px}.grid4{grid-template-columns:repeat(4,1fr)}.qa-grid{grid-template-columns:repeat(2,1fr)}#toast{bottom:24px}.u{grid-template-columns:1.2fr 1fr auto}.u .ua{grid-column:auto}}
+@media(max-width:899px){input,select,textarea{font-size:16px}}
+@media(max-width:720px){
+ .chips-scroll{flex-wrap:nowrap;overflow-x:auto;-webkit-overflow-scrolling:touch;padding-bottom:4px;scrollbar-width:none}
+ .chips-scroll::-webkit-scrollbar{display:none}
+ .chips-scroll .chip{flex:none;white-space:nowrap}
+ .modal-bg{align-items:end;justify-items:stretch;padding:0}
+ .modal-box{max-width:none;border-radius:26px 26px 0 0;max-height:88dvh;padding:14px 16px calc(16px + env(safe-area-inset-bottom))}
+ .modal-box::before{content:"";display:block;width:36px;height:4px;border-radius:999px;background:var(--ln2);margin:0 auto 4px;flex:none}
+}
+@media(min-width:900px){
+ main{padding:18px 16px 34px}
+ .card,.dossier,.stat{border-radius:24px;padding:18px;margin-bottom:14px}
+ body{padding:0 0 34px 0}
+ .tabs{position:sticky;top:57px;left:auto;bottom:auto;transform:none;width:auto;max-width:none;border-radius:0;grid-template-columns:repeat(5,auto);justify-content:center;gap:6px;border:0;border-bottom:1px solid var(--ln);background:var(--dock);padding:8px;box-shadow:none}
+ .tabs button{min-height:40px;flex-direction:row;gap:7px;padding:0 15px;border-radius:999px;font-size:13px}
+ .ctrl-grid{grid-template-columns:1fr 1fr auto;align-items:end}
+ .score-pill{width:auto;border-radius:999px;padding:4px 12px}
+ .acts{display:flex;flex-wrap:wrap}
+ .grid4{grid-template-columns:repeat(4,1fr)}
+ .qa-grid{grid-template-columns:repeat(3,1fr)}
+ #toast{bottom:24px}
+ .u{grid-template-columns:1.2fr 1fr auto}
+ .u .ua{display:flex;flex-wrap:wrap;grid-column:auto}
+}
 </style>
 </head>
 <body>
@@ -2766,24 +2901,24 @@ details{margin:8px 0}summary{cursor:pointer;color:var(--mu)}
 
 <header class="top"><span class="wm"><i></i>کاسپیر</span><span class="sub">میز گزینش و مدیریت</span><a href="/logout">خروج</a></header>
 <nav class="tabs" aria-label="بخش‌ها">
- <button data-t="curation">گزینش</button>
- <button data-t="users">اعضا و رله</button>
- <button data-t="msg">همگانی</button>
- <button data-t="health">صف و سلامت</button>
- <button data-t="set">تنظیمات</button>
+ <button data-t="curation"><svg viewBox="0 0 24 24"><path d="M9 12l2 2 4-4"/><circle cx="12" cy="12" r="9"/></svg><span>گزینش</span></button>
+ <button data-t="users"><svg viewBox="0 0 24 24"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg><span>اعضا</span></button>
+ <button data-t="msg"><svg viewBox="0 0 24 24"><path d="M22 2L11 13"/><path d="M22 2l-7 20-4-9-9-4 20-7z"/></svg><span>همگانی</span></button>
+ <button data-t="health"><svg viewBox="0 0 24 24"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg><span>صف و سلامت</span></button>
+ <button data-t="set"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 0 1 0 4h-.09c-.66 0-1.25.4-1.51 1z"/></svg><span>تنظیمات</span></button>
 </nav>
 
 <main>
 <section class="v" id="v-curation">
  <div class="card">
-  <div class="row" style="justify-content:space-between">
-   <div>
+  <div class="row" style="justify-content:space-between;align-items:flex-end">
+   <div style="flex:1 1 200px">
     <h2 style="margin:0">سهمیه پذیرش روزانه (۰ تا ۳ نفر)</h2>
     <div class="mu" id="cur-quota-sub">در حال دریافت وضعیت سهمیه امروز...</div>
    </div>
-   <div class="row">
-    <span class="mu">سقف مجاز روزانه:</span>
-    <select id="cur-cap" style="width:auto;min-width:92px">
+   <div style="min-width:112px">
+    <label for="cur-cap" class="mu" style="display:block;font-size:11.5px;margin-bottom:3px">سقف روزانه</label>
+    <select id="cur-cap">
      <option value="0">۰ نفر</option>
      <option value="1">۱ نفر</option>
      <option value="2">۲ نفر</option>
@@ -2791,18 +2926,18 @@ details{margin:8px 0}summary{cursor:pointer;color:var(--mu)}
     </select>
    </div>
   </div>
-  <div class="bar" style="margin:10px 0 12px"><i id="cur-quota-bar" style="width:0%"></i></div>
-  <div class="row" style="justify-content:space-between;border-top:1px solid var(--ln);padding-top:10px;gap:10px">
-   <div class="row">
-    <span class="mu">مرحله پرسش‌نامه:</span>
-    <select id="intake-phase" style="width:auto;min-width:210px">
+  <div class="bar" style="margin:10px 0 4px"><i id="cur-quota-bar" style="width:0%"></i></div>
+  <div class="ctrl-grid">
+   <div class="ctrl-field">
+    <label for="intake-phase">مرحله پرسش‌نامه</label>
+    <select id="intake-phase">
      <option value="verify_only">فقط تایید هویت و امضای قوانین (پرسش‌نامه بسته)</option>
      <option value="screening_open">گشایش پرسش‌نامه برای همه</option>
     </select>
    </div>
-   <div class="row">
-    <span class="mu">انتشار نسخه اصلی:</span>
-    <select id="rel-mode" style="width:auto;min-width:190px">
+   <div class="ctrl-field">
+    <label for="rel-mode">انتشار نسخه اصلی</label>
+    <select id="rel-mode">
      <option value="pre_launch_curated">پیش‌انتشار گزینشی (باز فقط با اجازه ادمین)</option>
      <option value="open_to_admitted">گشایش عمومی برای پذیرفته‌شدگان</option>
     </select>
@@ -2813,10 +2948,10 @@ details{margin:8px 0}summary{cursor:pointer;color:var(--mu)}
 
  <div class="card">
   <div class="row" style="margin-bottom:8px">
-   <input id="cq" type="search" placeholder="جستجوی نام، نام‌کاربری یا شناسه تلگرام" style="flex:1 1 220px">
-   <button id="cref">بروزرسانی</button>
+   <input id="cq" type="search" placeholder="جستجوی نام، نام‌کاربری یا شناسه تلگرام" style="flex:1 1 200px">
+   <button id="cref" style="flex:none">بروزرسانی</button>
   </div>
-  <div class="row" id="cfilters"></div>
+  <div class="chips-scroll" id="cfilters"></div>
  </div>
  <div id="clist"></div>
 </section>
@@ -2824,8 +2959,8 @@ details{margin:8px 0}summary{cursor:pointer;color:var(--mu)}
 <section class="v" id="v-users" hidden>
  <div class="card">
   <input id="uq" type="search" placeholder="جستجو: نام، یوزرنیم یا شناسه تلگرام" aria-label="جستجو">
-  <div class="row" style="margin-top:8px" id="uf"></div>
-  <div class="row" style="margin-top:8px"><button id="ux">دریافت فایل CSV</button></div>
+  <div class="chips-scroll" style="margin-top:8px" id="uf"></div>
+  <div class="row" style="margin-top:8px"><button id="ux" style="width:100%">دریافت فایل CSV</button></div>
  </div>
  <div id="ul"></div>
  <div class="row" style="justify-content:space-between"><button id="un">بعدی</button><span class="mu" id="ui"></span><button id="up">قبلی</button></div>
@@ -2990,7 +3125,7 @@ try{matchMedia("(prefers-color-scheme: dark)").addEventListener("change",syncThe
 function authHeaders(base){
  var h={};
  for(var k in (base||{}))h[k]=base[k];
- h["X-MAZ-Admin"]="1";
+ h["X-Caspier-Admin"]="1";
  if(authToken)h["Authorization"]="Bearer "+authToken;
  return h;
 }
@@ -3007,7 +3142,7 @@ function tryTelegramLogin(){
  var init=(tg&&tg.initData)||extractTgDataSync();
  if(!init)return Promise.resolve(false);
  try{if(tg){tg.ready();tg.expand();syncTheme()}}catch(e){}
- var hdrs={"Content-Type":"application/json","X-MAZ-Admin":"1"};
+ var hdrs={"Content-Type":"application/json","X-Caspier-Admin":"1"};
  var b64=b64uStr(init);
  if(b64)hdrs["X-Tg-InitData-B64"]=b64;
  return fetch("/api/auth/telegram",{
@@ -3032,7 +3167,7 @@ function loginWithManualToken(raw){
  if(!val){toast("لینک یا توکن ورود را وارد کنید.",true);return Promise.resolve(false)}
  return fetch("/api/auth/token",{
   method:"POST",
-  headers:{"Content-Type":"application/json","X-MAZ-Admin":"1"},
+  headers:{"Content-Type":"application/json","X-Caspier-Admin":"1"},
   body:JSON.stringify({token:val})
  }).then(function(r){
   return r.json().catch(function(){return{}}).then(function(d){
@@ -3098,6 +3233,11 @@ function openTextModal(title,desc,placeholder,multiline,initial,okLabel,fn){
  $("#modal").hidden=false;
  setTimeout(function(){(multiline?$("#m-text"):$("#m-input")).focus()},50);
 }
+function notifyDelivery(res, okText){
+ if(res&&res.blocked){toast(res.delivery_error||"ارسال به تلگرام مسدود است (کاربر ربات را /start نزده).",true);return}
+ if(res&&res.delivered_now===false){toast(okText+" (در صف ارسال قرار گرفت)");return}
+ toast(okText+" · تحویل فوری ✓");
+}
 function openRelayModal(userId,userName){
  $("#m-title").textContent="ارتباط مستقیم با "+(userName||userId);
  $("#m-desc").textContent="پیام‌های این بخش در رله داخلی ذخیره و هم‌زمان از طریق ربات به تلگرام کاربر ارسال می‌شود.";
@@ -3122,16 +3262,16 @@ function openRelayModal(userId,userName){
  modalCb=function(){
   var txt=$("#m-text").value.trim();
   if(!txt){toast("متن پیام خالی است.",true);return}
-  api("/api/relay/"+encodeURIComponent(userId)+"/reply",{json:{text:txt}}).then(function(){
-   $("#m-text").value="";toast("ارسال و در رله ثبت شد ✓");loadMsgs();
+  api("/api/relay/"+encodeURIComponent(userId)+"/reply",{json:{text:txt}}).then(function(res){
+   $("#m-text").value="";notifyDelivery(res,"پیام ثبت شد");loadMsgs();
   }).catch(fail);
  };
  $("#modal").hidden=false;
 }
 
 var L={invited:"دعوت‌شده",awaiting_contact:"منتظر شماره",awaiting_otp:"منتظر کد",verified:"احرازشده",declined:"لغوشده"},FUN=["invited","awaiting_contact","verified","declined"];
-var SL={not_started:"تایید هویت",q_goal:"سوال ۱",q_motivation:"سوال ۲",q_evidence:"سوال ۳",q_commitment:"سوال ۴",under_review:"در حال تحلیل",needs_evidence:"نیازمند شواهد",ready_for_admin:"آماده تصمیم",admitted:"پذیرفته‌شده",rejected:"ردشده"};
-var CF=[["verified_waiting","تاییدشده · منتظر انتخاب"],["ready_for_admin","آماده تصمیم"],["needs_evidence","نیازمند شواهد"],["admitted","پذیرفته‌شده"],["in_progress","در حال تکمیل"],["rejected","ردشده"],["all","همه"]];
+var SL={not_started:"تایید هویت",q_goal:"سوال ۱",q_motivation:"سوال ۲",q_evidence:"سوال ۳",q_commitment:"سوال ۳",under_review:"در حال تحلیل",needs_evidence:"نیازمند توضیح بیشتر",ready_for_admin:"آماده تصمیم",admitted:"پذیرفته‌شده",rejected:"ردشده"};
+var CF=[["verified_waiting","تاییدشده · منتظر انتخاب"],["ready_for_admin","آماده تصمیم"],["needs_evidence","نیازمند تکمیل"],["admitted","پذیرفته‌شده"],["in_progress","در حال تکمیل"],["rejected","ردشده"],["all","همه"]];
 
 /* ---------- tabs ---------- */
 function go(id){
@@ -3196,7 +3336,7 @@ function curation(){
    left.appendChild(el("div","mu mono",(r.username?"@"+r.username+" · ":"")+r.telegram_user_id+" · ثبت: "+fd(r.screening_submitted_at||r.created_at)));
 
    var sc=el("div","score-pill");
-   var sp1=el("span","","سیگنال: ");sp1.appendChild(el("b","",fa(r.signal_score)));
+   var sp1=el("span","","کیفیت پاسخ: ");sp1.appendChild(el("b","",fa(r.signal_score)));
    var sp2=el("span","","هوش مصنوعی: ");sp2.appendChild(el("b","",r.ai_score!=null?fa(r.ai_score):"—"));
    var sp3=el("span","","کل: ");sp3.appendChild(el("b","",fa(r.total_score)+"/۱۰۰"));
    sc.appendChild(sp1);sc.appendChild(sp2);sc.appendChild(sp3);
@@ -3210,42 +3350,42 @@ function curation(){
    }
 
    var qa=el("div","qa-grid");
-   [["هدف مشخص",r.screening_goal],["انگیزه شخصی",r.screening_motivation],["سوابق و شواهد",r.screening_evidence],["تعهد هفتگی",r.screening_commitment]].forEach(function(it){
+   [["هدف مشخص",r.screening_goal],["انگیزه شخصی",r.screening_motivation],["تعهد هفتگی",r.screening_commitment]].forEach(function(it){
     if(!it[1])return;
     var q=el("div","qa-item");q.appendChild(el("label","",it[0]));q.appendChild(el("p","",it[1]));qa.appendChild(q);
    });
    if(qa.childNodes.length)box.appendChild(qa);
 
-   var acts=el("div","row");
+   var acts=el("div","acts");
    if(!r.screening_invited&&r.screening_stage!=="admitted"){
-    var bSel=el("button","p","انتخاب برای پرسش‌نامه (ارسال «شما انتخاب شدید»)");
+    var bSel=el("button","p span2","انتخاب برای پرسش‌نامه (ارسال «شما انتخاب شدید»)");
     bSel.onclick=function(){
-     openTextModal("انتخاب "+ (r.first_name||"")+" برای پرسش‌نامه","با تایید، پرسش‌نامه ۴ مرحله‌ای برای این کاربر باز شده و پیام «شما انتخاب شدید!» برای او ارسال می‌شود.","یادداشت اختصاصی برای کاربر (اختیاری)",false,"","ارسال پیام انتخاب و بازکردن پرسش‌نامه",function(note){
-      api("/api/curation/"+r.telegram_user_id+"/decide",{json:{action:"invite_screening",note:note}}).then(function(){toast("انتخاب شد و پیام «شما انتخاب شدید» ارسال شد ✓");curation()}).catch(fail);
+     openTextModal("انتخاب "+ (r.first_name||"")+" برای پرسش‌نامه","با تایید، پرسش‌نامه ۳ مرحله‌ای برای این کاربر باز شده و پیام «شما انتخاب شدید!» برای او ارسال می‌شود.","یادداشت اختصاصی برای کاربر (اختیاری)",false,"","ارسال پیام انتخاب و بازکردن پرسش‌نامه",function(note){
+      api("/api/curation/"+r.telegram_user_id+"/decide",{json:{action:"invite_screening",note:note}}).then(function(res){notifyDelivery(res,"انتخاب و پیام انتخاب ثبت شد");curation()}).catch(fail);
      });
     };
     acts.appendChild(bSel);
    }
    if(r.screening_stage!=="admitted"){
-    var bAdmit=el("button","ok","پذیرش و گشودن اپ اصلی");
+    var bAdmit=el("button","ok span2","پذیرش و گشودن اپ اصلی");
     bAdmit.onclick=function(){
      openTextModal("پذیرش نهایی "+ (r.first_name||""),"با تایید، ۱ سهمیه از سقف روزانه ۰ تا ۳ نفر مصرف شده و دسترسی نسخه اصلی باز می‌شود.","یادداشت خوش‌آمدگویی برای کاربر (اختیاری)",false,"","تایید پذیرش",function(note){
-      api("/api/curation/"+r.telegram_user_id+"/decide",{json:{action:"admit",grant_app_access:true,note:note}}).then(function(){toast("پذیرفته‌شد و به کاربر اطلاع داده شد ✓");curation()}).catch(fail);
+      api("/api/curation/"+r.telegram_user_id+"/decide",{json:{action:"admit",grant_app_access:true,note:note}}).then(function(res){notifyDelivery(res,"پذیرش ثبت و به کاربر اطلاع داده شد");curation()}).catch(fail);
      });
     };
     acts.appendChild(bAdmit);
    }
-   var bEv=el("button","","درخواست شواهد بیشتر");
+   var bEv=el("button","","درخواست تکمیل پاسخ");
    bEv.onclick=function(){
-    openTextModal("درخواست تکمیل شواهد","بازخورد دقیق شما به تلگرام و پرونده کاربر فرستاده می‌شود تا پاسخ را اصلاح کند.","چه مدرک یا توضیحی نیاز است؟",true,r.admin_note||"","ارسال درخواست",function(note){
-     api("/api/curation/"+r.telegram_user_id+"/decide",{json:{action:"needs_evidence",note:note}}).then(function(){toast("درخواست شواهد ارسال شد ✓");curation()}).catch(fail);
+    openTextModal("درخواست تکمیل توضیحات","بازخورد دقیق شما به تلگرام و پرونده کاربر فرستاده می‌شود تا پاسخ را اصلاح کند.","چه توضیح یا جزئیاتی نیاز است؟",true,r.admin_note||"","ارسال درخواست",function(note){
+     api("/api/curation/"+r.telegram_user_id+"/decide",{json:{action:"needs_evidence",note:note}}).then(function(res){notifyDelivery(res,"درخواست تکمیل پاسخ ثبت شد");curation()}).catch(fail);
     });
    };
    acts.appendChild(bEv);
 
    var bToggle=el("button","",r.app_access_granted?"بستن دسترسی اپ":"گشودن مستقیم اپ");
    bToggle.onclick=function(){
-    api("/api/curation/"+r.telegram_user_id+"/decide",{json:{action:r.app_access_granted?"revoke_app":"grant_app"}}).then(function(){toast("وضعیت دسترسی بروزرسانی شد ✓");curation()}).catch(fail);
+    api("/api/curation/"+r.telegram_user_id+"/decide",{json:{action:r.app_access_granted?"revoke_app":"grant_app"}}).then(function(res){notifyDelivery(res,"وضعیت دسترسی اپ بروزرسانی شد");curation()}).catch(fail);
    };
    acts.appendChild(bToggle);
 
@@ -3256,8 +3396,8 @@ function curation(){
    if(r.screening_stage!=="rejected"){
     var bRej=el("button","d","رد پرونده");
     bRej.onclick=function(){
-     openTextModal("رد پرونده "+ (r.first_name||""),"دلیل رد (اختیاری) — پیام محترمانه در صف ارسال قرار می‌گیرد.","دلیل کوتاه (اختیاری)",false,"","ثبت رد پرونده",function(note){
-      api("/api/curation/"+r.telegram_user_id+"/decide",{json:{action:"reject",note:note}}).then(function(){toast("پرونده رد شد");curation()}).catch(fail);
+     openTextModal("رد پرونده "+ (r.first_name||""),"دلیل رد (اختیاری) — پیام محترمانه فوراً به تلگرام ارسال می‌شود.","دلیل کوتاه (اختیاری)",false,"","ثبت رد پرونده",function(note){
+      api("/api/curation/"+r.telegram_user_id+"/decide",{json:{action:"reject",note:note}}).then(function(res){notifyDelivery(res,"پرونده رد شد");curation()}).catch(fail);
      });
     };
     acts.appendChild(bRej);
@@ -3280,7 +3420,7 @@ $("#rel-mode").onchange=function(){
 };
 $("#btn-selftest").onclick=function(){
  openConfirm("بازنشانی پرونده ادمین برای تست کامل؟","پرونده تلگرام خودتان به مرحله ۱ پرسش‌نامه برمی‌گردد تا تمام فیلترها و تایید نهایی را از صفر تجربه کنید.","شروع تست زنده",false,function(){
-  api("/api/admin/self-test",{json:{}}).then(function(){toast("حالت تست فعال شد؛ اکنون /start یا مینی‌اپ را باز کنید ✓");curation()}).catch(fail);
+  api("/api/admin/self-test",{json:{}}).then(function(res){notifyDelivery(res,"حالت تست فعال شد؛ /start یا مینی‌اپ را باز کنید");curation()}).catch(fail);
  });
 };
 
@@ -3305,9 +3445,9 @@ function users(){
    b.appendChild(el("div","mu","ثبت: "+fd(r.created_at)+" · امتیاز: "+fa(r.total_score)));
 
    if(!r.screening_invited&&r.status==="verified"){
-    var selB=el("button","ok","انتخاب برای پرسش‌نامه");
+    var selB=el("button","ok span2","انتخاب برای پرسش‌نامه");
     selB.onclick=function(){
-     api("/api/curation/"+r.telegram_user_id+"/decide",{json:{action:"invite_screening"}}).then(function(){toast("پیام «شما انتخاب شدید» ارسال شد ✓");users()}).catch(fail);
+     api("/api/curation/"+r.telegram_user_id+"/decide",{json:{action:"invite_screening"}}).then(function(res){notifyDelivery(res,"پیام «شما انتخاب شدید» ثبت شد");users()}).catch(fail);
     };
     ac.appendChild(selB);
    }
@@ -3319,14 +3459,14 @@ function users(){
    var m=el("button","","ارسال پیام تکی");
    m.onclick=function(){
     openTextModal("پیام تکی به "+(r.first_name||""),"برای نام کاربر می‌توانید {name} بنویسید.","متن پیام...",true,"","ارسال پیام",function(val){
-     if(val)api("/api/users/"+r.telegram_user_id+"/message",{json:{text:val}}).then(function(){toast("ارسال شد ✓");audit()}).catch(fail);
+     if(val)api("/api/users/"+r.telegram_user_id+"/message",{json:{text:val}}).then(function(res){notifyDelivery(res,"پیام ارسال شد");audit()}).catch(fail);
     });
    };
    ac.appendChild(m);
 
    var tgBtn=el("button","",r.app_access_granted?"بستن اپ اصلی":"بازکردن اپ اصلی");
    tgBtn.onclick=function(){
-    api("/api/curation/"+r.telegram_user_id+"/decide",{json:{action:r.app_access_granted?"revoke_app":"grant_app"}}).then(function(){toast("دسترسی اپ تغییر کرد ✓");users()}).catch(fail);
+    api("/api/curation/"+r.telegram_user_id+"/decide",{json:{action:r.app_access_granted?"revoke_app":"grant_app"}}).then(function(res){notifyDelivery(res,"دسترسی اپ تغییر کرد");users()}).catch(fail);
    };
    ac.appendChild(tgBtn);
 
@@ -3364,10 +3504,10 @@ $("#ux").onclick=function(){
 
 /* ---------- broadcasts ---------- */
 var TPL=[["قالب آماده (اختیاری)",[]],
-["گشایش مرحله گزینش",["{name} عزیز، سلام","","فرایند بررسی و گزینش دوره جدید کاسپیر فعال است. هر روز حداکثر ۳ پرونده با تمرکز بر هدف، انگیزه و شواهد مستند پذیرفته می‌شوند. از بخش برنامه وضعیت پرونده خود را دنبال کنید."]],
+["گشایش مرحله گزینش",["{name} عزیز، سلام","","فرایند بررسی و گزینش دوره جدید کاسپیر فعال است. هر روز حداکثر ۳ پرونده با تمرکز بر هدف، انگیزه و تعهد همکاری پذیرفته می‌شوند. از بخش برنامه وضعیت پرونده خود را دنبال کنید."]],
 ["انتشار نسخه بومی اندروید",["{name}، نسخه اندروید کاسپیر به‌روزرسانی شد","","برای دسترسی سریع به فضای اصلی، کارپوشه و پیگیری نتیجه گزینش، نسخه تازه را با دستور /apk دریافت کنید."]],
-["تکمیل پرونده نیمه‌تمام",["{name}، سلام","","پرونده شما در گام اولیه متوقف مانده است. برای تکمیل پرسش‌نامه چهارمرحله‌ای، برنامه کاسپیر یا دستور /start را باز کنید."]],
-["دعوت به ارسال شواهد دقیق‌تر",["{name}، سلام","","در بررسی پرونده‌ها، شواهد عینی و لینک نمونه‌کار بیشترین وزن را دارند. اگر هنوز مدارک خود را ثبت نکرده‌اید، از داخل برنامه بروزرسانی کنید."]]];
+["تکمیل پرونده نیمه‌تمام",["{name}، سلام","","پرونده شما در گام اولیه متوقف مانده است. برای تکمیل پرسش‌نامه سه‌مرحله‌ای، برنامه کاسپیر یا دستور /start را باز کنید."]],
+["دعوت به تکمیل توضیحات",["{name}، سلام","","برای نهایی‌سازی بررسی پرونده شما، لطفاً هدف و انگیزه خود را با جزئیات دقیق‌تر از داخل برنامه یا ربات ثبت کنید."]]];
 var tp=$("#tpl");TPL.forEach(function(t,i){var o=el("option","",t[0]);o.value=i;tp.appendChild(o)});tp.onchange=function(){var t=TPL[tp.value];if(t&&t[1].length){$("#bt").value=t[1].join(NL);lim()}};
 function lim(){var n=$("#ph").files[0]?1024:4096;$("#cnt").textContent=fa($("#bt").value.length)+" از "+fa(n)+" نویسه"}
 $("#bt").oninput=lim;$("#ph").onchange=function(){lim();var f=this.files[0],i=$("#pv");if(f){i.src=URL.createObjectURL(f);i.hidden=false}else i.hidden=true;cur=null};
@@ -3529,6 +3669,8 @@ chips();
 </script>
 </body>
 </html>
+
+
 
 
 

@@ -180,7 +180,7 @@ class ExampleRobolectricTest {
         assertEquals(true, parsedRow?.screeningInvited)
 
         val screenReqAdapter = moshi.adapter(ScreeningSubmitRequest::class.java)
-        val screenJson = screenReqAdapter.toJson(ScreeningSubmitRequest("g", "m", "e", "c"))
+        val screenJson = screenReqAdapter.toJson(ScreeningSubmitRequest(goal = "g", motivation = "m", commitment = "c"))
         assertTrue(screenJson.contains("\"commitment\":\"c\""))
 
         val analyzeAdapter = moshi.adapter(WorkspaceAnalyzeResponse::class.java)
@@ -227,6 +227,7 @@ class ExampleRobolectricTest {
         assertEquals(WaitlistStatus.VERIFIED, WaitlistStatus.fromRaw("verified"))
         assertTrue(ScreeningStage.Q_GOAL.needsQuestionnaire)
         assertTrue(ScreeningStage.NEEDS_EVIDENCE.needsQuestionnaire)
+        assertEquals(ScreeningStage.Q_COMMITMENT, ScreeningStage.fromRaw("q_evidence"))
         assertFalse(ScreeningStage.ADMITTED.needsQuestionnaire)
         assertEquals(6, MedalId.entries.size)
         MedalId.entries.forEach { medal ->

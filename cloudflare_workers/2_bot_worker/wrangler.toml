@@ -9,7 +9,7 @@ crons = ["* * * * *"]
 # [vars]
 # BOT_MODE = "poll"
 # SITE_URL = "https://your-site.example"
-# APP_DOWNLOAD_URL = "https://github.com/<owner>/<repo>/releases/download/latest-apk/Casper-Waitlist-Release.apk"
+# APP_DOWNLOAD_URL = "https://github.com/<owner>/<repo>/releases/download/latest-apk/Casper-Release.apk"
 # ADMIN_URL = "https://casper-admin-worker.<subdomain>.workers.dev"
 # ADMIN_TELEGRAM_IDS = "123456789"
 #

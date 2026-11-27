@@ -131,7 +131,6 @@ fun AdmissionGateScreen(
     onSubmitPolicy: () -> Unit,
     onGoalChange: (String) -> Unit,
     onMotivationChange: (String) -> Unit,
-    onEvidenceChange: (String) -> Unit,
     onCommitmentChange: (String) -> Unit,
     onNextScreeningStep: () -> Unit,
     onPrevScreeningStep: () -> Unit,
@@ -303,7 +302,6 @@ fun AdmissionGateScreen(
                         onSubmitPolicy = onSubmitPolicy,
                         onGoalChange = onGoalChange,
                         onMotivationChange = onMotivationChange,
-                        onEvidenceChange = onEvidenceChange,
                         onCommitmentChange = onCommitmentChange,
                         onNextStep = onNextScreeningStep,
                         onPrevStep = onPrevScreeningStep,
@@ -402,7 +400,6 @@ private fun AdmissionBody(
     onSubmitPolicy: () -> Unit,
     onGoalChange: (String) -> Unit,
     onMotivationChange: (String) -> Unit,
-    onEvidenceChange: (String) -> Unit,
     onCommitmentChange: (String) -> Unit,
     onNextStep: () -> Unit,
     onPrevStep: () -> Unit,
@@ -547,7 +544,6 @@ private fun AdmissionBody(
                 form = form,
                 onGoalChange = onGoalChange,
                 onMotivationChange = onMotivationChange,
-                onEvidenceChange = onEvidenceChange,
                 onCommitmentChange = onCommitmentChange,
                 onNext = onNextStep,
                 onPrev = onPrevStep,
@@ -1016,7 +1012,6 @@ private fun EditorialScreeningFlow(
     form: ScreeningFormState,
     onGoalChange: (String) -> Unit,
     onMotivationChange: (String) -> Unit,
-    onEvidenceChange: (String) -> Unit,
     onCommitmentChange: (String) -> Unit,
     onNext: () -> Unit,
     onPrev: () -> Unit,
@@ -1024,27 +1019,24 @@ private fun EditorialScreeningFlow(
 ) {
     val colors = CasperTheme.colors
     val haptic = LocalHapticFeedback.current
-    val shortLabels = listOf("هدف", "انگیزه", "شواهد", "تعهد")
+    val shortLabels = listOf("هدف", "انگیزه", "تعهد")
     val prompts = listOf(
         "به طور دقیق و شفاف، چه چیزی را می‌خواهید با کاسپیر بسازید یا به سرانجام برسانید؟",
-        "چرا این مسیر در همین مقطع برایتان جدی است و چه پیشینه‌ای شما را به این نقطه رسانده؟",
-        "قابل‌اتکاترین نمونه کار، لینک، آمار یا سابقه اجرایی خود را بنویسید (شفاف و قابل راستی‌آزمایی).",
+        "چرا این مسیر در همین مقطع برایتان جدی است و چه چیزی انگیزه اصلی شما را می‌سازد؟",
         "هفتگی چند ساعت مشخص می‌گذارید و نخستین خروجی ملموس شما طی ۱۴ روز آینده چیست؟",
     )
     val currentVal = when (form.stepIndex) {
         0 -> form.goal
         1 -> form.motivation
-        2 -> form.evidence
         else -> form.commitment
     }
     val onChange: (String) -> Unit = when (form.stepIndex) {
         0 -> onGoalChange
         1 -> onMotivationChange
-        2 -> onEvidenceChange
         else -> onCommitmentChange
     }
     val progressFrac by animateFloatAsState(
-        targetValue = (form.stepIndex + 1) / 4f,
+        targetValue = (form.stepIndex + 1) / 3f,
         animationSpec = spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMediumLow),
         label = "screening_progress",
     )
@@ -1054,7 +1046,7 @@ private fun EditorialScreeningFlow(
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         MonoMetaLabel(
-            text = "گام ${(form.stepIndex + 1).toPersianDigits()} از ۴ · ${state.name}",
+            text = "گام ${(form.stepIndex + 1).toPersianDigits()} از ۳ · ${state.name}",
             color = colors.accentHighlight,
         )
         Spacer(modifier = Modifier.height(10.dp))
@@ -1105,7 +1097,7 @@ private fun EditorialScreeningFlow(
             Spacer(modifier = Modifier.height(6.dp))
             GalleryQuotationCallout(
                 eyebrow = "یادداشت بررسی",
-                body = state.adminNote ?: "مدیریت درخواست تکمیل شواهد دقیق‌تری برای این پرونده ثبت کرده است.",
+                body = state.adminNote ?: "مدیریت درخواست تکمیل توضیحات دقیق‌تری برای این پرونده ثبت کرده است.",
                 accent = colors.accentHighlight,
             )
         }
@@ -1173,7 +1165,7 @@ private fun EditorialScreeningFlow(
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Text(
-                    text = "انتخاب روزانه ۰ تا ۳ نفر بر پایه کیفیت شواهد",
+                    text = "انتخاب روزانه ۰ تا ۳ نفر بر پایه کیفیت پاسخ‌ها",
                     style = MaterialTheme.typography.labelSmall,
                     color = colors.muted,
                 )
@@ -1233,8 +1225,8 @@ private fun EditorialScreeningFlow(
                         Spacer(modifier = Modifier.width(8.dp))
                         Text("در حال ارزیابی و ثبت...")
                     } else {
-                        Text(if (form.stepIndex < 3) "ادامه" else "ارسال نهایی پرونده")
-                        if (form.stepIndex < 3) {
+                        Text(if (form.stepIndex < 2) "ادامه" else "ارسال نهایی پرونده")
+                        if (form.stepIndex < 2) {
                             Spacer(modifier = Modifier.width(6.dp))
                             Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "ادامه", modifier = Modifier.size(16.dp))
                         }
@@ -1275,9 +1267,9 @@ private fun OpenEditorialDossier(state: WaitlistState) {
 
         HairlineMetricStrip(
             metrics = listOf(
-                EditorialMetric(value = state.signalScore.toPersianDigits(), label = "سیگنال سیستمی"),
+                EditorialMetric(value = state.signalScore.toPersianDigits(), label = "سیگنال کیفیت"),
                 EditorialMetric(value = state.aiScore?.toPersianDigits() ?: "—", label = "ارزیابی هوشمند"),
-                EditorialMetric(value = state.totalScore.toPersianDigits(), label = "امتیاز کل", highlight = true),
+                EditorialMetric(value = state.totalScore.toPersianDigits(), label = "کیفیت پاسخ‌ها", highlight = true),
             ),
         )
 

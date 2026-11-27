@@ -53,7 +53,6 @@ data class ScreeningFormState(
     val stepIndex: Int = 0,
     val goal: String = "",
     val motivation: String = "",
-    val evidence: String = "",
     val commitment: String = "",
     val isSubmitting: Boolean = false,
     val errorMessage: String? = null,
@@ -345,7 +344,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             form.copy(
                 goal = form.goal.ifBlank { state.screeningAnswers.goal },
                 motivation = form.motivation.ifBlank { state.screeningAnswers.motivation },
-                evidence = form.evidence.ifBlank { state.screeningAnswers.evidence },
                 commitment = form.commitment.ifBlank { state.screeningAnswers.commitment },
             )
         }
@@ -423,10 +421,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _screeningForm.update { it.copy(motivation = value.take(600), errorMessage = null) }
     }
 
-    fun onScreeningEvidenceChange(value: String) {
-        _screeningForm.update { it.copy(evidence = value.take(700), errorMessage = null) }
-    }
-
     fun onScreeningCommitmentChange(value: String) {
         _screeningForm.update { it.copy(commitment = value.take(500), errorMessage = null) }
     }
@@ -436,14 +430,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val activeValue = when (current.stepIndex) {
             0 -> current.goal.trim()
             1 -> current.motivation.trim()
-            2 -> current.evidence.trim()
             else -> current.commitment.trim()
         }
         val minLen = when (current.stepIndex) {
-            0 -> 14
-            1 -> 14
-            2 -> 12
-            else -> 8
+            0 -> 16
+            1 -> 18
+            else -> 14
         }
         if (activeValue.length < minLen) {
             _screeningForm.update {
@@ -451,7 +443,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             return
         }
-        if (current.stepIndex < 3) {
+        if (current.stepIndex < 2) {
             _screeningForm.update { it.copy(stepIndex = current.stepIndex + 1, errorMessage = null) }
         } else {
             submitScreeningApplication()
@@ -466,7 +458,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun goToScreeningStep(index: Int) {
         _screeningForm.update {
-            it.copy(stepIndex = index.coerceIn(0, 3), errorMessage = null)
+            it.copy(stepIndex = index.coerceIn(0, 2), errorMessage = null)
         }
     }
 
@@ -481,7 +473,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 cachedPhone = session.phoneNumber,
                 goal = form.goal,
                 motivation = form.motivation,
-                evidence = form.evidence,
                 commitment = form.commitment,
             ).fold(
                 onSuccess = { updated ->

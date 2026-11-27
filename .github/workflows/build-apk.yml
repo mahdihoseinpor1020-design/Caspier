@@ -1,4 +1,4 @@
-name: Build Casper Release APK & AAB
+name: Build Caspier Release APK & AAB
 
 on:
   push:
@@ -92,7 +92,7 @@ jobs:
       - name: Prepare .env from Repository Secrets
         env:
           SECRET_SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
-          SECRET_SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
+          SECRET_SUPABASE_KEY: ${{ secrets.SUPABASE_SECRET_KEY || secrets.SUPABASE_KEY }}
           SECRET_CASPER_WORKER_URL: ${{ secrets.CASPER_WORKER_URL }}
           SECRET_CASPER_BOT_USERNAME: ${{ secrets.CASPER_BOT_USERNAME }}
           SECRET_TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
@@ -135,22 +135,22 @@ jobs:
 
       - name: Stage & Verify Signed Release Artifacts
         run: |
-          cp app/build/outputs/apk/release/app-release.apk Casper-Waitlist-Release.apk
-          cp app/build/outputs/bundle/release/app-release.aab Casper-Waitlist.aab
-          ls -lh Casper-Waitlist-Release.apk Casper-Waitlist.aab
+          cp app/build/outputs/apk/release/app-release.apk Casper-Release.apk
+          cp app/build/outputs/bundle/release/app-release.aab Casper.aab
+          ls -lh Casper-Release.apk Casper.aab
 
           APKSIGNER="$(find "${ANDROID_HOME}/build-tools" -name apksigner 2>/dev/null | sort -V | tail -n 1 || true)"
           if [ -n "$APKSIGNER" ]; then
-            "$APKSIGNER" verify --print-certs Casper-Waitlist-Release.apk
+            "$APKSIGNER" verify --print-certs Casper-Release.apk
           fi
 
       - name: Upload Release APK & AAB as Actions Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Casper-Waitlist-Release
+          name: Casper-Release
           path: |
-            Casper-Waitlist-Release.apk
-            Casper-Waitlist.aab
+            Casper-Release.apk
+            Casper.aab
           retention-days: 30
 
       - name: Publish Release APK & AAB to GitHub Releases
@@ -158,14 +158,14 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           if gh release view latest-apk >/dev/null 2>&1; then
-            gh release upload latest-apk Casper-Waitlist-Release.apk Casper-Waitlist.aab --clobber
+            gh release upload latest-apk Casper-Release.apk Casper.aab --clobber
           else
-            gh release create latest-apk Casper-Waitlist-Release.apk Casper-Waitlist.aab \
-              --title "Casper Waitlist Release (Latest)" \
-              --notes "نسخهٔ نهایی (Release) امضاشده و مبهم‌سازی‌شده با R8 برای اپلیکیشن کاسپیر. فایل Casper-Waitlist-Release.apk را دانلود و نصب کنید." \
+            gh release create latest-apk Casper-Release.apk Casper.aab \
+              --title "Caspier Release (Latest)" \
+              --notes "نسخهٔ نهایی (Release) امضاشده و مبهم‌سازی‌شده با R8 برای اپلیکیشن کاسپیر. فایل Casper-Release.apk را دانلود و نصب کنید." \
               --latest
           fi
 
       - name: Cleanup temporary build secrets & keystores
         if: always()
-        run: rm -f .env my-upload-key.jks debug.keystore Casper-Waitlist-Release.apk Casper-Waitlist.aab
+        run: rm -f .env my-upload-key.jks debug.keystore Casper-Release.apk Casper.aab

@@ -41,81 +41,112 @@ html.dark{
   }
 }
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
-html,body{margin:0;background:radial-gradient(70% 40% at 50% -10%,var(--acc-tint),transparent 62%),var(--bg);color:var(--tx)}
-body{font:14.5px/1.8 "Vazirmatn",-apple-system,BlinkMacSystemFont,"SF Pro Text",Tahoma,sans-serif;padding-bottom:calc(96px + env(safe-area-inset-bottom));min-height:100vh;-webkit-font-smoothing:antialiased}
-.top{position:sticky;top:0;z-index:8;display:flex;align-items:center;gap:10px;padding:max(12px,env(safe-area-inset-top)) 18px 12px;background:var(--dock);backdrop-filter:blur(22px) saturate(165%);-webkit-backdrop-filter:blur(22px) saturate(165%);border-bottom:1px solid var(--ln)}
-.wm{font-weight:800;font-size:15px;color:var(--tx);display:inline-flex;align-items:center;gap:7px}
+html,body{margin:0;overflow-x:hidden;background:radial-gradient(70% 40% at 50% -10%,var(--acc-tint),transparent 62%),var(--bg);color:var(--tx)}
+body{font:14.5px/1.75 "Vazirmatn",-apple-system,BlinkMacSystemFont,"SF Pro Text",Tahoma,sans-serif;padding-bottom:calc(96px + env(safe-area-inset-bottom));min-height:100vh;-webkit-font-smoothing:antialiased}
+.top{position:sticky;top:0;z-index:8;display:flex;align-items:center;gap:8px;padding:max(10px,env(safe-area-inset-top)) 14px 10px;background:var(--dock);backdrop-filter:blur(22px) saturate(165%);-webkit-backdrop-filter:blur(22px) saturate(165%);border-bottom:1px solid var(--ln)}
+.wm{font-weight:800;font-size:15px;color:var(--tx);display:inline-flex;align-items:center;gap:7px;flex-shrink:0}
 .wm i{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--acc);box-shadow:0 0 0 4px var(--acc-tint)}
-.top .sub{color:var(--mu);font-size:12.5px;flex:1}
-.top a,.top button.ghost{color:var(--tx);font-size:12px;text-decoration:none;border:1px solid var(--ln);background:var(--s2);border-radius:999px;padding:4px 14px;min-height:34px;display:inline-flex;align-items:center;font-weight:600}
-main{max-width:1020px;margin:0 auto;padding:18px 16px 34px}
+.top .sub{color:var(--mu);font-size:12px;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.top a,.top button.ghost{color:var(--tx);font-size:12px;text-decoration:none;border:1px solid var(--ln);background:var(--s2);border-radius:999px;padding:4px 13px;min-height:36px;display:inline-flex;align-items:center;font-weight:600;flex-shrink:0}
+main{max-width:1020px;margin:0 auto;padding:12px 12px 28px}
 section.v[hidden]{display:none}
-h2{font-size:16px;font-weight:700;margin:0 0 10px;letter-spacing:-.01em;color:var(--tx)}
-h3{font-size:13px;margin:14px 0 6px;color:var(--mu);font-weight:600}
-.card,.dossier,.stat{background:var(--glass);backdrop-filter:blur(22px) saturate(165%);-webkit-backdrop-filter:blur(22px) saturate(165%);border:1px solid var(--ln);border-radius:24px;padding:18px;margin-bottom:14px;box-shadow:var(--shadow)}
+h2{font-size:15.5px;font-weight:700;margin:0 0 8px;letter-spacing:-.01em;color:var(--tx)}
+h3{font-size:13px;margin:12px 0 6px;color:var(--mu);font-weight:600}
+.card,.dossier,.stat{background:var(--glass);backdrop-filter:blur(22px) saturate(165%);-webkit-backdrop-filter:blur(22px) saturate(165%);border:1px solid var(--ln);border-radius:22px;padding:14px;margin-bottom:12px;box-shadow:var(--shadow)}
 .mu{color:var(--mu);font-size:12.5px}.mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px}
 .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
-.grid4{display:grid;grid-template-columns:repeat(2,1fr);gap:12px;margin-bottom:14px}
-.stat{padding:15px 16px;margin-bottom:0}
-.stat b{display:block;font-size:26px;line-height:1.2;font-variant-numeric:tabular-nums;color:var(--tx);letter-spacing:-.02em}
+.ctrl-grid{display:grid;grid-template-columns:1fr;gap:10px;border-top:1px solid var(--ln);padding-top:12px;margin-top:10px}
+.ctrl-field{display:flex;flex-direction:column;gap:4px;min-width:0}
+.ctrl-field label{font-size:12px;color:var(--mu);font-weight:600}
+.chips-scroll{display:flex;gap:7px;flex-wrap:wrap;align-items:center}
+.grid4{display:grid;grid-template-columns:repeat(2,1fr);gap:10px;margin-bottom:12px}
+.stat{padding:14px;margin-bottom:0}
+.stat b{display:block;font-size:24px;line-height:1.2;font-variant-numeric:tabular-nums;color:var(--tx);letter-spacing:-.02em}
 .stat span{color:var(--mu);font-size:12px}
 button,input,select,textarea{font:inherit;color:var(--tx)}
-button{min-height:42px;background:var(--s2);border:1px solid var(--ln);border-radius:999px;padding:7px 16px;cursor:pointer;font-weight:600;transition:transform .3s var(--spring),border-color .18s,opacity .18s}
+button{min-height:42px;background:var(--s2);border:1px solid var(--ln);border-radius:999px;padding:7px 14px;cursor:pointer;font-weight:600;font-size:13px;transition:transform .28s var(--spring),border-color .18s,opacity .18s}
 button:active:not(:disabled){transform:scale(.965)}
 button.p{background:var(--acc);color:#FFFFFF;border:0;font-weight:700;box-shadow:0 8px 18px -8px rgba(0,113,227,.45)}
 button.ok{background:var(--ok-bg);border:1px solid var(--ok-border);color:var(--ok);font-weight:700}
 button.d{border:1px solid var(--bad-border);color:var(--bad);background:var(--bad-bg)}
 button:disabled{opacity:.45;cursor:default}
 button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
-input,select,textarea{width:100%;background:var(--field);border:1px solid var(--ln2);border-radius:16px;padding:10px 14px;transition:border-color .2s,box-shadow .2s}
+input,select,textarea{width:100%;background:var(--field);border:1px solid var(--ln2);border-radius:16px;padding:10px 13px;transition:border-color .2s,box-shadow .2s}
 input:focus,select:focus,textarea:focus{border-color:var(--acc);box-shadow:0 0 0 3px var(--acc-tint)}
 textarea{min-height:105px;resize:vertical}
-.chip{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--ln);border-radius:999px;padding:5px 14px;cursor:pointer;background:var(--s1);min-height:36px;user-select:none;font-size:12.5px;color:var(--tx2)}
+.chip{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--ln);border-radius:999px;padding:5px 13px;cursor:pointer;background:var(--s1);min-height:38px;user-select:none;font-size:12.5px;color:var(--tx2)}
 .chip[aria-pressed=true],.chip.on{background:var(--acc-tint);border-color:var(--acc-border);color:var(--acc);font-weight:700}
 .chip input{width:auto;accent-color:var(--acc)}
-.badge{display:inline-block;border:1px solid var(--ln);border-radius:999px;padding:2px 10px;font-size:11.5px;color:var(--mu);background:var(--s2)}
+.badge{display:inline-block;border:1px solid var(--ln);border-radius:999px;padding:2px 9px;font-size:11px;color:var(--mu);background:var(--s2);margin:1px 0}
 .badge.admitted,.badge.verified{border-color:var(--ok-border);color:var(--ok);background:var(--ok-bg)}
 .badge.ready_for_admin,.badge.invited_scr{border-color:var(--acc-border);color:var(--acc);background:var(--acc-tint)}
 .badge.needs_evidence{border-color:var(--warn-border);color:var(--warn);background:var(--warn-bg)}
 .badge.rejected,.badge.declined{border-color:var(--bad-border);color:var(--bad);background:var(--bad-bg)}
 .bar{height:4px;border-radius:999px;background:var(--ln);overflow:hidden}
 .bar i{display:block;height:100%;background:var(--acc);border-radius:999px;transition:width .5s var(--ease)}
-.dossier-head{display:flex;justify-content:space-between;align-items:flex-start;gap:10px;flex-wrap:wrap;padding-bottom:12px;border-bottom:1px solid var(--ln)}
-.score-pill{display:inline-flex;gap:10px;background:var(--field);border:1px solid var(--ln);border-radius:999px;padding:4px 12px;font-size:12px}
+.dossier-head{display:flex;justify-content:space-between;align-items:flex-start;gap:10px;flex-wrap:wrap;padding-bottom:10px;border-bottom:1px solid var(--ln)}
+.score-pill{display:flex;gap:10px;justify-content:space-between;width:100%;background:var(--field);border:1px solid var(--ln);border-radius:14px;padding:6px 12px;font-size:12px}
 .score-pill b{color:var(--acc)}
 .qa-grid{display:grid;grid-template-columns:1fr;gap:10px;margin:12px 0}
-.qa-item{border-inline-start:2.5px solid var(--acc);padding:2px 12px 2px 0}
+.qa-item{border-inline-start:2.5px solid var(--acc);padding:2px 11px 2px 0}
 .qa-item label{display:block;font-size:11.5px;color:var(--acc);font-weight:700;margin-bottom:2px}
 .qa-item p{margin:0;font-size:13px;white-space:pre-wrap;word-break:break-word;color:var(--tx)}
+.acts{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-top:12px}
+.acts button{min-height:42px;padding:7px 10px;font-size:12.5px;white-space:normal;line-height:1.35}
+.acts button.span2{grid-column:1/-1}
 .hrow{display:flex;gap:10px;padding:9px 0;border-bottom:1px solid var(--ln);align-items:flex-start}
 .hrow:last-child{border:0}
 .hi{width:24px;height:24px;border-radius:50%;display:grid;place-items:center;font-size:12px;flex:none;margin-top:2px;font-weight:700}
 .hi.ok{background:var(--ok-bg);color:var(--ok)}.hi.no{background:var(--bad-bg);color:var(--bad)}
 .hrow p{margin:0;font-size:12.5px;color:var(--mu)}
-.fun{display:grid;grid-template-columns:108px 1fr 44px;gap:10px;align-items:center;margin:7px 0}
+.fun{display:grid;grid-template-columns:96px 1fr 40px;gap:8px;align-items:center;margin:7px 0;font-size:12.5px}
 .spark{display:flex;align-items:flex-end;gap:4px;height:66px;margin-top:8px}.spark i{flex:1;background:var(--acc);border-radius:4px 4px 0 0;min-height:3px;opacity:.85}
-.u{display:grid;grid-template-columns:1fr auto;gap:6px 10px;padding:15px 16px;border:1px solid var(--ln);border-radius:22px;margin-bottom:10px;background:var(--glass);box-shadow:var(--shadow)}
-.u .ua{grid-column:1/-1;display:flex;gap:6px;flex-wrap:wrap}.u .ua button{min-height:36px;font-size:12.5px;padding:4px 12px}
-.bc{padding:15px 16px;border:1px solid var(--ln);border-radius:22px;margin-bottom:10px;background:var(--glass)}.bc .ba{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px}.bc .ba button{min-height:36px;font-size:12.5px;padding:4px 12px}
+.u{display:grid;grid-template-columns:1fr;gap:8px;padding:14px;border:1px solid var(--ln);border-radius:20px;margin-bottom:10px;background:var(--glass);box-shadow:var(--shadow)}
+.u .ua{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px}.u .ua button{min-height:40px;font-size:12px;padding:5px 10px}.u .ua button.span2{grid-column:1/-1}
+.bc{padding:14px;border:1px solid var(--ln);border-radius:20px;margin-bottom:10px;background:var(--glass)}.bc .ba{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px}.bc .ba button{min-height:38px;font-size:12.5px;padding:5px 12px}
 .thumb{max-width:120px;max-height:120px;border-radius:16px;border:1px solid var(--ln);display:block;margin-top:8px}
-.tabs{position:fixed;left:50%;bottom:max(12px,env(safe-area-inset-bottom));transform:translateX(-50%);width:calc(100% - 24px);max-width:480px;z-index:9;display:grid;grid-template-columns:repeat(5,1fr);gap:3px;padding:5px;border-radius:999px;background:var(--dock);backdrop-filter:blur(26px) saturate(180%);-webkit-backdrop-filter:blur(26px) saturate(180%);border:1px solid var(--ln);box-shadow:var(--shadow)}
-.tabs button{border:0;background:transparent;border-radius:999px;min-height:48px;color:var(--mu);font-size:11.5px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;padding:4px 2px;transition:background .25s var(--ease),color .2s}
+.tabs{position:fixed;left:50%;bottom:max(10px,env(safe-area-inset-bottom));transform:translateX(-50%);width:calc(100% - 18px);max-width:480px;z-index:9;display:grid;grid-template-columns:repeat(5,1fr);gap:2px;padding:5px;border-radius:999px;background:var(--dock);backdrop-filter:blur(26px) saturate(180%);-webkit-backdrop-filter:blur(26px) saturate(180%);border:1px solid var(--ln);box-shadow:var(--shadow)}
+.tabs button{border:0;background:transparent;border-radius:999px;min-height:52px;color:var(--mu);font-size:10.5px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;padding:4px 2px;transition:background .25s var(--ease),color .2s}
+.tabs button svg{width:18px;height:18px;stroke:currentColor;stroke-width:1.9;fill:none;stroke-linecap:round;stroke-linejoin:round;flex:none}
 .tabs button[aria-current=true]{background:var(--acc-tint);color:var(--acc);font-weight:700}
 .modal-bg{position:fixed;inset:0;z-index:30;background:rgba(0,0,0,.46);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);display:grid;place-items:center;padding:16px}
 .modal-bg[hidden]{display:none}
-.modal-box{width:100%;max-width:460px;background:var(--s1);border:1px solid var(--ln);border-radius:26px;padding:18px;max-height:86vh;display:flex;flex-direction:column;gap:10px;box-shadow:var(--shadow)}
-.chat-list{max-height:280px;overflow-y:auto;display:flex;flex-direction:column;gap:8px;padding:6px 0}
-.chat-msg{padding:10px 13px;border-radius:18px;font-size:13px;max-width:86%;word-break:break-word;white-space:pre-wrap;line-height:1.7}
+.modal-box{width:100%;max-width:460px;background:var(--s1);border:1px solid var(--ln);border-radius:26px;padding:18px;max-height:86vh;overflow-y:auto;display:flex;flex-direction:column;gap:10px;box-shadow:var(--shadow)}
+.chat-list{max-height:260px;overflow-y:auto;display:flex;flex-direction:column;gap:8px;padding:6px 0}
+.chat-msg{padding:10px 13px;border-radius:18px;font-size:13px;max-width:88%;word-break:break-word;white-space:pre-wrap;line-height:1.7}
 .chat-msg.admin{align-self:flex-start;background:var(--acc-tint);border:1px solid var(--acc-border);border-bottom-right-radius:6px}
 .chat-msg.member{align-self:flex-end;background:var(--s2);border:1px solid var(--ln);border-bottom-left-radius:6px}
 .chat-msg small{display:block;font-size:10.5px;color:var(--mu);margin-top:3px}
-#toast{position:fixed;left:50%;bottom:calc(88px + env(safe-area-inset-bottom));transform:translateX(-50%);background:var(--tx);color:var(--bg);border-radius:999px;padding:9px 18px;font-weight:700;z-index:40;max-width:90vw;box-shadow:0 12px 30px rgba(0,0,0,.28)}
+#toast{position:fixed;left:50%;bottom:calc(88px + env(safe-area-inset-bottom));transform:translateX(-50%);background:var(--tx);color:var(--bg);border-radius:999px;padding:9px 18px;font-weight:700;z-index:40;max-width:92vw;text-align:center;font-size:13px;box-shadow:0 12px 30px rgba(0,0,0,.28)}
 #toast.bad{background:var(--bad);color:#fff}
 #toast[hidden]{display:none}
-#auth-gate{position:fixed;inset:0;z-index:35;background:var(--bg);display:grid;place-items:center;padding:24px;text-align:center}
+#auth-gate{position:fixed;inset:0;z-index:35;background:var(--bg);display:grid;place-items:center;padding:18px;text-align:center}
 #auth-gate[hidden]{display:none}
 details{margin:8px 0}summary{cursor:pointer;color:var(--mu)}
-@media(min-width:900px){body{padding:0 0 34px 0}.tabs{position:sticky;top:59px;left:auto;bottom:auto;transform:none;width:auto;max-width:none;border-radius:0;grid-template-columns:repeat(5,auto);justify-content:center;gap:6px;border:0;border-bottom:1px solid var(--ln);background:var(--dock);padding:8px;box-shadow:none}.tabs button{min-height:40px;flex-direction:row;gap:8px;padding:0 16px;border-radius:999px}.grid4{grid-template-columns:repeat(4,1fr)}.qa-grid{grid-template-columns:repeat(2,1fr)}#toast{bottom:24px}.u{grid-template-columns:1.2fr 1fr auto}.u .ua{grid-column:auto}}
+@media(max-width:899px){input,select,textarea{font-size:16px}}
+@media(max-width:720px){
+ .chips-scroll{flex-wrap:nowrap;overflow-x:auto;-webkit-overflow-scrolling:touch;padding-bottom:4px;scrollbar-width:none}
+ .chips-scroll::-webkit-scrollbar{display:none}
+ .chips-scroll .chip{flex:none;white-space:nowrap}
+ .modal-bg{align-items:end;justify-items:stretch;padding:0}
+ .modal-box{max-width:none;border-radius:26px 26px 0 0;max-height:88dvh;padding:14px 16px calc(16px + env(safe-area-inset-bottom))}
+ .modal-box::before{content:"";display:block;width:36px;height:4px;border-radius:999px;background:var(--ln2);margin:0 auto 4px;flex:none}
+}
+@media(min-width:900px){
+ main{padding:18px 16px 34px}
+ .card,.dossier,.stat{border-radius:24px;padding:18px;margin-bottom:14px}
+ body{padding:0 0 34px 0}
+ .tabs{position:sticky;top:57px;left:auto;bottom:auto;transform:none;width:auto;max-width:none;border-radius:0;grid-template-columns:repeat(5,auto);justify-content:center;gap:6px;border:0;border-bottom:1px solid var(--ln);background:var(--dock);padding:8px;box-shadow:none}
+ .tabs button{min-height:40px;flex-direction:row;gap:7px;padding:0 15px;border-radius:999px;font-size:13px}
+ .ctrl-grid{grid-template-columns:1fr 1fr auto;align-items:end}
+ .score-pill{width:auto;border-radius:999px;padding:4px 12px}
+ .acts{display:flex;flex-wrap:wrap}
+ .grid4{grid-template-columns:repeat(4,1fr)}
+ .qa-grid{grid-template-columns:repeat(3,1fr)}
+ #toast{bottom:24px}
+ .u{grid-template-columns:1.2fr 1fr auto}
+ .u .ua{display:flex;flex-wrap:wrap;grid-column:auto}
+}
 </style>
 </head>
 <body>
@@ -135,24 +166,24 @@ details{margin:8px 0}summary{cursor:pointer;color:var(--mu)}
 
 <header class="top"><span class="wm"><i></i>کاسپیر</span><span class="sub">میز گزینش و مدیریت</span><a href="/logout">خروج</a></header>
 <nav class="tabs" aria-label="بخش‌ها">
- <button data-t="curation">گزینش</button>
- <button data-t="users">اعضا و رله</button>
- <button data-t="msg">همگانی</button>
- <button data-t="health">صف و سلامت</button>
- <button data-t="set">تنظیمات</button>
+ <button data-t="curation"><svg viewBox="0 0 24 24"><path d="M9 12l2 2 4-4"/><circle cx="12" cy="12" r="9"/></svg><span>گزینش</span></button>
+ <button data-t="users"><svg viewBox="0 0 24 24"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg><span>اعضا</span></button>
+ <button data-t="msg"><svg viewBox="0 0 24 24"><path d="M22 2L11 13"/><path d="M22 2l-7 20-4-9-9-4 20-7z"/></svg><span>همگانی</span></button>
+ <button data-t="health"><svg viewBox="0 0 24 24"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg><span>صف و سلامت</span></button>
+ <button data-t="set"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 0 1 0 4h-.09c-.66 0-1.25.4-1.51 1z"/></svg><span>تنظیمات</span></button>
 </nav>
 
 <main>
 <section class="v" id="v-curation">
  <div class="card">
-  <div class="row" style="justify-content:space-between">
-   <div>
+  <div class="row" style="justify-content:space-between;align-items:flex-end">
+   <div style="flex:1 1 200px">
     <h2 style="margin:0">سهمیه پذیرش روزانه (۰ تا ۳ نفر)</h2>
     <div class="mu" id="cur-quota-sub">در حال دریافت وضعیت سهمیه امروز...</div>
    </div>
-   <div class="row">
-    <span class="mu">سقف مجاز روزانه:</span>
-    <select id="cur-cap" style="width:auto;min-width:92px">
+   <div style="min-width:112px">
+    <label for="cur-cap" class="mu" style="display:block;font-size:11.5px;margin-bottom:3px">سقف روزانه</label>
+    <select id="cur-cap">
      <option value="0">۰ نفر</option>
      <option value="1">۱ نفر</option>
      <option value="2">۲ نفر</option>
@@ -160,18 +191,18 @@ details{margin:8px 0}summary{cursor:pointer;color:var(--mu)}
     </select>
    </div>
   </div>
-  <div class="bar" style="margin:10px 0 12px"><i id="cur-quota-bar" style="width:0%"></i></div>
-  <div class="row" style="justify-content:space-between;border-top:1px solid var(--ln);padding-top:10px;gap:10px">
-   <div class="row">
-    <span class="mu">مرحله پرسش‌نامه:</span>
-    <select id="intake-phase" style="width:auto;min-width:210px">
+  <div class="bar" style="margin:10px 0 4px"><i id="cur-quota-bar" style="width:0%"></i></div>
+  <div class="ctrl-grid">
+   <div class="ctrl-field">
+    <label for="intake-phase">مرحله پرسش‌نامه</label>
+    <select id="intake-phase">
      <option value="verify_only">فقط تایید هویت و امضای قوانین (پرسش‌نامه بسته)</option>
      <option value="screening_open">گشایش پرسش‌نامه برای همه</option>
     </select>
    </div>
-   <div class="row">
-    <span class="mu">انتشار نسخه اصلی:</span>
-    <select id="rel-mode" style="width:auto;min-width:190px">
+   <div class="ctrl-field">
+    <label for="rel-mode">انتشار نسخه اصلی</label>
+    <select id="rel-mode">
      <option value="pre_launch_curated">پیش‌انتشار گزینشی (باز فقط با اجازه ادمین)</option>
      <option value="open_to_admitted">گشایش عمومی برای پذیرفته‌شدگان</option>
     </select>
@@ -182,10 +213,10 @@ details{margin:8px 0}summary{cursor:pointer;color:var(--mu)}
 
  <div class="card">
   <div class="row" style="margin-bottom:8px">
-   <input id="cq" type="search" placeholder="جستجوی نام، نام‌کاربری یا شناسه تلگرام" style="flex:1 1 220px">
-   <button id="cref">بروزرسانی</button>
+   <input id="cq" type="search" placeholder="جستجوی نام، نام‌کاربری یا شناسه تلگرام" style="flex:1 1 200px">
+   <button id="cref" style="flex:none">بروزرسانی</button>
   </div>
-  <div class="row" id="cfilters"></div>
+  <div class="chips-scroll" id="cfilters"></div>
  </div>
  <div id="clist"></div>
 </section>
@@ -193,8 +224,8 @@ details{margin:8px 0}summary{cursor:pointer;color:var(--mu)}
 <section class="v" id="v-users" hidden>
  <div class="card">
   <input id="uq" type="search" placeholder="جستجو: نام، یوزرنیم یا شناسه تلگرام" aria-label="جستجو">
-  <div class="row" style="margin-top:8px" id="uf"></div>
-  <div class="row" style="margin-top:8px"><button id="ux">دریافت فایل CSV</button></div>
+  <div class="chips-scroll" style="margin-top:8px" id="uf"></div>
+  <div class="row" style="margin-top:8px"><button id="ux" style="width:100%">دریافت فایل CSV</button></div>
  </div>
  <div id="ul"></div>
  <div class="row" style="justify-content:space-between"><button id="un">بعدی</button><span class="mu" id="ui"></span><button id="up">قبلی</button></div>
@@ -359,7 +390,7 @@ try{matchMedia("(prefers-color-scheme: dark)").addEventListener("change",syncThe
 function authHeaders(base){
  var h={};
  for(var k in (base||{}))h[k]=base[k];
- h["X-MAZ-Admin"]="1";
+ h["X-Caspier-Admin"]="1";
  if(authToken)h["Authorization"]="Bearer "+authToken;
  return h;
 }
@@ -376,7 +407,7 @@ function tryTelegramLogin(){
  var init=(tg&&tg.initData)||extractTgDataSync();
  if(!init)return Promise.resolve(false);
  try{if(tg){tg.ready();tg.expand();syncTheme()}}catch(e){}
- var hdrs={"Content-Type":"application/json","X-MAZ-Admin":"1"};
+ var hdrs={"Content-Type":"application/json","X-Caspier-Admin":"1"};
  var b64=b64uStr(init);
  if(b64)hdrs["X-Tg-InitData-B64"]=b64;
  return fetch("/api/auth/telegram",{
@@ -401,7 +432,7 @@ function loginWithManualToken(raw){
  if(!val){toast("لینک یا توکن ورود را وارد کنید.",true);return Promise.resolve(false)}
  return fetch("/api/auth/token",{
   method:"POST",
-  headers:{"Content-Type":"application/json","X-MAZ-Admin":"1"},
+  headers:{"Content-Type":"application/json","X-Caspier-Admin":"1"},
   body:JSON.stringify({token:val})
  }).then(function(r){
   return r.json().catch(function(){return{}}).then(function(d){
@@ -467,6 +498,11 @@ function openTextModal(title,desc,placeholder,multiline,initial,okLabel,fn){
  $("#modal").hidden=false;
  setTimeout(function(){(multiline?$("#m-text"):$("#m-input")).focus()},50);
 }
+function notifyDelivery(res, okText){
+ if(res&&res.blocked){toast(res.delivery_error||"ارسال به تلگرام مسدود است (کاربر ربات را /start نزده).",true);return}
+ if(res&&res.delivered_now===false){toast(okText+" (در صف ارسال قرار گرفت)");return}
+ toast(okText+" · تحویل فوری ✓");
+}
 function openRelayModal(userId,userName){
  $("#m-title").textContent="ارتباط مستقیم با "+(userName||userId);
  $("#m-desc").textContent="پیام‌های این بخش در رله داخلی ذخیره و هم‌زمان از طریق ربات به تلگرام کاربر ارسال می‌شود.";
@@ -491,16 +527,16 @@ function openRelayModal(userId,userName){
  modalCb=function(){
   var txt=$("#m-text").value.trim();
   if(!txt){toast("متن پیام خالی است.",true);return}
-  api("/api/relay/"+encodeURIComponent(userId)+"/reply",{json:{text:txt}}).then(function(){
-   $("#m-text").value="";toast("ارسال و در رله ثبت شد ✓");loadMsgs();
+  api("/api/relay/"+encodeURIComponent(userId)+"/reply",{json:{text:txt}}).then(function(res){
+   $("#m-text").value="";notifyDelivery(res,"پیام ثبت شد");loadMsgs();
   }).catch(fail);
  };
  $("#modal").hidden=false;
 }
 
 var L={invited:"دعوت‌شده",awaiting_contact:"منتظر شماره",awaiting_otp:"منتظر کد",verified:"احرازشده",declined:"لغوشده"},FUN=["invited","awaiting_contact","verified","declined"];
-var SL={not_started:"تایید هویت",q_goal:"سوال ۱",q_motivation:"سوال ۲",q_evidence:"سوال ۳",q_commitment:"سوال ۴",under_review:"در حال تحلیل",needs_evidence:"نیازمند شواهد",ready_for_admin:"آماده تصمیم",admitted:"پذیرفته‌شده",rejected:"ردشده"};
-var CF=[["verified_waiting","تاییدشده · منتظر انتخاب"],["ready_for_admin","آماده تصمیم"],["needs_evidence","نیازمند شواهد"],["admitted","پذیرفته‌شده"],["in_progress","در حال تکمیل"],["rejected","ردشده"],["all","همه"]];
+var SL={not_started:"تایید هویت",q_goal:"سوال ۱",q_motivation:"سوال ۲",q_evidence:"سوال ۳",q_commitment:"سوال ۳",under_review:"در حال تحلیل",needs_evidence:"نیازمند توضیح بیشتر",ready_for_admin:"آماده تصمیم",admitted:"پذیرفته‌شده",rejected:"ردشده"};
+var CF=[["verified_waiting","تاییدشده · منتظر انتخاب"],["ready_for_admin","آماده تصمیم"],["needs_evidence","نیازمند تکمیل"],["admitted","پذیرفته‌شده"],["in_progress","در حال تکمیل"],["rejected","ردشده"],["all","همه"]];
 
 /* ---------- tabs ---------- */
 function go(id){
@@ -565,7 +601,7 @@ function curation(){
    left.appendChild(el("div","mu mono",(r.username?"@"+r.username+" · ":"")+r.telegram_user_id+" · ثبت: "+fd(r.screening_submitted_at||r.created_at)));
 
    var sc=el("div","score-pill");
-   var sp1=el("span","","سیگنال: ");sp1.appendChild(el("b","",fa(r.signal_score)));
+   var sp1=el("span","","کیفیت پاسخ: ");sp1.appendChild(el("b","",fa(r.signal_score)));
    var sp2=el("span","","هوش مصنوعی: ");sp2.appendChild(el("b","",r.ai_score!=null?fa(r.ai_score):"—"));
    var sp3=el("span","","کل: ");sp3.appendChild(el("b","",fa(r.total_score)+"/۱۰۰"));
    sc.appendChild(sp1);sc.appendChild(sp2);sc.appendChild(sp3);
@@ -579,42 +615,42 @@ function curation(){
    }
 
    var qa=el("div","qa-grid");
-   [["هدف مشخص",r.screening_goal],["انگیزه شخصی",r.screening_motivation],["سوابق و شواهد",r.screening_evidence],["تعهد هفتگی",r.screening_commitment]].forEach(function(it){
+   [["هدف مشخص",r.screening_goal],["انگیزه شخصی",r.screening_motivation],["تعهد هفتگی",r.screening_commitment]].forEach(function(it){
     if(!it[1])return;
     var q=el("div","qa-item");q.appendChild(el("label","",it[0]));q.appendChild(el("p","",it[1]));qa.appendChild(q);
    });
    if(qa.childNodes.length)box.appendChild(qa);
 
-   var acts=el("div","row");
+   var acts=el("div","acts");
    if(!r.screening_invited&&r.screening_stage!=="admitted"){
-    var bSel=el("button","p","انتخاب برای پرسش‌نامه (ارسال «شما انتخاب شدید»)");
+    var bSel=el("button","p span2","انتخاب برای پرسش‌نامه (ارسال «شما انتخاب شدید»)");
     bSel.onclick=function(){
-     openTextModal("انتخاب "+ (r.first_name||"")+" برای پرسش‌نامه","با تایید، پرسش‌نامه ۴ مرحله‌ای برای این کاربر باز شده و پیام «شما انتخاب شدید!» برای او ارسال می‌شود.","یادداشت اختصاصی برای کاربر (اختیاری)",false,"","ارسال پیام انتخاب و بازکردن پرسش‌نامه",function(note){
-      api("/api/curation/"+r.telegram_user_id+"/decide",{json:{action:"invite_screening",note:note}}).then(function(){toast("انتخاب شد و پیام «شما انتخاب شدید» ارسال شد ✓");curation()}).catch(fail);
+     openTextModal("انتخاب "+ (r.first_name||"")+" برای پرسش‌نامه","با تایید، پرسش‌نامه ۳ مرحله‌ای برای این کاربر باز شده و پیام «شما انتخاب شدید!» برای او ارسال می‌شود.","یادداشت اختصاصی برای کاربر (اختیاری)",false,"","ارسال پیام انتخاب و بازکردن پرسش‌نامه",function(note){
+      api("/api/curation/"+r.telegram_user_id+"/decide",{json:{action:"invite_screening",note:note}}).then(function(res){notifyDelivery(res,"انتخاب و پیام انتخاب ثبت شد");curation()}).catch(fail);
      });
     };
     acts.appendChild(bSel);
    }
    if(r.screening_stage!=="admitted"){
-    var bAdmit=el("button","ok","پذیرش و گشودن اپ اصلی");
+    var bAdmit=el("button","ok span2","پذیرش و گشودن اپ اصلی");
     bAdmit.onclick=function(){
      openTextModal("پذیرش نهایی "+ (r.first_name||""),"با تایید، ۱ سهمیه از سقف روزانه ۰ تا ۳ نفر مصرف شده و دسترسی نسخه اصلی باز می‌شود.","یادداشت خوش‌آمدگویی برای کاربر (اختیاری)",false,"","تایید پذیرش",function(note){
-      api("/api/curation/"+r.telegram_user_id+"/decide",{json:{action:"admit",grant_app_access:true,note:note}}).then(function(){toast("پذیرفته‌شد و به کاربر اطلاع داده شد ✓");curation()}).catch(fail);
+      api("/api/curation/"+r.telegram_user_id+"/decide",{json:{action:"admit",grant_app_access:true,note:note}}).then(function(res){notifyDelivery(res,"پذیرش ثبت و به کاربر اطلاع داده شد");curation()}).catch(fail);
      });
     };
     acts.appendChild(bAdmit);
    }
-   var bEv=el("button","","درخواست شواهد بیشتر");
+   var bEv=el("button","","درخواست تکمیل پاسخ");
    bEv.onclick=function(){
-    openTextModal("درخواست تکمیل شواهد","بازخورد دقیق شما به تلگرام و پرونده کاربر فرستاده می‌شود تا پاسخ را اصلاح کند.","چه مدرک یا توضیحی نیاز است؟",true,r.admin_note||"","ارسال درخواست",function(note){
-     api("/api/curation/"+r.telegram_user_id+"/decide",{json:{action:"needs_evidence",note:note}}).then(function(){toast("درخواست شواهد ارسال شد ✓");curation()}).catch(fail);
+    openTextModal("درخواست تکمیل توضیحات","بازخورد دقیق شما به تلگرام و پرونده کاربر فرستاده می‌شود تا پاسخ را اصلاح کند.","چه توضیح یا جزئیاتی نیاز است؟",true,r.admin_note||"","ارسال درخواست",function(note){
+     api("/api/curation/"+r.telegram_user_id+"/decide",{json:{action:"needs_evidence",note:note}}).then(function(res){notifyDelivery(res,"درخواست تکمیل پاسخ ثبت شد");curation()}).catch(fail);
     });
    };
    acts.appendChild(bEv);
 
    var bToggle=el("button","",r.app_access_granted?"بستن دسترسی اپ":"گشودن مستقیم اپ");
    bToggle.onclick=function(){
-    api("/api/curation/"+r.telegram_user_id+"/decide",{json:{action:r.app_access_granted?"revoke_app":"grant_app"}}).then(function(){toast("وضعیت دسترسی بروزرسانی شد ✓");curation()}).catch(fail);
+    api("/api/curation/"+r.telegram_user_id+"/decide",{json:{action:r.app_access_granted?"revoke_app":"grant_app"}}).then(function(res){notifyDelivery(res,"وضعیت دسترسی اپ بروزرسانی شد");curation()}).catch(fail);
    };
    acts.appendChild(bToggle);
 
@@ -625,8 +661,8 @@ function curation(){
    if(r.screening_stage!=="rejected"){
     var bRej=el("button","d","رد پرونده");
     bRej.onclick=function(){
-     openTextModal("رد پرونده "+ (r.first_name||""),"دلیل رد (اختیاری) — پیام محترمانه در صف ارسال قرار می‌گیرد.","دلیل کوتاه (اختیاری)",false,"","ثبت رد پرونده",function(note){
-      api("/api/curation/"+r.telegram_user_id+"/decide",{json:{action:"reject",note:note}}).then(function(){toast("پرونده رد شد");curation()}).catch(fail);
+     openTextModal("رد پرونده "+ (r.first_name||""),"دلیل رد (اختیاری) — پیام محترمانه فوراً به تلگرام ارسال می‌شود.","دلیل کوتاه (اختیاری)",false,"","ثبت رد پرونده",function(note){
+      api("/api/curation/"+r.telegram_user_id+"/decide",{json:{action:"reject",note:note}}).then(function(res){notifyDelivery(res,"پرونده رد شد");curation()}).catch(fail);
      });
     };
     acts.appendChild(bRej);
@@ -649,7 +685,7 @@ $("#rel-mode").onchange=function(){
 };
 $("#btn-selftest").onclick=function(){
  openConfirm("بازنشانی پرونده ادمین برای تست کامل؟","پرونده تلگرام خودتان به مرحله ۱ پرسش‌نامه برمی‌گردد تا تمام فیلترها و تایید نهایی را از صفر تجربه کنید.","شروع تست زنده",false,function(){
-  api("/api/admin/self-test",{json:{}}).then(function(){toast("حالت تست فعال شد؛ اکنون /start یا مینی‌اپ را باز کنید ✓");curation()}).catch(fail);
+  api("/api/admin/self-test",{json:{}}).then(function(res){notifyDelivery(res,"حالت تست فعال شد؛ /start یا مینی‌اپ را باز کنید");curation()}).catch(fail);
  });
 };
 
@@ -674,9 +710,9 @@ function users(){
    b.appendChild(el("div","mu","ثبت: "+fd(r.created_at)+" · امتیاز: "+fa(r.total_score)));
 
    if(!r.screening_invited&&r.status==="verified"){
-    var selB=el("button","ok","انتخاب برای پرسش‌نامه");
+    var selB=el("button","ok span2","انتخاب برای پرسش‌نامه");
     selB.onclick=function(){
-     api("/api/curation/"+r.telegram_user_id+"/decide",{json:{action:"invite_screening"}}).then(function(){toast("پیام «شما انتخاب شدید» ارسال شد ✓");users()}).catch(fail);
+     api("/api/curation/"+r.telegram_user_id+"/decide",{json:{action:"invite_screening"}}).then(function(res){notifyDelivery(res,"پیام «شما انتخاب شدید» ثبت شد");users()}).catch(fail);
     };
     ac.appendChild(selB);
    }
@@ -688,14 +724,14 @@ function users(){
    var m=el("button","","ارسال پیام تکی");
    m.onclick=function(){
     openTextModal("پیام تکی به "+(r.first_name||""),"برای نام کاربر می‌توانید {name} بنویسید.","متن پیام...",true,"","ارسال پیام",function(val){
-     if(val)api("/api/users/"+r.telegram_user_id+"/message",{json:{text:val}}).then(function(){toast("ارسال شد ✓");audit()}).catch(fail);
+     if(val)api("/api/users/"+r.telegram_user_id+"/message",{json:{text:val}}).then(function(res){notifyDelivery(res,"پیام ارسال شد");audit()}).catch(fail);
     });
    };
    ac.appendChild(m);
 
    var tgBtn=el("button","",r.app_access_granted?"بستن اپ اصلی":"بازکردن اپ اصلی");
    tgBtn.onclick=function(){
-    api("/api/curation/"+r.telegram_user_id+"/decide",{json:{action:r.app_access_granted?"revoke_app":"grant_app"}}).then(function(){toast("دسترسی اپ تغییر کرد ✓");users()}).catch(fail);
+    api("/api/curation/"+r.telegram_user_id+"/decide",{json:{action:r.app_access_granted?"revoke_app":"grant_app"}}).then(function(res){notifyDelivery(res,"دسترسی اپ تغییر کرد");users()}).catch(fail);
    };
    ac.appendChild(tgBtn);
 
@@ -733,10 +769,10 @@ $("#ux").onclick=function(){
 
 /* ---------- broadcasts ---------- */
 var TPL=[["قالب آماده (اختیاری)",[]],
-["گشایش مرحله گزینش",["{name} عزیز، سلام","","فرایند بررسی و گزینش دوره جدید کاسپیر فعال است. هر روز حداکثر ۳ پرونده با تمرکز بر هدف، انگیزه و شواهد مستند پذیرفته می‌شوند. از بخش برنامه وضعیت پرونده خود را دنبال کنید."]],
+["گشایش مرحله گزینش",["{name} عزیز، سلام","","فرایند بررسی و گزینش دوره جدید کاسپیر فعال است. هر روز حداکثر ۳ پرونده با تمرکز بر هدف، انگیزه و تعهد همکاری پذیرفته می‌شوند. از بخش برنامه وضعیت پرونده خود را دنبال کنید."]],
 ["انتشار نسخه بومی اندروید",["{name}، نسخه اندروید کاسپیر به‌روزرسانی شد","","برای دسترسی سریع به فضای اصلی، کارپوشه و پیگیری نتیجه گزینش، نسخه تازه را با دستور /apk دریافت کنید."]],
-["تکمیل پرونده نیمه‌تمام",["{name}، سلام","","پرونده شما در گام اولیه متوقف مانده است. برای تکمیل پرسش‌نامه چهارمرحله‌ای، برنامه کاسپیر یا دستور /start را باز کنید."]],
-["دعوت به ارسال شواهد دقیق‌تر",["{name}، سلام","","در بررسی پرونده‌ها، شواهد عینی و لینک نمونه‌کار بیشترین وزن را دارند. اگر هنوز مدارک خود را ثبت نکرده‌اید، از داخل برنامه بروزرسانی کنید."]]];
+["تکمیل پرونده نیمه‌تمام",["{name}، سلام","","پرونده شما در گام اولیه متوقف مانده است. برای تکمیل پرسش‌نامه سه‌مرحله‌ای، برنامه کاسپیر یا دستور /start را باز کنید."]],
+["دعوت به تکمیل توضیحات",["{name}، سلام","","برای نهایی‌سازی بررسی پرونده شما، لطفاً هدف و انگیزه خود را با جزئیات دقیق‌تر از داخل برنامه یا ربات ثبت کنید."]]];
 var tp=$("#tpl");TPL.forEach(function(t,i){var o=el("option","",t[0]);o.value=i;tp.appendChild(o)});tp.onchange=function(){var t=TPL[tp.value];if(t&&t[1].length){$("#bt").value=t[1].join(NL);lim()}};
 function lim(){var n=$("#ph").files[0]?1024:4096;$("#cnt").textContent=fa($("#bt").value.length)+" از "+fa(n)+" نویسه"}
 $("#bt").oninput=lim;$("#ph").onchange=function(){lim();var f=this.files[0],i=$("#pv");if(f){i.src=URL.createObjectURL(f);i.hidden=false}else i.hidden=true;cur=null};

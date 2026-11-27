@@ -852,7 +852,6 @@ private fun DossierTabContent(
     }
     DossierEntry("هدف اعلام‌شده", state.screeningAnswers.goal)
     DossierEntry("انگیزه", state.screeningAnswers.motivation)
-    DossierEntry("شواهد و سابقه", state.screeningAnswers.evidence)
     DossierEntry("تعهد اجرایی", state.screeningAnswers.commitment)
     if (!state.aiSummary.isNullOrBlank()) {
         DossierEntry("تحلیل سیستمی (${state.totalScore.toPersianDigits()}/۱۰۰)", state.aiSummary)

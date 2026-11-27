@@ -5,20 +5,21 @@
 ## ۱. آماده‌سازی پایگاه‌داده (Supabase)
 
 1. وارد **Supabase SQL Editor** شوید.
-2. محتویات کامل فایل `RUN_THIS_IN_SUPABASE.sql` را اجرا کنید (کاملاً امن و قابل تکرار است؛ جداول و ستون‌های `maz_waitlist`, `maz_kv`, `maz_outbox`, `casper_member_notes`, `casper_relay_messages`, `maz_broadcasts`, `maz_broadcast_targets`, `maz_audit_log` و قفل دسترسی‌های عمومی را ایجاد و به‌روزرسانی می‌کند).
+2. محتویات کامل فایل `RUN_THIS_IN_SUPABASE.sql` را اجرا کنید (کاملاً امن و قابل تکرار است؛ جداول و ستون‌های `casper_members`, `casper_kv`, `casper_outbox`, `casper_member_notes`, `casper_relay_messages`, `casper_broadcasts`, `casper_broadcast_targets`, `casper_audit_log` و قفل دسترسی‌های عمومی را ایجاد و به‌روزرسانی می‌کند).
 
 ## ۲. متغیرها و کلیدهای محیطی (Cloudflare / GitHub Secrets)
 
 در بخش **Settings → Secrets and variables → Actions** مخزن گیت‌هاب (و یا Secrets هر Worker در کلودفلر)، مقادیر زیر را ثبت کنید:
 
 - `CLOUDFLARE_API_TOKEN` و `CLOUDFLARE_ACCOUNT_ID`
-- `TELEGRAM_BOT_TOKEN`, `SUPABASE_URL`, `SUPABASE_KEY`
+- `TELEGRAM_BOT_TOKEN`, `SUPABASE_URL`, `SUPABASE_SECRET_KEY`
 - `WEBHOOK_SECRET` (رشتهٔ تصادفی حداقل ۳۲ کاراکتر)
 - `ADMIN_SESSION_SECRET` (رشتهٔ تصادفی حداقل ۳۲ کاراکتر — مشترک بین ورکر ربات و ادمین)
 - `APP_SESSION_SECRET` و `CASPER_OTP_PEPPER` (رشته‌های تصادفی حداقل ۳۲ کاراکتر برای توکن نشست اندروید و نمک هش کد یک‌بارمصرف)
 - `ADMIN_TELEGRAM_IDS` (شناسهٔ عددی تلگرام مدیران، جداشده با کاما)
 - `ADMIN_URL` (آدرس ورکر ادمین پس از اولین ساخت) و `CASPER_WORKER_URL` (آدرس ورکر ربات برای بیلد بدون‌کلید اندروید)
-- `GEMINI_API_KEY` *(اختیاری — توصیه‌شده)*: برای فعال‌سازی ارزیابی دوگانه (امتیاز سیگنال + تحلیل متنی Gemini 2.5 Flash) در مرحله ۲ گزینش و تحلیل هوشمند یادداشت‌ها در کارپوشه اصلی. در صورت نبود این کلید، موتور ارزیابی سیگنال قطعی و جمع‌بندی ساختاری به‌صورت خودکار عمل می‌کند.
+- `BOT_PUBLIC_URL` روی ورکر ادمین (آدرس ورکر ربات برای همگام‌سازی فوری صف)
+- `GEMINI_API_KEY` *(اختیاری — توصیه‌شده)*: برای فعال‌سازی ارزیابی دوگانه (امتیاز کیفیت پاسخ + تحلیل متنی Gemini 2.5 Flash) در مرحله گزینش و تحلیل هوشمند یادداشت‌ها در کارپوشه اصلی.
 
 لینک دانلود APK به‌طور خودکار به آخرین انتشار `Casper-Release.apk` متصل می‌شود (یا با `APP_DOWNLOAD_URL` یا داخل تنظیمات پنل ادمین قابل تغییر است).
 
@@ -38,4 +39,4 @@ cd cloudflare_workers/2_bot_worker && npx wrangler deploy
 cd ../3_admin_worker && npx wrangler deploy
 ```
 
-> برای هر دو ورکر مطمئن شوید **Cron Trigger** دقیقه‌ای (`* * * * *`) در Cloudflare فعال است تا همگام‌سازی مداوم بدون وب‌هوک، صف تضمین ارسال (`maz_outbox`) و ارسال‌های زمان‌بندی‌شده بدون وقفه اجرا شوند.
+> برای هر دو ورکر مطمئن شوید **Cron Trigger** دقیقه‌ای (`* * * * *`) در Cloudflare فعال است تا همگام‌سازی مداوم بدون وب‌هوک، صف تضمین ارسال (`casper_outbox`) و ارسال‌های زمان‌بندی‌شده بدون وقفه اجرا شوند.

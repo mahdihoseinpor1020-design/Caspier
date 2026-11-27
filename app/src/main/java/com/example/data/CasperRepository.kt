@@ -787,8 +787,8 @@ class CasperRepository(
         cachedPhone: String?,
         goal: String,
         motivation: String,
-        evidence: String,
         commitment: String,
+        evidence: String = "",
     ): Result<WaitlistState> = withContext(Dispatchers.IO) {
         runProtected {
             val (worker, token) = requireWorkerWithSession()

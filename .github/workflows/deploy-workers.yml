@@ -45,7 +45,7 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
-          SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_KEY }}
+          SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY || secrets.SUPABASE_KEY }}
           WEBHOOK_SECRET: ${{ secrets.WEBHOOK_SECRET }}
           ADMIN_SESSION_SECRET: ${{ secrets.ADMIN_SESSION_SECRET }}
           APP_SESSION_SECRET: ${{ secrets.APP_SESSION_SECRET }}
@@ -62,7 +62,7 @@ jobs:
             exit 0
           fi
 
-          APP_DL="${CUSTOM_APP_URL:-https://github.com/${GITHUB_REPOSITORY}/releases/download/latest-apk/Casper-Waitlist-Release.apk}"
+          APP_DL="${CUSTOM_APP_URL:-https://github.com/${GITHUB_REPOSITORY}/releases/download/latest-apk/Casper-Release.apk}"
 
           put_secret() {
             local dir="$1"

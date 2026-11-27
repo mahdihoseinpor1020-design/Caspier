@@ -118,7 +118,7 @@ data class PolicySignRequest(
 data class ScreeningSubmitRequest(
     @Json(name = "goal") val goal: String,
     @Json(name = "motivation") val motivation: String,
-    @Json(name = "evidence") val evidence: String,
+    @Json(name = "evidence") val evidence: String = "",
     @Json(name = "commitment") val commitment: String,
 )
 

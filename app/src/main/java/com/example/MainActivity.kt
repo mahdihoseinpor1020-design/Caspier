@@ -187,7 +187,6 @@ fun CasperAppRoot(
                                     onSubmitPolicy = viewModel::submitPolicySignature,
                                     onGoalChange = viewModel::onScreeningGoalChange,
                                     onMotivationChange = viewModel::onScreeningMotivationChange,
-                                    onEvidenceChange = viewModel::onScreeningEvidenceChange,
                                     onCommitmentChange = viewModel::onScreeningCommitmentChange,
                                     onNextScreeningStep = viewModel::nextScreeningStep,
                                     onPrevScreeningStep = viewModel::prevScreeningStep,
