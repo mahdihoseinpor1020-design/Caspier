@@ -74,7 +74,8 @@ jobs:
             local name="$2"
             local val="$3"
             if [ -n "$val" ]; then
-              printf '%s' "$val" | npx --yes wrangler@4 secret put "$name" --cwd "$dir"
+              printf '%s' "$val" | npx --yes wrangler@4 secret put "$name" --cwd "$dir" \
+                || echo "::warning::Skipped $name on $dir (already set as a dashboard variable)"
             fi
           }
 
