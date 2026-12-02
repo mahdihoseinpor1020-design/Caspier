@@ -2424,6 +2424,7 @@ async function apiSettingsTest(env, ctx) {
 async function apiBotPolling(env, admin) {
   await telegramCall(env, "deleteWebhook", { drop_pending_updates: false });
   await kvSet(env, "bot_mode", "poll");
+  await kvSet(env, "bot_mode_lock", "poll");
   let synced = false;
   let processed = 0;
   try {
@@ -2452,9 +2453,12 @@ async function apiBotWebhook(request, env, admin) {
   await telegramCall(env, "setWebhook", {
     url: safeUrl.replace(/\/$/, ""),
     secret_token: env.WEBHOOK_SECRET,
+    max_connections: 100,
     allowed_updates: ["message", "callback_query"],
+    drop_pending_updates: false,
   });
   await kvSet(env, "bot_mode", "webhook");
+  await kvSet(env, "bot_mode_lock", "");
   await kvSet(env, "public_url", new URL(safeUrl).origin);
   await writeAudit(env, admin.label, "bot_mode_webhook", null, { origin: new URL(safeUrl).origin });
   return J({ ok: true });
@@ -4048,6 +4052,9 @@ chips();
 </script>
 </body>
 </html>
+
+
+
 
 
 

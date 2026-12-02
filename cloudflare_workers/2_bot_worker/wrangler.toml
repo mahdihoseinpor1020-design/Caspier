@@ -23,3 +23,18 @@ crons = ["* * * * *"]
 # - CASPER_OTP_PEPPER (minimum 24 chars — server-side salt for OTP SHA-256 hashes)
 # - GEMINI_API_KEY (optional — enables AI screening analysis & Member Studio assistant)
 
+
+# ---------------------------------------------------------------------------
+# Edge Runtime v2 (works on the Workers FREE plan: SQLite-backed Durable Objects)
+# ---------------------------------------------------------------------------
+[[durable_objects.bindings]]
+name = "USER_ACTOR"
+class_name = "CasperUserActor"
+
+[[durable_objects.bindings]]
+name = "DISPATCHER"
+class_name = "CasperDispatcher"
+
+[[migrations]]
+tag = "v2-edge-runtime"
+new_sqlite_classes = ["CasperUserActor", "CasperDispatcher"]

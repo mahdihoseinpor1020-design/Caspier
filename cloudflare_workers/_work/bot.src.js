@@ -165,7 +165,7 @@ export default {
   async scheduled(event, env, ctx) {
     checkIsolateEpoch();
     ctx.waitUntil(
-      runScheduledCycle(env, ctx).catch(async (e) => {
+      runScheduledCycleV2(env, ctx).catch(async (e) => {
         const msg = String(e?.message || "scheduled_unknown").slice(0, 220);
         console.error("scheduled poll error:", msg);
         await kvSet(env, "bot_last_error", `${new Date().toISOString()} · ${msg}`).catch(() => {});
@@ -173,6 +173,588 @@ export default {
     );
   },
 };
+
+// ============================================================================
+// Caspier Edge Runtime v2
+// ----------------------------------------------------------------------------
+//  • Webhook-first: Telegram pushes every update straight to the Worker (no 1-min
+//    cron polling window). Cron becomes a watchdog that keeps the webhook healthy.
+//  • CasperUserActor (Durable Object, one per user): all traffic of one user —
+//    bot updates, Mini App and Android API calls — is ordered through a single
+//    actor, while different users run fully in parallel. The actor keeps a hot
+//    copy of the user's row so most requests skip a Supabase round trip.
+//  • CasperDispatcher (Durable Object): priority outbox with lanes
+//      P1 = OTP / security / direct-reply fallbacks
+//      P2 = notices, admin relays, referral notices
+//      P3 = broadcasts / bulk
+//    It enforces Telegram's global rate (~25 msg/s), per-chat spacing and honours
+//    429 retry_after, so bulk traffic never delays interactive replies.
+//    Interactive replies (P0) are still sent inline, instantly.
+//  • Everything degrades gracefully: without the Durable Object bindings the
+//    Worker falls back to the previous Supabase outbox + polling behaviour.
+// ============================================================================
+
+const USER_CACHE_TTL_MS = 8000;
+const USER_CACHE_MAX = 4000;
+const userRowCache = new Map();
+
+function actorCacheOn(env) {
+  return !!(env && env.__CASPER_ACTOR__);
+}
+function userCacheGet(env, id) {
+  if (!actorCacheOn(env)) return undefined;
+  const key = String(id);
+  const e = userRowCache.get(key);
+  if (!e) return undefined;
+  if (Date.now() - e.at > USER_CACHE_TTL_MS) {
+    userRowCache.delete(key);
+    return undefined;
+  }
+  return e.row ? { ...e.row } : null;
+}
+function userCacheSet(env, id, row) {
+  if (!actorCacheOn(env)) return;
+  if (userRowCache.size >= USER_CACHE_MAX) userRowCache.clear();
+  userRowCache.set(String(id), { row: row ? { ...row } : null, at: Date.now() });
+}
+function userCacheInvalidate() {
+  userRowCache.clear();
+}
+
+function actorStub(env, uid) {
+  return env.USER_ACTOR.get(env.USER_ACTOR.idFromName(`u:${uid}`));
+}
+function dispatcherStub(env) {
+  return env.DISPATCHER.get(env.DISPATCHER.idFromName("global-dispatcher"));
+}
+
+function updateUserId(update) {
+  const id =
+    update?.message?.from?.id ??
+    update?.callback_query?.from?.id ??
+    update?.edited_message?.from?.id ??
+    update?.message?.chat?.id;
+  return id === undefined || id === null ? "" : String(id);
+}
+
+// Cheap, unverified peek used ONLY to choose which actor handles a request.
+// The actor re-runs full authentication (HMAC initData / signed app session).
+function peekRequestUserId(request) {
+  try {
+    const auth = request.headers.get("Authorization") || "";
+    if (auth.startsWith("Bearer ")) {
+      const body = auth.slice(7).trim().split(".")[0];
+      const p = JSON.parse(new TextDecoder().decode(b64uDecode(body)));
+      if (p && p.sub && /^\d{1,20}$/.test(String(p.sub))) return String(p.sub);
+      return "";
+    }
+    let init = "";
+    const b64 = request.headers.get("X-Tg-InitData-B64");
+    if (b64) init = decodeB64uUtf8(b64);
+    if (!init) init = request.headers.get("X-Tg-InitData") || "";
+    if (!init) return "";
+    const user = JSON.parse(new URLSearchParams(init).get("user") || "null");
+    if (user && user.id && /^\d{1,20}$/.test(String(user.id))) return String(user.id);
+  } catch {}
+  return "";
+}
+
+const ACTOR_API_PATHS = new Set([
+  "/api/waitlist",
+  "/api/me",
+  "/api/policy/sign",
+  "/api/optout",
+  "/api/screening/submit",
+  "/api/workspace/notes",
+  "/api/workspace/relay",
+  "/api/workspace/analyze",
+]);
+function isActorApiPath(pathname) {
+  return ACTOR_API_PATHS.has(pathname) || /^\/api\/workspace\/notes\/\d+$/.test(pathname);
+}
+
+async function forwardToActor(request, env, uid) {
+  const h = new Headers(request.headers);
+  h.set("X-Casper-Orig-Url", request.url);
+  const hasBody = request.method !== "GET" && request.method !== "HEAD";
+  const body = hasBody ? await request.arrayBuffer() : undefined;
+  return actorStub(env, uid).fetch("https://actor.internal/actor/api", {
+    method: request.method,
+    headers: h,
+    ...(hasBody ? { body } : {}),
+  });
+}
+
+function withTimeout(promise, ms) {
+  let t;
+  return Promise.race([
+    promise.finally(() => clearTimeout(t)),
+    new Promise((resolve) => {
+      t = setTimeout(() => resolve("__timeout__"), ms);
+    }),
+  ]);
+}
+
+// Hand an incoming Telegram update to its user's actor. Waits up to ~8s so
+// Telegram retries if something truly fails; slow work keeps running after.
+async function dispatchUpdateToActor(rawHook, update, env, ctx) {
+  const uid = updateUserId(update);
+  if (!uid) return false;
+  const job = actorStub(env, uid)
+    .fetch("https://actor.internal/actor/update", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: rawHook,
+    })
+    .then(async (r) => {
+      await r.arrayBuffer().catch(() => null);
+      if (!r.ok) throw new Error(`actor HTTP ${r.status}`);
+      return "ok";
+    });
+  const res = await withTimeout(job, 8000);
+  if (res === "__timeout__") ctx?.waitUntil?.(job.catch(() => {}));
+  return true;
+}
+
+async function dispatcherEnqueue(env, items) {
+  if (!env.DISPATCHER || !items.length) return false;
+  const r = await dispatcherStub(env).fetch("https://dispatcher.internal/enqueue", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ items }),
+  });
+  await r.arrayBuffer().catch(() => null);
+  return r.ok;
+}
+
+// Wake outbound delivery without blocking the caller.
+function kickOutbox(env, ctx, legacyLimit = 6, legacyPriority = 3) {
+  const job = env.DISPATCHER
+    ? dispatcherStub(env)
+        .fetch("https://dispatcher.internal/kick", { method: "POST" })
+        .then((r) => r.arrayBuffer())
+        .catch(() => {})
+    : drainOutbox(env, legacyLimit, legacyPriority).catch(() => {});
+  if (ctx?.waitUntil) ctx.waitUntil(job);
+  return job;
+}
+
+async function dispatcherStats(env) {
+  if (!env.DISPATCHER) return null;
+  try {
+    const r = await withTimeout(dispatcherStub(env).fetch("https://dispatcher.internal/stats"), 2500);
+    if (r === "__timeout__" || !r.ok) return null;
+    return await r.json();
+  } catch {
+    return null;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Webhook watchdog (replaces 1-minute polling as the primary transport)
+// ---------------------------------------------------------------------------
+let webhookOkUntil = 0;
+const TG_SECRET_RE = /^[A-Za-z0-9_-]{1,256}$/;
+
+async function webhookLocked(env) {
+  if (String(env.BOT_MODE || "").toLowerCase() === "poll") return true;
+  const kv = await kvGetMany(env, ["bot_mode_lock"]).catch(() => ({}));
+  return kv.bot_mode_lock === "poll";
+}
+
+async function ensureWebhook(env, force = false) {
+  if (!env.TELEGRAM_BOT_TOKEN) return { ok: false, reason: "no_token" };
+  if (!env.WEBHOOK_SECRET || !TG_SECRET_RE.test(env.WEBHOOK_SECRET)) return { ok: false, reason: "bad_secret" };
+  if (await webhookLocked(env)) return { ok: false, reason: "locked_poll" };
+  if (!force && Date.now() < webhookOkUntil) return { ok: true, cached: true };
+  const base = await publicUrl(env).catch(() => "");
+  if (!base || !base.startsWith("https://")) return { ok: false, reason: "no_public_url" };
+  const desired = `${base}/`;
+  const info = await tgRaw(env, "getWebhookInfo", {}, 5000);
+  if (!info.ok) return { ok: false, reason: `info_${info.code}` };
+  const cur = info.result || {};
+  if (cur.url === desired && Number(cur.max_connections || 40) >= 80) {
+    webhookOkUntil = Date.now() + 5 * 60_000;
+    return { ok: true, pending: cur.pending_update_count || 0 };
+  }
+  const set = await tgRaw(
+    env,
+    "setWebhook",
+    {
+      url: desired,
+      secret_token: env.WEBHOOK_SECRET,
+      max_connections: 100,
+      allowed_updates: ["message", "callback_query"],
+      drop_pending_updates: false,
+    },
+    8000
+  );
+  if (!set.ok) return { ok: false, reason: `set_${set.code}`, desc: set.desc };
+  await kvSetMany(env, { bot_mode: "webhook", bot_last_error: "" }).catch(() => {});
+  modeCacheVal = "webhook";
+  modeCacheAt = Date.now();
+  webhookOkUntil = Date.now() + 5 * 60_000;
+  return { ok: true, switched: true };
+}
+
+async function runScheduledCycleV2(env, ctx) {
+  const wh = await ensureWebhook(env).catch((e) => ({ ok: false, reason: e?.message || "wh_error" }));
+  if (wh.ok) {
+    await Promise.all([
+      kickOutbox(env, null, 30, 3),
+      kvSetMany(env, { bot_last_cycle_at: new Date().toISOString() }).catch(() => {}),
+    ]);
+    return { mode: "webhook", ...wh };
+  }
+  // Fallback: legacy webhook-free polling (only when webhook cannot be used).
+  const legacy = await runScheduledCycle(env, ctx);
+  if (env.DISPATCHER) await kickOutbox(env, null);
+  return { mode: "poll", reason: wh.reason, ...legacy };
+}
+
+// ---------------------------------------------------------------------------
+// Durable Object: one actor per user
+// ---------------------------------------------------------------------------
+export class CasperUserActor {
+  constructor(state, env) {
+    this.state = state;
+    this.env = { ...env, __CASPER_ACTOR__: "1" };
+    this.chain = Promise.resolve();
+  }
+
+  serial(fn) {
+    const run = this.chain.then(fn, fn);
+    this.chain = run.catch(() => {});
+    return run;
+  }
+
+  ctx() {
+    const state = this.state;
+    return {
+      waitUntil(p) {
+        const q = Promise.resolve(p).catch(() => {});
+        try {
+          state?.waitUntil?.(q);
+        } catch {}
+      },
+      passThroughOnException() {},
+    };
+  }
+
+  async fetch(request) {
+    checkIsolateEpoch();
+    const url = new URL(request.url);
+    const ctx = this.ctx();
+
+    if (url.pathname === "/actor/update") {
+      let update = null;
+      try {
+        update = JSON.parse(await request.text());
+      } catch {}
+      if (!update) return new Response("bad update", { status: 400 });
+      try {
+        await this.serial(() => handleUpdate(update, this.env, ctx));
+      } catch (e) {
+        const msg = String(e?.message || "update_failed").slice(0, 180);
+        console.error("actor update failed:", msg);
+        ctx.waitUntil(kvSet(this.env, "bot_last_error", `${new Date().toISOString()} · update error: ${msg}`));
+      }
+      return new Response("ok");
+    }
+
+    if (url.pathname === "/actor/api") {
+      const origUrl = request.headers.get("X-Casper-Orig-Url");
+      if (!origUrl) return new Response("bad request", { status: 400 });
+      const h = new Headers(request.headers);
+      h.delete("X-Casper-Orig-Url");
+      const hasBody = request.method !== "GET" && request.method !== "HEAD";
+      const orig = new Request(origUrl, {
+        method: request.method,
+        headers: h,
+        ...(hasBody ? { body: await request.arrayBuffer() } : {}),
+      });
+      const run = () => route(orig, this.env, ctx, true);
+      // Writes are ordered per user; reads run concurrently.
+      return request.method === "GET" ? run() : this.serial(run);
+    }
+
+    return new Response("not found", { status: 404 });
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Durable Object: global priority dispatcher (outbox)
+// ---------------------------------------------------------------------------
+const DISPATCH_GLOBAL_PER_SEC = 25;
+const DISPATCH_CHAT_GAP_MS = 350;
+const DISPATCH_WAVE = 6;
+const DISPATCH_SUBREQ_BUDGET = 42;
+const DISPATCH_RUN_MS = 20_000;
+const DISPATCH_MAX_ATTEMPTS = 6;
+
+export class CasperDispatcher {
+  constructor(state, env) {
+    this.state = state;
+    this.env = env;
+    this.sql = state.storage.sql;
+    this.sql.exec(
+      "CREATE TABLE IF NOT EXISTS q (id INTEGER PRIMARY KEY AUTOINCREMENT, prio INTEGER NOT NULL, chat TEXT NOT NULL, kind TEXT NOT NULL, payload TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, not_before INTEGER NOT NULL DEFAULT 0, dedup TEXT UNIQUE, src_id INTEGER, created INTEGER NOT NULL)"
+    );
+    this.sql.exec("CREATE INDEX IF NOT EXISTS q_due ON q (prio, not_before, id)");
+    this.pauseUntil = 0;
+    this.chatNext = new Map();
+    this.running = null;
+    this.stats = { sent: 0, failed: 0, blocked: 0, retried: 0, last_run_at: null, last_error: null };
+  }
+
+  rows(query, ...params) {
+    return [...this.sql.exec(query, ...params)];
+  }
+
+  insert(items, srcIds = false) {
+    const now = Date.now();
+    let n = 0;
+    for (const it of items || []) {
+      const chat = String(it.chat ?? it.payload?.chat_id ?? "");
+      if (!chat) continue;
+      const payload = { chat_id: chat, ...(it.payload || {}) };
+      const prio = Math.max(1, Math.min(3, Number(it.priority) || 2));
+      this.sql.exec(
+        "INSERT OR IGNORE INTO q (prio, chat, kind, payload, attempts, not_before, dedup, src_id, created) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        prio,
+        chat,
+        String(it.kind || "telegram_message"),
+        JSON.stringify(payload),
+        Number(it.attempts || 0),
+        Number(it.not_before || 0),
+        it.dedup ? String(it.dedup).slice(0, 120) : srcIds && it.src_id ? `sb:${it.src_id}` : null,
+        srcIds && it.src_id ? Number(it.src_id) : null,
+        now
+      );
+      n++;
+    }
+    return n;
+  }
+
+  async arm(delayMs) {
+    const at = Date.now() + Math.max(0, delayMs);
+    const cur = await this.state.storage.getAlarm();
+    if (!cur || cur > at) await this.state.storage.setAlarm(at);
+  }
+
+  async fetch(request) {
+    checkIsolateEpoch();
+    const url = new URL(request.url);
+    if (url.pathname === "/enqueue" && request.method === "POST") {
+      const body = await request.json().catch(() => ({}));
+      const n = this.insert(Array.isArray(body.items) ? body.items : []);
+      await this.arm(0);
+      return J({ ok: true, queued: n });
+    }
+    if (url.pathname === "/kick") {
+      if (url.searchParams.get("wait") === "1") {
+        const before = this.stats.sent;
+        await this.alarm();
+        return J({ ok: true, sent: this.stats.sent - before });
+      }
+      await this.arm(0);
+      return J({ ok: true });
+    }
+    if (url.pathname === "/stats") {
+      const lanes = this.rows("SELECT prio, COUNT(*) AS n FROM q GROUP BY prio");
+      return J({
+        ok: true,
+        queued: Object.fromEntries(lanes.map((r) => [`p${r.prio}`, Number(r.n)])),
+        paused_until: this.pauseUntil ? new Date(this.pauseUntil).toISOString() : null,
+        ...this.stats,
+      });
+    }
+    return new Response("not found", { status: 404 });
+  }
+
+  async alarm() {
+    if (this.running) return this.running;
+    this.running = this.drain().finally(() => {
+      this.running = null;
+    });
+    return this.running;
+  }
+
+  async pullSupabase(budget) {
+    if (budget <= 0) return { pulled: 0, used: 0 };
+    try {
+      const claimed = await dbRpc(this.env, "casper_claim_outbox", {
+        p_limit: 60,
+        p_worker_id: `dispatcher_${randomHex(4)}`,
+        p_lease_sec: 90,
+        p_max_priority: 3,
+      });
+      if (!Array.isArray(claimed) || !claimed.length) return { pulled: 0, used: 1 };
+      this.insert(
+        claimed.map((r) => ({
+          chat: r.target_chat_id || r.payload?.chat_id,
+          kind: r.kind,
+          payload: r.payload,
+          priority: r.priority || 2,
+          attempts: r.attempts || 0,
+          src_id: r.id,
+        })),
+        true
+      );
+      return { pulled: claimed.length, used: 1 };
+    } catch {
+      return { pulled: 0, used: 1 };
+    }
+  }
+
+  async drain() {
+    const env = this.env;
+    const started = Date.now();
+    const deadline = started + DISPATCH_RUN_MS;
+    let sub = 0;
+    const doneSrc = { sent: [], blocked: [] };
+    const srcPatches = [];
+
+    const local = Number(this.rows("SELECT COUNT(*) AS n FROM q")[0]?.n || 0);
+    let pulledFull = false;
+    if (local < 60) {
+      const p = await this.pullSupabase(DISPATCH_SUBREQ_BUDGET - sub);
+      sub += p.used;
+      pulledFull = p.pulled >= 60;
+    }
+
+    const win = this.win || (this.win = { start: Date.now(), count: 0 });
+
+    while (Date.now() < deadline && sub < DISPATCH_SUBREQ_BUDGET - 4) {
+      const now = Date.now();
+      if (now < this.pauseUntil) break;
+      if (now - win.start >= 1000) {
+        win.start = now;
+        win.count = 0;
+      }
+      if (win.count >= DISPATCH_GLOBAL_PER_SEC) {
+        await sleep(1000 - (now - win.start) + 5);
+        continue;
+      }
+      const due = this.rows(
+        "SELECT * FROM q WHERE not_before <= ? ORDER BY prio ASC, id ASC LIMIT 60",
+        now
+      );
+      if (!due.length) break;
+
+      const wave = [];
+      const chatsInWave = new Set();
+      const room = Math.min(
+        DISPATCH_WAVE,
+        DISPATCH_GLOBAL_PER_SEC - win.count,
+        DISPATCH_SUBREQ_BUDGET - 4 - sub
+      );
+      for (const r of due) {
+        if (wave.length >= room) break;
+        if (chatsInWave.has(r.chat)) continue;
+        if ((this.chatNext.get(r.chat) || 0) > now) continue;
+        wave.push(r);
+        chatsInWave.add(r.chat);
+      }
+      if (!wave.length) {
+        const nextChat = Math.min(...due.map((r) => this.chatNext.get(r.chat) || now));
+        await sleep(Math.max(20, Math.min(400, nextChat - now)));
+        continue;
+      }
+
+      win.count += wave.length;
+      sub += wave.length;
+      await Promise.all(
+        wave.map(async (r) => {
+          let payload = {};
+          try {
+            payload = JSON.parse(r.payload);
+          } catch {}
+          const method = r.kind === "telegram_photo" ? "sendPhoto" : "sendMessage";
+          const res = await tgRaw(env, method, payload, 8500);
+          const t = Date.now();
+          this.chatNext.set(r.chat, t + DISPATCH_CHAT_GAP_MS);
+          if (res.ok) {
+            this.stats.sent++;
+            this.sql.exec("DELETE FROM q WHERE id = ?", r.id);
+            if (r.src_id) doneSrc.sent.push(r.src_id);
+            return;
+          }
+          if (res.code === 403 || /blocked|deactivated|chat not found/i.test(res.desc || "")) {
+            this.stats.blocked++;
+            this.sql.exec("DELETE FROM q WHERE id = ?", r.id);
+            if (r.src_id) doneSrc.blocked.push(r.src_id);
+            return;
+          }
+          if (res.code === 429) {
+            const waitSec = Math.max(1, Math.min(60, Number(res.retry_after || 3)));
+            this.pauseUntil = Math.max(this.pauseUntil, t + waitSec * 1000);
+            this.sql.exec("UPDATE q SET not_before = ? WHERE id = ?", t + waitSec * 1000, r.id);
+            this.stats.retried++;
+            return;
+          }
+          const attempts = Number(r.attempts || 0) + 1;
+          this.stats.last_error = String(res.desc || `TG ${res.code}`).slice(0, 180);
+          if (attempts >= DISPATCH_MAX_ATTEMPTS) {
+            this.stats.failed++;
+            this.sql.exec("DELETE FROM q WHERE id = ?", r.id);
+            if (r.src_id) srcPatches.push({ id: r.src_id, status: "failed", attempts, last_error: this.stats.last_error });
+            return;
+          }
+          const backoff = Math.min(300, Math.pow(3, attempts) * 2) * 1000;
+          this.stats.retried++;
+          if (r.src_id) {
+            // Hand Supabase-owned rows back with their backoff so leases never overlap.
+            this.sql.exec("DELETE FROM q WHERE id = ?", r.id);
+            srcPatches.push({
+              id: r.src_id,
+              status: "pending",
+              attempts,
+              last_error: this.stats.last_error,
+              next_retry_at: new Date(t + backoff).toISOString(),
+            });
+            return;
+          }
+          this.sql.exec("UPDATE q SET attempts = ?, not_before = ? WHERE id = ?", attempts, t + backoff, r.id);
+        })
+      );
+    }
+
+    // Mirror results of Supabase-originated rows back (batched).
+    const nowIso = new Date().toISOString();
+    const clear = { locked_by: null, locked_until: null, updated_at: nowIso };
+    const patchIds = async (ids, body) => {
+      if (!ids.length) return;
+      await dbRequest(env, `casper_outbox?id=in.(${ids.join(",")})`, {
+        method: "PATCH",
+        headers: { Prefer: "return=minimal" },
+        body: JSON.stringify({ ...body, ...clear }),
+      }).catch(() => {});
+    };
+    await Promise.all([
+      patchIds(doneSrc.sent, { status: "sent", sent_at: nowIso, last_error: null }),
+      patchIds(doneSrc.blocked, { status: "blocked" }),
+      ...srcPatches.map((p) =>
+        patchIds([p.id], {
+          status: p.status,
+          attempts: p.attempts,
+          last_error: p.last_error,
+          ...(p.next_retry_at ? { next_retry_at: p.next_retry_at } : {}),
+        })
+      ),
+    ]);
+
+    this.stats.last_run_at = new Date().toISOString();
+
+    const now = Date.now();
+    const nextDue = this.rows("SELECT MIN(not_before) AS t FROM q")[0]?.t;
+    if (nextDue !== null && nextDue !== undefined) {
+      await this.arm(Math.max(this.pauseUntil - now, Number(nextDue) - now, 50));
+    } else if (pulledFull) {
+      await this.arm(200);
+    }
+  }
+}
 
 function resStatus(r) {
   return Number.isInteger(r?.status) ? r.status : 200;
@@ -186,9 +768,21 @@ function escapeHtml(s) {
     .replace(/"/g, "&quot;");
 }
 
-async function route(request, env, ctx) {
+async function route(request, env, ctx, local = false) {
   const url = new URL(request.url);
   noteOrigin(env, url.origin, ctx);
+
+  if (!local && env.USER_ACTOR && isActorApiPath(url.pathname)) {
+    const uid = peekRequestUserId(request);
+    if (uid) {
+      try {
+        return await forwardToActor(request, env, uid);
+      } catch (e) {
+        console.error("actor forward failed:", String(e?.message || e).slice(0, 160));
+        return J({ error: RETRY }, 503);
+      }
+    }
+  }
 
   if (request.method === "GET") {
     if (url.pathname === "/app") {
@@ -243,8 +837,11 @@ async function route(request, env, ctx) {
     } catch {
       return new Response("Invalid JSON", { status: 400 });
     }
+    if (env.USER_ACTOR && !local && (await dispatchUpdateToActor(rawHook, updateObj, env, ctx))) {
+      return new Response("ok", { status: 200 });
+    }
     await handleUpdate(updateObj, env, ctx);
-    await drainOutbox(env, 10).catch(() => {});
+    kickOutbox(env, ctx, 10, 3);
     return new Response("ok", { status: 200 });
   } catch (error) {
     console.error("webhook error:", error?.message || "unknown");
@@ -313,6 +910,18 @@ async function enqueueOutboxKvFallback(env, row) {
 }
 
 async function enqueueOutbox(env, chatId, kind, payload, dedupKey = null, priority = 2) {
+  if (env.DISPATCHER) {
+    const ok = await dispatcherEnqueue(env, [
+      {
+        chat: String(chatId),
+        kind: String(kind || "telegram_message"),
+        payload: { chat_id: String(chatId), ...(payload || {}) },
+        priority: Math.max(1, Math.min(3, Number(priority) || 2)),
+        ...(dedupKey ? { dedup: String(dedupKey).slice(0, 120) } : {}),
+      },
+    ]).catch(() => false);
+    if (ok) return [{ id: null, lane: "edge", priority }];
+  }
   const nowIso = new Date().toISOString();
   const row = {
     target_chat_id: String(chatId),
@@ -738,9 +1347,10 @@ async function handleHealth(env) {
     const pollAt = kv.bot_poll_at || null;
     const pollFresh = !!(pollAt && Date.now() - Date.parse(pollAt) < 180_000);
     const cfg = await resolveChannelConfig(env);
-    const [appUrl, outboxPending] = await Promise.all([
+    const [appUrl, outboxPending, edge] = await Promise.all([
       resolveAppUrl(env).catch(() => null),
       tableCount(env, "casper_outbox", "status=eq.pending").catch(() => 0),
+      dispatcherStats(env),
     ]);
     return J({
       ok: true,
@@ -749,6 +1359,8 @@ async function handleHealth(env) {
       poll_at: pollAt,
       last_error: kv.bot_last_error || null,
       outbox_pending: outboxPending,
+      runtime: env.USER_ACTOR && env.DISPATCHER ? "edge-v2" : "legacy",
+      edge_dispatcher: edge,
       offset: Number(kv.tg_offset || 0),
       required_channel: cfg.handle,
       channel_url: cfg.url,
@@ -791,6 +1403,21 @@ async function handlePollNow(request, env, ctx, url) {
     const reqMaxPrio = Math.max(1, Math.min(3, Number(url?.searchParams?.get("priority") || 3)));
     const reqBudget = Math.min(18000, Math.max(3000, Number(url?.searchParams?.get("budget") || 13500)));
 
+    if (isDrainOnly && env.DISPATCHER) {
+      // Run one dispatcher pass inline so admin-to-user relays stay instant.
+      const r = await dispatcherStub(env).fetch("https://dispatcher.internal/kick?wait=1", { method: "POST" });
+      const d = await r.json().catch(() => ({}));
+      return J({ ok: true, drain_only: true, lane: "edge_dispatcher", outbox_attempted: d.sent || 0, outbox_sent: d.sent || 0 });
+    }
+
+    if (isAsyncRelay && !(await webhookLocked(env))) {
+      const kvm = await kvGetMany(env, ["bot_mode"]).catch(() => ({}));
+      if (kvm.bot_mode === "webhook") {
+        kickOutbox(env, ctx, 25, 3);
+        return J({ ok: true, mode: "webhook", skipped_poll: true }, 202);
+      }
+    }
+
     if (isDrainOnly) {
       const ob = await drainOutbox(env, 30, reqMaxPrio);
       return J({ ok: true, drain_only: true, outbox_attempted: ob.attempted, outbox_sent: ob.sent });
@@ -813,7 +1440,8 @@ async function handlePollNow(request, env, ctx, url) {
     }
 
     await tgRaw(env, "deleteWebhook", { drop_pending_updates: false });
-    await kvSet(env, "bot_mode", "poll");
+    await kvSetMany(env, { bot_mode: "poll", bot_mode_lock: "poll" });
+    webhookOkUntil = 0;
     modeCacheVal = "poll";
     modeCacheAt = Date.now();
     const [res, ob] = await Promise.all([
@@ -1316,7 +1944,7 @@ async function runStageTwoEvaluation(env, row, ctx = null) {
             "👈 برای بررسی و تصمیم (سهمیه ۰ تا ۳ نفر در روز)، وارد پنل شوید یا /panel بزنید.",
         }, null, 1);
       }
-      await drainOutbox(env, 10, 1).catch(() => {});
+      await kickOutbox(env, null, 10, 1);
     })();
     if (ctx?.waitUntil) ctx.waitUntil(alertJob);
   }
@@ -2280,7 +2908,7 @@ async function handleBotSupportRelay(env, chatId, row, rawText, ctx = null, from
           "👈 برای پاسخ مستقیم، در پنل ادمین بخش «رله مستقیم» را باز کنید.",
       }, null, 1);
     }
-    await drainOutbox(env, 10, 1).catch(() => {});
+    await kickOutbox(env, null, 10, 1);
   })();
   if (ctx?.waitUntil) ctx.waitUntil(notifyJob);
 
@@ -2853,7 +3481,7 @@ async function handleAppState(request, env, ctx = null) {
     const id = String(row.telegram_user_id);
     if (limited(`app:${id}`)) return J({ error: RETRY }, 429);
 
-    ctx?.waitUntil?.(drainOutbox(env, 6).catch(() => {}));
+    kickOutbox(env, ctx, 6, 3);
 
     const bypass = new URL(request.url).searchParams.get("check") === "1";
     const [memberRaw, appUrl] = await Promise.all([
@@ -2906,7 +3534,7 @@ async function handleMe(request, env, ctx = null) {
     if (!user?.id) return J({ error: EXPIRED }, 401);
     if (limited(user.id)) return J({ error: RETRY }, 429);
 
-    ctx?.waitUntil?.(drainOutbox(env, 6).catch(() => {}));
+    kickOutbox(env, ctx, 6, 3);
 
     const bypass = new URL(request.url).searchParams.get("check") === "1";
     const [memberRaw, row, appUrl] = await Promise.all([
@@ -3356,7 +3984,7 @@ async function handleWorkspaceRelaySend(request, env, ctx = null) {
             "برای پاسخ، از بخش «اعضا و رله» در پنل مدیریت اقدام کنید.",
         }, null, 1);
       }
-      await drainOutbox(env, 10, 1).catch(() => {});
+      await kickOutbox(env, null, 10, 1);
     })();
     if (ctx?.waitUntil) ctx.waitUntil(notifyJob);
 
@@ -3877,6 +4505,8 @@ function supabaseConfig(env) {
 
 async function dbRequest(env, path, options = {}) {
   const { url, key } = supabaseConfig(env);
+  const writeMethod = options.method && options.method !== "GET" && options.method !== "HEAD";
+  if (writeMethod && (path.startsWith(TABLE) || path.startsWith("casper_kv"))) userCacheInvalidate();
   const headers = { apikey: key, "Content-Type": "application/json", ...(options.headers || {}) };
   if (!key.startsWith("sb_secret_")) headers.Authorization = `Bearer ${key}`;
   const sig = fetchTimeoutSignal(9000);
@@ -3969,6 +4599,14 @@ function mergeUserMeta(sqlRow, metaRaw) {
 }
 
 async function dbGetUser(env, id) {
+  const cached = userCacheGet(env, id);
+  if (cached !== undefined) return cached;
+  const row = await dbGetUserUncached(env, id);
+  userCacheSet(env, id, row);
+  return row;
+}
+
+async function dbGetUserUncached(env, id) {
   const rows = await dbRequest(env, `${TABLE}?telegram_user_id=eq.${encodeURIComponent(id)}&select=*`, { method: "GET" });
   const sqlRow = rows?.[0] || null;
   if (!sqlRow) return null;

@@ -2,6 +2,9 @@ name: Build Caspier Release APK & AAB
 
 on:
   push:
+    paths-ignore:
+      - "cloudflare_workers/**"
+      - ".github/workflows/deploy-workers.yml"
   workflow_dispatch:
 
 permissions:
