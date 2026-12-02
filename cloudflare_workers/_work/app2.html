@@ -871,6 +871,32 @@ function appInstallCard(appUrl) {
   return c;
 }
 
+// Learning platform (separate site) for members with access. Inside Telegram the signed launch data is handed over in the
+// URL fragment (never sent to any server but ours: the fragment is not part of the HTTP request), so the platform signs in
+// with the same Telegram identity; the platform re-checks access on its own server for every request.
+function openPlatform(url) {
+  var safe = safeHttps(url); if (!safe) return; hap();
+  var init = initData();
+  if (init && (window.TelegramWebviewProxy || window.parent !== window)) {
+    location.href = safe.replace(/#.*$/, "") + "#tgWebAppData=" + encodeURIComponent(init) + "&tgWebAppVersion=7.0";
+    return;
+  }
+  openSite(safe);
+}
+function platformCard(d) {
+  if (!d || !d.platform_url || !safeHttps(d.platform_url)) return null;
+  var c = E("div", "glass-vessel accent in");
+  var mh = E("div", "mhead");
+  mh.appendChild(E("span", "eyebrow", "پلتفرم یادگیری"));
+  mh.appendChild(E("span", "pill ok", "ویژه اعضای پذیرفته‌شده"));
+  c.appendChild(mh);
+  c.appendChild(E("h3", "", "پلتفرم یادگیری کاسپیر"));
+  c.appendChild(E("p", "", "تمرین تطبیقی، مشاور هوشمند (متنی و صوتی)، نشان‌ها و پرمیوم با ستارهٔ تلگرام."));
+  var b = btn("ورود به پلتفرم یادگیری", "", function () { openPlatform(d.platform_url); });
+  b.style.marginTop = "14px"; c.appendChild(b);
+  return c;
+}
+
 function relayCard(d) {
   var rc = E("div", "glass-vessel in");
   var mh = E("div", "mhead");
@@ -1161,6 +1187,8 @@ function renderMainWorkspace(ui, d) {
 
     bento.appendChild(t1); bento.appendChild(t2);
     ui.appendChild(bento);
+
+    var plat = platformCard(d); if (plat) ui.appendChild(plat);
 
     var apk = appInstallCard(d.app_url); if (apk) ui.appendChild(apk);
   } else if (curTab === "studio") {

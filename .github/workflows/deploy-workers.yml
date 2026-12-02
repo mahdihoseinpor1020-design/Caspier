@@ -4,6 +4,7 @@ on:
   push:
     paths:
       - "cloudflare_workers/**"
+      - "platform/**"
       - ".github/workflows/deploy-workers.yml"
   workflow_dispatch:
 
@@ -33,7 +34,20 @@ jobs:
           node --test cloudflare_workers/_work/worker.test.mjs
           CASPER_TEST_EDGE=1 node --test cloudflare_workers/_work/worker.test.mjs
           node --test cloudflare_workers/_work/edge.test.mjs
+          node --test cloudflare_workers/_work/stars.test.mjs
           node cloudflare_workers/_work/bench.mjs 60 90
+
+      - name: Test & build the learning platform (platform/)
+        run: |
+          set -e
+          # app (offline learning engine + online modules) and its static security scan
+          node --test platform/caspier-src/app/tests/*.test.cjs
+          (cd platform/caspier-src && node tools/sec-scan.mjs)
+          # server: pure tests, then the database tests against a throw-away local PostgreSQL that also holds the live bot schema
+          (cd platform/caspier-server && node tools/build-sql.mjs --check && node --test tests/unit.test.mjs tests/gate.test.mjs tests/brain.test.mjs tests/broadcast.test.mjs)
+          (cd platform/caspier-server && tests/run.sh tests/bridge.test.mjs tests/db.test.mjs tests/worker.test.mjs tests/telegram.test.mjs tests/db-broadcast.test.mjs && bash tests/check-all-sql.sh)
+          # the deployable site: dist/ (app served only to sessions with access, gate page, _worker.js)
+          node platform/caspier-server/tools/build-site.mjs
 
       - name: Upload Ready-to-Deploy Worker Bundle Artifact
         uses: actions/upload-artifact@v4
@@ -61,6 +75,7 @@ jobs:
           SITE_URL: ${{ secrets.SITE_URL }}
           CUSTOM_APP_URL: ${{ secrets.APP_DOWNLOAD_URL }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          PLATFORM_URL: ${{ secrets.PLATFORM_URL }}
         run: |
           if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; then
             echo "::notice::CLOUDFLARE_API_TOKEN or CLOUDFLARE_ACCOUNT_ID is not set in Repository Secrets. Worker artifact was built and uploaded for manual deployment."
@@ -97,6 +112,7 @@ jobs:
           put_secret cloudflare_workers/2_bot_worker GITHUB_REPO "$GITHUB_REPOSITORY"
           put_secret cloudflare_workers/2_bot_worker REQUIRED_CHANNEL "@CaspierChannel"
           put_secret cloudflare_workers/2_bot_worker GEMINI_API_KEY "$GEMINI_API_KEY"
+          put_secret cloudflare_workers/2_bot_worker PLATFORM_URL "${PLATFORM_URL:-https://caspier-platform.pages.dev}"
 
           echo "Deploying Admin Panel Worker..."
           npx --yes wrangler@4 deploy --cwd cloudflare_workers/3_admin_worker
@@ -113,3 +129,49 @@ jobs:
           put_secret cloudflare_workers/3_admin_worker REQUIRED_CHANNEL "@CaspierChannel"
           put_secret cloudflare_workers/3_admin_worker GEMINI_API_KEY "$GEMINI_API_KEY"
 
+      - name: Deploy learning platform (Cloudflare Pages, free plan)
+        # Same rule as the workers: only main (or a manual run) deploys. The platform never sets a Telegram webhook.
+        if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          PAGES_PROJECT: ${{ secrets.PLATFORM_PAGES_PROJECT || 'caspier-platform' }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY || secrets.SUPABASE_KEY }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_BOT_USERNAME: ${{ secrets.TELEGRAM_BOT_USERNAME || 'YourCaspierbot' }}
+          ADMIN_TG_IDS: ${{ secrets.ADMIN_TELEGRAM_IDS }}
+          APP_SECRET: ${{ secrets.APP_SECRET }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          AI_TTS_MODEL: ${{ secrets.AI_TTS_MODEL }}
+        run: |
+          if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; then
+            echo "::notice::Cloudflare secrets missing: platform built but not deployed."
+            exit 0
+          fi
+          if [ -z "$APP_SECRET" ]; then
+            echo "::warning::APP_SECRET is not set in GitHub secrets: the platform deploys but sign-in answers not_configured until it is added (>= 32 random characters)."
+          fi
+          npx --yes wrangler@4 pages project create "$PAGES_PROJECT" --production-branch main >/dev/null 2>&1 \
+            || echo "Pages project $PAGES_PROJECT already exists"
+
+          put_pages_secret() {
+            local name="$1"
+            local val="$2"
+            if [ -n "$val" ]; then
+              printf '%s' "$val" | npx --yes wrangler@4 pages secret put "$name" --project-name "$PAGES_PROJECT" >/dev/null \
+                || echo "::warning::Skipped $name on the platform (could not set it)"
+            fi
+          }
+          # Pages reads variables at deploy time, so secrets go first, then the deployment.
+          put_pages_secret SUPABASE_URL "$SUPABASE_URL"
+          put_pages_secret SUPABASE_SECRET_KEY "$SUPABASE_SECRET_KEY"
+          put_pages_secret TELEGRAM_BOT_TOKEN "$TELEGRAM_BOT_TOKEN"
+          put_pages_secret TELEGRAM_BOT_USERNAME "$TELEGRAM_BOT_USERNAME"
+          put_pages_secret ADMIN_TG_IDS "$ADMIN_TG_IDS"
+          put_pages_secret APP_SECRET "$APP_SECRET"
+          put_pages_secret GEMINI_API_KEY "$GEMINI_API_KEY"
+          put_pages_secret AI_PROVIDER "gemini"
+          put_pages_secret AI_TTS_MODEL "$AI_TTS_MODEL"
+
+          npx --yes wrangler@4 pages deploy platform/caspier-server/dist --project-name "$PAGES_PROJECT" --branch main --commit-dirty=true

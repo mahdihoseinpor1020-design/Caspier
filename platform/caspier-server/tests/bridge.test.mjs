@@ -1,0 +1,232 @@
+// The bridged platform against a REAL local PostgreSQL that holds the LIVE bot's schema (cloudflare_workers/RUN_THIS_IN_SUPABASE.sql)
+// next to the platform's (db/0*.sql). Run with tests/run.sh tests/bridge.test.mjs
+// What must hold: only members with access in the live bot get the app or any API; access is re-read on every request; the trial is
+// granted once (medals, 1..5 days); Stars invoices only for access holders; payments are idempotent and stack; voice/AI gated.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import { psql, rpcSql, startShim, makeHarness, setupRoles } from './helpers.mjs';
+import { TOKEN, TG_ENV, initData, makeFakeTelegram } from './tg-helpers.mjs';
+import { bridged, legacyStandalone, parsePremiumPayload, invoiceSlug, trialDaysFor, medalView, CASPIER_MEDALS, pcmToWavB64 } from '../worker/worker.mjs';
+
+const A = 710001, B = 710002, C = 710003, D = 710004, NOBODY = 710099;
+let shim, tg, h, google = [], googleReply = null;
+
+async function seed() {
+  await psql(`truncate public.casper_members cascade; delete from public.casper_kv where key = 'main_app_release_mode';
+    truncate public.casper_premium, public.casper_star_payments;
+    truncate public.users, public.sessions, public.rate_counters, public.ai_cache, public.sync_blobs, public.audit_events, public.app_settings, public.tg_links, public.panels restart identity cascade;
+    insert into public.casper_members (telegram_user_id, status, verified_at, invite_at, app_access_granted, screening_stage) values
+      ('${A}', 'verified', now() - interval '30 days', now(), true,  'admitted'),
+      ('${B}', 'verified', now() - interval '29 days', null,  false, 'under_review'),
+      ('${C}', 'verified', now() - interval '28 days', null,  false, 'admitted'),
+      ('${D}', 'verified', now() - interval '27 days', now(), true,  'admitted');
+    insert into public.casper_members (telegram_user_id, status, verified_at, referred_by)
+      select (720000 + g)::text, 'verified', now() - interval '1 day', '${D}' from generate_series(1, 12) g;`);
+}
+const tgFetch = () => {
+  const fake = makeFakeTelegram();
+  return { fake, fetch: async (url, init) => {
+    const u = String(url);
+    if (/\/createInvoiceLink$/.test(u)) { fake.calls.push({ method: 'createInvoiceLink', ...JSON.parse(init.body) }); return new Response(JSON.stringify({ ok: true, result: 'https://t.me/$TestInvoiceSlug_123' })); }
+    if (u.startsWith('https://generativelanguage.googleapis.com/')) {
+      google.push({ url: u, init, body: JSON.parse(init.body) });
+      const g = googleReply || { status: 200, body: { candidates: [{ content: { parts: [{ text: JSON.stringify({ transcript: 'مشتق x² چیست؟', answer: 'مشتق x² برابر 2x است.' }) }] } }] } };
+      return new Response(typeof g.body === 'string' ? g.body : JSON.stringify(g.body), { status: g.status });
+    }
+    return fake.fetch(url, init);
+  } };
+};
+async function signIn(id) {
+  const r = await h.call('POST', '/api/auth/tg/webapp', { body: { initData: initData({ id }) } });
+  return { r, cookie: r.cookie, csrf: r.body && r.body.csrf };
+}
+
+test.before(async () => {
+  await setupRoles(); shim = await startShim(); await seed();
+  tg = tgFetch();
+  h = makeHarness(shim, { ...TG_ENV, CASPIER_LEGACY_STANDALONE: '', ACCESS_MODE: 'open', AI_USER_DAILY: '1', AI_PREMIUM_DAILY: '3', AI_VOICE_DAILY: '1', AI_VOICE_PREMIUM_DAILY: '2' }, { fetch: tg.fetch });
+});
+test.after(async () => { await shim.close(); });
+
+test('B0 production is always bridged; the legacy test switch needs a LOCAL http database and is ignored anywhere else', () => {
+  assert.equal(bridged({}), true);
+  assert.equal(bridged({ CASPIER_LEGACY_STANDALONE: '1', SUPABASE_URL: 'https://abc.supabase.co' }), true);
+  assert.equal(bridged({ CASPIER_LEGACY_STANDALONE: '1', SUPABASE_URL: 'http://evil.example' }), true);
+  assert.equal(bridged({ CASPIER_LEGACY_STANDALONE: '1', SUPABASE_URL: 'http://127.0.0.1.evil.example' }), true);
+  assert.equal(legacyStandalone({ CASPIER_LEGACY_STANDALONE: '1', SUPABASE_URL: 'http://127.0.0.1:5432' }), true);
+});
+
+test('B1 the standalone doors are shut: no webhook, no setup page, no SMS, no number matching, no phone change', async () => {
+  for (const [m, p] of [['POST', '/api/telegram/webhook'], ['GET', '/setup'], ['POST', '/api/telegram/setup'], ['POST', '/api/telegram/bc-tick'], ['POST', '/api/auth/otp/request'], ['POST', '/api/auth/otp/verify'], ['POST', '/api/auth/tg/start'], ['POST', '/api/auth/tg/poll'], ['POST', '/api/account/phone/request']]) {
+    const r = await h.call(m, p, { body: m === 'GET' ? undefined : {}, origin: m === 'GET' ? null : 'https://app.test' }); assert.equal(r.status, 404, p);
+  }
+  const c = await h.call('GET', '/api/config'); assert.equal(c.body.bridge, true); assert.equal(c.body.channels.sms, false); assert.equal(c.body.access, 'live');
+  assert.equal(tg.fake.of('setWebhook').length, 0);
+});
+
+test('B2 a Telegram account that is not a member of the live bot gets no account and no session', async () => {
+  const { r } = await signIn(NOBODY);
+  assert.equal(r.status, 200); assert.equal(r.body.linked, false); assert.equal(r.setCookie, null);
+  assert.equal(await psql(`select count(*) from public.tg_links where tg_id = ${NOBODY}`), '0');
+  const bad = await h.call('POST', '/api/auth/tg/webapp', { body: { initData: initData({ id: A, tamper: true }) } }); assert.equal(bad.status, 401);
+  const forged = await h.call('POST', '/api/auth/tg/webapp', { body: { initData: initData({ id: A, token: '1:other-bot-token' }) } }); assert.equal(forged.status, 401);
+});
+
+test('B3 member WITHOUT access: a session that only ever sees the gate; every API answers 403 — even with ACCESS_MODE=open', async () => {
+  const s = await signIn(B);
+  assert.equal(s.r.body.linked, true); assert.equal(s.r.body.user.status, 'pending');
+  assert.equal((await h.call('GET', '/', { cookie: s.cookie })).headers.get('x-caspier-doc'), 'gate');
+  assert.equal((await h.call('GET', '/api/me', { cookie: s.cookie })).body.user.status, 'pending');
+  for (const [m, p, body] of [['GET', '/api/sync'], ['GET', '/api/panel'], ['GET', '/api/premium'], ['POST', '/api/premium/invoice', {}], ['POST', '/api/ai/chat', { messages: [{ role: 'user', content: 'سلام' }] }], ['POST', '/api/ai/voice', { mime: 'audio/webm', audio: 'A'.repeat(400) }], ['POST', '/api/ai/tts', { text: 'سلام' }]]) {
+    const r = await h.call(m, p, { cookie: s.cookie, csrf: s.csrf, body }); assert.equal(r.status, 403, p); assert.equal(r.body.error, 'not_approved', p);
+  }
+  assert.equal(await psql(`select count(*) from public.casper_premium where tg_id = '${B}'`), '0', 'no trial without access');
+  assert.equal(h.aiCalls.length, 0); assert.equal(google.length, 0); assert.equal(tg.fake.of('createInvoiceLink').length, 0);
+});
+
+test('B4 guests (no cookie) get no AI and no premium', async () => {
+  assert.equal((await h.call('POST', '/api/ai/chat', { body: { messages: [{ role: 'user', content: 'سلام' }] } })).status, 401);
+  assert.equal((await h.call('GET', '/api/premium')).status, 401);
+});
+
+test('B5 access holder: the app; trial = medals (3 → 3 days) granted ONCE at sign-in; profile lists every medal', async () => {
+  const s = await signIn(A);
+  assert.equal(s.r.body.user.status, 'approved');
+  assert.equal((await h.call('GET', '/', { cookie: s.cookie })).headers.get('x-caspier-doc'), 'app');
+  const p = await h.call('GET', '/api/premium', { cookie: s.cookie });
+  assert.equal(p.status, 200);
+  assert.deepEqual(p.body.medals.map((m) => m.id), CASPIER_MEDALS.map((m) => m.id));
+  assert.deepEqual(p.body.medals.filter((m) => m.unlocked).map((m) => m.id), ['member', 'pioneer', 'explorer']);
+  assert.equal(p.body.medalCount, 3); assert.equal(p.body.trial.days, 3); assert.equal(p.body.trial.justGranted, false, 'granted at sign-in, not again');
+  assert.equal(p.body.premium.active, true); assert.deepEqual(p.body.price, { stars: 50, days: 30, currency: 'XTR' });
+  const left = (new Date(p.body.premium.until) - Date.now()) / 86400000; assert.ok(left > 2.9 && left <= 3.01, String(left));
+  const again = await signIn(A); assert.equal(again.r.status, 200);
+  const p2 = await h.call('GET', '/api/premium', { cookie: again.cookie });
+  assert.equal(p2.body.premium.until, p.body.premium.until, 'second sign-in never grants a second trial');
+  assert.equal((await h.call('GET', '/api/me', { cookie: s.cookie })).body.user.premium, true);
+});
+
+test('B6 trial is clamped: 6 medals → 5 days', async () => {
+  const s = await signIn(D);
+  const p = await h.call('GET', '/api/premium', { cookie: s.cookie });
+  assert.equal(p.body.medalCount, 6); assert.equal(p.body.trial.days, 5);
+  assert.deepEqual([0, 1, 3, 5, 6, 99].map(trialDaysFor), [1, 1, 3, 5, 5, 5]);
+});
+
+test('B7 access is LIVE: revoked in the bot → gate + 403 on the very next request; release mode open_to_admitted opens admitted members', async () => {
+  const s = await signIn(A);
+  await psql(`update public.casper_members set app_access_granted = false where telegram_user_id = '${A}'`);
+  assert.equal((await h.call('GET', '/', { cookie: s.cookie })).headers.get('x-caspier-doc'), 'gate');
+  assert.equal((await h.call('GET', '/api/premium', { cookie: s.cookie })).status, 403);
+  await psql(`update public.casper_members set app_access_granted = true where telegram_user_id = '${A}'`);
+  assert.equal((await h.call('GET', '/', { cookie: s.cookie })).headers.get('x-caspier-doc'), 'app');
+
+  const c = await signIn(C); assert.equal(c.r.body.user.status, 'pending');
+  await psql(`insert into public.casper_kv (key, value) values ('main_app_release_mode', 'open_to_admitted') on conflict (key) do update set value = excluded.value`);
+  assert.equal((await h.call('GET', '/', { cookie: c.cookie })).headers.get('x-caspier-doc'), 'app');
+  await psql(`update public.casper_members set status = 'declined' where telegram_user_id = '${C}'`);
+  assert.equal((await h.call('GET', '/', { cookie: c.cookie })).headers.get('x-caspier-doc'), 'gate', 'not verified any more → no access');
+  await psql(`update public.casper_members set status = 'verified' where telegram_user_id = '${C}'; delete from public.casper_kv where key = 'main_app_release_mode'`);
+  assert.equal((await h.call('GET', '/', { cookie: c.cookie })).headers.get('x-caspier-doc'), 'gate');
+});
+
+test('B8 Stars invoice: only with CSRF, only for access holders, XTR + empty provider_token + 50 Stars, payload names the buyer', async () => {
+  const s = await signIn(A);
+  assert.equal((await h.call('POST', '/api/premium/invoice', { cookie: s.cookie, body: {} })).status, 403, 'no CSRF');
+  const r = await h.call('POST', '/api/premium/invoice', { cookie: s.cookie, csrf: s.csrf, body: {} });
+  assert.equal(r.status, 200); assert.equal(r.body.slug, 'TestInvoiceSlug_123');
+  const call = tg.fake.of('createInvoiceLink').pop();
+  assert.equal(call.currency, 'XTR'); assert.equal(call.provider_token, ''); assert.deepEqual(call.prices.map((x) => x.amount), [50]);
+  assert.deepEqual(parsePremiumPayload(call.payload), { tgId: String(A), days: 30, price: 50 });
+  assert.equal(invoiceSlug('https://t.me/invoice/abcDEF_1'), 'abcDEF_1'); assert.equal(invoiceSlug('https://evil.example/$x'), '');
+  assert.equal(parsePremiumPayload('cpm1:1:30:50'), null); assert.equal(parsePremiumPayload('cpm1:12:30:50:"><x'), null);
+});
+
+test('B9 payments (SQL): idempotent on charge id, days stack, refund takes them back once, only XTR, trial only with access', async () => {
+  await psql(`delete from public.casper_premium where tg_id = '${B}'`);
+  const p1 = await rpcSql('caspier_premium_apply_payment', { tg_id: String(B), charge_id: 'ch_1', amount: 50, currency: 'XTR', days: 30, payload: 'x' });
+  const dup = await rpcSql('caspier_premium_apply_payment', { tg_id: String(B), charge_id: 'ch_1', amount: 50, currency: 'XTR', days: 30 });
+  assert.equal(p1.duplicate, false); assert.equal(dup.duplicate, true); assert.equal(dup.premium_until, p1.premium_until);
+  const p2 = await rpcSql('caspier_premium_apply_payment', { tg_id: String(B), charge_id: 'ch_2', amount: 50, currency: 'XTR', days: 30 });
+  const days = (new Date(p2.premium_until) - Date.now()) / 86400000; assert.ok(days > 59.9 && days <= 60.01, 'stacked: ' + days);
+  assert.equal((await rpcSql('caspier_premium_apply_payment', { tg_id: String(B), charge_id: 'ch_3', amount: 50, currency: 'USD', days: 30 })).ok, false);
+  assert.equal((await rpcSql('caspier_payment_get', { charge_id: 'ch_2' })).tg_id, String(B));
+  const rf = await rpcSql('caspier_premium_refund', { charge_id: 'ch_2', by: 'admin' }); assert.equal(rf.already, false);
+  assert.equal((await rpcSql('caspier_premium_refund', { charge_id: 'ch_2', by: 'admin' })).already, true);
+  const st = await rpcSql('caspier_premium_status', { tg_id: String(B) });
+  const d2 = (new Date(st.premium_until) - Date.now()) / 86400000; assert.ok(d2 > 29.9 && d2 <= 30.01, 'after refund: ' + d2); assert.equal(st.paid_count, 1);
+  assert.equal((await rpcSql('caspier_premium_grant_trial', { tg_id: String(B) })).reason, 'no_access');
+  assert.equal((await rpcSql('caspier_premium_grant_trial', { tg_id: String(NOBODY) })).reason, 'no_access');
+  for (const fn of ['caspier_premium_apply_payment', 'caspier_session_get', 'caspier_member_access']) await assert.rejects(rpcSql(fn, {}, 'anon'), /permission denied/, fn);
+});
+
+test('B10 AI: access holders only; premium (trial) gets the higher daily limit; expired premium falls back to the free limit', async () => {
+  const s = await signIn(D);
+  const ask = (i) => h.call('POST', '/api/ai/chat', { cookie: s.cookie, body: { messages: [{ role: 'user', content: 'سؤال شماره ' + i + ' ' + Math.random() }] } });
+  for (const i of [1, 2, 3]) assert.equal((await ask(i)).status, 200, 'premium call ' + i);
+  assert.equal((await ask(4)).status, 429);
+  await psql(`update public.casper_premium set premium_until = now() - interval '1 minute' where tg_id = '${A}'; delete from public.rate_counters`);
+  const a = await signIn(A);
+  const askA = (i) => h.call('POST', '/api/ai/chat', { cookie: a.cookie, body: { messages: [{ role: 'user', content: 'پرسش ' + i + ' ' + Math.random() }] } });
+  assert.equal((await askA(1)).status, 200); assert.equal((await askA(2)).status, 429, 'free limit = 1');
+});
+
+test('B11 voice: audio goes to Gemini (server-side key), answer comes back; limits; region block → Persian 503', async () => {
+  const hv = makeHarness(shim, { ...TG_ENV, CASPIER_LEGACY_STANDALONE: '', AI_PROVIDER: 'gemini', GEMINI_API_KEY: 'g-key', AI_API_KEY: '', AI_VOICE_PREMIUM_DAILY: '2' }, { fetch: tg.fetch });
+  const r0 = await hv.call('POST', '/api/auth/tg/webapp', { body: { initData: initData({ id: D }) } });
+  const ck = r0.cookie, csrf = r0.body.csrf, audio = 'GkXfo59ChoEBQveBAULygQRC84EIQoKEd2VibUKHgQRChYEC'.repeat(10);
+  google = []; googleReply = null;
+  const ok = await hv.call('POST', '/api/ai/voice', { cookie: ck, csrf, body: { mime: 'audio/webm;codecs=opus', audio } });
+  assert.equal(ok.status, 200); assert.equal(ok.body.transcript, 'مشتق x² چیست؟'); assert.match(ok.body.text, /2x/);
+  assert.equal(google[0].init.headers['x-goog-api-key'], 'g-key'); assert.equal(google[0].body.contents[0].parts[0].inlineData.mimeType, 'audio/webm');
+  assert.ok(!JSON.stringify(ok.body).includes('g-key'));
+  assert.equal((await hv.call('POST', '/api/ai/voice', { cookie: ck, csrf, body: { mime: 'text/html', audio } })).status, 400);
+  assert.equal((await hv.call('POST', '/api/ai/voice', { cookie: ck, body: { mime: 'audio/webm', audio } })).status, 403, 'CSRF required');
+  googleReply = { status: 400, body: { error: { code: 400, message: 'User location is not supported for the API use.', status: 'FAILED_PRECONDITION' } } };
+  const blocked = await hv.call('POST', '/api/ai/voice', { cookie: ck, csrf, body: { mime: 'audio/ogg', audio } });
+  assert.equal(blocked.status, 503); assert.equal(blocked.body.error, 'ai_region_blocked'); assert.match(blocked.body.message, /منطقه/);
+  googleReply = null;
+  assert.equal((await hv.call('POST', '/api/ai/voice', { cookie: ck, csrf, body: { mime: 'audio/ogg', audio } })).status, 429, 'premium voice limit = 2');
+  const chat = await hv.call('POST', '/api/ai/chat', { cookie: ck, body: { messages: [{ role: 'user', content: 'سلام ' + Math.random() }] } });
+  assert.equal(chat.status, 200, 'text chat through Gemini'); assert.ok(google.some((g) => /:generateContent$/.test(g.url) && g.body.systemInstruction));
+  const tts = await hv.call('POST', '/api/ai/tts', { cookie: ck, csrf, body: { text: 'سلام' } }); assert.equal(tts.status, 503); assert.equal(tts.body.error, 'tts_off');
+  const nokey = makeHarness(shim, { ...TG_ENV, CASPIER_LEGACY_STANDALONE: '', AI_PROVIDER: 'gemini', GEMINI_API_KEY: '', AI_API_KEY: '' }, { fetch: tg.fetch });
+  const r1 = await nokey.call('POST', '/api/auth/tg/webapp', { body: { initData: initData({ id: D }) } });
+  const nk = await nokey.call('POST', '/api/ai/chat', { cookie: r1.cookie, body: { messages: [{ role: 'user', content: 'سلام' }] } });
+  assert.equal(nk.status, 503); assert.equal(nk.body.error, 'ai_disabled'); assert.match(nk.body.message, /کلید/);
+});
+
+test('B12 admin kill switch: only ADMIN_TG_IDS; switching AI off stops chat for everyone', async () => {
+  const s = await signIn(A);
+  assert.equal((await h.call('POST', '/api/admin/ai', { cookie: s.cookie, csrf: s.csrf, body: { enabled: false } })).status, 403);
+  await psql(`insert into public.casper_members (telegram_user_id, status, verified_at, app_access_granted) values ('900001', 'verified', now(), true) on conflict do nothing`);
+  const ad = await signIn(900001);
+  assert.equal((await h.call('POST', '/api/admin/ai', { cookie: ad.cookie, csrf: ad.csrf, body: { enabled: false } })).status, 200);
+  const r = await h.call('POST', '/api/ai/chat', { cookie: s.cookie, body: { messages: [{ role: 'user', content: 'سلام ' + Math.random() }] } });
+  assert.equal(r.status, 503); assert.equal(r.body.error, 'ai_disabled');
+  await h.call('POST', '/api/admin/ai', { cookie: ad.cookie, csrf: ad.csrf, body: { enabled: true } });
+});
+
+test('B13 medals: the SQL rule equals the live bot\'s MEDALS (bot.src.js) for every seeded member', async () => {
+  const src = fs.readFileSync(new URL('../../../cloudflare_workers/_work/bot.src.js', import.meta.url), 'utf8');
+  const block = /const MEDALS = (\[[\s\S]*?\n\]);/.exec(src)[1];
+  const MEDALS = new Function('return ' + block)();
+  assert.deepEqual(MEDALS.map((m) => m.id), CASPIER_MEDALS.map((m) => m.id));
+  assert.deepEqual(MEDALS.map((m) => m.hint), CASPIER_MEDALS.map((m) => m.hint));
+  const ids = (await psql(`select string_agg(telegram_user_id, ',') from public.casper_members`)).split(',');
+  for (const id of ids) {
+    const row = JSON.parse(await psql(`select row_to_json(m) from public.casper_members m where telegram_user_id = '${id}'`));
+    const snap = JSON.parse(await psql(`select public.casper_member_snapshot('${id}')`));
+    const c = { verified: row.status === 'verified', position: Math.max(1, Number(snap.position)), referrals: Number(snap.referrals), invited: !!row.invite_at };
+    const js = MEDALS.map((m) => ({ id: m.id, unlocked: !!m.test(c) }));
+    const sql = (await rpcSql('caspier_member_medals', { tg_id: id })).medals;
+    assert.deepEqual(sql, js, 'medals of ' + id);
+  }
+  assert.equal(medalView([{ id: 'star', unlocked: true }]).filter((m) => m.unlocked).length, 1);
+});
+
+test('B14 TTS helper builds a valid WAV header', () => {
+  const wav = Buffer.from(pcmToWavB64(Buffer.from(new Uint8Array(480)).toString('base64'), 24000), 'base64');
+  assert.equal(wav.slice(0, 4).toString(), 'RIFF'); assert.equal(wav.slice(8, 12).toString(), 'WAVE'); assert.equal(wav.readUInt32LE(24), 24000); assert.equal(wav.length, 44 + 480);
+});

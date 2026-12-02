@@ -1,0 +1,138 @@
+{
+ "note": "Public compatibility surface (NOT a security boundary). Adding a global requires review.",
+ "globals": {
+  "app/modules/a11y.js": [
+   "CaspierA11y"
+  ],
+  "app/modules/account.js": [
+   "CaspierAccount",
+   "CaspierAccountConfig",
+   "Telegram"
+  ],
+  "app/modules/action-bus.js": [
+   "CaspierActions"
+  ],
+  "app/modules/adaptive-engine.js": [
+   "AdaptiveEngine"
+  ],
+  "app/modules/agent.js": [
+   "Agent"
+  ],
+  "app/modules/ai-config.js": [
+   "CaspierOnlineConfig"
+  ],
+  "app/modules/ai-config.online.js": [
+   "CaspierAccountConfig",
+   "CaspierOnlineConfig"
+  ],
+  "app/modules/ambient-engine.js": [
+   "Ambient"
+  ],
+  "app/modules/app-main.js": [
+   "KDialog",
+   "_adLastPath",
+   "_agentView",
+   "_autoAdv",
+   "_brainRes",
+   "_coachActions",
+   "_confidence",
+   "_hintText",
+   "_hintUsed",
+   "_homeData",
+   "_homeSuggestions",
+   "_nextActionReasons",
+   "_picked",
+   "_premiumTarget",
+   "_progressData",
+   "_qIndex",
+   "_qShownAt",
+   "_session",
+   "_sessionConcept",
+   "_sessionId",
+   "_sessionStats",
+   "_sessionTopic",
+   "_sessionTopics",
+   "mountCsHosts",
+   "remountCsHosts"
+  ],
+  "app/modules/brain-bridge.js": [
+   "CaspierBrainUI",
+   "CaspierTasks",
+   "apSend",
+   "caspierPresence",
+   "closeAskPop",
+   "openAskPop"
+  ],
+  "app/modules/caspier-brain.js": [
+   "CaspierBrain"
+  ],
+  "app/modules/caspier-mark.js": [
+   "CaspierMark"
+  ],
+  "app/modules/caspier-store.js": [
+   "CaspierStore"
+  ],
+  "app/modules/concept-graph.js": [
+   "ConceptGraph"
+  ],
+  "app/modules/context-fabric.js": [
+   "ContextFabric"
+  ],
+  "app/modules/demo-backend.js": [
+   "DEMO"
+  ],
+  "app/modules/extras.js": [
+   "Tools"
+  ],
+  "app/modules/glass.js": [
+   "LiquidGlass"
+  ],
+  "app/modules/html-guard.js": [
+   "KGuard"
+  ],
+  "app/modules/island.js": [
+   "CaspierIsland"
+  ],
+  "app/modules/learning-engine.js": [
+   "LearningEngine"
+  ],
+  "app/modules/local-ai.js": [
+   "LocalAI"
+  ],
+  "app/modules/logo.js": [
+   "CaspierLogo"
+  ],
+  "app/modules/options.js": [
+   "CaspierOptions"
+  ],
+  "app/modules/panel-sync.js": [
+   "CaspierPanelSync"
+  ],
+  "app/modules/premium.js": [
+   "CaspierPremium",
+   "CaspierVoice",
+   "Telegram"
+  ],
+  "app/modules/reasoning-plus.js": [
+   "CaspierReasoning"
+  ],
+  "app/modules/refined.js": [
+   "CaspierDeck",
+   "CaspierRefined"
+  ],
+  "app/modules/security.js": [
+   "KSafe",
+   "__CASPIER_SEED"
+  ],
+  "app/modules/settings.js": [
+   "CASPIER_SETTINGS",
+   "Settings"
+  ],
+  "app/modules/student-memory.js": [
+   "CaspierMemory"
+  ],
+  "app/modules/timer-alarm.js": [
+   "CaspierAlarm"
+  ]
+ }
+}

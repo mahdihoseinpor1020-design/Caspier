@@ -1,0 +1,1474 @@
+/* =====================================================================
+   v13.css — «Aurora Glass»: the Caspier redesign layer.
+   Loaded LAST (after v10 / refined / v12). Everything here is scoped under
+   html[data-ui="13"] so it can be audited, switched off, or removed in one
+   place, and so it out-ranks the older !important rules without new !important wars.
+
+   Direction (learned from the references, not copied):
+     · one living mesh of light behind the hero (accent / violet / teal), never flat
+     · glass that is honest: blur + saturate + a 1px inner highlight + soft shadow
+     · big, calm type; two-tone greetings; one accent per surface
+     · springs (SwiftUI-style response/damping) for every state change
+     · the brand mark is a character: it listens, thinks, speaks, leans in while you type
+   Rules this file keeps:
+     · RTL first (logical properties; no left/right unless a direction is physical)
+     · data-perf="lite", body.motion-still, prefers-reduced-motion/transparency are respected
+     · only transform / opacity / filter animate; no layout animation
+     · 400/700 are the only Vazirmatn weights bundled → hierarchy comes from size + tone
+   ===================================================================== */
+
+/* ----------------------------------------------------------------- 1. TOKENS */
+html[data-ui="13"]{
+  /* springs generated from SwiftUI-style (response, dampingFraction): 0.55/.72 · 0.5/.88 · 0.36/.78 */
+  --k-spring: linear(0, 0.0228, 0.0817, 0.164, 0.2597, 0.3609, 0.4618, 0.5579, 0.6466, 0.7259, 0.7951, 0.854, 0.9028, 0.9424, 0.9734, 0.997, 1.0141, 1.0259, 1.0333, 1.0372, 1.0384, 1.0376, 1.0354, 1.0323, 1.0286, 1.0247, 1.0209, 1.0172, 1.0137, 1.0107, 1.008, 1.0057, 1);
+  --k-spring-soft: linear(0, 0.0286, 0.0985, 0.1909, 0.2926, 0.3948, 0.4919, 0.5807, 0.6593, 0.7274, 0.7851, 0.8332, 0.8726, 0.9044, 0.9297, 0.9495, 0.9648, 0.9763, 0.9849, 0.9912, 0.9956, 0.9987, 1.0007, 1.0019, 1.0026, 1.0029, 1.003, 1.0028, 1);
+  --k-spring-snappy: linear(0, 0.0387, 0.1319, 0.2525, 0.3816, 0.5066, 0.6203, 0.7186, 0.8002, 0.8656, 0.9162, 0.9538, 0.9806, 0.9988, 1.0102, 1.0166, 1.0195, 1.0198, 1.0186, 1.0166, 1.0141, 1.0115, 1.0091, 1.0069, 1);
+  --k-ease-out: cubic-bezier(.16,1,.3,1);          /* expo-out: arrivals */
+  --k-ease-in-out: cubic-bezier(.65,0,.35,1);
+
+  /* hues derived from the user's accent, so blue/teal/violet/green all get a harmonious mesh */
+  --k-violet: color-mix(in srgb, var(--accent) 38%, #8A5CFF);
+  --k-teal:   color-mix(in srgb, var(--accent) 22%, #14B8A6);
+
+  /* light-theme materials */
+  --k-glass:        rgba(255,255,255,.58);
+  --k-glass-strong: rgba(255,255,255,.80);
+  --k-glass-edge:   rgba(255,255,255,.85);
+  --k-hair:         rgba(18,32,79,.09);
+  --k-glass-shadow: inset 0 1px 0 rgba(255,255,255,.9), 0 1px 2px rgba(18,32,79,.04), 0 14px 34px -18px rgba(18,32,79,.28);
+  --k-mesh-op: .5;
+  --k-text-dim-2: color-mix(in srgb, var(--text) 52%, transparent);
+  --k-pop-bg: radial-gradient(90% 55% at 50% -6%, color-mix(in srgb, var(--accent) 30%, transparent), transparent 70%), radial-gradient(60% 40% at 90% 30%, color-mix(in srgb, var(--k-violet) 22%, transparent), transparent 70%), color-mix(in srgb, var(--bg) 82%, #fff);
+}
+html[data-ui="13"][data-theme="dark"]{
+  --k-glass:        rgba(255,255,255,.065);
+  --k-glass-strong: rgba(255,255,255,.12);
+  --k-glass-edge:   rgba(255,255,255,.16);
+  --k-hair:         rgba(255,255,255,.10);
+  --k-glass-shadow: inset 0 1px 0 rgba(255,255,255,.14), inset 0 0 0 1px rgba(255,255,255,.03), 0 18px 40px -20px rgba(0,0,0,.75);
+  --k-mesh-op: .95;
+  --k-pop-bg: radial-gradient(90% 55% at 50% -8%, color-mix(in srgb, var(--accent) 62%, transparent), transparent 68%), radial-gradient(55% 38% at 12% 22%, color-mix(in srgb, var(--k-violet) 36%, transparent), transparent 70%), radial-gradient(50% 34% at 92% 26%, color-mix(in srgb, var(--k-teal) 26%, transparent), transparent 70%), #04060E;
+}
+
+/* ------------------------------------------------------------- 2. HOME HERO */
+html[data-ui="13"] body .home-hero{position:relative; isolation:isolate;}
+/* the living mesh: one big layer of three radial lights that drifts on the compositor (transform only) */
+html[data-ui="13"] body .home-hero::before{
+  content:""; position:absolute; z-index:-1; pointer-events:none;
+  inset-block:-160px auto; inset-inline:-30vw; height:620px;
+  background:
+    radial-gradient(44% 40% at 50% 26%, color-mix(in srgb, var(--accent) 56%, transparent), transparent 72%),
+    radial-gradient(36% 34% at 20% 38%, color-mix(in srgb, var(--k-violet) 42%, transparent), transparent 72%),
+    radial-gradient(34% 32% at 82% 34%, color-mix(in srgb, var(--k-teal) 36%, transparent), transparent 72%);
+  opacity:var(--k-mesh-op);
+  -webkit-mask-image:linear-gradient(to bottom, #000 0, #000 46%, transparent 100%); mask-image:linear-gradient(to bottom, #000 0, #000 46%, transparent 100%);
+  animation:k13-mesh 28s var(--k-ease-in-out) infinite alternate; will-change:transform;
+}
+@keyframes k13-mesh{from{transform:translate3d(-2%,0,0) rotate(-3deg) scale(1)}to{transform:translate3d(2%,10px,0) rotate(4deg) scale(1.08)}}
+
+html[data-ui="13"] body .home-status-pill{
+  background:var(--k-glass); border:1px solid var(--k-hair); color:var(--text-dim);
+  -webkit-backdrop-filter:blur(18px) saturate(1.5); backdrop-filter:blur(18px) saturate(1.5);
+  box-shadow:var(--k-glass-shadow); margin-bottom:var(--sp-2);
+}
+
+/* the mark is a character, not a badge: no disc, a roomy transparent stage so light can bleed around it */
+html[data-ui="13"] body .home-orb{
+  width:min(250px, 68vw); margin:-18px auto -34px; border-radius:0; overflow:visible;
+  background:none !important; box-shadow:none !important; animation:none !important; position:relative; z-index:1;
+}
+html[data-ui="13"] body .home-orb .cs-loader.is-orb{--mz:100%;}
+html[data-ui="13"] body .home-orb .cs-host{overflow:visible;}
+
+html[data-ui="13"] body .home-greeting{
+  font-size:clamp(28px, 8.2vw, 36px); line-height:1.3; font-weight:700; letter-spacing:-.012em; margin-bottom:8px; position:relative; z-index:2;
+}
+html[data-ui="13"] body .home-greeting .k-g-dim{color:var(--k-text-dim-2);}
+html[data-ui="13"] body .home-greeting .k-g-name{
+  background:linear-gradient(100deg, var(--text) 10%, color-mix(in srgb, var(--accent) 70%, var(--text)) 90%);
+  -webkit-background-clip:text; background-clip:text; -webkit-text-fill-color:transparent; color:transparent;
+}
+html[data-ui="13"] body .home-subgreeting{color:var(--text-dim); font-size:var(--t-small); margin-bottom:var(--sp-5);}
+
+/* ------------------------------------------------------------- 3. COMPOSER */
+html[data-ui="13"] body .composer{
+  position:relative; min-height:62px; padding:7px 8px; gap:4px; border-radius:31px;
+  background:var(--k-glass) !important; border:1px solid var(--k-glass-edge) !important;
+  -webkit-backdrop-filter:blur(26px) saturate(1.7); backdrop-filter:blur(26px) saturate(1.7);
+  box-shadow:var(--k-glass-shadow) !important; outline:none !important;
+  transition:background .35s var(--k-ease-out), box-shadow .45s var(--k-ease-out), transform .6s var(--k-spring);
+}
+/* v12.1 removed the blue frame while typing on purpose — focus only lifts the glass, it never draws an accent ring */
+html[data-ui="13"] body .composer:focus-within{
+  background:var(--k-glass-strong) !important; border-color:var(--k-glass-edge) !important;
+  box-shadow:var(--k-glass-shadow), 0 22px 50px -22px var(--accent-glow) !important; transform:translateY(-1px) scale(1.008);
+}
+/* sparkle: the "ask the AI" mark at the start edge (right in RTL) */
+html[data-ui="13"] body .composer::before{
+  content:""; flex:none; width:22px; height:22px; margin-inline:12px 2px;
+  background:linear-gradient(135deg, var(--accent), var(--k-violet));
+  -webkit-mask:var(--k-sparkle) center/contain no-repeat; mask:var(--k-sparkle) center/contain no-repeat;
+  transition:transform .7s var(--k-spring);
+}
+html[data-ui="13"] body .composer:focus-within::before{transform:rotate(90deg) scale(1.12);}
+html[data-ui="13"]{--k-sparkle:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M10 2.5l2 6 6 2-6 2-2 6-2-6-6-2 6-2z'/%3E%3Cpath d='M19 14l.95 2.55 2.55.95-2.55.95L19 21l-.95-2.55-2.55-.95 2.55-.95z'/%3E%3C/svg%3E");}
+html[data-ui="13"] body .composer input{font-size:16px; padding-inline:6px; color:var(--text);}
+html[data-ui="13"] body .composer input{text-overflow:ellipsis;}
+html[data-ui="13"] body .composer input::placeholder{color:var(--k-text-dim-2); opacity:1;}
+html[data-ui="13"] body .composer-mic{width:42px; height:42px; color:var(--text-dim);}
+html[data-ui="13"] body .composer-send{
+  width:46px; height:46px; background:linear-gradient(145deg, var(--accent), color-mix(in srgb, var(--accent) 55%, var(--k-violet)));
+  box-shadow:0 10px 22px -8px var(--accent-glow), inset 0 1px 0 rgba(255,255,255,.35);
+  transition:transform .55s var(--k-spring), opacity .25s, box-shadow .3s;
+}
+html[data-ui="13"] body .composer-send:disabled{opacity:.32; transform:scale(.86); box-shadow:none;}
+html[data-ui="13"] body .composer-send:not(:disabled):active{transform:scale(.9);}
+
+/* ------------------------------------------------- 4. CHIPS + QUICK TOOLS */
+html[data-ui="13"] body :is(.home-suggest-chip, .quick-tools button){
+  display:inline-flex; align-items:center; gap:8px; min-height:40px; padding:0 15px; border-radius:999px;
+  background:var(--k-glass); border:1px solid var(--k-hair); color:var(--text);
+  -webkit-backdrop-filter:blur(16px) saturate(1.5); backdrop-filter:blur(16px) saturate(1.5);
+  box-shadow:var(--k-glass-shadow); font-size:var(--t-caption);
+  transition:transform .5s var(--k-spring-snappy), background .25s, border-color .25s;
+}
+html[data-ui="13"] body :is(.home-suggest-chip, .quick-tools button):active{transform:scale(.95);}
+html[data-ui="13"] body .quick-tools{display:flex; flex-wrap:wrap; justify-content:center; gap:9px; margin-top:var(--sp-4);}
+html[data-ui="13"] body .quick-tools > span{flex:0 0 100%; text-align:center; font-size:var(--t-caption); color:var(--k-text-dim-2); margin-bottom:2px;}
+/* a tiny line-icon per tool, drawn with a mask so it follows currentColor */
+html[data-ui="13"] body .quick-tools button::before{
+  content:""; width:17px; height:17px; flex:none; background:var(--k-ic, var(--accent));
+  -webkit-mask:var(--k-i) center/contain no-repeat; mask:var(--k-i) center/contain no-repeat;
+}
+html[data-ui="13"] .quick-tools [data-open-deck="breathing"]{--k-i:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round'%3E%3Cpath d='M3 9h11a3 3 0 1 0-3-3M3 15h14a3 3 0 1 1-3 3M3 12h7'/%3E%3C/svg%3E"); --k-ic:var(--k-teal);}
+html[data-ui="13"] .quick-tools [data-open-deck="note"]{--k-i:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z'/%3E%3C/svg%3E"); --k-ic:#E8A21A;}
+html[data-ui="13"] .quick-tools [data-open-deck="checklist"]{--k-i:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M9 6h11M9 12h11M9 18h11M3.5 6l1.2 1.2L7 5M3.5 12l1.2 1.2L7 11M3.5 18l1.2 1.2L7 17'/%3E%3C/svg%3E"); --k-ic:var(--accent);}
+html[data-ui="13"] .quick-tools [data-open-deck="counter"]{--k-i:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round'%3E%3Ccircle cx='12' cy='12' r='9'/%3E%3Cpath d='M12 8v8M8 12h8'/%3E%3C/svg%3E"); --k-ic:var(--k-violet);}
+html[data-ui="13"] .quick-tools [data-open-deck="recap"]{--k-i:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 20V10M10 20V4M16 20v-7M22 20H2'/%3E%3C/svg%3E"); --k-ic:var(--good);}
+html[data-ui="13"] .quick-tools [data-open-deck="route"]{--k-i:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5 12h14M13 6l6 6-6 6'/%3E%3C/svg%3E"); --k-ic:var(--bad);}
+
+/* ------------------------------------------------------- 5. STARTER CARDS */
+html[data-ui="13"] body .starter-label{text-align:start; margin:var(--sp-6) 4px var(--sp-3); font-size:var(--t-small); color:var(--text-dim);}
+html[data-ui="13"] body .starter-grid{grid-template-columns:repeat(2, minmax(0,1fr)); gap:12px;}
+/* the corner glow is part of the card's own background (not ::after — glass.js owns the pseudo-elements of .lg-hero cards) */
+@property --k-gs{syntax:'<percentage>'; inherits:false; initial-value:58%;}
+html[data-ui="13"] body .starter-card{
+  position:relative; overflow:hidden; flex-direction:column; align-items:flex-start; text-align:start; gap:16px;
+  min-height:146px; padding:16px; border-radius:26px; --ic:var(--accent);
+  background:radial-gradient(var(--k-gs) var(--k-gs) at 0% 112%, color-mix(in srgb, var(--ic) 34%, transparent), transparent), var(--k-glass) !important;
+  border:1px solid var(--k-glass-edge) !important; box-shadow:var(--k-glass-shadow) !important;
+  -webkit-backdrop-filter:blur(20px) saturate(1.5); backdrop-filter:blur(20px) saturate(1.5);
+  transition:transform .55s var(--k-spring-snappy), box-shadow .3s, --k-gs .9s var(--k-spring-soft);
+}
+html[data-ui="13"][dir="ltr"] body .starter-card{background-position:0 0;}
+html[data-ui="13"] body .starter-card.span-all{min-height:92px; flex-direction:row; align-items:center;}
+html[data-ui="13"] body .starter-card:active{transform:scale(.965); --k-gs:92%;}
+html[data-ui="13"] body .starter-card:has(.c-explain){--ic:#E8A21A;}
+html[data-ui="13"] body .starter-card:has(.c-quiz){--ic:var(--accent);}
+html[data-ui="13"] body .starter-card:has(.c-challenge){--ic:#F0603A;}
+html[data-ui="13"] body .starter-card:has(.c-mistakes){--ic:var(--k-violet);}
+html[data-ui="13"] body .starter-card:has(.c-plan){--ic:var(--k-teal);}
+html[data-ui="13"] body .starter-icon{
+  width:46px; height:46px; border-radius:50%; flex:none;
+  background:color-mix(in srgb, var(--ic, var(--accent)) 18%, transparent) !important; color:var(--ic, var(--accent)) !important;
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.25);
+}
+html[data-ui="13"] body .starter-icon svg{stroke:currentColor !important; width:22px; height:22px;}
+html[data-ui="13"] body .starter-text{width:100%; min-width:0;}
+html[data-ui="13"] body .starter-title{font-size:var(--t-title); font-weight:700; line-height:1.4; color:var(--text);}
+html[data-ui="13"] body .starter-desc{font-size:var(--t-caption); color:var(--text-dim); line-height:1.7; margin-top:2px;}
+
+/* --------------------------------------------- 6. CONTINUE + SIDE WIDGETS */
+html[data-ui="13"] body :is(.continue-card, .side-card){
+  background:var(--k-glass) !important; border:1px solid var(--k-glass-edge) !important; box-shadow:var(--k-glass-shadow) !important;
+  -webkit-backdrop-filter:blur(22px) saturate(1.5); backdrop-filter:blur(22px) saturate(1.5); border-radius:26px;
+}
+html[data-ui="13"] body .continue-card{
+  background:linear-gradient(135deg, color-mix(in srgb, var(--accent) 30%, transparent), color-mix(in srgb, var(--k-violet) 22%, transparent)) !important;
+}
+
+/* ------------------------------------------------ 7. ASK POPUP = PRESENCE */
+html[data-ui="13"] #askPop{
+  justify-content:flex-start; gap:6px; overflow:hidden;
+  padding:max(14px, env(safe-area-inset-top)) 16px max(14px, env(safe-area-inset-bottom));
+  background:var(--k-pop-bg);
+  -webkit-backdrop-filter:blur(26px) saturate(1.5); backdrop-filter:blur(26px) saturate(1.5);
+  transition:opacity .4s var(--k-ease-out);
+}
+html[data-ui="13"] #askPop .ap-orb{order:1; width:min(270px, 68vw); margin-top:clamp(0px, 4vh, 36px); flex:none;
+  transform:scale(.82); opacity:0; transition:transform .9s var(--k-spring-soft), opacity .5s;}
+html[data-ui="13"] #askPop.open .ap-orb{transform:none; opacity:1;}
+/* once the answer card arrives the mark gives the card more room (one layout step + a spring settle, no per-frame resize) */
+html[data-ui="13"] #askPop:has(.ap-card.show) .ap-orb{width:min(176px, 44vw); margin-top:0; animation:k13-orb-settle .8s var(--k-spring) backwards;}
+@keyframes k13-orb-settle{from{transform:scale(1.32)} to{transform:none}}
+html[data-ui="13"] #askPop .ap-q{order:2; font-size:clamp(20px, 5.6vw, 26px); line-height:1.5; max-width:min(600px,100%); padding-inline:6px; font-weight:700; color:var(--text);}
+html[data-ui="13"] #askPop .ap-think{
+  order:3; display:flex; align-items:center; justify-content:center; gap:10px; min-height:24px; color:var(--text-dim); font-size:var(--t-small);
+  opacity:0; transform:translateY(6px); transition:opacity .35s, transform .5s var(--k-spring-soft); pointer-events:none;
+}
+html[data-ui="13"][data-presence="think"] #askPop .ap-think,
+html[data-ui="13"][data-presence="work"] #askPop .ap-think{opacity:1; transform:none;}
+html[data-ui="13"] .k-dots{display:inline-flex; align-items:center; gap:5px; height:14px;}
+html[data-ui="13"] .k-dots i{width:5px; height:5px; border-radius:50%; background:currentColor; opacity:.35; animation:k13-dot 1.25s var(--k-ease-in-out) infinite; animation-delay:calc(var(--n, 0) * .11s);}
+@keyframes k13-dot{0%,62%,100%{transform:translateY(0); opacity:.35} 30%{transform:translateY(-5px); opacity:1}}
+
+html[data-ui="13"] #askPop .ap-card{
+  order:4; flex:0 1 auto; width:min(620px,100%); max-height:none; min-height:0; overflow:auto; padding:18px 20px; border-radius:28px;
+  background:var(--k-glass-strong); border:1px solid var(--k-glass-edge); box-shadow:var(--k-glass-shadow);
+  -webkit-backdrop-filter:blur(30px) saturate(1.6); backdrop-filter:blur(30px) saturate(1.6);
+  transform:translateY(18px) scale(.97); opacity:0; transition:transform .7s var(--k-spring), opacity .35s;
+}
+html[data-ui="13"] #askPop .ap-card.show{transform:none; opacity:1;}
+html[data-ui="13"] #askPop .ap-card:empty{display:none;}
+html[data-ui="13"] #askPop .ap-row{order:9; margin-top:auto; position:relative; z-index:1;}
+html[data-ui="13"] #askPop .ap-row input{
+  min-height:56px; border-radius:28px; padding-inline:20px; font-size:16px;
+  background:var(--k-glass-strong); border:1px solid var(--k-glass-edge);
+  -webkit-backdrop-filter:blur(26px) saturate(1.6); backdrop-filter:blur(26px) saturate(1.6); box-shadow:var(--k-glass-shadow);
+}
+html[data-ui="13"] #askPop .ap-row input:focus{border-color:var(--k-glass-edge);}
+html[data-ui="13"] #askPop .ap-btn{width:50px; height:50px; transition:transform .5s var(--k-spring-snappy);}
+html[data-ui="13"] #askPop .ap-btn:not(.ap-x){background:linear-gradient(145deg, var(--accent), color-mix(in srgb, var(--accent) 55%, var(--k-violet))); box-shadow:0 10px 22px -8px var(--accent-glow), inset 0 1px 0 rgba(255,255,255,.35);}
+html[data-ui="13"] #askPop .ap-btn.ap-x{background:var(--k-glass-strong); border-color:var(--k-glass-edge); -webkit-backdrop-filter:blur(20px); backdrop-filter:blur(20px);}
+html[data-ui="13"] #askPop .ap-btn:active{transform:scale(.9);}
+/* the bottom light bar (Siri-style): a soft three-colour glow that swells while the mark thinks or speaks */
+html[data-ui="13"] #askPop::after{
+  content:""; position:absolute; z-index:0; inset-inline:-10%; bottom:-70px; height:150px; pointer-events:none;
+  background:linear-gradient(90deg, var(--k-teal), var(--accent), var(--k-violet)); filter:blur(46px); opacity:.0; transform:translateY(30px);
+  transition:opacity .8s var(--k-ease-out), transform 1s var(--k-spring-soft);
+}
+html[data-ui="13"] #askPop.open::after{opacity:.34; transform:none;}
+html[data-ui="13"][data-presence="think"] #askPop.open::after,
+html[data-ui="13"][data-presence="speak"] #askPop.open::after{opacity:.6; transform:translateY(-8px) scaleY(1.2);}
+html[data-ui="13"][data-theme="dark"] #askPop.open::after{opacity:.5;}
+
+/* --------------------------------------------------- 8. COACH MESSAGES */
+html[data-ui="13"] body .msg-ai{
+  background:var(--k-glass) !important; border:1px solid var(--k-glass-edge) !important; box-shadow:var(--k-glass-shadow) !important; border-radius:22px 22px 22px 6px;
+  -webkit-backdrop-filter:blur(20px) saturate(1.5); backdrop-filter:blur(20px) saturate(1.5);
+}
+html[data-ui="13"] body .msg-user{
+  background:linear-gradient(145deg, var(--accent), color-mix(in srgb, var(--accent) 58%, var(--k-violet))) !important; color:#fff !important;
+  border-radius:22px 22px 6px 22px; box-shadow:0 10px 24px -12px var(--accent-glow);
+}
+html[data-ui="13"] body .coach-thinking{display:flex; align-items:center; gap:10px; border-radius:22px; background:var(--k-glass); border:1px solid var(--k-glass-edge); box-shadow:var(--k-glass-shadow);}
+html[data-ui="13"] body .coach-thinking::after{
+  content:""; width:5px; height:5px; border-radius:50%; background:var(--text-dim); box-shadow:10px 0 0 var(--text-dim), 20px 0 0 var(--text-dim), -10px 0 0 var(--text-dim), -20px 0 0 var(--text-dim);
+  opacity:.5; animation:k13-pulse 1.3s var(--k-ease-in-out) infinite; margin-inline:22px 14px;
+}
+@keyframes k13-pulse{0%,100%{opacity:.25; transform:scale(.85)} 50%{opacity:.9; transform:scale(1.1)}}
+
+/* ------------------------------- 9. WORD-BY-WORD BLUR-IN (typing / streaming) */
+html[data-ui="13"] .k-w{animation:k13-wordin var(--k-wdur, .46s) var(--k-ease-out) backwards; animation-delay:calc(var(--i, 0) * var(--k-step, 28ms));}
+@keyframes k13-wordin{from{opacity:0; filter:blur(7px)} to{opacity:1; filter:blur(0)}}
+html[data-ui="13"] .k-after{animation:k13-after .5s var(--k-ease-out) backwards; animation-delay:var(--k-after, 600ms);}
+@keyframes k13-after{from{opacity:0; transform:translateY(8px)} to{opacity:1; transform:none}}
+
+/* ------------------------------------------------- 10. FALLBACKS + ACCESS */
+html[data-perf="lite"][data-ui="13"] body :is(.composer, .home-status-pill, .home-suggest-chip, .quick-tools button, .starter-card, .continue-card, .side-card, .msg-ai, .coach-thinking),
+html[data-perf="lite"][data-ui="13"] #askPop :is(.ap-card, .ap-row input, .ap-btn){
+  -webkit-backdrop-filter:none !important; backdrop-filter:none !important; background:var(--surface) !important;
+}
+html[data-perf="lite"][data-ui="13"] #askPop{-webkit-backdrop-filter:none; backdrop-filter:none; background:var(--bg);}
+html[data-perf="lite"][data-ui="13"] body .home-hero::before,
+html[data-perf="lite"][data-ui="13"] #askPop::after{animation:none; will-change:auto; filter:none;}
+html[data-perf="lite"][data-ui="13"] .k-dots i, html[data-perf="lite"][data-ui="13"] body .coach-thinking::after{animation:none;}
+body.motion-still .k-w, body.motion-still .k-after{animation:none !important; opacity:1 !important; filter:none !important; transform:none !important;}
+html[data-ui="13"] body.motion-still .home-hero::before, html[data-ui="13"] body.motion-still .home-hero::before{animation:none;}
+@media (prefers-reduced-motion: reduce){
+  html[data-ui="13"] .k-w, html[data-ui="13"] .k-after{animation:none !important; opacity:1 !important; filter:none !important; transform:none !important;}
+}
+@media (prefers-reduced-transparency: reduce){
+  html[data-ui="13"] body :is(.composer, .home-status-pill, .home-suggest-chip, .quick-tools button, .starter-card, .continue-card, .side-card, .msg-ai){
+    -webkit-backdrop-filter:none; backdrop-filter:none; background:var(--surface) !important;
+  }
+}
+/* wide screens: keep the phone-first stage tidy */
+@media (min-width:1040px){
+  html[data-ui="13"] body .home-orb{margin:-10px 0 -26px; width:220px;}
+  html[data-ui="13"] body .home-greeting{font-size:clamp(30px, 2.4vw, 38px);}
+  html[data-ui="13"] body .starter-grid{grid-template-columns:repeat(auto-fit, minmax(190px, 1fr));}
+}
+
+/* ============================================================ 11. CAPSULE DOCK
+   Navigation, learned from: iOS-26 tab bar (a glass LENS slides under the active tab and stretches with speed),
+   «Moods» (N2: every choice owns a colour; the light under the bar follows the selection) and the round
+   action button that sits beside the bar (video 3) → opens a glass popover that grows out of it.
+   Names, order, ids, goto() and the glass.js lens engine are untouched — this is paint + one launcher.   */
+@property --k-tint{syntax:'<color>'; inherits:true; initial-value:#1657F5;}
+html[data-ui="13"]{ --k-dock-h:64px; --k-plus:56px; }
+
+/* one hue per tab, derived from the user's accent so every accent keeps a harmonious set */
+html[data-ui="13"] :is(.bottomnav, .sidenav){
+  --k-tint:var(--accent); --k-tint-ink:color-mix(in srgb, var(--k-tint) 50%, var(--text));   /* label ink: ≥4.5:1 on the lens in every tab */
+  transition:--k-tint .7s var(--k-ease-out);
+}
+html[data-ui="13"] :is(.bottomnav, .sidenav):has(.nav-item[data-nav="practice"].active){--k-tint:color-mix(in srgb, var(--accent) 8%, #F28A2E);}
+html[data-ui="13"] :is(.bottomnav, .sidenav):has(.nav-item[data-nav="coach"].active)   {--k-tint:var(--k-violet);}
+html[data-ui="13"] :is(.bottomnav, .sidenav):has(.nav-item[data-nav="progress"].active){--k-tint:color-mix(in srgb, var(--accent) 10%, #0FA97C);}
+html[data-ui="13"] :is(.bottomnav, .sidenav):has(.nav-item[data-nav="profile"].active) {--k-tint:color-mix(in srgb, var(--accent) 8%, #E5476F);}
+html[data-ui="13"][data-theme="dark"] :is(.bottomnav, .sidenav){--k-tint-ink:color-mix(in srgb, var(--k-tint) 56%, var(--text));}
+html[data-ui="13"][data-theme="dark"] :is(.bottomnav, .sidenav):has(.nav-item[data-nav="practice"].active){--k-tint:color-mix(in srgb, var(--accent) 8%, #FFA45C);}
+html[data-ui="13"][data-theme="dark"] :is(.bottomnav, .sidenav):has(.nav-item[data-nav="progress"].active){--k-tint:color-mix(in srgb, var(--accent) 10%, #3FD9A8);}
+html[data-ui="13"][data-theme="dark"] :is(.bottomnav, .sidenav):has(.nav-item[data-nav="profile"].active) {--k-tint:color-mix(in srgb, var(--accent) 8%, #FF7E9F);}
+
+/* --- the row: dock capsule + round launcher (phones / tablet portrait) */
+html[data-ui="13"] body .dock-row{
+  flex-shrink:0; align-self:center; display:flex; align-items:center; gap:8px; position:relative; z-index:2;
+  width:min(640px, calc(100% - 20px - var(--safe-l) - var(--safe-r)));
+  margin:0 0 calc(8px + var(--safe-b));
+}
+html[data-ui="13"][data-glass] body .dock-row > .bottomnav{
+  flex:1 1 auto; min-width:0; width:auto; align-self:stretch; height:var(--k-dock-h); margin:0; padding:5px;
+  border-radius:999px;   /* overflow:hidden + radius clips the lights (v12.4 deliberately sets clip-path:none so the outer shadow is not cut) */
+  background:linear-gradient(180deg, rgba(255,255,255,.78), rgba(255,255,255,.56));
+  -webkit-backdrop-filter:blur(24px) saturate(1.8); backdrop-filter:blur(24px) saturate(1.8);
+  box-shadow:0 18px 34px -18px rgba(18,32,79,.42), 0 2px 8px -2px rgba(18,32,79,.12), inset 0 1px 0 rgba(255,255,255,.95), inset 0 -1px 0 rgba(18,32,79,.07) !important;
+}
+html[data-ui="13"][data-theme="dark"][data-glass] body .dock-row > .bottomnav{
+  background:linear-gradient(180deg, rgba(40,48,72,.72), rgba(22,28,46,.66));
+  box-shadow:0 20px 38px -18px rgba(0,0,0,.85), 0 2px 8px -2px rgba(0,0,0,.4), inset 0 1px 0 rgba(255,255,255,.16), inset 0 -1px 0 rgba(0,0,0,.35) !important;
+}
+/* the light inside the glass: a wash of the current tab's colour, rising from the bottom edge */
+html[data-ui="13"][data-glass] body :is(.bottomnav, .sidenav)::before{
+  background:
+    radial-gradient(70% 150% at 50% 168%, color-mix(in srgb, var(--k-tint) 40%, transparent), transparent 70%),
+    radial-gradient(36% 90% at 88% -24%, color-mix(in srgb, var(--k-violet) 20%, transparent), transparent 72%);
+  opacity:1;
+}
+html[data-ui="13"][data-glass] body .sidenav::before{
+  background:
+    radial-gradient(150% 60% at -30% 50%, color-mix(in srgb, var(--k-tint) 34%, transparent), transparent 72%),
+    radial-gradient(90% 36% at 120% 4%, color-mix(in srgb, var(--k-violet) 18%, transparent), transparent 72%);
+}
+
+/* --- the tabs */
+html[data-ui="13"][data-glass="liquid"] body :is(.bottomnav, .sidenav) .nav-item{
+  color:var(--text-dim); border-radius:999px; gap:3px;
+  transition:transform .6s var(--lg-jelly), color .35s var(--k-ease-out), background .25s ease;
+}
+html[data-ui="13"][data-theme="dark"][data-glass] body :is(.bottomnav, .sidenav) .nav-item:not(.active){color:#B9C4DA;}
+html[data-ui="13"][data-glass="liquid"] body :is(.bottomnav, .sidenav) .nav-item svg{width:22px; height:22px; stroke-width:1.9;}
+html[data-ui="13"][data-glass="liquid"] body :is(.bottomnav, .sidenav) .nav-item span{font-size:11px; letter-spacing:0;}
+html[data-ui="13"][data-glass="liquid"] body :is(.bottomnav, .sidenav) .nav-item.active{color:var(--k-tint-ink); font-weight:700;}
+html[data-ui="13"][data-glass="liquid"] body :is(.bottomnav, .sidenav) .nav-item.active svg{
+  stroke:color-mix(in srgb, var(--k-tint) 90%, var(--text));
+  filter:drop-shadow(0 3px 7px color-mix(in srgb, var(--k-tint) 42%, transparent));
+}
+html[data-ui="13"][data-glass="liquid"] body :is(.bottomnav, .sidenav) .nav-item.active span{animation:k13-tab-label .55s var(--k-ease-out) backwards;}
+@keyframes k13-tab-label{from{opacity:.0; transform:translateY(5px); filter:blur(3px)} to{opacity:1; transform:none; filter:blur(0)}}
+
+/* --- the lens (positioned + stretched by glass.js; here it only gets its material) */
+html[data-ui="13"][data-glass="liquid"] .lg-ind{
+  border-radius:999px !important; z-index:0;
+  background:
+    radial-gradient(120% 80% at 50% -12%, rgba(255,255,255,.82), rgba(255,255,255,0) 58%),
+    linear-gradient(180deg, color-mix(in srgb, var(--k-tint) 22%, rgba(255,255,255,.42)), color-mix(in srgb, var(--k-tint) 12%, rgba(255,255,255,.2))) !important;
+  box-shadow:
+    inset 0 1px 0 rgba(255,255,255,.95),
+    inset 0 0 0 1px color-mix(in srgb, var(--k-tint) 24%, rgba(255,255,255,.6)),
+    inset 0 -9px 16px -9px color-mix(in srgb, var(--k-tint) 52%, transparent),
+    0 10px 22px -10px color-mix(in srgb, var(--k-tint) 78%, transparent) !important;
+}
+html[data-ui="13"][data-theme="dark"][data-glass="liquid"] .lg-ind{
+  background:
+    radial-gradient(120% 80% at 50% -12%, rgba(255,255,255,.28), rgba(255,255,255,0) 58%),
+    linear-gradient(180deg, color-mix(in srgb, var(--k-tint) 34%, rgba(255,255,255,.08)), color-mix(in srgb, var(--k-tint) 16%, rgba(255,255,255,.03))) !important;
+  box-shadow:
+    inset 0 1px 0 rgba(255,255,255,.34),
+    inset 0 0 0 1px color-mix(in srgb, var(--k-tint) 34%, rgba(255,255,255,.1)),
+    inset 0 -9px 16px -9px color-mix(in srgb, var(--k-tint) 60%, transparent),
+    0 10px 24px -10px color-mix(in srgb, var(--k-tint) 80%, transparent) !important;
+}
+/* the sidebar lens is a rounded rectangle, not a capsule */
+html[data-ui="13"][data-glass="liquid"] .sidenav .lg-ind{border-radius:22px !important;}
+
+/* --- the round launcher */
+html[data-ui="13"] body .dock-plus, html[data-ui="13"] body .rail-plus{
+  position:relative; display:grid; place-items:center; flex:none; cursor:pointer; color:var(--text); font-family:inherit;
+  border:0; background:linear-gradient(180deg, rgba(255,255,255,.78), rgba(255,255,255,.56));
+  -webkit-backdrop-filter:blur(24px) saturate(1.8); backdrop-filter:blur(24px) saturate(1.8);
+  box-shadow:0 18px 34px -18px rgba(18,32,79,.42), 0 2px 8px -2px rgba(18,32,79,.12), inset 0 1px 0 rgba(255,255,255,.95), inset 0 0 0 1px rgba(18,32,79,.05);
+  transition:transform .55s var(--k-spring), background .35s var(--k-ease-out), color .3s, box-shadow .4s;
+  -webkit-tap-highlight-color:transparent;
+}
+html[data-ui="13"][data-theme="dark"] body :is(.dock-plus, .rail-plus){
+  background:linear-gradient(180deg, rgba(40,48,72,.72), rgba(22,28,46,.66));
+  box-shadow:0 20px 38px -18px rgba(0,0,0,.85), 0 2px 8px -2px rgba(0,0,0,.4), inset 0 1px 0 rgba(255,255,255,.16), inset 0 0 0 1px rgba(255,255,255,.04);
+}
+html[data-ui="13"] body .dock-plus{width:var(--k-plus); height:var(--k-plus); border-radius:50%;}
+html[data-ui="13"] body :is(.dock-plus, .rail-plus)[hidden]{display:none;}
+html[data-ui="13"] body :is(.dock-plus, .rail-plus) svg{
+  width:24px; height:24px; fill:none; stroke:currentColor; stroke-width:2.1; stroke-linecap:round; stroke-linejoin:round;
+  transition:transform .6s var(--k-spring);
+}
+html[data-ui="13"] body :is(.dock-plus, .rail-plus):active{transform:scale(.9);}
+html[data-ui="13"] body :is(.dock-plus, .rail-plus)[aria-expanded="true"]{
+  background:linear-gradient(145deg, var(--accent), color-mix(in srgb, var(--accent) 52%, var(--k-violet)));
+  color:#fff; box-shadow:0 14px 28px -10px var(--accent-glow), inset 0 1px 0 rgba(255,255,255,.4);
+}
+html[data-ui="13"] body :is(.dock-plus, .rail-plus)[aria-expanded="true"] svg{transform:rotate(135deg);}   /* + → × */
+html[data-ui="13"] body :is(.dock-plus, .rail-plus):focus-visible{outline:2px solid var(--accent); outline-offset:3px;}
+
+/* rail launcher: the last row of the sidebar, same rhythm as a tab */
+html[data-ui="13"] body .rail-plus{
+  margin-block-start:auto; width:100%; min-height:52px; border-radius:22px; grid-auto-flow:row; gap:3px; padding:8px 2px;
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.7), inset 0 0 0 1px var(--k-hair); background:var(--k-glass);
+}
+html[data-ui="13"] body .rail-plus span{font-size:11px; line-height:1;}
+html[data-ui="13"] body .rail-plus svg{width:22px; height:22px;}
+@media (min-width:1280px){
+  html[data-ui="13"] body .rail-plus{grid-auto-flow:column; justify-content:flex-start; gap:13px; padding:12px 13px; min-height:48px;}
+  html[data-ui="13"] body .rail-plus span{font-size:var(--t-small); font-weight:500;}
+}
+/* the dock row exists only where the dock does (mirrors the template's rail breakpoints) */
+@media (min-width:1040px){ html[data-ui="13"] body .dock-row{display:none;} }
+@media (max-height:560px) and (orientation:landscape){ html[data-ui="13"] body .dock-row{display:none;} }
+
+/* the rail itself: floating capsule-ish glass */
+html[data-ui="13"][data-glass] body .sidenav{
+  border-radius:32px;
+  background:linear-gradient(180deg, rgba(255,255,255,.74), rgba(255,255,255,.54));
+  -webkit-backdrop-filter:blur(24px) saturate(1.8); backdrop-filter:blur(24px) saturate(1.8);
+  box-shadow:0 18px 34px -18px rgba(18,32,79,.4), 0 2px 8px -2px rgba(18,32,79,.12), inset 0 1px 0 rgba(255,255,255,.95), inset 0 -1px 0 rgba(18,32,79,.07) !important;
+}
+html[data-ui="13"][data-theme="dark"][data-glass] body .sidenav{
+  background:linear-gradient(180deg, rgba(40,48,72,.72), rgba(22,28,46,.66));
+  box-shadow:0 20px 38px -18px rgba(0,0,0,.85), inset 0 1px 0 rgba(255,255,255,.16), inset 0 -1px 0 rgba(0,0,0,.35) !important;
+}
+html[data-ui="13"] body .sidenav-brand .brand-word{font-weight:700; letter-spacing:-.01em;}
+
+/* while the popover is open the dock/rail rise above the dimming scrim so "×" stays reachable */
+html[data-ui="13"][data-dock-open="1"] body :is(.dock-row, .sidenav){z-index:61;}
+
+/* --- the popover (grows out of the launcher: origin is computed by dock13.js) */
+html[data-ui="13"] .dock-scrim{
+  position:fixed; inset:0; z-index:59; background:rgba(9,17,44,.22); opacity:0; pointer-events:none;
+  transition:opacity .32s var(--k-ease-out);
+}
+html[data-ui="13"][data-theme="dark"] .dock-scrim{background:rgba(0,0,0,.38);}
+html[data-ui="13"] .dock-scrim[data-open="1"]{opacity:1; pointer-events:auto;}
+html[data-ui="13"] .dock-pop{
+  position:fixed; z-index:60; left:12px; bottom:90px; box-sizing:border-box; width:min(336px, calc(100vw - 24px)); overflow:auto; overscroll-behavior:contain; scrollbar-width:thin;
+  padding:14px 14px 16px; border-radius:30px; color:var(--text);
+  background:linear-gradient(180deg, rgba(255,255,255,.88), rgba(255,255,255,.74));
+  -webkit-backdrop-filter:blur(30px) saturate(1.9); backdrop-filter:blur(30px) saturate(1.9);
+  box-shadow:0 34px 64px -24px rgba(18,32,79,.5), 0 4px 14px -4px rgba(18,32,79,.14), inset 0 1px 0 rgba(255,255,255,.95), inset 0 0 0 1px rgba(18,32,79,.06);
+  transform-origin:var(--ox, 50%) var(--oy, 100%);
+  opacity:0; visibility:hidden; pointer-events:none; transform:scale(.28) translateY(10px); filter:blur(12px);
+  transition:transform .34s var(--k-ease-in-out), opacity .2s ease, filter .26s ease, visibility 0s .34s;
+}
+html[data-ui="13"][data-theme="dark"] .dock-pop{
+  background:linear-gradient(180deg, rgba(40,48,72,.86), rgba(24,30,50,.8));
+  box-shadow:0 38px 70px -24px rgba(0,0,0,.9), 0 4px 14px -4px rgba(0,0,0,.5), inset 0 1px 0 rgba(255,255,255,.18), inset 0 0 0 1px rgba(255,255,255,.05);
+}
+html[data-ui="13"] .dock-pop[data-open="1"]{
+  opacity:1; visibility:visible; pointer-events:auto; transform:none; filter:none;
+  transition:transform .62s var(--k-spring), opacity .2s ease, filter .42s var(--k-ease-out), visibility 0s;
+}
+html[data-ui="13"] .dp-cap{text-align:center; font-size:var(--t-caption); color:var(--k-text-dim-2); margin:2px 0 12px;}
+html[data-ui="13"] .dp-ic{
+  width:40px; height:40px; flex:none; display:grid; place-items:center; border-radius:15px; color:var(--k-ic, var(--accent));
+  background:color-mix(in srgb, var(--k-ic, var(--accent)) 14%, transparent);
+  box-shadow:inset 0 0 0 1px color-mix(in srgb, var(--k-ic, var(--accent)) 18%, transparent);
+}
+html[data-ui="13"] .dp-ic svg{width:21px; height:21px; fill:none; stroke:currentColor; stroke-width:2; stroke-linecap:round; stroke-linejoin:round;}
+/* tool colours = the ones the home quick-tools already use */
+html[data-ui="13"] .dock-pop [data-tool="timer"]{--k-ic:#E5476F;}
+html[data-ui="13"] .dock-pop [data-tool="breathing"]{--k-ic:var(--k-teal);}
+html[data-ui="13"] .dock-pop [data-tool="note"]{--k-ic:#E8A21A;}
+html[data-ui="13"] .dock-pop [data-tool="checklist"]{--k-ic:var(--accent);}
+html[data-ui="13"] .dock-pop [data-tool="counter"]{--k-ic:var(--k-violet);}
+html[data-ui="13"] .dock-pop [data-tool="recap"]{--k-ic:var(--good);}
+html[data-ui="13"] .dock-pop [data-tool="route"]{--k-ic:var(--bad);}
+
+html[data-ui="13"] .dp-timer{
+  display:grid; gap:12px; padding:12px; margin-bottom:10px; border-radius:24px;
+  background:color-mix(in srgb, var(--k-ic) 9%, var(--k-glass)); box-shadow:inset 0 0 0 1px var(--k-hair);
+}
+html[data-ui="13"] .dp-timer-head{display:flex; align-items:center; gap:12px;}
+html[data-ui="13"] .dp-timer-title{font-size:var(--t-body); font-weight:700; color:var(--text);}
+html[data-ui="13"] .dp-chips, html[data-ui="13"] .dp-run{display:flex; gap:8px; align-items:center;}
+html[data-ui="13"] .dp-chips[hidden], html[data-ui="13"] .dp-run[hidden]{display:none;}
+html[data-ui="13"] .dp-chip{
+  flex:1; display:inline-flex; align-items:center; justify-content:center; gap:5px; min-height:44px; padding:0 10px; cursor:pointer;
+  border:0; border-radius:16px; font-family:inherit; color:var(--text); background:var(--k-glass-strong);
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.8), inset 0 0 0 1px var(--k-hair);
+  transition:transform .5s var(--k-spring-snappy), background .2s;
+}
+html[data-ui="13"] .dp-chip b{font-size:var(--t-title); font-weight:700; line-height:1.1;}
+html[data-ui="13"] .dp-chip span{font-size:var(--t-caption); color:var(--text-dim);}
+html[data-ui="13"] .dp-chip:active{transform:scale(.94);}
+html[data-ui="13"] .dp-run{justify-content:space-between;}
+html[data-ui="13"] .dp-run-time{font-size:var(--t-title); font-variant-numeric:tabular-nums; color:var(--text);}
+html[data-ui="13"] .dp-chip-go{flex:none; padding:0 16px; font-size:var(--t-small); background:var(--accent); color:#fff; box-shadow:0 10px 20px -10px var(--accent-glow);}
+
+html[data-ui="13"] .dp-grid{display:grid; grid-template-columns:repeat(3, minmax(0, 1fr)); gap:9px;}
+html[data-ui="13"] .dp-tile{
+  display:flex; flex-direction:column; align-items:center; justify-content:flex-start; gap:9px; min-height:92px; padding:12px 4px 10px;
+  border:0; border-radius:22px; cursor:pointer; font-family:inherit; color:var(--text);
+  background:color-mix(in srgb, var(--k-ic) 8%, var(--k-glass)); box-shadow:inset 0 0 0 1px var(--k-hair);
+  transition:transform .5s var(--k-spring-snappy), background .25s;
+}
+html[data-ui="13"] .dock-pop.is-wide .dp-grid{grid-template-columns:repeat(6, minmax(0, 1fr));}
+html[data-ui="13"] .dp-name{font-size:11.5px; line-height:1.45; text-align:center; text-wrap:balance;}
+html[data-ui="13"] .dp-tile:active{transform:scale(.93);}
+html[data-ui="13"] .dock-pop :is(.dp-tile, .dp-chip):focus-visible{outline:2px solid var(--accent); outline-offset:2px;}
+@media (hover:hover){ html[data-ui="13"] .dp-tile:hover{background:color-mix(in srgb, var(--k-ic) 15%, var(--k-glass));} }
+
+/* stagger: each block springs up out of the launcher, blur → sharp */
+html[data-ui="13"] .dock-pop[data-open="1"] :is(.dp-cap, .dp-timer, .dp-tile){
+  animation:k13-dp-in .6s var(--k-spring) backwards; animation-delay:calc(70ms + var(--i, 0) * 36ms);
+}
+@keyframes k13-dp-in{from{opacity:0; transform:translateY(16px) scale(.88); filter:blur(7px)} to{opacity:1; transform:none; filter:blur(0)}}
+
+/* --- fallbacks + access */
+html[data-perf="lite"][data-ui="13"] body :is(.dock-row > .bottomnav, .sidenav, .dock-plus, .rail-plus, .dock-pop){
+  -webkit-backdrop-filter:none !important; backdrop-filter:none !important;
+}
+html[data-perf="lite"][data-ui="13"] body .dock-row > .bottomnav,
+html[data-perf="lite"][data-ui="13"] body :is(.dock-plus, .rail-plus){background:var(--surface);}
+html[data-perf="lite"][data-ui="13"] body .dock-pop{background:var(--surface);}
+html[data-perf="lite"][data-ui="13"] body :is(.bottomnav, .sidenav){transition:none;}
+html[data-perf="lite"][data-ui="13"] body :is(.bottomnav, .sidenav)::before{animation:none;}
+html[data-perf="lite"][data-ui="13"] body :is(.bottomnav, .sidenav) .nav-item.active{background:color-mix(in srgb, var(--k-tint) 16%, transparent);}
+html[data-perf="lite"][data-ui="13"] body :is(.bottomnav, .sidenav) .nav-item.active span{animation:none;}
+html[data-perf="lite"][data-ui="13"] body :is(.bottomnav, .sidenav) .nav-item.active svg{filter:none;}
+html[data-perf="lite"][data-ui="13"] .lg-ind{display:none !important;}
+html[data-perf="lite"][data-ui="13"] .dock-pop{filter:none; transition:opacity .15s, visibility 0s .15s; transform:none;}
+html[data-perf="lite"][data-ui="13"] .dock-pop[data-open="1"]{transition:opacity .15s, visibility 0s;}
+html[data-perf="lite"][data-ui="13"] .dock-pop[data-open="1"] :is(.dp-cap, .dp-timer, .dp-tile){animation:none;}
+html[data-ui="13"] body.motion-still :is(.dock-pop, .dock-scrim){transition:none !important;}
+html[data-ui="13"] body.motion-still .dock-pop{filter:none !important; transform:none !important;}
+html[data-ui="13"] body.motion-still .dock-pop :is(.dp-cap, .dp-timer, .dp-tile){animation:none !important;}
+html[data-ui="13"] body.motion-still :is(.bottomnav, .sidenav) .nav-item.active span{animation:none !important;}
+html[data-ui="13"] body.motion-still :is(.bottomnav, .sidenav){transition:none;}
+@media (prefers-reduced-motion: reduce){
+  html[data-ui="13"] .dock-pop{filter:none; transform:none; transition:opacity .15s, visibility 0s .15s;}
+  html[data-ui="13"] .dock-pop[data-open="1"]{transition:opacity .15s, visibility 0s;}
+  html[data-ui="13"] .dock-pop :is(.dp-cap, .dp-timer, .dp-tile){animation:none !important;}
+  html[data-ui="13"] :is(.bottomnav, .sidenav) .nav-item.active span{animation:none !important;}
+}
+@media (prefers-reduced-transparency: reduce){
+  html[data-ui="13"] body :is(.dock-row > .bottomnav, .sidenav, .dock-plus, .rail-plus, .dock-pop){-webkit-backdrop-filter:none; backdrop-filter:none; background:var(--surface);}
+}
+
+/* ============================================================ 12. OBSIDIAN ISLAND (action bar)
+   The Activity Island goes back to what it is modelled on — Apple's Dynamic Island: a piece of obsidian that
+   floats at the top, in BOTH themes (reference 4: black capsules, one live colour each). What changes is the life:
+   a spring morph (width/height/radius share one spring), content that blurs in/out during the morph, a conic
+   «Apple-Intelligence» rim that circles the capsule while the agent works, shimmering text, a drawn check / shaken
+   cross, and the wavy N1 timer ring (island13.js). island.js — state machine, timer, API — is untouched.
+   Because the surface is dark in light mode too, the dark token set is scoped onto .island so every deck
+   (breathing, counter, note, checklist, recap, route) and every v12 rule that reads var(--text/--surface/…) just works. */
+@property --k-ang{syntax:'<angle>'; inherits:false; initial-value:0deg;}
+
+html[data-ui="13"] .island{
+  color-scheme:dark;
+  --isl-ease:var(--k-spring); --isl-dur:.8s;
+  --surface:#0B0E18; --surface-2:rgba(255,255,255,.085); --surface-3:rgba(255,255,255,.16); --border:rgba(255,255,255,.13);
+  --text:#F3F6FF; --text-dim:rgba(232,238,255,.7); --text-faint:rgba(232,238,255,.46);
+  --good:#3FD068; --bad:#FF6E73; --warn:#FFBE52;
+  --accent:#5E90FF; --accent-dim:rgba(94,144,255,.18); --accent-glow:rgba(94,144,255,.38);
+}
+html[data-ui="13"][data-accent="teal"] .island  {--accent:#3ECEC8; --accent-dim:rgba(62,206,200,.18);  --accent-glow:rgba(62,206,200,.38);}
+html[data-ui="13"][data-accent="violet"] .island{--accent:#A98BF5; --accent-dim:rgba(169,139,245,.18); --accent-glow:rgba(169,139,245,.38);}
+html[data-ui="13"][data-accent="green"] .island {--accent:#4CD97B; --accent-dim:rgba(76,217,123,.18);  --accent-glow:rgba(76,217,123,.38);}
+
+/* --- the body: obsidian, hairline highlight, a coloured under-glow that belongs to the current activity */
+html[data-ui="13"] body .isl-body{
+  background:linear-gradient(180deg, #0F1220 0%, #05060B 100%) !important; color:var(--text) !important; border:0 !important;
+  box-shadow:
+    inset 0 1px 0 rgba(255,255,255,.16), inset 0 0 0 1px rgba(255,255,255,.07),
+    0 20px 42px -18px rgba(4,8,28,.72), 0 2px 7px rgba(0,0,0,.32),
+    0 12px 36px -14px color-mix(in srgb, var(--k) 52%, transparent) !important;
+  transition:width var(--isl-dur) var(--isl-ease), height var(--isl-dur) var(--isl-ease), border-radius var(--isl-dur) var(--isl-ease),
+    opacity .3s ease, transform .6s var(--isl-ease), box-shadow .5s ease;
+}
+html[data-ui="13"] body .island[data-state="expanded"] .isl-body{border-radius:36px;}
+html[data-ui="13"] body .isl-body::before{
+  opacity:1; background:radial-gradient(120% 120% at 86% -30%, color-mix(in srgb, var(--k) 26%, transparent), transparent 62%) !important;
+  transition:opacity .45s ease, background .5s ease;
+}
+html[data-ui="13"] body .island[data-state="expanded"] .isl-body::before{
+  background:radial-gradient(110% 80% at 50% -20%, color-mix(in srgb, var(--k) 30%, transparent), transparent 68%) !important;
+}
+html[data-ui="13"] body .island.pop .isl-body{animation:k13-isl-pop .85s var(--k-spring) backwards;}
+@keyframes k13-isl-pop{
+  0%{transform:translateY(-16px) scale(.42); opacity:0; filter:blur(7px)}
+  45%{opacity:1; filter:blur(0)}
+  100%{transform:none; opacity:1; filter:blur(0)}
+}
+
+/* --- the conic rim: circles the capsule while the agent works; one sweep on success / error / done */
+html[data-ui="13"] .isl-body::after{
+  content:""; position:absolute; inset:0; z-index:2; border-radius:inherit; padding:1.5px; pointer-events:none; opacity:0;
+  background:conic-gradient(from var(--k-ang), transparent 0 50%, color-mix(in srgb, var(--k) 70%, transparent) 70%, var(--k) 84%, #fff 92%, transparent 99%);
+  -webkit-mask:linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0); -webkit-mask-composite:xor;
+  mask:linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
+  transition:opacity .5s ease;
+}
+html[data-ui="13"] .island[data-kind="action"] .isl-body::after,
+html[data-ui="13"] .island[data-kind="path"] .isl-body::after{opacity:1; animation:k13-isl-spin 2.4s linear infinite;}
+html[data-ui="13"] .island[data-urgent="1"][data-kind="timer"] .isl-body::after{opacity:.9; animation:k13-isl-spin 1.5s linear infinite;}
+html[data-ui="13"] .island:is([data-kind="success"], [data-kind="error"], [data-kind="timerDone"]) .isl-body::after{animation:k13-isl-sweep 1.3s var(--k-ease-out) 1 backwards;}
+@keyframes k13-isl-spin{to{--k-ang:360deg}}
+@keyframes k13-isl-sweep{0%{--k-ang:0deg; opacity:0} 15%{opacity:1} 100%{--k-ang:420deg; opacity:0}}
+
+/* --- compact live activity */
+html[data-ui="13"] body .island .isl-lead{color:var(--k) !important;}
+html[data-ui="13"] body .island .isl-lead svg{filter:drop-shadow(0 0 6px color-mix(in srgb, var(--k) 62%, transparent));}
+html[data-ui="13"] body .island .isl-shell .isl-time{color:var(--k) !important; text-shadow:0 0 14px color-mix(in srgb, var(--k) 45%, transparent);}
+html[data-ui="13"] body .island .isl-shell .isl-ctext{font-weight:650;}
+html[data-ui="13"] body .island .isl-dots i{background:var(--k);}
+/* working text shimmers (Apple-Intelligence style) */
+html[data-ui="13"] body .island[data-kind="action"] .isl-shell .isl-ctext{
+  background:linear-gradient(100deg, rgba(255,255,255,.5) 34%, #fff 50%, rgba(255,255,255,.5) 66%) 100% 0/260% 100% no-repeat;
+  -webkit-background-clip:text; background-clip:text; color:transparent !important; -webkit-text-fill-color:transparent;
+  animation:k13-shimmer 1.7s linear infinite;
+}
+@keyframes k13-shimmer{to{background-position:0% 0}}      /* 100%→0% keeps the 260%-wide gradient covering the whole text the entire time (−60% left the left part unpainted = clipped words) */
+html[data-ui="13"] body .island[data-state="compact"] .isl-shell:active{transform:scale(.97);}
+html[data-ui="13"] body .isl-shell{transition:height var(--isl-dur) var(--isl-ease), padding var(--isl-dur) var(--isl-ease), transform .5s var(--k-spring-snappy);}
+html[data-ui="13"] body .isl-shell.swap :is(.isl-lead, .isl-ctext){animation:k13-isl-swap .55s var(--k-spring) backwards;}
+@keyframes k13-isl-swap{from{opacity:0; transform:translateY(7px) scale(.88); filter:blur(4px)} to{opacity:1; transform:none; filter:blur(0)}}
+/* success pops, error shakes — both on the glyph */
+html[data-ui="13"] .island[data-kind="success"] .isl-lead svg{animation:k13-isl-bump .7s var(--k-spring) backwards;}
+@keyframes k13-isl-bump{0%{transform:scale(.4)} 100%{transform:scale(1)}}
+
+/* --- expanded: the panel blurs in while the body is still growing */
+html[data-ui="13"] body .isl-exp{filter:blur(9px); transform:translateY(-10px) scale(.97); transform-origin:50% 0;
+  transition:opacity .22s ease, transform .4s var(--k-ease-out), filter .3s ease;}
+html[data-ui="13"] body .island[data-state="expanded"] .isl-exp{filter:blur(0); transform:none;
+  transition:opacity .4s ease .12s, transform .75s var(--k-spring) .06s, filter .5s var(--k-ease-out) .06s;}
+
+/* timer panels behave like the decks: no duplicate header strip, each activity owns one live colour */
+html[data-ui="13"] .island[data-state="expanded"]:is([data-kind="timer"],[data-kind="timerDone"]){--isl-sh:12px;}
+html[data-ui="13"] .island[data-state="expanded"]:is([data-kind="timer"],[data-kind="timerDone"]) .isl-shell>*{opacity:0;}
+html[data-ui="13"] .island[data-state="expanded"]:is([data-kind="timer"],[data-kind="timerDone"]) .isl-shell{visibility:hidden;}
+html[data-ui="13"] .island[data-state="expanded"][data-kind="breathing"]{--k:#3FD2C0;}
+html[data-ui="13"] .island[data-state="expanded"][data-kind="note"]{--k:#F2B13A;}
+html[data-ui="13"] .island[data-state="expanded"][data-kind="checklist"]{--k:#6FA0FF;}
+html[data-ui="13"] .island[data-state="expanded"][data-kind="counter"]{--k:#B79BFF;}
+html[data-ui="13"] .island[data-state="expanded"][data-kind="recap"]{--k:#4FDB84;}
+html[data-ui="13"] .island[data-state="expanded"][data-kind="route"]{--k:#FF7F8C;}
+
+/* --- buttons: tinted primary, glass secondary (v12 forced the accent on the first button — the island's own colour is better) */
+html[data-ui="13"] body .isl-body .isl-btn.isl-btn-main{background:var(--k) !important; color:#14100A !important; border-color:transparent !important;
+  box-shadow:0 10px 24px -10px color-mix(in srgb, var(--k) 80%, transparent), inset 0 1px 0 rgba(255,255,255,.4);}
+html[data-ui="13"] body .isl-body .isl-btn.isl-btn-x{background:rgba(255,255,255,.14) !important; color:#fff !important; border-color:transparent !important;}
+html[data-ui="13"] body .isl-body .isl-chip.isl-chip-go{background:var(--k) !important; color:#14100A !important; border-color:transparent !important;}
+html[data-ui="13"] body .isl-chip{border-radius:999px; backdrop-filter:none;}
+
+/* --- the N1 timer ring: flat thin track + thick wavy progress (island13.js draws the wave) */
+html[data-ui="13"] .isl-dial{width:96px; height:96px;}
+html[data-ui="13"] .isl-big{font-size:23px; font-weight:650;}
+html[data-ui="13"] .isl-dial svg.isl-wave{transform:none; overflow:visible; pointer-events:none;}
+html[data-ui="13"] .isl-dial .isl-wave path{
+  fill:none; stroke:var(--k); stroke-width:4.4; stroke-linecap:round; stroke-linejoin:round;
+  filter:drop-shadow(0 0 5px color-mix(in srgb, var(--k) 58%, transparent)); transition:stroke .4s;
+}
+html[data-ui="13"] .isl-dial.has-wave .isl-dial-fg{opacity:0; transition:none;}
+html[data-ui="13"] .isl-dial.has-wave .isl-dial-bg{stroke-width:2.6; stroke:color-mix(in srgb, var(--k) 26%, transparent);}
+html[data-ui="13"] .island[data-urgent="1"] .isl-dial{animation:none;}              /* the wave itself speeds up now */
+
+/* --- timer panel layout: ring · title/status (start) ··· pause + cancel (end) — no empty half-row.
+       Narrow phones (<360px) keep the original stacked column so nothing wraps awkwardly. */
+@media (min-width:360px){
+  html[data-ui="13"] .isl-trow .isl-col:has(.isl-btns){display:grid; grid-template-columns:minmax(0,1fr) auto; grid-template-areas:"t b" "m b"; align-items:center; column-gap:12px;}
+  html[data-ui="13"] .isl-trow .isl-col:has(.isl-btns) .isl-title{grid-area:t; align-self:end;}
+  html[data-ui="13"] .isl-trow .isl-col:has(.isl-btns) .isl-meta{grid-area:m; align-self:start;}
+  html[data-ui="13"] .isl-trow .isl-col:has(.isl-btns) .isl-btns{grid-area:b; margin-top:0;}
+}
+
+/* --- ticking digits: the incoming digit never vanishes completely (the old keyframe started at opacity 0 → a visible blink every second) */
+html[data-ui="13"] .island .dg-in{animation:k13-dg-in .45s var(--k-spring);}
+@keyframes k13-dg-in{from{transform:translateY(42%); opacity:.22; filter:blur(1.6px)} to{transform:none; opacity:1; filter:none}}
+
+/* --- the detached timer bubble (split island) */
+html[data-ui="13"] body .isl-mini{
+  background:linear-gradient(180deg, #0F1220, #05060B) !important; border:0 !important;
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.16), inset 0 0 0 1px rgba(255,255,255,.07), 0 14px 30px -14px rgba(4,8,28,.7), 0 8px 24px -12px color-mix(in srgb, var(--k) 55%, transparent) !important;
+  animation:k13-isl-split .75s var(--k-spring) backwards;
+}
+@keyframes k13-isl-split{from{transform:translateX(34px) scale(.3); opacity:0; filter:blur(5px)} to{transform:none; opacity:1; filter:blur(0)}}
+
+/* --- fallbacks */
+html[data-perf="lite"][data-ui="13"] .isl-body::after{display:none;}
+html[data-perf="lite"][data-ui="13"] body .island[data-kind="action"] .isl-shell .isl-ctext{animation:none; background:none; -webkit-text-fill-color:currentColor; color:var(--text) !important;}
+html[data-perf="lite"][data-ui="13"] body .isl-exp{filter:none; transform:none; transition:opacity .2s ease;}
+html[data-perf="lite"][data-ui="13"] body .isl-body{transition:width .25s ease, height .25s ease, opacity .2s;}
+html[data-perf="lite"][data-ui="13"] body .island.pop .isl-body,
+html[data-perf="lite"][data-ui="13"] body .isl-mini{animation:none;}
+html[data-ui="13"] body.motion-still .isl-body::after{display:none;}
+html[data-ui="13"] body.motion-still .island .isl-shell .isl-ctext{animation:none !important;}
+html[data-ui="13"] body.motion-still .isl-exp{filter:none !important; transform:none !important; transition:none !important;}
+html[data-ui="13"] body.motion-still :is(.island.pop .isl-body, .isl-mini){animation:none !important;}
+@media (prefers-reduced-motion: reduce){
+  html[data-ui="13"] .isl-body::after{display:none;}
+  html[data-ui="13"] body .island[data-kind="action"] .isl-shell .isl-ctext{animation:none; background:none; -webkit-text-fill-color:currentColor; color:var(--text) !important;}
+  html[data-ui="13"] body .isl-exp{filter:none; transform:none; transition:opacity .2s ease;}
+  html[data-ui="13"] body :is(.island.pop .isl-body, .isl-mini, .isl-shell.swap :is(.isl-lead, .isl-ctext)){animation:none;}
+}
+
+/* ============================================================ 13. VIEWS — practice · coach · progress · profile
+   Same Aurora Glass language as home/dock/island, applied with CSS only: no text, name, option or DOM structure changes.
+   · every view owns one tint (the colour of its tab in the dock) → --k-vt / --k-vt-ink
+   · a slow mesh of that tint sits behind the header; cards are honest glass (blur + hairline + inner highlight)
+   · cards rise with a spring + blur-in (re-uses glass.js' .lg-enter trigger, so nothing new listens to anything)
+   · lite / motion-still / reduced-motion / reduced-transparency fall back to the calm solid surfaces */
+html[data-ui="13"] body{--k-vt:var(--accent); --k-vt-ink:color-mix(in srgb, var(--k-vt) 50%, var(--text));}
+html[data-ui="13"] body[data-view="practice"]{--k-vt:color-mix(in srgb, var(--accent) 8%, #F28A2E);}
+html[data-ui="13"] body[data-view="coach"]   {--k-vt:var(--k-violet);}
+html[data-ui="13"] body[data-view="progress"]{--k-vt:color-mix(in srgb, var(--accent) 10%, #0FA97C);}
+html[data-ui="13"] body[data-view="profile"] {--k-vt:color-mix(in srgb, var(--accent) 8%, #E5476F);}
+html[data-ui="13"][data-theme="dark"] body{--k-vt-ink:color-mix(in srgb, var(--k-vt) 56%, var(--text));}
+html[data-ui="13"][data-theme="dark"] body[data-view="practice"]{--k-vt:color-mix(in srgb, var(--accent) 8%, #FFA45C);}
+html[data-ui="13"][data-theme="dark"] body[data-view="progress"]{--k-vt:color-mix(in srgb, var(--accent) 10%, #3FD9A8);}
+html[data-ui="13"][data-theme="dark"] body[data-view="profile"] {--k-vt:color-mix(in srgb, var(--accent) 8%, #FF7E9F);}
+
+/* --- the tinted mesh behind the header (the home view has its own hero mesh) */
+html[data-ui="13"] .view.active:not([data-view="home"]){position:relative; isolation:isolate;}
+html[data-ui="13"] .view.active:not([data-view="home"])::before{
+  content:""; position:absolute; z-index:-1; pointer-events:none; inset-block:-30px auto; inset-inline:-12vw; height:380px;
+  background:
+    radial-gradient(46% 52% at 82% 14%, color-mix(in srgb, var(--k-vt) 46%, transparent), transparent 72%),
+    radial-gradient(40% 46% at 14% 8%, color-mix(in srgb, var(--k-violet) 30%, transparent), transparent 72%),
+    radial-gradient(36% 40% at 52% 34%, color-mix(in srgb, var(--k-teal) 18%, transparent), transparent 74%);
+  opacity:var(--k-mesh-op);
+  -webkit-mask-image:linear-gradient(to bottom, #000 0, #000 40%, transparent 100%); mask-image:linear-gradient(to bottom, #000 0, #000 40%, transparent 100%);
+  animation:k13-mesh 30s var(--k-ease-in-out) infinite alternate; will-change:transform;
+}
+
+/* --- shared glass card recipe */
+html[data-ui="13"] body :is(.mode-card, .ph-card, .ph-hero, .progress-grid > .panel, .atlas-stats > div, .coach-thread, .atlas-hero, .atlas-next){
+  background:var(--k-glass) !important; border:1px solid var(--k-hair) !important; box-shadow:var(--k-glass-shadow) !important;
+  -webkit-backdrop-filter:blur(20px) saturate(1.55); backdrop-filter:blur(20px) saturate(1.55);
+}
+html[data-ui="13"] body :is(.mode-card, .ph-card, .ph-hero, .progress-grid > .panel, .coach-thread){border-radius:28px;}
+
+/* --- section labels get a tinted bead (absolutely placed: .section-label is already a space-between flex row) */
+html[data-ui="13"] body .view-inner > .panel > .section-label{position:relative; padding-inline-start:18px; color:var(--k-text-dim-2); letter-spacing:.01em;}
+html[data-ui="13"] body .view-inner > .panel > .section-label::before{
+  content:""; position:absolute; inset-inline-start:3px; top:50%; width:8px; height:8px; margin-top:-4px; border-radius:50%; background:var(--k-vt); box-shadow:0 0 12px var(--k-vt);
+}
+
+/* ------------------------------------------------------------- PRACTICE */
+html[data-ui="13"] body .mode-card{--mc:var(--accent); position:relative; transition:transform .6s var(--k-spring), box-shadow .45s var(--k-ease-out);}
+html[data-ui="13"] body .mode-grid > .mode-card:nth-child(2){--mc:#F2A33A;}
+html[data-ui="13"] body .mode-grid > .mode-card:nth-child(3){--mc:var(--k-violet);}
+html[data-ui="13"] body .mode-grid > .mode-card:nth-child(4){--mc:var(--k-teal);}
+html[data-ui="13"] body .mode-grid > .mode-card:nth-child(5){--mc:#EE5F7E;}
+html[data-ui="13"] body .mode-grid > .mode-card:nth-child(6){--mc:#E2A82F;}
+html[data-ui="13"] body .mode-grid > .mode-card:nth-child(7){--mc:#2FA9E3;}
+html[data-ui="13"] body .mode-card .mode-icon{
+  border-radius:18px; background:linear-gradient(150deg, color-mix(in srgb, var(--mc) 30%, transparent), color-mix(in srgb, var(--mc) 10%, transparent)) !important;
+  box-shadow:inset 0 0 0 1px color-mix(in srgb, var(--mc) 30%, transparent), inset 0 1px 0 rgba(255,255,255,.45), 0 10px 20px -12px var(--mc);
+  transition:transform .7s var(--k-spring);
+}
+html[data-ui="13"] body .mode-card .mode-icon svg{stroke:color-mix(in srgb, var(--mc) 82%, var(--text)); width:46%; height:46%; stroke-width:2.1;}
+html[data-ui="13"] body .mode-card.featured{
+  background:
+    radial-gradient(90% 140% at 100% 0%, color-mix(in srgb, var(--mc) 24%, transparent), transparent 66%),
+    var(--k-glass) !important;
+  border-color:color-mix(in srgb, var(--mc) 30%, var(--k-hair)) !important;
+}
+html[data-ui="13"] body .mode-card:active{transform:scale(.972);}
+@media (hover:hover) and (pointer:fine){ html[data-ui="13"] body .mode-card:hover .mode-icon{transform:scale(1.08) rotate(-4deg);} }
+html[data-ui="13"] body .mode-card .mode-title{font-weight:700; letter-spacing:-.005em;}
+html[data-ui="13"] body .lock-badge{
+  background:linear-gradient(135deg, color-mix(in srgb, #F2B13A 34%, transparent), color-mix(in srgb, #F2701E 18%, transparent));
+  color:color-mix(in srgb, #B45F00 80%, var(--text)); border:1px solid color-mix(in srgb, #F2A33A 36%, transparent); border-radius:999px; font-weight:700;
+}
+html[data-ui="13"][data-theme="dark"] body .lock-badge{color:#FFD08A;}
+
+/* --------------------------------------------------------------- COACH */
+html[data-ui="13"] body .coach-shell .coach-chips .chip{
+  background:var(--k-glass) !important; border:1px solid var(--k-hair) !important; box-shadow:var(--k-glass-shadow);
+  -webkit-backdrop-filter:blur(16px) saturate(1.5); backdrop-filter:blur(16px) saturate(1.5); color:var(--text) !important; font-weight:600;
+  transition:transform .5s var(--k-spring-snappy), background .3s, border-color .3s, color .25s;
+}
+html[data-ui="13"] body .coach-shell .coach-chips .chip.active{
+  background:linear-gradient(145deg, color-mix(in srgb, var(--k-vt) 78%, #160A3A), color-mix(in srgb, var(--k-vt) 56%, #0B1450)) !important;
+  border-color:transparent !important; color:#fff !important;
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.3), 0 12px 24px -12px color-mix(in srgb, var(--k-vt) 90%, transparent);
+}
+html[data-ui="13"] body .coach-shell .coach-chips .chip:active{transform:scale(.95);}
+html[data-ui="13"] body .coach-modes{background:transparent;}
+@media (min-width:860px){ html[data-ui="13"] body .coach-modes{background:var(--k-glass) !important; border-color:var(--k-hair) !important; box-shadow:var(--k-glass-shadow);
+  -webkit-backdrop-filter:blur(20px) saturate(1.55); backdrop-filter:blur(20px) saturate(1.55); border-radius:28px;} }
+html[data-ui="13"] body .coach-thread{overflow:hidden;}
+html[data-ui="13"] body .msg-ai{
+  background:var(--k-glass-strong) !important; border:1px solid var(--k-hair); box-shadow:var(--k-glass-shadow); border-radius:22px; border-end-start-radius:6px;
+  -webkit-backdrop-filter:blur(14px) saturate(1.4); backdrop-filter:blur(14px) saturate(1.4);
+}
+html[data-ui="13"] body .msg-user{
+  background:linear-gradient(145deg, var(--accent), color-mix(in srgb, var(--accent) 52%, var(--k-violet))) !important; color:#fff !important;
+  border-radius:22px; border-end-end-radius:6px; box-shadow:0 12px 26px -14px var(--accent-glow), inset 0 1px 0 rgba(255,255,255,.3);
+}
+
+/* ------------------------------------------------------------ PROGRESS */
+html[data-ui="13"] body .atlas-hero{
+  border-radius:32px; overflow:hidden;
+  background:
+    radial-gradient(70% 100% at 100% 0%, color-mix(in srgb, var(--k-vt) 34%, transparent), transparent 68%),
+    radial-gradient(60% 90% at 0% 100%, color-mix(in srgb, var(--k-violet) 26%, transparent), transparent 70%),
+    var(--k-glass) !important;
+}
+html[data-ui="13"] body .atlas-eyebrow{color:var(--k-vt-ink); font-weight:700; letter-spacing:.01em;}
+html[data-ui="13"] body .atlas-lead h1{font-size:clamp(28px, 7.6vw, 38px); line-height:1.35; letter-spacing:-.012em;}
+html[data-ui="13"] body .atlas-arc svg circle:last-child{stroke-linecap:round; filter:drop-shadow(0 0 7px color-mix(in srgb, var(--k-vt) 60%, transparent));}
+html[data-ui="13"] body .atlas-arc strong{
+  background:linear-gradient(120deg, var(--text) 20%, color-mix(in srgb, var(--k-vt) 80%, var(--text)) 100%);
+  -webkit-background-clip:text; background-clip:text; -webkit-text-fill-color:transparent; color:transparent;
+}
+html[data-ui="13"] body .atlas-stats{padding:0; gap:10px;}
+html[data-ui="13"] body .atlas-stats > div{border-radius:22px; padding:16px 14px; border-inline-start-width:1px !important;}
+html[data-ui="13"] body .atlas-stats strong{font-size:30px; letter-spacing:-.01em;}
+html[data-ui="13"] body .atlas-next{
+  border-radius:30px;
+  background:
+    radial-gradient(80% 120% at 0% 100%, color-mix(in srgb, var(--k-vt) 24%, transparent), transparent 66%),
+    var(--k-glass) !important;
+  border-color:color-mix(in srgb, var(--k-vt) 30%, var(--k-hair)) !important;
+}
+html[data-ui="13"] body .atlas-button:not(.secondary){
+  border-radius:999px; background:linear-gradient(145deg, var(--k-vt), color-mix(in srgb, var(--k-vt) 62%, var(--k-violet))); color:#05241C;
+  box-shadow:0 14px 28px -14px var(--k-vt), inset 0 1px 0 rgba(255,255,255,.4); font-weight:700;
+  transition:transform .55s var(--k-spring), box-shadow .35s, filter .25s;
+}
+html[data-ui="13"] body .atlas-button.secondary{border-radius:999px; background:var(--k-glass) !important; border-color:var(--k-hair);}
+html[data-ui="13"] body .progress-grid .section-label{color:var(--text);}
+
+/* ------------------------------------------------------------- PROFILE */
+html[data-ui="13"] body .ph-hero{
+  background:
+    radial-gradient(70% 110% at 100% 0%, color-mix(in srgb, var(--k-vt) 26%, transparent), transparent 66%),
+    var(--k-glass) !important;
+}
+html[data-ui="13"] body .ph-hero .profile-avatar{
+  background:linear-gradient(145deg, color-mix(in srgb, var(--k-vt) 30%, var(--k-glass-strong)), color-mix(in srgb, var(--k-violet) 22%, var(--k-glass-strong))) !important;
+  color:var(--k-vt-ink);
+  box-shadow:0 0 0 3px var(--k-glass-strong), 0 0 0 5px color-mix(in srgb, var(--k-vt) 60%, transparent), 0 16px 30px -14px var(--k-vt);
+}
+html[data-ui="13"] body .ph-card > header h2{display:flex; align-items:center; gap:9px;}
+html[data-ui="13"] body .ph-card > header h2::before{content:""; flex:none; width:8px; height:8px; border-radius:50%; background:var(--k-vt); box-shadow:0 0 11px var(--k-vt);}
+html[data-ui="13"] body .ph-row, html[data-ui="13"] body .ph-list button, html[data-ui="13"] body .ph-card .ph-actions{border-color:var(--k-hair);}
+html[data-ui="13"] body .ph-seg{background:color-mix(in srgb, var(--text) 6%, transparent); border-color:var(--k-hair); border-radius:14px;}
+html[data-ui="13"] body .ph-seg button{border-radius:11px; transition:background .35s var(--k-ease-out), color .25s, box-shadow .35s;}
+html[data-ui="13"] body .ph-seg button[aria-checked="true"]{
+  background:var(--k-glass-strong); color:var(--accent); box-shadow:var(--k-glass-shadow), 0 6px 14px -8px color-mix(in srgb, var(--accent) 60%, transparent);
+}
+html[data-ui="13"] body .ph-switch{background:color-mix(in srgb, var(--text) 16%, transparent); transition:background .3s;}
+html[data-ui="13"] body .ph-switch[aria-checked="true"]{background:linear-gradient(145deg, var(--accent), color-mix(in srgb, var(--accent) 55%, var(--k-violet))); box-shadow:0 6px 14px -6px var(--accent-glow);}
+html[data-ui="13"] body .ph-switch i{transition:transform .5s var(--k-spring);}
+html[data-ui="13"] body .ph-btn{border-radius:999px; background:linear-gradient(145deg, var(--accent), color-mix(in srgb, var(--accent) 55%, var(--k-violet))); box-shadow:0 10px 22px -12px var(--accent-glow), inset 0 1px 0 rgba(255,255,255,.3); transition:transform .5s var(--k-spring-snappy), opacity .2s;}
+html[data-ui="13"] body .ph-btn.ghost{background:var(--k-glass) !important; border-color:var(--k-hair); box-shadow:var(--k-glass-shadow); color:var(--text);}
+html[data-ui="13"] body .ph-btn.danger{background:transparent !important; box-shadow:none;}
+html[data-ui="13"] body .ph-step{border-radius:14px; background:color-mix(in srgb, var(--text) 6%, transparent); border-color:var(--k-hair);}
+html[data-ui="13"] body .ph-step button{background:var(--k-glass-strong); border-radius:11px;}
+html[data-ui="13"] body .ph-bio input, html[data-ui="13"] body .ph-card textarea{background:color-mix(in srgb, var(--text) 5%, transparent); border-color:var(--k-hair); border-radius:16px;}
+
+html[data-ui="13"][data-theme="dark"] body .ph-seg button[aria-checked="true"]{color:color-mix(in srgb, var(--accent) 52%, #fff);}   /* accent on the lifted glass was 3.3:1 */
+
+/* --- spring entrance: upgrades glass.js' lgRise (same trigger) and also staggers the cards inside grids */
+@keyframes k13-rise{from{opacity:0; transform:translateY(18px) scale(.975); filter:blur(6px)} to{opacity:1; transform:none; filter:blur(0)}}
+html[data-ui="13"][data-glass="liquid"] .view.lg-enter :is(.view-inner,.panel,.progress-grid,.profile-grid) > *{animation:k13-rise .85s var(--k-spring) backwards;}
+html[data-ui="13"][data-glass="liquid"] .view.lg-enter .panel > .mode-grid{animation:none;}
+html[data-ui="13"][data-glass="liquid"] .view.lg-enter .mode-grid > .mode-card,
+html[data-ui="13"][data-glass="liquid"] .view.lg-enter .ph-col > .ph-card{animation:k13-rise .85s var(--k-spring) backwards;}
+html[data-ui="13"][data-glass="liquid"] .view.lg-enter .mode-grid > .mode-card:nth-child(2), html[data-ui="13"][data-glass="liquid"] .view.lg-enter .ph-col > .ph-card:nth-child(2){animation-delay:.05s;}
+html[data-ui="13"][data-glass="liquid"] .view.lg-enter .mode-grid > .mode-card:nth-child(3), html[data-ui="13"][data-glass="liquid"] .view.lg-enter .ph-col > .ph-card:nth-child(3){animation-delay:.10s;}
+html[data-ui="13"][data-glass="liquid"] .view.lg-enter .mode-grid > .mode-card:nth-child(4), html[data-ui="13"][data-glass="liquid"] .view.lg-enter .ph-col > .ph-card:nth-child(4){animation-delay:.15s;}
+html[data-ui="13"][data-glass="liquid"] .view.lg-enter .mode-grid > .mode-card:nth-child(5){animation-delay:.20s;}
+html[data-ui="13"][data-glass="liquid"] .view.lg-enter .mode-grid > .mode-card:nth-child(6){animation-delay:.25s;}
+html[data-ui="13"][data-glass="liquid"] .view.lg-enter .mode-grid > .mode-card:nth-child(n+7){animation-delay:.30s;}
+
+/* --- fallbacks */
+html[data-perf="lite"][data-ui="13"] body :is(.mode-card, .ph-card, .ph-hero, .progress-grid > .panel, .atlas-stats > div, .coach-thread, .atlas-hero, .atlas-next, .msg-ai, .coach-shell .coach-chips .chip){
+  background:var(--surface) !important; box-shadow:none !important;
+}
+html[data-perf="lite"][data-ui="13"] .view.active:not([data-view="home"])::before{display:none;}
+html[data-perf="lite"][data-ui="13"] body .atlas-arc strong{background:none; -webkit-text-fill-color:currentColor; color:var(--text);}
+html[data-perf="lite"][data-ui="13"] body :is(.mode-card, .ph-card, .ph-hero){transition:none;}
+html[data-ui="13"] body.motion-still .view.active:not([data-view="home"])::before{animation:none; will-change:auto;}
+html[data-ui="13"] body.motion-still .view.lg-enter :is(.view-inner,.panel,.progress-grid,.profile-grid,.mode-grid,.ph-col) > *{animation:none !important;}
+@media (prefers-reduced-motion: reduce){
+  html[data-ui="13"] .view.active:not([data-view="home"])::before{animation:none; will-change:auto;}
+  html[data-ui="13"] .view.lg-enter :is(.view-inner,.panel,.progress-grid,.profile-grid,.mode-grid,.ph-col) > *{animation:none !important;}
+}
+@media (prefers-reduced-transparency: reduce){
+  html[data-ui="13"] body :is(.mode-card, .ph-card, .ph-hero, .progress-grid > .panel, .atlas-stats > div, .coach-thread, .atlas-hero, .atlas-next, .msg-ai, .coach-shell .coach-chips .chip){
+    background:var(--surface) !important; -webkit-backdrop-filter:none; backdrop-filter:none;
+  }
+}
+
+/* ============================================================ 14. SHEETS & MODALS
+   The bottom sheets (question, premium, memory, why, summary, pattern) become near-opaque glass with a soft accent glow at the
+   rim — near-opaque on purpose: long reading text must never fight a translucent background. Content/markup untouched. */
+html[data-ui="13"] body .modal-sheet{
+  background:
+    radial-gradient(90% 32% at 50% -8%, color-mix(in srgb, var(--accent) 18%, transparent), transparent 72%),
+    radial-gradient(48% 26% at 100% 0%, color-mix(in srgb, var(--k-violet) 14%, transparent), transparent 72%),
+    color-mix(in srgb, var(--surface) 92%, transparent) !important;
+  border:1px solid var(--k-glass-edge) !important; border-bottom-width:0 !important;
+  -webkit-backdrop-filter:blur(34px) saturate(1.7); backdrop-filter:blur(34px) saturate(1.7);
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.55), 0 -26px 70px -26px rgba(9,17,44,.5) !important;
+}
+@media (min-width:700px){ html[data-ui="13"] body .modal-sheet{border-bottom-width:1px !important; border-radius:32px;} }
+html[data-ui="13"] body .modal-sheet::before{width:38px; height:5px; background:color-mix(in srgb, var(--text) 20%, transparent);}
+html[data-ui="13"] body .modal-sheet .sheet-title{letter-spacing:-.01em;}
+html[data-ui="13"] body .modal-sheet .close-x{
+  background:var(--k-glass-strong); border-color:var(--k-hair); box-shadow:var(--k-glass-shadow); transition:transform .5s var(--k-spring-snappy), background .2s;
+}
+html[data-ui="13"] body .modal-sheet .close-x:active{transform:scale(.88);}
+html[data-ui="13"] body .modal-sheet .opt{
+  background:color-mix(in srgb, var(--surface) 72%, transparent); border-color:var(--k-hair); border-radius:18px;
+  transition:transform .55s var(--k-spring-snappy), border-color .25s, background .25s, box-shadow .3s;
+}
+html[data-ui="13"] body .modal-sheet .opt:active{transform:scale(.985);}
+html[data-ui="13"] body .modal-sheet .opt-letter{border-radius:10px; background:color-mix(in srgb, var(--accent) 12%, transparent);}
+html[data-ui="13"] body .modal-sheet .qprogress{height:5px; background:color-mix(in srgb, var(--text) 10%, transparent);}
+html[data-ui="13"] body .modal-sheet .qprogress-fill{background:linear-gradient(90deg, var(--accent), var(--k-violet)); box-shadow:0 0 12px var(--accent-glow); transition:width .7s var(--k-spring-soft);}
+html[data-ui="13"] body .modal-sheet .plan-price-card{border-radius:22px; background:color-mix(in srgb, var(--surface) 72%, transparent); border-color:var(--k-hair);}
+html[data-ui="13"] body .modal-sheet .btn-primary{
+  border-radius:999px; background:linear-gradient(145deg, var(--accent), color-mix(in srgb, var(--accent) 55%, var(--k-violet)));
+  box-shadow:0 14px 28px -14px var(--accent-glow), inset 0 1px 0 rgba(255,255,255,.3); transition:transform .5s var(--k-spring-snappy), opacity .2s;
+}
+html[data-ui="13"][data-theme="dark"] body .modal-sheet .btn-primary{background:linear-gradient(145deg, var(--accent), color-mix(in srgb, var(--accent) 70%, #BFAEFF));}
+html[data-ui="13"] body .modal-sheet .btn-primary:disabled{box-shadow:none; background:color-mix(in srgb, var(--text) 10%, transparent); color:var(--text-faint);}
+html[data-ui="13"] body .modal-sheet .btn:not(.btn-primary){border-radius:999px;}
+html[data-ui="13"] body .modal-sheet .btn:active{transform:scale(.97);}
+html[data-perf="lite"][data-ui="13"] body .modal-sheet{background:var(--surface) !important; box-shadow:0 -12px 30px -16px rgba(9,17,44,.4) !important;}
+@media (prefers-reduced-transparency: reduce){ html[data-ui="13"] body .modal-sheet{background:var(--surface) !important; -webkit-backdrop-filter:none; backdrop-filter:none;} }
+
+/* ============================================================ 15. WELCOME — the mind that opens
+   A stage above the guide card: the live Caspier mark (engine pixels — never redrawn) thinks, its crown opens and the tools of
+   learning fountain out and orbit it (welcome13.js drives the objects; this block only dresses them). The card itself keeps its
+   markup, copy and handlers; each step re-render replays a small staggered rise. Psychology notes live in welcome13.js. */
+html[data-ui="13"] body .onboarding-overlay{
+  background:
+    radial-gradient(70% 44% at 50% 18%, color-mix(in srgb, var(--accent) 26%, transparent), transparent 72%),
+    radial-gradient(52% 40% at 10% 82%, color-mix(in srgb, var(--k-violet) 24%, transparent), transparent 72%),
+    radial-gradient(46% 38% at 94% 74%, color-mix(in srgb, var(--k-teal) 20%, transparent), transparent 72%),
+    color-mix(in srgb, var(--bg) 78%, #fff);
+  -webkit-backdrop-filter:blur(30px) saturate(1.6); backdrop-filter:blur(30px) saturate(1.6);
+  transition:opacity .55s var(--k-ease-out);
+}
+html[data-ui="13"][data-theme="dark"] body .onboarding-overlay{
+  background:
+    radial-gradient(70% 46% at 50% 16%, color-mix(in srgb, var(--accent) 52%, transparent), transparent 70%),
+    radial-gradient(52% 40% at 8% 84%, color-mix(in srgb, var(--k-violet) 40%, transparent), transparent 72%),
+    radial-gradient(46% 38% at 96% 76%, color-mix(in srgb, var(--k-teal) 30%, transparent), transparent 72%),
+    #04060E;
+}
+html[data-ui="13"] body .onb-col{
+  width:min(460px,100%); max-height:100%; min-height:0; display:flex; flex-direction:column; align-items:stretch; gap:0;
+}
+html[data-ui="13"] body .onb-stage{
+  position:relative; flex:0 0 auto; width:100%; height:clamp(168px, 31vh, 290px); margin-bottom:calc(var(--sp-2) * -1);
+  opacity:0; transform:translateY(10px) scale(.94); pointer-events:none; touch-action:manipulation; user-select:none; -webkit-user-select:none;
+  -webkit-tap-highlight-color:transparent;
+}
+/* TOUCH-SCROLL BUG (v13.1): the stage used to be `pointer-events:auto` even while the guide was closed, and a child's `auto` beats the closed
+   overlay's `none` — so a transparent ~200 px band under the header swallowed every swipe and tap that started there (the most natural
+   place to start a scroll). A closed overlay is now fully inert: no hit-testing, no focus, no paint, and not in the a11y tree. */
+html[data-ui="13"] body .onboarding-overlay:not(.open){visibility:hidden; pointer-events:none; transition:opacity .55s var(--k-ease-out), visibility 0s linear .55s;}
+html[data-ui="13"] body .onboarding-overlay:not(.open) *{pointer-events:none !important;}
+html[data-ui="13"] body .onboarding-overlay.open{visibility:visible;}
+html[data-ui="13"] body .onboarding-overlay.open .onb-stage{pointer-events:auto;}
+html[data-ui="13"] body .modal-overlay:not(.open){visibility:hidden; transition:opacity var(--dur-med) ease, visibility 0s linear var(--dur-med);}
+html[data-ui="13"] body .modal-overlay:not(.open) *{pointer-events:none !important;}
+html[data-ui="13"] body .onb-stage.is-on{
+  opacity:1; transform:none; transition:opacity .7s var(--k-ease-out) .1s, transform 1.1s var(--k-spring) .1s;
+}
+html[data-ui="13"] body .onb-stage.is-out{transform:scale(1.05); opacity:.0; transition:opacity .45s var(--k-ease-in-out) .15s, transform .6s var(--k-ease-in-out);}
+html[data-ui="13"] body .onb-aura{
+  position:absolute; left:50%; top:46%; width:92%; aspect-ratio:1; max-height:150%; border-radius:50%; pointer-events:none;
+  background:
+    radial-gradient(closest-side, color-mix(in srgb, var(--accent) 36%, transparent), transparent 72%),
+    radial-gradient(closest-side at 62% 40%, color-mix(in srgb, var(--k-violet) 26%, transparent), transparent 70%);
+  filter:blur(6px); opacity:.85;
+  translate:calc(-50% + var(--px,0) * 14px) calc(-50% + var(--py,0) * 10px);
+}
+html[data-ui="13"][data-theme="dark"] body .onb-aura{opacity:1;
+  background:
+    radial-gradient(closest-side, color-mix(in srgb, var(--accent) 58%, transparent), transparent 72%),
+    radial-gradient(closest-side at 62% 40%, color-mix(in srgb, var(--k-violet) 46%, transparent), transparent 70%);
+}
+html[data-ui="13"] body .onb-stage.is-on:not(.is-still) .onb-aura{animation:k13-onb-breathe 6.5s ease-in-out infinite;}
+@keyframes k13-onb-breathe{0%,100%{transform:scale(1); opacity:.8;} 50%{transform:scale(1.09); opacity:1;}}
+html[data-ui="13"] body .onb-mark{position:absolute; inset:0; display:block; pointer-events:none;}
+html[data-ui="13"] body .onb-layer{position:absolute; inset:0; pointer-events:none;}
+html[data-ui="13"] body .onb-item{
+  position:absolute; left:0; top:0; pointer-events:auto; cursor:pointer; will-change:transform,opacity;
+  touch-action:manipulation; -webkit-tap-highlight-color:transparent;
+}
+html[data-ui="13"] body .onb-item::after{content:""; position:absolute; inset:-8px; border-radius:50%;}
+html[data-ui="13"] body .onb-item-in{width:100%; height:100%; filter:drop-shadow(0 6px 8px rgba(18,32,79,.26)) drop-shadow(0 0 10px color-mix(in srgb, var(--accent) 28%, transparent));}
+html[data-ui="13"][data-theme="dark"] body .onb-item-in{filter:drop-shadow(0 6px 10px rgba(0,0,0,.55)) drop-shadow(0 0 12px color-mix(in srgb, var(--accent) 38%, transparent));}
+html[data-ui="13"] body .onb-item svg{display:block; width:100%; height:100%; overflow:visible;}
+html[data-ui="13"] body .onb-spark{position:absolute; border-radius:50%; pointer-events:none; opacity:0; translate:0 0;
+  background:radial-gradient(circle, #fff 0 28%, #FFD65C 62%, transparent 100%); box-shadow:0 0 8px 1px rgba(255,200,70,.7);}
+html[data-ui="13"] body .onb-spark[data-h="a"]{background:radial-gradient(circle, #fff 0 28%, color-mix(in srgb, var(--accent) 60%, #9FB8FF) 62%, transparent 100%); box-shadow:0 0 9px 1px var(--accent-glow);}
+html[data-ui="13"] body .onb-flash{
+  position:absolute; left:50%; top:40%; width:84px; height:84px; border-radius:50%; pointer-events:none; opacity:0; transform:translate(-50%,-50%) scale(.2);
+  background:radial-gradient(circle, rgba(255,255,255,.95) 0%, color-mix(in srgb, var(--accent) 45%, rgba(255,255,255,.6)) 38%, transparent 70%); mix-blend-mode:screen;
+}
+html[data-ui="13"]:not([data-theme="dark"]) body .onb-flash{mix-blend-mode:normal;}
+
+/* the card — near-opaque glass so reading text never fights the scene */
+html[data-ui="13"] body .onboarding-card{
+  width:100%; position:relative; z-index:1; flex:0 1 auto; min-height:0;
+  background:
+    radial-gradient(90% 40% at 50% -10%, color-mix(in srgb, var(--accent) 16%, transparent), transparent 72%),
+    color-mix(in srgb, var(--surface) 80%, transparent);
+  border:1px solid var(--k-glass-edge); border-radius:30px; padding:var(--sp-5) var(--sp-5) var(--sp-5);
+  -webkit-backdrop-filter:blur(34px) saturate(1.7); backdrop-filter:blur(34px) saturate(1.7);
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.6), 0 30px 70px -30px rgba(9,17,44,.55), 0 2px 6px rgba(9,17,44,.06);
+  transform:translateY(26px) scale(.97); transition:transform 1s var(--k-spring) .25s, opacity .6s var(--k-ease-out) .25s;
+}
+html[data-ui="13"][data-theme="dark"] body .onboarding-card{border-color:var(--k-glass-edge); box-shadow:inset 0 1px 0 rgba(255,255,255,.12), 0 34px 80px -30px rgba(0,0,0,.85);}
+html[data-ui="13"] body .onboarding-overlay.open .onboarding-card{transform:none; opacity:1;}
+html[data-ui="13"] body .onboarding-icon{
+  width:46px; border-radius:15px; margin-bottom:var(--sp-3);
+  background:linear-gradient(145deg, color-mix(in srgb, var(--accent) 22%, transparent), color-mix(in srgb, var(--k-violet) 18%, transparent));
+  box-shadow:inset 0 0 0 1px var(--k-hair), 0 10px 22px -12px var(--accent-glow);
+}
+html[data-ui="13"] body .onboarding-title{font-size:clamp(1.18rem, 1.1rem + .5vw, 1.4rem); letter-spacing:-.01em; margin-bottom:var(--sp-2);}
+html[data-ui="13"] body .onboarding-text{margin-bottom:var(--sp-4);}
+html[data-ui="13"] body .onboarding-name-input{
+  background:var(--k-glass-strong); border:1px solid var(--k-hair); border-radius:16px; box-shadow:var(--k-glass-shadow);
+  transition:border-color .25s, box-shadow .35s var(--k-ease-out), transform .6s var(--k-spring-snappy);
+}
+html[data-ui="13"] body .onboarding-name-input:focus{
+  border-color:var(--accent); transform:translateY(-1px) scale(1.012);
+  box-shadow:var(--k-glass-shadow), 0 0 0 4px color-mix(in srgb, var(--accent) 20%, transparent), 0 18px 34px -18px var(--accent-glow);
+}
+html[data-ui="13"] body .onboarding-dots{gap:7px; margin-bottom:var(--sp-4);}
+html[data-ui="13"] body .onboarding-dot{width:7px; height:7px; background:color-mix(in srgb, var(--text) 16%, transparent);}
+html[data-ui="13"] body .onboarding-dot.active{width:26px; background:linear-gradient(90deg, var(--accent), var(--k-violet)); border-radius:4px; box-shadow:0 0 12px var(--accent-glow);}
+html[data-ui="13"] body .onboarding-actions .btn-primary{
+  position:relative; overflow:hidden; border-radius:999px; min-height:50px;
+  transition:transform .55s var(--k-spring-snappy), box-shadow .3s, opacity .2s;
+}
+html[data-ui="13"] body .onboarding-actions .btn-primary::after{
+  content:""; position:absolute; inset:0; background:linear-gradient(105deg, transparent 38%, rgba(255,255,255,.34) 50%, transparent 62%);
+  transform:translateX(-120%); pointer-events:none;
+}
+html[data-ui="13"] body .onboarding-actions .btn-primary:active{transform:scale(.965);}
+html[data-ui="13"] body .onboarding-actions .btn-primary[aria-busy="true"]{opacity:.7; pointer-events:none;}
+html[data-ui="13"] body .onboarding-skip{
+  display:inline-flex; align-self:center; padding:8px 16px; border-radius:999px; margin-top:var(--sp-3);
+  transition:background .25s, color .25s, transform .5s var(--k-spring-snappy);
+}
+html[data-ui="13"] body .onboarding-skip:active{transform:scale(.94);}
+html[data-ui="13"] body .onboarding-skip{color:color-mix(in srgb, var(--text-dim) 70%, var(--text-faint));}                 /* ≥4.5:1 on the glass card in both themes */
+html[data-ui="13"] body .onboarding-name-input::placeholder{color:color-mix(in srgb, var(--text-dim) 88%, transparent); opacity:1;}
+@media (hover:hover){ html[data-ui="13"] body .onboarding-skip:hover{background:var(--k-glass-strong); color:var(--text-dim);} }
+
+/* each step re-renders the card → this staggered rise replays on its own (backwards fill: never freezes the final frame) */
+html[data-ui="13"][data-glass="liquid"] body .onboarding-overlay.open .onboarding-card > *{animation:k13-onb-rise .8s var(--k-spring) backwards;}
+html[data-ui="13"][data-glass="liquid"] body .onboarding-overlay.open .onboarding-card > :nth-child(2){animation-delay:.05s;}
+html[data-ui="13"][data-glass="liquid"] body .onboarding-overlay.open .onboarding-card > :nth-child(3){animation-delay:.10s;}
+html[data-ui="13"][data-glass="liquid"] body .onboarding-overlay.open .onboarding-card > :nth-child(4){animation-delay:.15s;}
+html[data-ui="13"][data-glass="liquid"] body .onboarding-overlay.open .onboarding-card > :nth-child(5){animation-delay:.20s;}
+html[data-ui="13"][data-glass="liquid"] body .onboarding-overlay.open .onboarding-card > :nth-child(6){animation-delay:.25s;}
+html[data-ui="13"][data-glass="liquid"] body .onboarding-overlay.open .onboarding-card > .onboarding-icon{animation-name:k13-onb-pop;}
+html[data-ui="13"][data-glass="liquid"] body .onboarding-overlay.open .onboarding-dot.active{animation:k13-onb-dot .7s var(--k-spring) backwards .2s;}
+html[data-ui="13"][data-glass="liquid"] body .onboarding-overlay.open .onboarding-actions .btn-primary::after{animation:k13-onb-shine 1.3s var(--k-ease-out) 1.1s backwards;}
+@keyframes k13-onb-rise{from{opacity:0; transform:translateY(14px);}}
+@keyframes k13-onb-pop{from{opacity:0; transform:scale(.5) rotate(-12deg);}}
+@keyframes k13-onb-dot{from{width:7px;}}
+@keyframes k13-onb-shine{from{transform:translateX(-120%);} to{transform:translateX(120%);}}
+
+@media (min-width:700px) and (min-height:640px){
+  html[data-ui="13"] body .onb-col{width:min(520px,100%);}
+  html[data-ui="13"] body .onb-stage{height:clamp(230px, 36vh, 340px);}
+}
+/* landscape phones: the scene sits beside the card */
+@media (orientation:landscape) and (max-height:520px){
+  html[data-ui="13"] body .onb-col{flex-direction:row; align-items:center; width:min(900px,100%); height:100%; gap:var(--sp-4);}
+  html[data-ui="13"] body .onb-stage{flex:1 1 46%; height:min(100%, 330px); margin:0; min-width:0;}
+  html[data-ui="13"] body .onboarding-card{flex:1 1 54%; align-self:center; max-height:100%; overflow-y:auto; padding:var(--sp-4) var(--sp-5);}
+  html[data-ui="13"] body .onboarding-icon{width:38px; margin-bottom:var(--sp-2); border-radius:13px;}
+  html[data-ui="13"] body .onboarding-title{margin-bottom:4px;}
+  html[data-ui="13"] body .onboarding-text{margin-bottom:var(--sp-3); line-height:1.7;}
+  html[data-ui="13"] body .onboarding-name-input{padding:10px 14px; margin-bottom:var(--sp-3);}
+  html[data-ui="13"] body .onboarding-dots{margin-bottom:var(--sp-3);}
+  html[data-ui="13"] body .onboarding-actions .btn-primary{min-height:44px;}
+  html[data-ui="13"] body .onboarding-skip{margin-top:var(--sp-2); padding:6px 14px;}
+}
+@media (max-height:600px) and (orientation:portrait){ html[data-ui="13"] body .onb-stage{height:clamp(130px, 24vh, 200px);} }
+
+/* fallbacks: lite = no blur/animation, still composition; motion-still & reduced-motion = nothing moves */
+html[data-perf="lite"][data-ui="13"] body .onboarding-overlay{-webkit-backdrop-filter:none; backdrop-filter:none; background:color-mix(in srgb, var(--bg) 92%, var(--accent));}
+html[data-perf="lite"][data-ui="13"][data-theme="dark"] body .onboarding-overlay{background:#070B1C;}
+html[data-perf="lite"][data-ui="13"] body .onboarding-card{-webkit-backdrop-filter:none; backdrop-filter:none; background:var(--surface); box-shadow:0 18px 40px -22px rgba(9,17,44,.5);}
+html[data-perf="lite"][data-ui="13"] body :is(.onb-aura, .onb-item-in){filter:none; animation:none;}
+html[data-perf="lite"][data-ui="13"] body .onb-stage, html[data-ui="13"] body.motion-still .onb-stage{transition:none;}
+html[data-perf="lite"][data-ui="13"] body .onboarding-overlay.open :is(.onboarding-card > *, .onboarding-dot.active, .btn-primary::after){animation:none !important;}
+html[data-ui="13"] body.motion-still .onb-stage.is-on{transition:none;}
+html[data-ui="13"] body.motion-still .onb-aura{animation:none !important;}
+html[data-ui="13"] body.motion-still .onboarding-overlay.open :is(.onboarding-card > *, .onboarding-dot.active, .btn-primary::after){animation:none !important;}
+html[data-ui="13"] body.motion-still .onboarding-card{transition:none;}
+@media (prefers-reduced-motion: reduce){
+  html[data-ui="13"] body .onb-stage.is-on{transition:none;}
+  html[data-ui="13"] body .onb-aura{animation:none !important;}
+  html[data-ui="13"] body .onboarding-overlay.open :is(.onboarding-card > *, .onboarding-dot.active, .btn-primary::after){animation:none !important;}
+  html[data-ui="13"] body .onboarding-card{transition:none;}
+}
+@media (prefers-reduced-transparency: reduce){
+  html[data-ui="13"] body .onboarding-card{background:var(--surface); -webkit-backdrop-filter:none; backdrop-filter:none;}
+  html[data-ui="13"] body .onboarding-overlay{-webkit-backdrop-filter:none; backdrop-filter:none;}
+}
+
+/* ============================================================ 16. PRIMARY BUTTON — one accent gradient, AA contrast in both themes
+   v12 pins `.btn-primary{background:var(--accent) !important}`; the earlier gradient rules in §14/§15 therefore never painted. This single
+   rule (same !important, higher specificity) is the source of truth. Dark: the accent (#5E90FF) is too light for white 14px text (3.1:1), so both
+   stops are deepened until white text reaches ≥4.5:1. Disabled buttons keep the app's own muted look. */
+html[data-ui="13"] body .btn-primary:not(:disabled){
+  background:linear-gradient(145deg, var(--accent), color-mix(in srgb, var(--accent) 55%, var(--k-violet))) !important;
+  box-shadow:0 14px 28px -14px var(--accent-glow), inset 0 1px 0 rgba(255,255,255,.3) !important;
+}
+html[data-ui="13"][data-theme="dark"] body .btn-primary:not(:disabled){
+  background:linear-gradient(145deg, color-mix(in srgb, var(--accent) 60%, #1C2A8F), color-mix(in srgb, var(--accent) 40%, #5B2EC9)) !important;
+}
+
+/* ============================================================ 17. DOCK POLISH — the lens as a physical piece of glass
+   glass.js already slides + stretches the lens and magnifies icons under the finger. Three small, purely visual layers on top
+   (no JS, no layout, nothing the lens engine owns): ① the chosen icon POPS on a spring (confirmation of the choice),
+   ② a glint crosses the tab as the lens lands (light catching the glass — the arrival cue), ③ pressing the chosen tab makes the
+   lens swell and brighten (it is "lifted" under the finger, then springs back). Individual transform properties (scale/rotate)
+   are used so they compose with the inline transform glass.js writes on the lens and on magnified icons. */
+html[data-ui="13"][data-glass="liquid"] body :is(.bottomnav, .sidenav) .nav-item{position:relative;}
+html[data-ui="13"][data-glass="liquid"] body :is(.bottomnav, .sidenav) .nav-item.active svg{animation:k13-tab-pop .85s var(--k-spring) backwards;}
+@keyframes k13-tab-pop{from{scale:.7; rotate:-14deg;}}
+html[data-ui="13"][data-glass="liquid"] body :is(.bottomnav, .sidenav) .nav-item.active::after{
+  content:""; position:absolute; inset:0; border-radius:inherit; pointer-events:none;
+  background:linear-gradient(105deg, transparent 34%, rgba(255,255,255,.62) 48%, rgba(255,255,255,.18) 56%, transparent 68%) no-repeat;
+  background-size:300% 100%; background-position:100% 0;
+  -webkit-mask-image:radial-gradient(ellipse closest-side, #000 68%, transparent 100%); mask-image:radial-gradient(ellipse closest-side, #000 68%, transparent 100%);   /* soft edges: never a hard crescent while the lens is still settling */
+  animation:k13-tab-glint .8s var(--k-ease-out) .22s backwards;
+}
+html[data-ui="13"][data-theme="dark"][data-glass="liquid"] body :is(.bottomnav, .sidenav) .nav-item.active::after{
+  background-image:linear-gradient(105deg, transparent 34%, rgba(255,255,255,.52) 48%, rgba(255,255,255,.16) 56%, transparent 68%);
+}
+@keyframes k13-tab-glint{from{background-position:100% 0; opacity:0;} 22%{opacity:1;} 78%{opacity:1;} to{background-position:0% 0; opacity:0;}}
+html[data-ui="13"][data-glass="liquid"] .lg-ind{transition:opacity .35s ease, scale .55s var(--k-spring), filter .4s var(--k-ease-out);}
+html[data-ui="13"][data-glass="liquid"] :is(.bottomnav, .sidenav):has(.nav-item.active:active) .lg-ind{scale:1.1 1.2; filter:brightness(1.07) saturate(1.25);}
+html[data-ui="13"][data-glass="liquid"] .sidenav:has(.nav-item.active:active) .lg-ind{scale:1.06 1.08;}
+/* calm fallbacks */
+html[data-perf="lite"][data-ui="13"] body :is(.bottomnav, .sidenav) .nav-item.active :is(svg){animation:none;}
+html[data-perf="lite"][data-ui="13"] body :is(.bottomnav, .sidenav) .nav-item.active::after{display:none;}
+html[data-ui="13"] body.motion-still :is(.bottomnav, .sidenav) .nav-item.active svg{animation:none !important;}
+html[data-ui="13"] body.motion-still :is(.bottomnav, .sidenav) .nav-item.active::after{display:none;}
+html[data-ui="13"] body.motion-still .lg-ind{transition:opacity .2s !important; scale:1 !important; filter:none !important;}
+@media (prefers-reduced-motion: reduce){
+  html[data-ui="13"] :is(.bottomnav, .sidenav) .nav-item.active svg{animation:none !important;}
+  html[data-ui="13"] :is(.bottomnav, .sidenav) .nav-item.active::after{display:none;}
+  html[data-ui="13"] .lg-ind{transition:opacity .2s !important; scale:1 !important; filter:none !important;}
+}
+
+/* ============================================================ 18. ISLAND MORPH — one continuous shape
+   Measured bug (frame-by-frame scrub, 390×844): compact → expanded animated border-radius 999px → 36px with an overshooting
+   spring. 999 − 963·1.038 < 0, so at ≈500 ms the computed radius was exactly 0px = square corners for a few frames, then 36px
+   again («sharp, then round»). Height also reached its target at 300 ms while the width needed 500 ms (a tall oval that then
+   «squares off»), and the collapse undershot the compact height by 5px (31.6 < 37).
+   The fix is structural, not a tweak of the curve:
+   · the radius is CONSTANT (36px). The browser clamps radii to half the box, so at 37px high it is a perfect stadium and it
+     grows into a 36px corner by itself as the box gets taller — mathematically it can never reach 0 and never needs animating.
+   · width and height share ONE curve and ONE duration (a critically-damped spring, ≤0.3% overshoot) → the box passes through
+     every intermediate aspect ratio in proportion (no oval/tall-narrow frames).
+   · hidden → compact does not animate the width any more (hidden has the compact width; scale+fade does the entrance), so the
+     compact label never re-wraps while the capsule appears.
+   · isolation:isolate + hidden WebKit scrollbar: Safari clips composited children (blurred panel) to the rounded box correctly. */
+html[data-ui="13"] .island{--isl-mdur:.62s; --isl-morph:var(--k-spring-soft);}
+html[data-ui="13"] body .island:is([data-state="hidden"],[data-state="compact"],[data-state="expanded"]) .isl-body{border-radius:36px; isolation:isolate;}
+html[data-ui="13"] body .island:is([data-state="compact"],[data-state="expanded"]) .isl-body{
+  transition:width var(--isl-mdur) var(--isl-morph), height var(--isl-mdur) var(--isl-morph),
+    opacity .3s ease, transform .6s var(--isl-ease), box-shadow .5s ease;
+}
+html[data-ui="13"] body .island[data-state="hidden"] .isl-body{width:min(var(--isl-w), calc(100vw - 40px));}
+html[data-ui="13"] .island[data-state="expanded"] .isl-body::-webkit-scrollbar{display:none; width:0; height:0;}
+/* The panel keeps its FINAL width while the capsule grows.
+   Measured: `.isl-exp{max-width:100%}` made the panel as wide as the animating body (236 → 366px), so for the whole morph the
+   panel's text re-wrapped every frame (title 42px / meta 69px tall at 236px wide, 21 / 23px at 358px), the height measured by
+   island.js on the first frame was 182px while the settled layout is 166px, and the ResizeObserver then re-targeted the height
+   transition mid-flight (194 → 178) = a visible hitch + 16px settle-back at the end. Now the panel has a fixed width, is centred
+   on the capsule with a percentage margin (so it is revealed from the middle outward, like Dynamic Island) and the target height
+   is correct from the very first frame. */
+html[data-ui="13"] .island{--isl-ew:min(372px, calc(100vw - 24px));}
+html[data-ui="13"] body .isl-exp{width:var(--isl-ew); max-width:none; margin-inline-start:calc((100% - var(--isl-ew)) / 2);}
+/* Compact label ↔ panel cross-fade.
+   Measured: for the panel kinds (timer, decks) the compact shell got `visibility:hidden` + children `opacity:0` on the very first
+   frame of the morph, so the capsule went BLANK for ~120 ms before the panel appeared (and, closing, the panel vanished before
+   the label came back). The whole shell now fades (.16s) and only then turns hidden; on the way back it fades in with a short lag. */
+html[data-ui="13"] body .isl-shell{
+  transition:height var(--isl-mdur) var(--isl-morph), padding var(--isl-mdur) var(--isl-morph), transform .5s var(--k-spring-snappy), opacity .26s ease .14s;
+}
+html[data-ui="13"] body .island[data-state="expanded"]:is([data-kind="timer"],[data-kind="timerDone"],[data-kind="breathing"],[data-kind="counter"],[data-kind="note"],[data-kind="checklist"],[data-kind="recap"],[data-kind="route"]) .isl-shell{
+  opacity:0;
+  transition:height var(--isl-mdur) var(--isl-morph), padding var(--isl-mdur) var(--isl-morph), transform .5s var(--k-spring-snappy), opacity .16s ease, visibility 0s linear .16s;
+}
+html[data-ui="13"] body .island[data-state="expanded"]:is([data-kind="timer"],[data-kind="timerDone"],[data-kind="breathing"],[data-kind="counter"],[data-kind="note"],[data-kind="checklist"],[data-kind="recap"],[data-kind="route"]) .isl-shell>*{opacity:1 !important;}
+/* appearing straight into the expanded state (decks, timer): the scale-in no longer overshoots on top of the size morph */
+html[data-ui="13"] body .island.pop[data-state="expanded"] .isl-body{animation:k13-isl-pop-x .72s var(--k-spring-soft) backwards;}
+@keyframes k13-isl-pop-x{
+  0%{transform:translateY(-12px) scale(.7); opacity:0; filter:blur(6px)}
+  42%{opacity:1; filter:blur(0)}
+  100%{transform:none; opacity:1; filter:blur(0)}
+}
+html[data-perf="lite"][data-ui="13"] body .island.pop[data-state="expanded"] .isl-body,
+html[data-ui="13"] body.motion-still .island.pop[data-state="expanded"] .isl-body{animation:none !important;}
+@media (prefers-reduced-motion: reduce){html[data-ui="13"] body .island.pop[data-state="expanded"] .isl-body{animation:none;}}
+html[data-perf="lite"][data-ui="13"] body .island:is([data-state="compact"],[data-state="expanded"]) .isl-body{
+  transition:width .25s ease, height .25s ease, opacity .2s;
+}
+html[data-ui="13"] body.motion-still .island:is([data-state="compact"],[data-state="expanded"]) .isl-body{
+  transition:width .2s ease-out, height .2s ease-out, opacity .2s !important;
+}
+@media (prefers-reduced-motion: reduce){
+  html[data-ui="13"] body .island:is([data-state="compact"],[data-state="expanded"]) .isl-body{transition:width .2s ease-out, height .2s ease-out, opacity .2s;}
+}
+
+/* ============================================================ 19. BREATHING — a flower that opens on the inhale and gathers on the exhale
+   Reference: Apple Watch «Breathe» (six translucent petals, additive where they overlap, a slow rotation) and the Vision Pro
+   «Mindfulness» sphere (a soft luminous halo and one thin ring that travel with the breath, no hard edges, sine easing).
+   The old orbit was a 66px disc with a box-shadow that scaled 0.78 ↔ 1 on two CSS transitions: it never played its first
+   inhale (the page started at scale 1), could not pause, drifted against the words, and read as a plain circle.
+   · ONE 10 s cycle: 0–40 % inhale (4 s), 40–100 % exhale (6 s), each leg eased with sine in-out like a real breath.
+   · transform + opacity only → composited, nothing is laid out or repainted per frame, even on weak GPUs.
+   · refined.js restarts the cycle at the exact phase (negative --bt) whenever the clock and the motion could disagree.
+   · six petals alternate two hues so a 120° turn per cycle lands on the identical picture (seamless loop, no jump).
+   · lite: 3 petals, no blend, no spin.  reduced-motion / motion-still: no travel at all — the same rhythm is carried by
+     brightness only (glow swells on the inhale, dims on the exhale). */
+html[data-ui="13"] body .deck-breath{display:flex; flex-direction:column; align-items:center; gap:4px; padding:0 0 8px; text-align:center; --bt:0ms;}
+html[data-ui="13"] body .deck-breath .breath-copy{display:grid; justify-items:center; gap:1px; min-height:54px;}
+html[data-ui="13"] body .deck-breath strong{font-size:21px; line-height:1.55; letter-spacing:.01em;}
+html[data-ui="13"] body .deck-breath .breath-copy span{font-size:13px; margin-top:0; line-height:1.7;}
+html[data-ui="13"] body .deck-breath .bw-in{animation:k13-bo-word .55s var(--k-ease-out) backwards;}
+@keyframes k13-bo-word{from{opacity:0; transform:translateY(6px); filter:blur(5px)} to{opacity:1; transform:none; filter:blur(0)}}
+html[data-ui="13"] body .island[data-state="expanded"][data-kind="breathing"] .isl-body{max-height:min(430px, calc(100dvh - 90px));}
+
+html[data-ui="13"] body .breath-orbit{
+  --bd:10s; --bs:136px; --pr:31px;
+  position:relative; display:block; flex:none; width:var(--bs); height:var(--bs); margin:0;
+  border-radius:0; background:none; box-shadow:none; transform:none; transition:none; overflow:visible;
+}
+html[data-ui="13"] body .breath-orbit i{position:absolute; display:block; pointer-events:none;}
+html[data-ui="13"] body .breath-orbit .bo-halo{
+  inset:-4px; border-radius:50%; opacity:.5; transform:scale(.62);
+  background:radial-gradient(circle closest-side, rgba(63,210,192,.36) 0%, rgba(91,155,255,.17) 46%, rgba(154,123,255,.07) 68%, rgba(154,123,255,0) 84%);
+}
+html[data-ui="13"] body .breath-orbit .bo-ring{
+  inset:6px; border-radius:50%; opacity:0; transform:scale(.4);
+  border:1px solid rgba(255,255,255,.2);
+  box-shadow:0 0 14px rgba(120,200,255,.16), inset 0 0 14px rgba(120,200,255,.1);
+}
+html[data-ui="13"] body .breath-orbit .bo-flower{inset:0; isolation:isolate;}
+html[data-ui="13"] body .breath-orbit .bp{
+  left:50%; top:50%; width:calc(var(--pr) * 2); height:calc(var(--pr) * 2);
+  margin:calc(var(--pr) * -1) 0 0 calc(var(--pr) * -1); border-radius:50%;
+  --a:0deg; --rgb:63,210,192;
+  background:radial-gradient(circle closest-side, rgba(var(--rgb),.05) 0%, rgba(var(--rgb),.2) 56%, rgba(var(--rgb),.6) 90%, rgba(var(--rgb),0) 100%);
+  box-shadow:inset 0 0 0 1px rgba(255,255,255,.2);
+  mix-blend-mode:screen;
+  transform:rotate(var(--a)) translateY(calc(var(--pr) * -.13)) scale(.5);
+}
+html[data-ui="13"] body .breath-orbit .bp:nth-child(1){--a:0deg;}
+html[data-ui="13"] body .breath-orbit .bp:nth-child(2){--a:60deg;  --rgb:92,160,255;}
+html[data-ui="13"] body .breath-orbit .bp:nth-child(3){--a:120deg;}
+html[data-ui="13"] body .breath-orbit .bp:nth-child(4){--a:180deg; --rgb:92,160,255;}
+html[data-ui="13"] body .breath-orbit .bp:nth-child(5){--a:240deg;}
+html[data-ui="13"] body .breath-orbit .bp:nth-child(6){--a:300deg; --rgb:92,160,255;}
+html[data-ui="13"] body .breath-orbit .bo-core{
+  left:50%; top:50%; width:24px; height:24px; margin:-12px 0 0 -12px; border-radius:50%; opacity:.72; transform:scale(.7);
+  background:radial-gradient(circle at 50% 42%, #fff 0%, rgba(216,255,250,.92) 26%, rgba(63,210,192,.55) 62%, rgba(63,210,192,0) 100%);
+}
+
+html[data-ui="13"] body .breath-orbit.bo-run :is(.bp,.bo-flower,.bo-halo,.bo-ring,.bo-core){animation-duration:var(--bd); animation-iteration-count:infinite; animation-fill-mode:backwards; animation-delay:var(--bt);}
+html[data-ui="13"] body .breath-orbit.bo-run .bp{animation-name:k13-bo-petal;}
+html[data-ui="13"] body .breath-orbit.bo-run .bo-flower{animation-name:k13-bo-spin;}
+html[data-ui="13"] body .breath-orbit.bo-run .bo-halo{animation-name:k13-bo-halo;}
+html[data-ui="13"] body .breath-orbit.bo-run .bo-ring{animation-name:k13-bo-ring;}
+html[data-ui="13"] body .breath-orbit.bo-run .bo-core{animation-name:k13-bo-core;}
+@keyframes k13-bo-petal{
+  0%{transform:rotate(var(--a)) translateY(calc(var(--pr) * -.13)) scale(.5); animation-timing-function:cubic-bezier(.37,0,.63,1);}
+  40%{transform:rotate(var(--a)) translateY(calc(var(--pr) * -1.1)) scale(1); animation-timing-function:cubic-bezier(.37,0,.63,1);}
+  100%{transform:rotate(var(--a)) translateY(calc(var(--pr) * -.13)) scale(.5);}
+}
+@keyframes k13-bo-spin{
+  0%{transform:rotate(0deg); animation-timing-function:cubic-bezier(.37,0,.63,1);}
+  40%{transform:rotate(46deg); animation-timing-function:cubic-bezier(.37,0,.63,1);}
+  100%{transform:rotate(120deg);}
+}
+@keyframes k13-bo-halo{
+  0%{transform:scale(.62); opacity:.5; animation-timing-function:cubic-bezier(.37,0,.63,1);}
+  40%{transform:scale(1.03); opacity:1; animation-timing-function:cubic-bezier(.37,0,.63,1);}
+  100%{transform:scale(.62); opacity:.5;}
+}
+@keyframes k13-bo-ring{
+  0%{transform:scale(.4); opacity:0; animation-timing-function:cubic-bezier(.37,0,.63,1);}
+  40%{transform:scale(.97); opacity:.6; animation-timing-function:cubic-bezier(.37,0,.63,1);}
+  100%{transform:scale(.4); opacity:0;}
+}
+@keyframes k13-bo-core{
+  0%{transform:scale(.7); opacity:.72; animation-timing-function:cubic-bezier(.37,0,.63,1);}
+  40%{transform:scale(1.2); opacity:1; animation-timing-function:cubic-bezier(.37,0,.63,1);}
+  100%{transform:scale(.7); opacity:.72;}
+}
+/* pause + off-screen: hold the picture, never burn frames */
+html[data-ui="13"] body .deck-breath.is-paused .breath-orbit :is(.bp,.bo-flower,.bo-halo,.bo-ring,.bo-core),
+html[data-ui="13"] body .island:not([data-state="expanded"]) .breath-orbit :is(.bp,.bo-flower,.bo-halo,.bo-ring,.bo-core){animation-play-state:paused;}
+/* done (6 whole cycles = rest pose): a soft resting glow */
+html[data-ui="13"] body .deck-breath.is-done .bo-halo{opacity:.7; transition:opacity .8s ease;}
+
+/* lite: three petals, plain alpha instead of blending, no rotation, still the same breath */
+html[data-perf="lite"][data-ui="13"] body .breath-orbit .bp:nth-child(even){display:none;}
+html[data-perf="lite"][data-ui="13"] body .breath-orbit .bp{mix-blend-mode:normal; --rgb:63,210,192;}
+html[data-perf="lite"][data-ui="13"] body .breath-orbit .bp:nth-child(3){--rgb:92,160,255;}
+html[data-perf="lite"][data-ui="13"] body .breath-orbit.bo-run .bo-flower{animation:none;}
+html[data-perf="lite"][data-ui="13"] body .breath-orbit .bo-ring{display:none;}
+
+/* reduced motion / motion-still: nothing travels; brightness alone carries the rhythm (WCAG 2.3.3) */
+@keyframes k13-bo-glow{
+  0%{opacity:.45; animation-timing-function:cubic-bezier(.37,0,.63,1);}
+  40%{opacity:1; animation-timing-function:cubic-bezier(.37,0,.63,1);}
+  100%{opacity:.45;}
+}
+html[data-ui="13"] body.motion-still .breath-orbit .bp{transform:rotate(var(--a)) translateY(calc(var(--pr) * -.7)) scale(.78);}
+html[data-ui="13"] body.motion-still .breath-orbit.bo-run :is(.bp,.bo-flower,.bo-ring){animation:none !important;}
+/* v10 kills every animation inside the island under motion-still; the breath keeps ONE opacity-only glow (what Apple's Breathe does
+   with Reduce Motion: a fade, no travel) so a person who cannot watch movement still gets the 4 s / 6 s rhythm */
+html[data-ui="13"] body.motion-still .island .breath-orbit.bo-run :is(.bo-halo,.bo-core){animation:k13-bo-glow var(--bd) linear infinite backwards var(--bt) !important;}
+html[data-ui="13"] body.motion-still .island .deck-breath.is-paused .breath-orbit :is(.bo-halo,.bo-core),
+html[data-ui="13"] body.motion-still .island:not([data-state="expanded"]) .breath-orbit :is(.bo-halo,.bo-core){animation-play-state:paused !important;}
+html[data-ui="13"] body.motion-still .breath-orbit .bo-halo{transform:scale(.9);}
+html[data-ui="13"] body.motion-still .breath-orbit .bo-core{transform:scale(.95);}
+html[data-ui="13"] body.motion-still .deck-breath .bw-in{animation:none;}
+@media (prefers-reduced-motion: reduce){
+  html[data-ui="13"] body .breath-orbit .bp{transform:rotate(var(--a)) translateY(calc(var(--pr) * -.7)) scale(.78);}
+  html[data-ui="13"] body .breath-orbit.bo-run :is(.bp,.bo-flower,.bo-ring){animation:none;}
+  html[data-ui="13"] body .breath-orbit.bo-run :is(.bo-halo,.bo-core){animation-name:k13-bo-glow;}
+  html[data-ui="13"] body .breath-orbit .bo-halo{transform:scale(.9);}
+  html[data-ui="13"] body .breath-orbit .bo-core{transform:scale(.95);}
+  html[data-ui="13"] body .deck-breath .bw-in{animation:none;}
+}
+/* short landscape screens: stage beside the words */
+@media (max-height:560px){
+  html[data-ui="13"] body .deck-breath{flex-direction:row; justify-content:center; gap:16px;}
+  html[data-ui="13"] body .breath-orbit{--bs:92px; --pr:21px;}
+}
+
+/* ============================================================ 21. ONLINE-ANSWER SOURCE CHIP
+   Shown under an answer that came from outside Caspier (Wikipedia / the LLM). It says WHERE the words came from — the user must never
+   mistake a web answer for Caspier's own graded content — and stays quiet: a hairline pill with one soft teal dot, no icon font. */
+html[data-ui="13"] body .msg-src{
+  display:inline-flex; align-items:center; gap:7px; margin-top:10px; padding:3px 11px 3px 10px; border-radius:999px;
+  font-size:11.5px; line-height:1.75; letter-spacing:.01em; color:var(--text-dim);
+  background:var(--k-glass); border:1px solid var(--k-hair);
+  background:color-mix(in srgb, var(--k-teal) 8%, var(--k-glass));
+}
+html[data-ui="13"] body .msg-src::before{
+  content:""; flex:none; width:6px; height:6px; border-radius:50%; background:var(--k-teal);
+  box-shadow:0 0 0 3px rgba(63,210,192,.22);
+}
+html[data-ui="13"] body .brain-card .msg-src{margin-top:12px;}
+/* the caption that appears next to the thinking mark only when an answer is taking a network trip; delayed so quick answers never flash it */
+html[data-ui="13"] body .coach-thinking .ct-note{font-size:12px; line-height:1.7; color:var(--text-dim); padding-inline-end:12px; animation:k13-after .5s var(--k-ease-out) backwards .6s;}
+/* one quiet line under a local guess when the web could not answer (offline / rate limit) */
+html[data-ui="13"] body .msg-note{margin-top:10px; font-size:12px; line-height:1.8; color:var(--text-dim);}
+
+/* ============================================================ 20. SAFARI / OLD-ENGINE COMPATIBILITY
+   Baseline: Safari / iOS 16.4+ (color-mix, :has, @property, dvh, inert, container units). Below are the two places where an older or
+   different engine would otherwise visibly misbehave. (WebKit cannot be run in the QA sandbox — these are written to the spec and
+   guarded by feature queries so they cannot affect Chrome/Firefox.)
+   1. linear() easing is Safari ≥ 17.2. Where it is missing, `transition: x .6s var(--k-spring)` is INVALID AT COMPUTED-VALUE TIME and the
+      whole transition is dropped — the element would jump instead of animating. The tokens fall back to cubic-bezier curves of the same
+      character (spring ≈ 3 % overshoot, soft = none, snappy ≈ 2.5 %).
+   2. iOS Safari zooms the page when an input with font-size < 16px gets focus (and does not zoom back). Only touch-callout engines (iOS) match. */
+@supports not (transition-timing-function: linear(0, 1)) {
+  html[data-ui="13"]{
+    --k-spring: cubic-bezier(.2, 1.3, .36, 1);
+    --k-spring-soft: cubic-bezier(.22, 1, .36, 1);
+    --k-spring-snappy: cubic-bezier(.3, 1.25, .4, 1);
+  }
+}
+@supports (-webkit-touch-callout: none) {
+  html[data-ui="13"] input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+  html[data-ui="13"] textarea,
+  html[data-ui="13"] select{font-size:max(16px, 1em);}
+}
+
+/* ============================================================ 22. COACH MEMORY — tools, history sheet, restored thread
+   Small buttons carry NO backdrop-filter (a blurred 40 px circle is invisible and costs a compositor layer on weak GPUs); the history
+   sheet scrolls on its own and never chains into the page (overscroll-behavior), which is what made the thread feel "stuck" on phones. */
+html[data-ui="13"] body .coach-bar{display:flex; align-items:center; gap:8px; min-width:0;}
+html[data-ui="13"] body .coach-bar .coach-chips{flex:1 1 auto; min-width:0;}
+html[data-ui="13"] body .coach-tools{flex:none; display:flex; gap:6px; padding-bottom:4px;}
+html[data-ui="13"] body .coach-tool{
+  width:40px; height:40px; flex:none; display:inline-flex; align-items:center; justify-content:center; gap:8px; padding:0; border-radius:50%;
+  background:var(--k-glass); border:1px solid var(--k-hair); color:var(--text-dim); font:inherit; cursor:pointer; -webkit-tap-highlight-color:transparent;
+  box-shadow:var(--k-glass-shadow); transition:transform .5s var(--k-spring-snappy), color .25s, background .25s, border-color .25s;
+}
+html[data-ui="13"] body .coach-tool svg{width:19px; height:19px; flex:none;}
+html[data-ui="13"] body .coach-tool-l{display:none; font-size:13px; font-weight:600; white-space:nowrap;}
+html[data-ui="13"] body .coach-tool:active{transform:scale(.9);}
+@media (hover:hover){ html[data-ui="13"] body .coach-tool:hover{color:var(--text); border-color:var(--k-glass-edge);} }
+html[data-ui="13"] body .coach-tool:focus-visible{outline:2px solid var(--k-vt); outline-offset:2px;}
+@media (min-width:860px){
+  html[data-ui="13"] body .coach-bar{flex-direction:column; align-items:stretch; gap:var(--sp-3);}
+  html[data-ui="13"] body .coach-tools{padding:0;}
+  html[data-ui="13"] body .coach-tool{flex:1; width:auto; border-radius:14px; padding:0 12px; justify-content:flex-start;}
+  html[data-ui="13"] body .coach-tool-l{display:inline;}
+}
+html[data-ui="13"] body .msg-restored{animation:none !important;}
+
+html[data-ui="13"] body #histBody{max-height:min(80dvh, 680px); overflow-y:auto; overscroll-behavior:contain; -webkit-overflow-scrolling:touch; touch-action:pan-y;}
+html[data-ui="13"] body .hist-new{margin-bottom:6px;}
+html[data-ui="13"] body .hist-group{margin-top:16px;}
+html[data-ui="13"] body .hist-group-t{font-size:12px; font-weight:700; color:var(--text-dim); margin:0 4px 8px; letter-spacing:.01em;}
+html[data-ui="13"] body .hist-row{
+  display:flex; align-items:center; gap:10px; padding:12px 14px; margin-bottom:8px; border-radius:18px; cursor:pointer;
+  background:var(--k-glass); border:1px solid var(--k-hair); -webkit-tap-highlight-color:transparent;
+  transition:transform .5s var(--k-spring-snappy), border-color .25s, background .25s;
+}
+html[data-ui="13"] body .hist-row.is-cur{border-color:color-mix(in srgb, var(--k-vt) 55%, transparent);}
+html[data-ui="13"] body .hist-row:active{transform:scale(.985);}
+@media (hover:hover){ html[data-ui="13"] body .hist-row:hover{border-color:var(--k-glass-edge);} }
+html[data-ui="13"] body .hist-main{flex:1; min-width:0;}
+html[data-ui="13"] body .hist-title{font-size:14px; font-weight:600; color:var(--text); white-space:nowrap; overflow:hidden; text-overflow:ellipsis;}
+html[data-ui="13"] body .hist-meta{font-size:12px; color:var(--text-dim); margin-top:2px;}
+html[data-ui="13"] body .hist-del{flex:none; width:38px; height:38px; display:grid; place-items:center; border-radius:50%; border:0; background:transparent; color:var(--text-faint); cursor:pointer; transition:color .2s, background .2s, transform .4s var(--k-spring-snappy);}
+html[data-ui="13"] body .hist-del svg{width:18px; height:18px;}
+html[data-ui="13"] body .hist-del:active{transform:scale(.88); color:var(--bad);}
+@media (hover:hover){ html[data-ui="13"] body .hist-del:hover{color:var(--bad); background:color-mix(in srgb, var(--bad) 10%, transparent);} }
+html[data-ui="13"] body .hist-empty{padding:28px 8px 12px; text-align:center; color:var(--text-dim); font-size:13.5px; line-height:2;}
+html[data-ui="13"] body .hist-foot{margin-top:14px; font-size:11.5px; line-height:1.9; color:var(--text-faint); text-align:center;}
+
+/* ── §23 memory controls (settings) + multi-line dialog text ───────────── */
+html[data-ui="13"] .kdlg-text{white-space:pre-line; max-height:52dvh; overflow-y:auto; overscroll-behavior:contain; -webkit-overflow-scrolling:touch;}
+
+/* ── §24 MID performance tier ─────────────────────────────────────────────
+   Set by the governor when a device sustains 24–48 fps (or by CaspierPerf.mid(true)). Keeps the look, removes the continuous
+   GPU work: the drifting mesh / tide layers stop, per-item glass (chips, cards, every AI bubble) becomes a flat surface, and
+   the few big glass surfaces that remain use a cheaper blur. Lite (below 24 fps) still removes all of it. */
+html[data-perf="mid"][data-ui="13"] body .home-hero::before,
+html[data-perf="mid"][data-ui="13"] body section.view::before,
+html[data-perf="mid"][data-ui="13"] #askPop::after,
+html[data-perf="mid"][data-ui="13"] body :is(.sidenav,.bottomnav,.mainnav)::before,
+html[data-perf="mid"][data-ui="13"] body :is(.aurora,.blob,.ambient-sweep,.skel){animation:none !important; will-change:auto !important;}
+html[data-perf="mid"][data-ui="13"] body :is(.home-status-pill, .home-suggest-chip, .quick-tools button, .starter-card, .continue-card, .side-card, .msg-ai, .coach-thinking),
+html[data-perf="mid"][data-ui="13"] #askPop :is(.ap-card, .ap-row input, .ap-btn){
+  -webkit-backdrop-filter:none !important; backdrop-filter:none !important; background:var(--surface) !important;
+}
+html[data-perf="mid"][data-ui="13"] body :is(.composer, .dock-row > .bottomnav, .sidenav, .dock-plus, .rail-plus, .dock-pop),
+html[data-perf="mid"][data-ui="13"] #askPop{
+  -webkit-backdrop-filter:blur(14px) saturate(1.25) !important; backdrop-filter:blur(14px) saturate(1.25) !important;
+}
+html[data-perf="mid"][data-ui="13"] body :is(.msg-ai, .msg-user, .hist-row){box-shadow:none;}
+html[data-perf="mid"][data-scrolling][data-ui="13"] body :is(.composer, .dock-row > .bottomnav, .sidenav, .dock-plus, .rail-plus, .dock-pop),
+html[data-perf="mid"][data-scrolling][data-ui="13"] #askPop{
+  -webkit-backdrop-filter:none !important; backdrop-filter:none !important; background:var(--surface) !important;
+}

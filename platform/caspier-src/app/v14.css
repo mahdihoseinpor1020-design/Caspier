@@ -1,0 +1,108 @@
+/* v14 — Liquid Glass material + quieter surface. One layer, one material.
+   Rim light comes from directional inset shadows (no pseudo-elements, so it never fights the dock/island layers). */
+html[data-ui="13"]{
+  --gl-tint:rgba(255,255,255,.46);
+  --gl-blur:14px;
+  --gl-sat:1.85;
+  --gl-rim:inset 1.5px 1.5px 1px -1px rgba(255,255,255,.95),
+           inset -1px -1px 1px -1px rgba(255,255,255,.7),
+           inset 0 0 0 .5px rgba(255,255,255,.4),
+           inset 0 -10px 16px -12px rgba(18,32,79,.10);
+  --gl-drop:0 1px 2px rgba(18,32,79,.05),0 16px 36px -18px rgba(18,32,79,.30);
+  --k-mesh-op:.30;
+}
+html[data-ui="13"][data-theme="dark"]{
+  --gl-tint:rgba(255,255,255,.075);
+  --gl-sat:1.6;
+  --gl-rim:inset 1.5px 1.5px 1px -1px rgba(255,255,255,.34),
+           inset -1px -1px 1px -1px rgba(255,255,255,.16),
+           inset 0 0 0 .5px rgba(255,255,255,.10),
+           inset 0 -10px 16px -12px rgba(0,0,0,.35);
+  --gl-drop:0 1px 2px rgba(0,0,0,.30),0 18px 40px -18px rgba(0,0,0,.75);
+  --k-mesh-op:.62;
+}
+html[data-ui="13"] body :is(.dock,.composer,.home-status-pill,.home-suggest-chip,.quick-tools .chip,.onboarding-card){
+  background:var(--gl-tint) !important;
+  -webkit-backdrop-filter:blur(var(--gl-blur)) saturate(var(--gl-sat)) brightness(1.04) !important;
+          backdrop-filter:blur(var(--gl-blur)) saturate(var(--gl-sat)) brightness(1.04) !important;
+  border:0 !important;
+  box-shadow:var(--gl-rim),var(--gl-drop) !important;
+}
+html[data-ui="13"] body .onboarding-card{--gl-tint:rgba(255,255,255,.72);--gl-blur:22px;border-radius:34px;}
+html[data-ui="13"][data-theme="dark"] body .onboarding-card{--gl-tint:rgba(255,255,255,.10);}
+/* greeting: plain ink, one accent word — no gradient text */
+html[data-ui="13"] body .home-greeting .k-g-name{
+  background:none !important;-webkit-text-fill-color:currentColor !important;color:var(--accent) !important;}
+/* pressed state: glass compresses instead of flashing */
+html[data-ui="13"] body :is(.home-suggest-chip,.quick-tools .chip):active{
+  transform:scale(.97);transition:transform .18s var(--k-ease-out);}
+@media (prefers-reduced-transparency:reduce){
+  html[data-ui="13"] body :is(.dock,.composer,.home-status-pill,.home-suggest-chip,.quick-tools .chip,.onboarding-card){
+    -webkit-backdrop-filter:none !important;backdrop-filter:none !important;background:var(--surface,#fff) !important;}
+}
+
+/* ---- scene: depth for the glass to bend (quiet colour fields + a fine dot grid that fades out) ---- */
+html[data-ui="13"]::before{
+  content:"";position:fixed;inset:0;z-index:-1;pointer-events:none;
+  background:
+    radial-gradient(circle at center,color-mix(in srgb,var(--text) 15%,transparent) 1px,transparent 1.6px) 0 0/22px 22px,
+    radial-gradient(60% 36% at 16% 12%,color-mix(in srgb,var(--accent) 36%,transparent),transparent 70%),
+    radial-gradient(54% 34% at 94% 44%,color-mix(in srgb,var(--k-violet) 30%,transparent),transparent 70%),
+    radial-gradient(70% 40% at 28% 100%,color-mix(in srgb,var(--k-teal) 34%,transparent),transparent 72%);
+  -webkit-mask-image:linear-gradient(#000 0,#000 55%,rgba(0,0,0,.45));mask-image:linear-gradient(#000 0,#000 55%,rgba(0,0,0,.45));
+}
+/* ---- lens ---- */
+html[data-ui="13"]{--gl-lens:blur(0px);}
+html.gl-on{--gl-blur:7px;}
+html[data-ui="13"] body :is(.dock,.composer,.home-status-pill,.home-suggest-chip,.quick-tools .chip,.onboarding-card){
+  -webkit-backdrop-filter:var(--gl-lens) blur(var(--gl-blur)) saturate(var(--gl-sat)) brightness(1.04) !important;
+          backdrop-filter:var(--gl-lens) blur(var(--gl-blur)) saturate(var(--gl-sat)) brightness(1.04) !important;
+}
+html:is([data-perf="lite"],[data-perf="mid"]) body :is(.dock,.composer,.home-suggest-chip,.quick-tools .chip,.onboarding-card){--gl-lens:blur(0px) !important;}
+html[data-perf="lite"]{--gl-blur:0px !important;}
+html[data-ui="13"][data-theme="dark"]{--w13-rim:.4;}
+
+/* ---- settings: essentials card + folded groups ---- */
+html[data-ui="13"] body .set-essentials{
+  margin:0 0 20px;padding:8px 6px 6px;border-radius:30px;background:var(--gl-tint);
+  -webkit-backdrop-filter:blur(var(--gl-blur)) saturate(var(--gl-sat));backdrop-filter:blur(var(--gl-blur)) saturate(var(--gl-sat));
+  box-shadow:var(--gl-rim),var(--gl-drop);}
+.set-ess-title,.set-adv-title{font-size:12.5px;font-weight:800;letter-spacing:.02em;color:var(--text-faint);padding:14px 16px 6px;}
+.set-adv-title{padding:4px 6px 10px;}
+.set-fold{margin:0 0 10px;overflow:hidden;interpolate-size:allow-keywords;}
+.set-fold>summary{list-style:none;display:flex;align-items:center;gap:10px;min-height:54px;padding:0 18px;cursor:pointer;
+  font-weight:700;-webkit-tap-highlight-color:transparent;user-select:none;}
+.set-fold>summary::-webkit-details-marker{display:none;}
+.set-fold>summary::after{content:"";flex:none;width:8px;height:8px;border:solid currentColor;border-width:0 2px 2px 0;opacity:.4;
+  transform:rotate(45deg) translateY(-2px);transition:transform .36s cubic-bezier(.32,.72,0,1);}
+.set-fold[open]>summary::after{transform:rotate(-135deg) translateY(-2px);}
+.set-fold-t{flex:1;}
+.set-fold-n{font-size:12px;font-weight:500;color:var(--text-faint);}
+.set-fold::details-content{height:0;overflow:hidden;transition:height .38s cubic-bezier(.32,.72,0,1),content-visibility .38s allow-discrete;}
+.set-fold[open]::details-content{height:auto;}
+@media (prefers-reduced-motion:reduce){.set-fold::details-content,.set-fold>summary::after{transition:none;}}
+
+/* ---- hit areas: the drawn control stays small, the touch area reaches 44px ---- */
+.swatch,.sw{position:relative;}
+.sw::before,.swatch::before{content:"";position:absolute;inset:-9px -6px;}
+.swatch::before{inset:-7px;}
+.ph-switch{position:relative;}
+.ph-switch::before{content:"";position:absolute;inset:-9px -6px;}
+.avatar-btn,.tools-open,.seg button{position:relative;}
+/* header buttons: a real 44px circle (a pseudo-element hit area loses to v13's own ::before rules) */
+html[data-ui="13"] body :is(.avatar-btn,.tools-open){width:44px;height:44px;min-width:44px;min-height:44px;}
+.seg button::before{content:"";position:absolute;inset:-4px -2px;}
+
+/* ---- answer states: correct / wrong / selected must actually show ----
+   A shared `html body :is(…, #masteryMap, #calibrationCard, …) .opt{background:…!important}` rule carries ID-level specificity
+   (:is() takes its most specific argument), so it outranked every .opt.correct/.incorrect/.selected rule and the answer reveal
+   rendered as four identical grey cards. two stacked `:is(#id,body)` give these rules more weight than any single-ID rule (and the app injects its glass sheet last, so ties would lose), for every .opt in the app. */
+html body:is(#masteryMap,body):is(#calibrationCard,body) .opt.selected{background:var(--accent-dim) !important;border-color:var(--accent) !important;}
+html body:is(#masteryMap,body):is(#calibrationCard,body) .opt.correct{background:var(--good-dim) !important;border-color:var(--good) !important;}
+html body:is(#masteryMap,body):is(#calibrationCard,body) .opt.incorrect{background:var(--bad-dim) !important;border-color:var(--bad) !important;}
+html body:is(#masteryMap,body):is(#calibrationCard,body) .opt.selected .opt-letter{background:var(--accent) !important;color:#fff !important;}
+html body:is(#masteryMap,body):is(#calibrationCard,body) .opt.correct .opt-letter{background:var(--good) !important;color:#fff !important;}
+html body:is(#masteryMap,body):is(#calibrationCard,body) .opt.incorrect .opt-letter{background:var(--bad) !important;color:#fff !important;}
+/* confidence picker: four chips in a 2×2 grid instead of a half-hidden scroller (434px of chips in 364px) */
+html body:is(#masteryMap,body):is(#calibrationCard,body) .coach-chips.conf-chips{display:grid !important;grid-template-columns:1fr 1fr;gap:8px;overflow:visible !important;}
+html body:is(#masteryMap,body):is(#calibrationCard,body) .conf-chips .chip{justify-content:center;text-align:center;}
