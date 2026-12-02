@@ -1,0 +1,83 @@
+/* behaviour QA for the Capsule Dock + launcher (Playwright). Exits non-zero on any failed check. */
+const S = require('./shoot.cjs'); const assert = require('assert');
+let fails = 0; const ok = (c, m) => { if (!c) { fails++; console.log('  ✗', m); } else console.log('  ✓', m); };
+const st = p => p.evaluate(() => ({ open: document.querySelector('.dock-pop').dataset.open, inert: document.querySelector('.dock-pop').inert, exp: document.querySelector('.dock-plus').getAttribute('aria-expanded'), act: document.activeElement && (document.activeElement.className + '|' + (document.activeElement.dataset.tool || document.activeElement.dataset.dockTimer || '')), isl: window.CaspierIsland.state(), timer: window.CaspierIsland.timer(), view: document.body.dataset.view, hOpen: document.documentElement.getAttribute('data-dock-open') }));
+(async () => {
+  let { page, close } = await S.open({ theme: 'light', w: 390, h: 844 });
+  console.log('— open / close basics');
+  let s = await st(page); ok(s.open === '0' && s.inert === true && s.exp === 'false', 'closed by default: data-open=0, inert, aria-expanded=false');
+  ok(await page.evaluate(() => !document.querySelector('.dock-plus').hidden && document.documentElement.dataset.dock13 === '1'), 'launcher unhidden by the module, html[data-dock13]=1');
+  await page.click('.dock-plus'); await page.waitForTimeout(900); s = await st(page);
+  ok(s.open === '1' && s.inert === false && s.exp === 'true' && s.hOpen === '1', 'click opens: data-open=1, not inert, aria-expanded=true, html[data-dock-open]');
+  ok(/dp-chip/.test(s.act), 'focus moves to the first duration chip (' + s.act + ')');
+  await page.keyboard.press('Escape'); await page.waitForTimeout(700); s = await st(page);
+  ok(s.open === '0' && s.inert === true && s.exp === 'false' && s.hOpen === null, 'Esc closes and restores state');
+  ok(/dock-plus/.test(s.act), 'focus returns to the launcher (' + s.act + ')');
+  console.log('— keyboard');
+  await page.keyboard.press('Enter'); await page.waitForTimeout(700); s = await st(page);
+  ok(s.open === '1', 'Enter on the focused launcher opens it');
+  await page.keyboard.press('Tab'); await page.keyboard.press('Tab'); await page.keyboard.press('Tab');
+  s = await st(page); ok(/dp-tile/.test(s.act) || /dp-chip/.test(s.act), 'Tab moves through chips/tiles inside the popover (' + s.act + ')');
+  await page.keyboard.press('Escape'); await page.waitForTimeout(600);
+  console.log('— tools');
+  await page.click('.dock-plus'); await page.waitForTimeout(800);
+  await page.click('.dock-pop [data-tool="breathing"]'); await page.waitForTimeout(900); s = await st(page);
+  ok(s.open === '0', 'tile closes the popover');
+  ok(await page.evaluate(() => document.getElementById('island').dataset.kind === 'breathing' && document.getElementById('island').dataset.state === 'expanded'), 'breathing tile opens the breathing deck in the Island (existing handler)');
+  await page.click('.deck-close'); await page.waitForTimeout(600);
+  for (const k of ['note', 'checklist', 'counter', 'recap', 'route']) {
+    await page.click('.dock-plus'); await page.waitForTimeout(700);
+    await page.click(`.dock-pop [data-tool="${k}"]`); await page.waitForTimeout(700);
+    ok(await page.evaluate(kk => document.getElementById('island').dataset.kind === kk, k), k + ' tile → island kind ' + k);
+    await page.click('.deck-close'); await page.waitForTimeout(500);
+  }
+  console.log('— timer');
+  await page.click('.dock-plus'); await page.waitForTimeout(700);
+  ok(await page.evaluate(() => !document.querySelector('.dp-chips').hidden && document.querySelector('.dp-run').hidden), 'idle: duration chips visible, run status hidden');
+  await page.click('.dp-chip[data-dock-timer="25"]'); await page.waitForTimeout(800); s = await st(page);
+  ok(s.timer && Math.abs(s.timer.leftMs - 25 * 60000) < 4000 && s.open === '0', 'chip ۲۵ starts a 25-minute Island timer and closes');
+  await page.waitForTimeout(3300);
+  await page.click('.dock-plus'); await page.waitForTimeout(800);
+  ok(await page.evaluate(() => document.querySelector('.dp-chips').hidden && !document.querySelector('.dp-run').hidden && /۲[۴۵]:[۰-۹][۰-۹]/.test(document.querySelector('.dp-run-time').textContent)), 'running: shows live time (' + await page.evaluate(() => document.querySelector('.dp-run-time').textContent) + ') instead of durations');
+  const t1 = await page.evaluate(() => document.querySelector('.dp-run-time').textContent); await page.waitForTimeout(2100);
+  ok(await page.evaluate(a => document.querySelector('.dp-run-time').textContent !== a, t1), 'live time ticks while open');
+  await page.click('[data-dock-show]'); await page.waitForTimeout(800); s = await st(page);
+  ok(s.isl.state === 'expanded' && s.isl.kind === 'timer', 'نمایش expands the timer in the Island');
+  await page.evaluate(() => CaspierIsland.cancel()); await page.waitForTimeout(500);
+  console.log('— dismissal');
+  await page.click('.dock-plus'); await page.waitForTimeout(700);
+  await page.mouse.click(200, 120); await page.waitForTimeout(600); s = await st(page);
+  ok(s.open === '0', 'tap on the scrim (outside) closes');
+  await page.click('.dock-plus'); await page.waitForTimeout(700);
+  await page.click('.bottomnav [data-nav="progress"]'); await page.waitForTimeout(900); s = await st(page);
+  ok(s.open === '0' && s.view === 'progress', 'pressing a tab closes the popover AND navigates');
+  await page.click('.dock-plus'); await page.waitForTimeout(700);
+  await page.setViewportSize({ width: 360, height: 700 }); await page.waitForTimeout(500); s = await st(page);
+  ok(s.open === '0', 'resize closes it');
+  console.log('— toggle');
+  await page.click('.dock-plus'); await page.waitForTimeout(600); await page.click('.dock-plus'); await page.waitForTimeout(600); s = await st(page);
+  ok(s.open === '0', 'second press on the launcher toggles it closed');
+  console.log('— dock integrity');
+  const d = await page.evaluate(() => { const b = document.querySelector('.bottomnav'), cs = getComputedStyle(b), pb = getComputedStyle(b, '::before'); return { ov: cs.overflow, iso: cs.isolation, clip: cs.clipPath, z: pb.zIndex, items: [...b.querySelectorAll('.nav-item')].map(x => x.dataset.nav + ':' + x.textContent.trim()), act: b.querySelectorAll('.nav-item.active').length }; });
+  ok(d.ov === 'hidden' && d.iso === 'isolate' && d.z === '0', 'nav lights stay inside the capsule (overflow hidden / isolation / ::before z=0; clip-path none is v12.4 by design) ' + JSON.stringify([d.ov, d.iso, d.clip, d.z]));
+  ok(JSON.stringify(d.items) === JSON.stringify(['home:خانه', 'practice:تمرین', 'coach:کاسپیر', 'progress:پیشرفت', 'profile:پروفایل']) && d.act === 1, 'five tabs, same names, exactly one active');
+  await close();
+
+  console.log('— modes');
+  for (const mode of ['lite', 'still']) {
+    ({ page, close } = await S.open({ theme: 'dark', w: 390, h: 844, perf: mode === 'lite' ? 'lite' : 'full' }));
+    await page.evaluate(m => { if (m === 'lite') Settings.set('performance', 'lite'); else Settings.set('motion', 'still'); }, mode);
+    await page.waitForTimeout(700);
+    await page.click('.dock-plus'); await page.waitForTimeout(500); s = await st(page);
+    const vis = await page.evaluate(() => { const p = document.querySelector('.dock-pop'), cs = getComputedStyle(p); return [cs.visibility, cs.opacity, cs.filter, cs.backdropFilter]; });
+    ok(s.open === '1' && vis[0] === 'visible' && vis[1] === '1' && vis[2] === 'none', mode + ': opens, fully visible, no blur filter ' + JSON.stringify(vis));
+    await page.screenshot({ path: `${process.argv[2] || '/tmp'}/mode_${mode}.png` });
+    await page.keyboard.press('Escape'); await page.waitForTimeout(400); s = await st(page);
+    ok(s.open === '0', mode + ': closes');
+    const dock = await page.evaluate(() => { const a = document.querySelector('.bottomnav .nav-item.active'); return getComputedStyle(a).backgroundColor; });
+    if (mode === 'lite') ok(dock !== 'rgba(0, 0, 0, 0)', 'lite: active tab has its own fill since the lens is off (' + dock + ')');
+    await close();
+  }
+  console.log('errors:', S.errors.length ? S.errors.join('\n') : 'none'); if (S.errors.length) fails++;
+  console.log(fails ? `\nFAILED: ${fails}` : '\nALL OK'); process.exit(fails ? 1 : 0);
+})().catch(e => { console.error(e); process.exit(2); });

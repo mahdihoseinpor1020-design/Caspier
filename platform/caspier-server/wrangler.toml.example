@@ -1,0 +1,6 @@
+# OPTIONAL and NOT TESTED here (the guide uses the dashboard upload). For people who prefer the command line:
+#   npm i -g wrangler && wrangler login && node tools/build-site.mjs && wrangler pages deploy dist --project-name caspier
+# Secrets are set with `wrangler pages secret put NAME --project-name caspier`, never written in this file.
+name = "caspier"
+pages_build_output_dir = "dist"
+compatibility_date = "2025-01-01"

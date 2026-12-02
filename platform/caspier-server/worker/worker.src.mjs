@@ -1,0 +1,889 @@
+/* ============================================================================
+   Edge worker — Cloudflare Pages "advanced mode" (_worker.js). ONE file, ZERO dependencies.
+   Same origin as the site, so the session cookie is HttpOnly + Secure + SameSite=Lax and there is no CORS at all.
+
+   Routes (everything else falls through to the static site):
+     GET  /api/health                     GET  /api/config
+     POST /api/auth/otp/request           POST /api/auth/otp/verify
+     GET  /api/me                         POST /api/auth/logout        POST /api/auth/logout-all
+     GET  /api/sessions                   DELETE /api/sessions/{id}
+     POST /api/account/phone/request      POST /api/account/phone/verify     POST /api/account/delete
+     GET  /api/sync                       PUT  /api/sync
+     POST /api/ai/chat
+     POST /api/auth/tg/start  /poll  /webapp      sign in through the Telegram bot (number matching) or the Telegram Mini App
+     GET  /api/panel          PUT /api/panel      the student's panel (what the bot reads and edits)
+     POST /api/telegram/webhook                    Telegram -> bot (secret header checked)
+     GET  /setup              POST /api/telegram/setup     one-time bot setup page (needs SETUP_TOKEN)
+
+   Secrets (Pages -> Settings -> Variables and Secrets), NAMES only here:
+     SUPABASE_URL  SUPABASE_SECRET_KEY  APP_SECRET            (required for login / sync / quotas)
+     SMS_PROVIDER (mock|kavenegar)  KAVENEGAR_API_KEY  KAVENEGAR_TEMPLATE
+     AI_PROVIDER (gemini|openai|mock)  AI_API_KEY | GEMINI_API_KEY  AI_MODEL  AI_BASE_URL
+     TELEGRAM_BOT_TOKEN  TELEGRAM_BOT_USERNAME  ADMIN_TG_IDS (comma separated numeric Telegram ids)  ACCESS_MODE (open|waitlist|closed)  SETUP_TOKEN (temporary)
+     optional tuning: OTP_LENGTH OTP_TTL OTP_COOLDOWN SMS_GLOBAL_DAILY AI_ANON_DAILY AI_USER_DAILY AI_GLOBAL_DAILY
+                      SESSION_IDLE_DAYS SESSION_ABS_DAYS ALLOWED_ORIGINS ALLOW_TEST_PHONES TEST_PHONES
+   Nothing in this file logs a phone number, an OTP, a token or a key.
+   ============================================================================ */
+
+const VERSION = '1.0.0';
+const PERSONA = __PERSONA__;
+const COOKIE = '__Host-sid';
+
+/* ------------------------------------------------------------------ helpers */
+const enc = new TextEncoder();
+const hex = (buf) => [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('');
+const b64u = (u8) => btoa(String.fromCharCode(...u8)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+async function hmacHex(secret, msg) {
+  const key = await crypto.subtle.importKey('raw', enc.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  return hex(await crypto.subtle.sign('HMAC', key, enc.encode(msg)));
+}
+async function sha256Hex(s) { return hex(await crypto.subtle.digest('SHA-256', enc.encode(s))); }
+const randomToken = (n = 32) => b64u(crypto.getRandomValues(new Uint8Array(n)));
+/* uniform random digits (rejection sampling: no modulo bias) */
+function randomDigits(n) {
+  let out = '';
+  const limit = Math.floor(0xffffffff / 10) * 10;
+  while (out.length < n) {
+    const v = crypto.getRandomValues(new Uint32Array(1))[0];
+    if (v >= limit) continue;
+    out += String(v % 10);
+  }
+  return out;
+}
+function safeEqual(a, b) {                                   /* constant-time string compare */
+  a = String(a); b = String(b);
+  let d = a.length ^ b.length;
+  for (let i = 0; i < Math.max(a.length, b.length); i++) d |= (a.charCodeAt(i) || 0) ^ (b.charCodeAt(i) || 0);
+  return d === 0;
+}
+const int = (v, def, min, max) => { const n = parseInt(v, 10); return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : def; };
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function cfg(env) {
+  return {
+    otpLength: int(env.OTP_LENGTH, 6, 4, 8), otpTtl: int(env.OTP_TTL, 180, 60, 600), cooldown: int(env.OTP_COOLDOWN, 60, 30, 600),
+    otpMaxAttempts: 5, otpPerWindow: int(env.OTP_PER_WINDOW, 3, 1, 10), otpWindow: 900, otpDaily: int(env.OTP_DAILY, 10, 3, 50),
+    smsGlobalDaily: int(env.SMS_GLOBAL_DAILY, 500, 10, 100000),
+    idle: int(env.SESSION_IDLE_DAYS, 14, 1, 60) * 86400, abs: int(env.SESSION_ABS_DAYS, 60, 1, 365) * 86400,
+    aiAnon: env.AI_ANON_DAILY === undefined || env.AI_ANON_DAILY === '' ? null : int(env.AI_ANON_DAILY, 0, 0, 1000), aiUser: int(env.AI_USER_DAILY, 20, 0, 5000), aiGlobal: int(env.AI_GLOBAL_DAILY, 240, 1, 1000000),
+    /* free-tier friendly defaults (Gemini free tier is a few hundred requests a day per project); premium gets more */
+    aiPremium: int(env.AI_PREMIUM_DAILY, 80, 0, 5000), voiceUser: int(env.AI_VOICE_DAILY, 5, 0, 500), voicePremium: int(env.AI_VOICE_PREMIUM_DAILY, 20, 0, 500),
+    ttsDaily: int(env.AI_TTS_DAILY, 10, 0, 500),
+  };
+}
+
+/* -------------------------------------------------------------- Iranian phone */
+const MAP = {};
+'۰۱۲۳۴۵۶۷۸۹'.split('').forEach((c, i) => { MAP[c] = String(i); });
+'٠١٢٣٤٥٦٧٨٩'.split('').forEach((c, i) => { MAP[c] = String(i); });
+/* Accepts 09123456789 · 9123456789 · +989123456789 · 989123456789 · 00989123456789, Persian/Arabic digits, spaces, dashes,
+   dots, parentheses and invisible bidi marks. Canonical form: +98XXXXXXXXXX. Operator ranges are NOT enforced beyond the
+   first two digits because allocations change; control of the number is proven by the OTP, not by its prefix. */
+function normalizePhone(input) {
+  if (typeof input !== 'string' || input.length > 40) return { ok: false };
+  let s = input.replace(/[​-‏‪-‮⁦-⁩﻿]/g, '').replace(/[\s\-().]/g, '');
+  s = s.replace(/[۰-۹٠-٩]/g, (c) => MAP[c]);
+  let plus = false;
+  if (s[0] === '+') { plus = true; s = s.slice(1); }
+  if (!/^\d+$/.test(s)) return { ok: false };
+  let nat;
+  /* people often type "+98 0912…" (country code AND the trunk zero): accept it */
+  if (s.startsWith('0098') && (s.length === 14 || (s.length === 15 && s[4] === '0'))) nat = s.slice(s.length === 15 ? 5 : 4);
+  else if (s.startsWith('98') && (s.length === 12 || (s.length === 13 && s[2] === '0'))) nat = s.slice(s.length === 13 ? 3 : 2);
+  else if (!plus && s.startsWith('0') && s.length === 11) nat = s.slice(1);
+  else if (!plus && s.length === 10) nat = s;
+  else return { ok: false };
+  if (!/^9[0-4]\d{8}$|^99\d{8}$/.test(nat)) return { ok: false };
+  const local = '0' + nat;
+  return { ok: true, e164: '+98' + nat, local, mask: local.slice(0, 4) + '***' + local.slice(-4) };
+}
+
+/* -------------------------------------------------------------- SMS providers */
+/* Provider-independent: { name, missing(env) -> [names], send({env, fetchImpl, local, code}) -> {ok, id?, error?} }.
+   To add a provider, add one object here and set SMS_PROVIDER — auth code does not change. */
+const SMS = {
+  /* black hole: for staging. It does NOT reveal the code anywhere. Log in with ALLOW_TEST_PHONES / TEST_PHONES instead. */
+  mock: { name: 'mock', missing: () => [], async send() { return { ok: true, id: 'mock' }; } },
+  /* Kavenegar "verify lookup" (pattern/template based OTP). The template with the token placeholder must exist in the
+     Kavenegar panel. URL shape confirmed from third-party client code, NOT live-verified by the author. */
+  kavenegar: {
+    name: 'kavenegar',
+    missing: (env) => ['KAVENEGAR_API_KEY', 'KAVENEGAR_TEMPLATE'].filter((k) => !env[k]),
+    async send({ env, fetchImpl, local, code, signal }) {
+      const url = 'https://api.kavenegar.com/v1/' + encodeURIComponent(env.KAVENEGAR_API_KEY) + '/verify/lookup.json?' +
+        new URLSearchParams({ receptor: local, token: code, template: env.KAVENEGAR_TEMPLATE }).toString();
+      try {
+        const r = await fetchImpl(url, { method: 'GET', signal });
+        const j = await r.json().catch(() => null);
+        const st = j && j.return && j.return.status;
+        if (r.ok && st === 200) return { ok: true, id: j.entries && j.entries[0] && String(j.entries[0].messageid || '') };
+        return { ok: false, error: 'provider_' + (st || r.status) };       /* never include the URL: it holds the key */
+      } catch (e) { return { ok: false, error: e && e.name === 'AbortError' ? 'provider_timeout' : 'provider_network' }; }
+    },
+  },
+};
+
+/* ------------------------------------------------------------------ AI providers */
+const AI = {
+  mock: { missing: () => [], model: () => 'mock', async chat({ messages }) { return { ok: true, text: 'پاسخ آزمایشی: ' + (messages[messages.length - 1].content || '').slice(0, 80) }; } },
+  /* Google Gemini (generateContent). Free-tier availability and model names change: verify in Google AI Studio. */
+  gemini: {
+    missing: (env) => (env.GEMINI_API_KEY || env.AI_API_KEY ? [] : ['GEMINI_API_KEY']),
+    model: (env) => env.AI_MODEL || 'gemini-flash-latest',
+    async chat({ env, fetchImpl, system, messages, signal }) {
+      const url = 'https://generativelanguage.googleapis.com/v1beta/models/' + encodeURIComponent(AI.gemini.model(env)) + ':generateContent';
+      const r = await fetchImpl(url, {
+        method: 'POST', signal,
+        headers: { 'content-type': 'application/json', 'x-goog-api-key': env.GEMINI_API_KEY || env.AI_API_KEY },
+        body: JSON.stringify({
+          systemInstruction: { parts: [{ text: system }] },
+          contents: messages.map((m) => ({ role: m.role === 'assistant' ? 'model' : 'user', parts: [{ text: m.content }] })),
+          generationConfig: { maxOutputTokens: 500, temperature: 0.4 },
+        }),
+      });
+      if (!r.ok) return { ok: false, error: await geminiError(r) };       /* quota | region | key | provider_<status> */
+      const j = await r.json().catch(() => null);
+      const t = j && j.candidates && j.candidates[0] && j.candidates[0].content && j.candidates[0].content.parts &&
+        j.candidates[0].content.parts.map((x) => x.text || '').join('');
+      return t ? { ok: true, text: t } : { ok: false, error: 'empty' };
+    },
+  },
+  /* any OpenAI-compatible endpoint (GapGPT, OpenRouter, a self-hosted gateway …) */
+  openai: {
+    missing: (env) => ['AI_API_KEY', 'AI_BASE_URL', 'AI_MODEL'].filter((k) => !env[k]),
+    model: (env) => env.AI_MODEL,
+    async chat({ env, fetchImpl, system, messages, signal }) {
+      const r = await fetchImpl(String(env.AI_BASE_URL).replace(/\/+$/, '') + '/chat/completions', {
+        method: 'POST', signal,
+        headers: { 'content-type': 'application/json', authorization: 'Bearer ' + env.AI_API_KEY },
+        body: JSON.stringify({ model: env.AI_MODEL, temperature: 0.4, max_tokens: 500, messages: [{ role: 'system', content: system }].concat(messages) }),
+      });
+      if (r.status === 429) return { ok: false, error: 'quota' };
+      if (!r.ok) return { ok: false, error: 'provider_' + r.status };
+      const j = await r.json().catch(() => null);
+      const t = j && j.choices && j.choices[0] && j.choices[0].message && j.choices[0].message.content;
+      return t ? { ok: true, text: String(t) } : { ok: false, error: 'empty' };
+    },
+  },
+};
+function pickAi(env, table = AI) {
+  const name = env.AI_PROVIDER || (env.GEMINI_API_KEY ? 'gemini' : env.AI_API_KEY ? 'openai' : '');
+  const p = table[name];
+  if (!p) return null;
+  return { name, p, missing: p.missing(env) };
+}
+
+/* ------------------------------------------------------------- sanitising */
+/* U+200C (ZWNJ, «نیم‌فاصله») and U+200D are part of normal Persian writing and must survive; only invisible direction/format marks are removed. */
+const CTRL = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\u200b\u200e\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g;
+const cleanText = (s, max) => String(s == null ? '' : s).replace(CTRL, '').replace(/[<>]/g, '').replace(/[ \t]+/g, ' ').trim().slice(0, max);
+/* defence in depth: whatever the client sent, anything that looks like an e-mail address or a phone number never reaches an AI provider */
+const deid = (s) => s
+  .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, '«ایمیل»')
+  .replace(/(?:\+|00)?[\d۰-۹٠-٩][\d۰-۹٠-٩ \-().]{7,}[\d۰-۹٠-٩]/g, (m) => {
+    /* only what is really personal: an Iranian mobile number in any spelling, or a bare 10–16 digit run (national ID, card number).
+       Decimals (3.14159265358979), dates (۱۴۰۵-۰۸-۲۳) and ordinary maths keep their digits — this is a study app. */
+    const digits = m.replace(/[^\d۰-۹٠-٩]/g, '').replace(/[۰-۹٠-٩]/g, (c) => MAP[c]);
+    if (normalizePhone(m).ok) return '«شماره»';
+    if (!/[.()]/.test(m) && digits.length >= 10 && digits.length <= 16 && !/^\d{4}-\d{2}-\d{2}$/.test(m.trim())) return '«شماره»';
+    return m;
+  });
+
+function deviceLabel(ua) {
+  ua = String(ua || '');
+  const b = /Edg\//.test(ua) ? 'Edge' : /SamsungBrowser/.test(ua) ? 'Samsung' : /Firefox\//.test(ua) ? 'Firefox' : /Chrome\//.test(ua) ? 'Chrome' : /Safari\//.test(ua) ? 'Safari' : 'مرورگر';
+  const o = /Android/.test(ua) ? 'Android' : /iPhone|iPad|iPod/.test(ua) ? 'iOS' : /Windows/.test(ua) ? 'Windows' : /Mac OS X/.test(ua) ? 'macOS' : /Linux/.test(ua) ? 'Linux' : '';
+  return (b + (o ? ' · ' + o : '')).slice(0, 60);
+}
+function clientIp(request) {
+  const ip = request.headers.get('cf-connecting-ip') || '';
+  if (ip.includes(':')) return ip.split(':').slice(0, 4).join(':');            /* IPv6 -> /64 */
+  return ip || 'unknown';
+}
+function parseCookies(h) { const o = {}; String(h || '').split(';').forEach((p) => { const i = p.indexOf('='); if (i > 0) o[p.slice(0, i).trim()] = p.slice(i + 1).trim(); }); return o; }
+
+const SEC = {
+  'x-content-type-options': 'nosniff', 'referrer-policy': 'strict-origin-when-cross-origin', 'x-frame-options': 'DENY',
+  'permissions-policy': 'camera=(), microphone=(self), geolocation=(), payment=(), usb=()',   /* microphone: the voice question (same origin only) */ 'cross-origin-opener-policy': 'same-origin',
+  'strict-transport-security': 'max-age=31536000; includeSubDomains',
+};
+const json = (status, obj, extra) => new Response(JSON.stringify(obj), { status, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', ...SEC, ...(extra || {}) } });
+class HttpError extends Error { constructor(status, code, extra) { super(code); this.status = status; this.code = code; this.extra = extra || {}; } }
+class DbError extends Error { constructor(fn, status) { super('db_' + fn + '_' + status); } }
+const timeout = (ms) => { const c = new AbortController(); const t = setTimeout(() => c.abort(), ms); return { signal: c.signal, done: () => clearTimeout(t) }; };
+
+//#include parts/10-texts.mjs
+//#include parts/20-jalali.mjs
+//#include parts/30-telegram.mjs
+//#include parts/40-panel.mjs
+//#include parts/45-brain.mjs
+//#include parts/47-broadcast.mjs
+//#include parts/50-bot.mjs
+//#include parts/55-caspier.mjs
+//#include parts/60-setup.mjs
+
+/* =================================================================== the app */
+function createApp(deps = {}) {
+  const fetchImpl = deps.fetch || ((...a) => fetch(...a));
+  const providers = { ...SMS, ...(deps.sms || {}) };
+  const aiProviders = { ...AI, ...(deps.ai || {}) };
+  const log = deps.log || ((evt, f) => { try { console.log(JSON.stringify({ evt, ...f })); } catch (e) { /* ignore */ } });
+
+  const sleep = deps.sleep || ((ms) => new Promise((r) => setTimeout(r, ms)));
+
+  /* AI-only bootstrap mode: before Supabase is connected, the AI proxy still works with per-isolate (weak, non-persistent) counters
+     and a small cache. Login, sync and every other route need the real database. */
+  const mem = { counters: new Map(), cache: new Map() };
+  function makeMemDb() {
+    const trim = (m) => { while (m.size > 4000) m.delete(m.keys().next().value); };
+    return {
+      async rpc(name, p) {
+        const now = Date.now();
+        if (name === 'rate_hit') {
+          const win = p.window_seconds * 1000, b = Math.floor(now / win), k = p.key + '|' + b;
+          const n = (mem.counters.get(k) || 0) + 1; mem.counters.set(k, n); trim(mem.counters);
+          return { allowed: n <= p.limit, count: n, limit: p.limit, retry_after: Math.ceil(((b + 1) * win - now) / 1000) };
+        }
+        if (name === 'ai_cache_get') { const h = mem.cache.get(p.key); return h && now - h.t < p.ttl_seconds * 1000 ? { answer: h.answer, provider: h.provider } : null; }
+        if (name === 'ai_cache_put') { mem.cache.set(p.key, { answer: p.answer, provider: p.provider, t: now }); trim(mem.cache); return { ok: true }; }
+        if (name === 'session_get') return null;
+        if (name === 'audit') return { ok: true };
+        throw new HttpError(503, 'not_configured');
+      },
+    };
+  }
+  const dbConfigured = (env) => !!(env.SUPABASE_URL && env.SUPABASE_SECRET_KEY);
+
+  /* ----- live settings: changed from the admin bot, cached ~15 s per isolate, env var as the fallback ----- */
+  const MODES = ['open', 'waitlist', 'closed'];
+  let settingsCache = { t: 0, v: null };
+  async function settings(env, db) {
+    const ttl = deps.settingsTtl === undefined ? 15000 : deps.settingsTtl, now = Date.now();
+    if (!settingsCache.v || now - settingsCache.t >= ttl) {
+      try { settingsCache = { t: now, v: (await db.rpc('settings_all', {})) || {} }; }
+      catch (e) { settingsCache = { t: now, v: settingsCache.v || {} }; }          /* database hiccup: keep the last known values, try again after the TTL */
+    }
+    const v = settingsCache.v || {};
+    const mode = MODES.includes(v.access_mode) ? v.access_mode : MODES.includes(env.ACCESS_MODE) ? env.ACCESS_MODE : 'waitlist';
+    return { mode, ai: v.ai_enabled !== false, aiUserDaily: Number.isInteger(v.ai_user_daily) ? v.ai_user_daily : null };
+  }
+  async function setSetting(env, db, key, value, by) { await db.rpc('setting_set', { key, value, by }); settingsCache = { t: 0, v: null }; }
+
+  function makeDb(env) {
+    const base = String(env.SUPABASE_URL || '').replace(/\/+$/, ''); const key = String(env.SUPABASE_SECRET_KEY || '');
+    if (!/^https:\/\/|^http:\/\/(127\.0\.0\.1|localhost)/.test(base) || !key) throw new HttpError(503, 'not_configured');
+    return {
+      async rpc(name, p) {
+        const t = timeout(8000);
+        try {
+          const headers = { 'content-type': 'application/json', apikey: key };
+          if (key.startsWith('eyJ')) headers.authorization = 'Bearer ' + key;            /* legacy JWT service_role key */
+          const r = await fetchImpl(base + '/rest/v1/rpc/' + name, { method: 'POST', headers, body: JSON.stringify({ p: p || {} }), signal: t.signal });
+          if (!r.ok) throw new DbError(name, r.status);
+          const txt = await r.text();
+          return txt ? JSON.parse(txt) : null;
+        } catch (e) { if (e instanceof DbError) throw e; throw new DbError(name, e && e.name === 'AbortError' ? 'timeout' : 'network'); }
+        finally { t.done(); }
+      },
+    };
+  }
+
+  async function readJson(request, max) {
+    const ct = request.headers.get('content-type') || '';
+    if (!/^application\/json\b/i.test(ct)) throw new HttpError(415, 'unsupported_media_type');
+    const len = parseInt(request.headers.get('content-length') || '0', 10);
+    if (len > max) throw new HttpError(413, 'too_large');
+    const txt = await request.text();
+    if (txt.length > max) throw new HttpError(413, 'too_large');
+    try { const v = JSON.parse(txt); if (v === null || typeof v !== 'object' || Array.isArray(v)) throw 0; return v; } catch (e) { throw new HttpError(400, 'bad_json'); }
+  }
+
+  function originOk(request, env, url) {
+    const o = request.headers.get('origin');
+    if (!o) return false;
+    if (o === url.origin) return true;
+    return String(env.ALLOWED_ORIGINS || '').split(',').map((x) => x.trim()).filter(Boolean).includes(o);
+  }
+
+  const secret = (env) => { if (!env.APP_SECRET || String(env.APP_SECRET).length < 32) throw new HttpError(503, 'not_configured'); return env.APP_SECRET; };
+
+  async function getSession(request, env, db) {
+    const tok = parseCookies(request.headers.get('cookie'))[COOKIE];
+    if (!tok || tok.length < 20 || tok.length > 100) return null;
+    const th = await sha256Hex(tok);
+    /* bridged (production): caspier_session_get = the session + the LIVE bot's access decision, on every request, no cache */
+    const s = await db.rpc(bridged(env) ? 'caspier_session_get' : 'session_get', { token_hash: th, idle_seconds: cfg(env).idle });
+    if (!s) return null;
+    return { ...s, token: tok, tokenHash: th, csrf: await hmacHex(secret(env), 'csrf|' + tok) };
+  }
+  async function requireAuth(request, env, db, url, mutating) {
+    const s = await getSession(request, env, db);
+    if (!s) throw new HttpError(401, 'unauthenticated');
+    if (mutating && !safeEqual(request.headers.get('x-csrf-token') || '', s.csrf)) throw new HttpError(403, 'bad_csrf');
+    return s;
+  }
+  /* An account may use the online features when it is approved — or pending while the door is open. Rejected / suspended never. */
+  async function requireApproved(env, db, s) {
+    if (s.status === 'approved') return;
+    if (bridged(env)) throw new HttpError(403, 'not_approved', { status: s.status === 'rejected' || s.status === 'suspended' ? s.status : 'pending' });   /* live access only; ACCESS_MODE=open never opens it */
+    if (s.status === 'pending' && (await settings(env, db)).mode === 'open') return;
+    throw new HttpError(403, 'not_approved', { status: s.status, position: s.position || null });
+  }
+  const cookieHeader = (tok, maxAge) => COOKIE + '=' + tok + '; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=' + maxAge;
+
+  async function limit(db, key, windowSeconds, max) {
+    const r = await db.rpc('rate_hit', { key, window_seconds: windowSeconds, limit: max });
+    if (!r.allowed) throw new HttpError(429, 'rate_limited', { retryAfter: r.retry_after });
+  }
+  const audit = (db, event, f) => db.rpc('audit', { event, uid8: f && f.uid8, ip_hash: f && f.ih, meta: (f && f.meta) || {} }).catch(() => null);
+
+  /* ----- OTP request (login and phone change share one path) ----- */
+  async function otpRequest(request, env, db, body, purpose, user) {
+    const c = cfg(env), sec = secret(env);
+    const ph = normalizePhone(body.phone);
+    if (!ph.ok) throw new HttpError(400, 'invalid_phone');
+    const ih = await hmacHex(sec, 'ip|' + clientIp(request));
+    const phoneHash = await hmacHex(sec, 'phone|' + ph.e164);
+    const providerName = env.SMS_PROVIDER || 'mock';
+    const provider = providers[providerName];
+    if (!provider || provider.missing(env).length) throw new HttpError(503, 'sms_not_configured');
+
+    await limit(db, 'ip:otpreq:' + ih, c.otpWindow, 20);
+
+    const testCode = testPhoneCode(env, ph);
+    const code = testCode || randomDigits(c.otpLength);
+    const codeHash = await hmacHex(sec, 'otp|' + phoneHash + '|' + purpose + '|' + code);
+    const r = await db.rpc('otp_issue', {
+      phone_hash: phoneHash, phone_mask: ph.mask, purpose, user_id: user ? user.user_id : '', code_hash: codeHash, ttl: c.otpTtl, cooldown: c.cooldown,
+      max_attempts: c.otpMaxAttempts, per_window_max: c.otpPerWindow, window_seconds: c.otpWindow, daily_max: c.otpDaily, ip_hash: ih,
+    });
+    if (!r.ok) throw new HttpError(429, r.reason === 'cooldown' ? 'too_soon' : 'rate_limited', { retryAfter: r.retry_after });
+    if (!testCode) {
+      /* the global SMS budget is spent only by requests that would really send (a cooldown hit above never drains it) */
+      const g = await db.rpc('rate_hit', { key: 'all:sms:day', window_seconds: 86400, limit: c.smsGlobalDaily });
+      if (!g.allowed) { await db.rpc('otp_cancel', { id: r.id }).catch(() => null); throw new HttpError(429, 'rate_limited', { retryAfter: g.retry_after }); }
+      const t = timeout(10000);
+      const sent = await provider.send({ env, fetchImpl, local: ph.local, code, signal: t.signal }).catch(() => ({ ok: false, error: 'provider_exception' }));
+      t.done();
+      if (!sent.ok) {
+        await db.rpc('otp_cancel', { id: r.id }).catch(() => null);
+        log('sms_failed', { provider: providerName, error: sent.error });
+        throw new HttpError(502, 'sms_unavailable');
+      }
+    }
+    log('otp_sent', { purpose, provider: testCode ? 'test' : providerName });
+    return { ok: true, length: testCode ? testCode.length : c.otpLength, expiresIn: c.otpTtl, resendIn: c.cooldown };
+  }
+  function testPhoneCode(env, ph) {
+    if (String(env.ALLOW_TEST_PHONES) !== '1' || !env.TEST_PHONES) return '';
+    for (const pair of String(env.TEST_PHONES).split(',')) {
+      const [p, code] = pair.split('=').map((x) => (x || '').trim());
+      const n = normalizePhone(p);
+      if (n.ok && n.e164 === ph.e164 && /^\d{4,8}$/.test(code || '')) return code;
+    }
+    return '';
+  }
+
+  async function otpVerify(request, env, db, body, purpose, user) {
+    const c = cfg(env), sec = secret(env);
+    const ph = normalizePhone(body.phone);
+    const code = typeof body.code === 'string' ? body.code.replace(/[۰-۹٠-٩]/g, (d) => MAP[d]).replace(/\s/g, '') : '';
+    if (!ph.ok || !/^\d{4,8}$/.test(code)) throw new HttpError(400, 'invalid_code');
+    const ih = await hmacHex(sec, 'ip|' + clientIp(request));
+    const phoneHash = await hmacHex(sec, 'phone|' + ph.e164);
+    await limit(db, 'ip:otpver:' + ih, c.otpWindow, 60);
+    await limit(db, 'ph:otpver:' + phoneHash, c.otpWindow, 30);
+    const codeHash = await hmacHex(sec, 'otp|' + phoneHash + '|' + purpose + '|' + code);
+    const st = await settings(env, db);
+    const r = await db.rpc('otp_verify', { phone_hash: phoneHash, purpose, code_hash: codeHash, user_id: user ? user.user_id : '',
+      new_status: st.mode === 'open' ? 'approved' : 'pending', allow_new: st.mode !== 'closed' });
+    if (!r.ok) {
+      if (r.reason === 'unavailable') throw new HttpError(409, 'phone_unavailable');
+      if (r.reason === 'closed') throw new HttpError(403, 'registration_closed');
+      if (r.reason === 'locked') await audit(db, 'otp_locked', { ih });
+      throw new HttpError(400, 'invalid_code');                          /* wrong / expired / used / locked all look the same */
+    }
+    return { r, ih };
+  }
+
+  async function startSession(request, env, db, userId, ih) {
+    const c = cfg(env), sec = secret(env);
+    const old = parseCookies(request.headers.get('cookie'))[COOKIE];     /* rotation: an old cookie is revoked, never reused (no fixation) */
+    if (old && old.length >= 20) await db.rpc('session_revoke', { user_id: userId, token_hash: await sha256Hex(old) }).catch(() => null);
+    const token = randomToken(32);
+    await db.rpc('session_create', { user_id: userId, token_hash: await sha256Hex(token), device: deviceLabel(request.headers.get('user-agent')), ip_hash: ih, abs_seconds: c.abs, max_sessions: 8 });
+    return { token, csrf: await hmacHex(sec, 'csrf|' + token), cookie: cookieHeader(token, c.abs) };
+  }
+
+  /* ----- AI: one core for the web proxy and the Telegram consultant ----- */
+  async function aiCore(env, db, o) {
+    const c = cfg(env), st = await settings(env, db), pick = pickAi(env, aiProviders), prov = pick && pick.p;
+    if (!st.ai || !pick || pick.missing.length || !prov) throw new HttpError(503, 'ai_disabled', { message: AI_MSG.ai_disabled });
+    const system = o.system + (o.brief ? '\n\n' + PERSONA.MEM_SYS + '\nپروفایل دانش‌آموز:\n' + o.brief : '');
+    const anonMax = o.noGuests ? 0 : c.aiAnon === null ? (st.mode === 'open' ? 15 : 0) : c.aiAnon;     /* guests get free answers only while the door is open (or when AI_ANON_DAILY says so); never in the bridged platform */
+    const userMax = o.premium ? c.aiPremium : st.aiUserDaily !== null ? st.aiUserDaily : c.aiUser;
+    if (!o.userId && anonMax <= 0) throw new HttpError(401, 'login_required');
+
+    const model = prov.model ? prov.model(env) : '';
+    const cacheable = !!o.cacheable && o.msgs.length === 1 && !o.brief;
+    const ckey = cacheable ? await sha256Hex('ai|' + pick.name + '|' + model + '|' + o.msgs[0].content.toLowerCase().replace(/\s+/g, ' ')) : '';
+    if (cacheable) {
+      const hit = await db.rpc('ai_cache_get', { key: ckey, ttl_seconds: 86400 }).catch(() => null);
+      if (hit && hit.answer) return { ok: true, text: hit.answer, provider: pick.name, cached: true };
+    }
+    if (o.userId) { if (userMax > 0) await limit(db, 'ai:u:' + o.userId, 86400, userMax); }
+    else {
+      /* a guest who used the day's allowance is told so explicitly ("sign in for more"), not the generic busy message */
+      try { await limit(db, 'ai:ip:' + o.ih, 86400, anonMax); }
+      catch (e) { if (e instanceof HttpError && e.status === 429) throw new HttpError(429, 'guest_quota', e.extra); throw e; }
+    }
+    await limit(db, 'ai:all', 86400, c.aiGlobal);
+
+    const t = timeout(15000);
+    let out;
+    try { out = await prov.chat({ env, fetchImpl, system, messages: o.msgs, signal: t.signal }); }
+    catch (e) { out = { ok: false, error: e && e.name === 'AbortError' ? 'timeout' : 'network' }; }
+    finally { t.done(); }
+    if (!out.ok) {
+      log('ai_failed', { provider: pick.name, error: out.error });
+      throw aiFail(out.error);
+    }
+    const text = cacheable ? cleanText(out.text, 1800) : String(out.text || '').slice(0, 3000);
+    if (!text) throw new HttpError(502, 'ai_unavailable');
+    if (cacheable) await db.rpc('ai_cache_put', { key: ckey, answer: text, provider: pick.name }).catch(() => null);
+    return { ok: true, text, provider: pick.name, cached: false };
+  }
+
+  function aiFail(error) {                                 /* provider error → HttpError with a Persian message the app can show as-is */
+    if (error === 'quota') return new HttpError(429, 'ai_quota', { message: AI_MSG.ai_quota });
+    if (error === 'region') return new HttpError(503, 'ai_region_blocked', { message: AI_MSG.ai_region_blocked });
+    if (error === 'key') return new HttpError(503, 'ai_key_invalid', { message: AI_MSG.ai_key_invalid });
+    return new HttpError(502, 'ai_unavailable', { message: AI_MSG.ai_unavailable });
+  }
+
+  async function aiChat(request, env, db, body) {
+    const sec = secret(env);
+    const pick = pickAi(env, aiProviders);
+    if (!pick || pick.missing.length || !pick.p) throw new HttpError(503, 'ai_disabled', { message: AI_MSG.ai_disabled });
+    const ih = await hmacHex(sec, 'ip|' + clientIp(request));
+    if (bridged(env)) {                                       /* access holders only: no session or no live access → no AI at all */
+      const s0 = await requireAuth(request, env, db, new URL(request.url), false);   /* the app's proxy call carries no CSRF header; Origin is already checked for every POST and the cookie is SameSite=Lax */
+      await requireApproved(env, db, s0);
+    }
+    await limit(db, 'ip:ai:' + ih, 600, 30);                              /* cheap burst guard, cache hits included */
+
+    const raw = Array.isArray(body.messages) ? body.messages : [];
+    const msgs = [];
+    for (const m of raw.slice(-8)) {
+      if (!m || (m.role !== 'user' && m.role !== 'assistant') || typeof m.content !== 'string') continue;   /* client "system" turns are dropped on purpose */
+      const t = deid(cleanText(m.content, 1500));
+      if (t) msgs.push({ role: m.role, content: t });
+    }
+    while (msgs.length && msgs[0].role !== 'user') msgs.shift();
+    if (!msgs.length || msgs[msgs.length - 1].role !== 'user') throw new HttpError(400, 'bad_messages');
+    const brief = typeof body.brief === 'string' ? deid(cleanText(body.brief, 900)) : '';
+
+    let sess = null; try { sess = await getSession(request, env, db); } catch (e) { sess = null; }
+    if (sess) await requireApproved(env, db, sess);
+    const out = await aiCore(env, db, { system: PERSONA.LLM_SYS, msgs, brief, userId: sess ? sess.user_id : null, ih, cacheable: true, premium: !!(sess && sess.premium_active), noGuests: bridged(env) });
+    return { ok: true, text: cleanText(out.text, 1800), provider: out.provider, cached: out.cached };
+  }
+
+  const bot = createBot({ fetchImpl, log, sleep, settings, setSetting, aiRun: aiCore });
+
+  /* ----- sync ----- */
+  const depth = (v, d = 0) => (d > 8 ? 99 : v && typeof v === 'object' ? Math.max(0, ...Object.values(v).map((x) => depth(x, d + 1))) + 1 : 0);
+
+  /* ----- Telegram: webhook, setup page, sign-in endpoints ----- */
+  /* ---- broadcasts: the sender works in short ticks that chain themselves (each tick is a fresh request with a fresh budget of outgoing calls) ---- */
+  const bcToken = async (env, jobId) => hmacHex(secret(env), 'bc-tick|' + jobId);
+  async function bcKickNow(env, origin, jobId) {
+    try { await fetchImpl(origin + '/api/telegram/bc-tick', { method: 'POST', headers: { 'content-type': 'application/json', 'x-caspier-bc': await bcToken(env, jobId) }, body: JSON.stringify({ job: jobId }) }); }
+    catch (e) { /* not fatal: the "continue" button and the stale-job restart pick it up */ }
+  }
+  async function bcRun(env, db, jobId, origin) {
+    const r = await bot.broadcastTick(env, db, jobId, { maxCalls: Number(env.BC_SUBREQ) || undefined });
+    if (r.more) { await sleep(r.delayMs || 0); await bcKickNow(env, origin, jobId); }
+  }
+  async function bcRestartStale(env, db, origin) {
+    const ids = await db.rpc('admin_bc_stale', { older_than: 30 }).catch(() => []);
+    for (const id of Array.isArray(ids) ? ids : []) await bcKickNow(env, origin, id);
+  }
+  async function bcTickRoute(request, env, url, ctx) {
+    if (!tgConfigured(env) || !dbConfigured(env) || !env.APP_SECRET || String(env.APP_SECRET).length < 32) throw new HttpError(503, 'not_configured');
+    const body = await readJson(request, 1024), jobId = String(body.job || '');
+    if (!UUID.test(jobId)) throw new HttpError(400, 'bad_request');
+    if (!safeEqual(request.headers.get('x-caspier-bc') || '', await bcToken(env, jobId))) throw new HttpError(401, 'unauthorized');
+    const work = bcRun(env, makeDb(env), jobId, url.origin).catch((e) => log('bc_run_error', { kind: (e && e.name) || 'Error' }));
+    if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(work); else await work;     /* answer at once; the work continues after the response */
+    return json(202, { ok: true });
+  }
+  async function telegramWebhook(request, env, url, ctx) {
+    if (!tgConfigured(env) || !dbConfigured(env) || !env.APP_SECRET || String(env.APP_SECRET).length < 32) throw new HttpError(503, 'not_configured');
+    const got = request.headers.get('x-telegram-bot-api-secret-token') || '';
+    if (!safeEqual(got, await tgWebhookSecret(env))) throw new HttpError(401, 'unauthorized');
+    const update = await readJson(request, 64 * 1024);
+    if (!Number.isSafeInteger(update.update_id)) throw new HttpError(400, 'bad_update');
+    const db = makeDb(env);
+    let seen;
+    try { seen = await db.rpc('tg_update_seen', { update_id: update.update_id }); }
+    catch (e) { throw new HttpError(503, 'db_unavailable'); }                 /* non-2xx: Telegram will deliver this update again later */
+    if (seen && seen.dup) return json(200, { ok: true, dup: true });
+    const kick = (jobId) => { if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(bcKickNow(env, url.origin, jobId)); };
+    await bot.handleUpdate(env, db, update, { origin: url.origin, country: request.headers.get('cf-ipcountry') || '', kick });
+    if (ctx && typeof ctx.waitUntil === 'function' && update.update_id % 8 === 0) ctx.waitUntil(bcRestartStale(env, db, url.origin).catch(() => null));   /* a broken chain is revived by ordinary traffic */
+    return json(200, { ok: true });
+  }
+
+  async function telegramSetup(request, env, db, url) {
+    if (!env.SETUP_TOKEN || String(env.SETUP_TOKEN).length < 12) throw new HttpError(404, 'not_found');
+    const ih = await hmacHex(secret(env), 'ip|' + clientIp(request));
+    try { await limit(db, 'ip:setup:' + ih, 600, 8); } catch (e) { return setupForm('تعداد تلاش‌ها زیاد بود؛ ده دقیقه بعد دوباره امتحان کن.'); }
+    let token = ''; try { token = String((new URLSearchParams(await request.text())).get('token') || ''); } catch (e) { token = ''; }
+    if (!safeEqual(token, env.SETUP_TOKEN)) { await audit(db, 'setup_denied', { ih }); return setupForm('کد راه‌اندازی درست نیست.'); }
+    if (!tgConfigured(env)) return setupResult([{ ok: false, title: 'تنظیمات', detail: 'TELEGRAM_BOT_TOKEN و TELEGRAM_BOT_USERNAME هنوز در Cloudflare ذخیره نشده‌اند.' }], url.origin);
+    const steps = await runTelegramSetup(env, fetchImpl, sleep, url.origin);
+    await audit(db, 'setup_run', { ih, meta: { ok: steps.every((x) => x.ok) } });
+    return setupResult(steps, url.origin);
+  }
+
+  /* number matching: the page shows a 2-digit number; the Telegram message offers four numbers; only the right one finishes the sign-in */
+  async function tgStart(request, env, db) {
+    if (!tgConfigured(env)) throw new HttpError(503, 'telegram_not_configured');
+    const sec = secret(env), ih = await hmacHex(sec, 'ip|' + clientIp(request));
+    await limit(db, 'ip:tgstart:' + ih, 600, 12);
+    const nonce = randomToken(16), sck = randomToken(24), number = 10 + randomInt(90);
+    await db.rpc('tg_challenge_new', { nonce_hash: await hmacHex(sec, 'tgnonce|' + nonce), secret_hash: await hmacHex(sec, 'tgsecret|' + sck), number, ttl: 300, ip_hash: ih,
+      device: deviceLabel(request.headers.get('user-agent')), country: (request.headers.get('cf-ipcountry') || '').slice(0, 2).toUpperCase() });
+    return { ok: true, nonce, secret: sck, number, link: 'https://t.me/' + botUsername(env) + '?start=L' + nonce, expiresIn: 300 };
+  }
+  async function tgPoll(request, env, db, body) {
+    const sec = secret(env), ih = await hmacHex(sec, 'ip|' + clientIp(request));
+    if (typeof body.nonce !== 'string' || typeof body.secret !== 'string' || !/^[A-Za-z0-9_-]{16,40}$/.test(body.nonce) || !/^[A-Za-z0-9_-]{16,80}$/.test(body.secret)) throw new HttpError(400, 'bad_request');
+    await limit(db, 'ip:tgpoll:' + ih, 600, 400);
+    const nh = await hmacHex(sec, 'tgnonce|' + body.nonce);
+    await limit(db, 'tg:poll:' + nh, 600, 260);
+    const r = await db.rpc('tg_challenge_poll', { nonce_hash: nh, secret_hash: await hmacHex(sec, 'tgsecret|' + body.secret) });
+    if (!r || !r.ok) return { ok: true, status: 'gone' };
+    if (r.status !== 'done') return { ok: true, status: r.status };
+    const s = await startSession(request, env, db, r.user_id, ih);
+    await audit(db, 'login_ok', { uid8: String(r.user_id).slice(0, 8), ih, meta: { via: 'telegram' } });
+    return { ok: true, status: 'done', csrf: s.csrf, user: { phoneMask: r.phone_mask, status: await effStatus(env, db, r.user_status) }, _cookie: s.cookie };
+  }
+  /* the Mini App hands over Telegram's signed launch data: it proves WHICH Telegram account is opening the page */
+  async function tgWebApp(request, env, db, body) {
+    if (!tgConfigured(env)) throw new HttpError(503, 'telegram_not_configured');
+    const sec = secret(env), ih = await hmacHex(sec, 'ip|' + clientIp(request));
+    await limit(db, 'ip:tgweb:' + ih, 600, 40);
+    const v = await verifyInitData(body.initData, env.TELEGRAM_BOT_TOKEN);
+    if (!v.ok) { await audit(db, 'tg_webapp_denied', { ih, meta: { reason: v.reason } }); throw new HttpError(401, 'bad_init_data'); }
+    if (bridged(env)) return tgWebAppBridged(request, env, db, v, ih);
+    const r = await db.rpc('tg_user_by_tg', { tg_id: v.user.id });
+    if (!r || !r.linked) return { ok: true, linked: false, bot: botUsername(env) };
+    if (r.status === 'suspended') throw new HttpError(403, 'not_approved', { status: 'suspended' });
+    const s = await startSession(request, env, db, r.user_id, ih);
+    await audit(db, 'login_ok', { uid8: String(r.user_id).slice(0, 8), ih, meta: { via: 'miniapp' } });
+    const me = await db.rpc('session_get', { token_hash: await sha256Hex(s.token), idle_seconds: cfg(env).idle });
+    return { ok: true, linked: true, csrf: s.csrf, user: { phoneMask: me && me.phone_mask, status: await effStatus(env, db, r.status), position: me && me.position }, _cookie: s.cookie };
+  }
+  /* Bridged: a member of the live bot gets (or re-uses) a platform account linked to the Telegram id. Whether it may enter is the
+     live bot's decision (caspier_session_get), so a member without access gets a session that only ever sees the waiting gate. */
+  async function tgWebAppBridged(request, env, db, v, ih) {
+    const id = String(v.user.id);
+    const r = await db.rpc('caspier_platform_link', { tg_id: id, phone_hash: await hmacHex(secret(env), 'tg|' + id), phone_mask: 'TG ••' + id.slice(-4) });
+    if (!r || !r.ok) { await audit(db, 'tg_webapp_not_member', { ih }); return { ok: true, linked: false, bot: botUsername(env) }; }
+    if (r.status === 'suspended') throw new HttpError(403, 'not_approved', { status: 'suspended' });
+    const s = await startSession(request, env, db, r.user_id, ih);
+    await audit(db, 'login_ok', { uid8: String(r.user_id).slice(0, 8), ih, meta: { via: 'miniapp', access: !!r.access } });
+    const me = await db.rpc('caspier_session_get', { token_hash: await sha256Hex(s.token), idle_seconds: cfg(env).idle });
+    if (me && me.status === 'approved') await db.rpc('caspier_premium_grant_trial', { tg_id: id }).catch(() => null);   /* once per user; idempotent */
+    return { ok: true, linked: true, csrf: s.csrf, user: { phoneMask: me && me.phone_mask, status: (me && me.status) || 'pending', position: null }, _cookie: s.cookie };
+  }
+  /* In "open" mode a waiting account can already use everything, so the app must not show it a waiting list (standalone only). */
+  const effStatus = async (env, db, st) => (!bridged(env) && st === 'pending' && (await settings(env, db)).mode === 'open' ? 'approved' : st);
+  const userView = async (env, db, s) => ({ phoneMask: s.phone_mask, createdAt: s.created_at, status: await effStatus(env, db, s.status), position: s.position || null, tgLinked: !!s.tg_linked,
+    ...(bridged(env) ? { premium: !!s.premium_active, premiumUntil: s.premium_until || null } : {}) });
+  /* A short, one-way tag of the account. The app keeps it next to its local sync notes so that tasks of one account are never pushed into another one after a sign-out / sign-in on a shared device. */
+  const ownerTag = async (env, s) => (await hmacHex(secret(env), 'owner|' + s.user_id)).slice(0, 12);
+
+  /* ----- router ----- */
+  const APP_ASSET = '/_private/app.dat', GATE_ASSET = '/_private/gate.dat';
+  async function serveDoc(request, env, url, method) {
+    let approved = false;                                                    /* no bypass switch (GATE_MODE was removed): only a session with live access gets the app */
+    try {
+      const db = makeDb(env), s = await getSession(request, env, db);        /* no cookie -> no database call at all */
+      if (s) approved = (await effStatus(env, db, s.status)) === 'approved';
+    } catch (e) { approved = false; }                                        /* fail closed: any doubt shows the gate */
+    const res = await env.ASSETS.fetch(new Request(new URL(approved ? APP_ASSET : GATE_ASSET, url.origin), { method: 'GET' }));
+    if (!res.ok) throw new HttpError(503, 'asset_missing');
+    return new Response(method === 'HEAD' ? null : res.body, { status: 200, headers: {
+      'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', vary: 'Cookie', 'content-security-policy': "frame-ancestors 'none'",
+      'x-caspier-doc': approved ? 'app' : 'gate', ...SEC } });
+  }
+  async function handle(request, env, ctx) {
+    const url = new URL(request.url);
+    const path = url.pathname.replace(/\/+$/, '') || '/';
+    const method = request.method;
+
+    /* Bridged platform: the live bot owns the ONLY webhook and the sign-up. These doors of the standalone product stay shut. */
+    if (bridged(env) && (path === '/setup' || path === '/api/telegram/webhook' || path === '/api/telegram/bc-tick' || path === '/api/telegram/setup'
+      || path.startsWith('/api/auth/otp/') || path === '/api/auth/tg/start' || path === '/api/auth/tg/poll' || path.startsWith('/api/account/phone/'))) throw new HttpError(404, 'not_found');
+
+    if (path === '/setup' && (method === 'GET' || method === 'HEAD')) {
+      if (!env.SETUP_TOKEN || String(env.SETUP_TOKEN).length < 12) throw new HttpError(404, 'not_found');
+      return setupForm('');
+    }
+    if (!path.startsWith('/api/') && path !== '/api') {
+      /* ---- the approval gate: the app is NOT a public file. Only an approved session ever receives it; everyone else (guests, waiting,
+         rejected, suspended — and anyone when the database is unreachable) gets the tiny gate page and nothing else of the product. ---- */
+      let dp; try { dp = decodeURIComponent(path).replace(/[\\/]{2,}/g, '/'); } catch (e) { throw new HttpError(400, 'bad_request'); }   /* decoded + slashes collapsed: the static layer may do the same, so we judge the path the way it would */
+      if (/(^|\/)_private(\/|$)/i.test(dp)) throw new HttpError(404, 'not_found');
+      if (dp === '/index.html' || dp === '/app' || dp === '/app.html') return new Response(null, { status: 308, headers: { location: '/' + url.search, 'cache-control': 'no-store', ...SEC } });
+      if (dp === '/') {
+        if (method !== 'GET' && method !== 'HEAD') throw new HttpError(405, 'method_not_allowed');
+        return serveDoc(request, env, url, method);
+      }
+      const res = await env.ASSETS.fetch(request);
+      const h = new Headers(res.headers);
+      Object.entries(SEC).forEach(([k, v]) => h.set(k, v));
+      if ((h.get('content-type') || '').includes('text/html')) h.set('content-security-policy', "frame-ancestors 'none'");
+      return new Response(res.body, { status: res.status, statusText: res.statusText, headers: h });
+    }
+
+    if (method === 'GET' && path === '/api/health') {
+      const sms = providers[env.SMS_PROVIDER || 'mock']; const ai = pickAi(env, aiProviders);
+      const out = {
+        ok: true, version: VERSION, time: new Date().toISOString(),
+        config: {
+          database: !!(env.SUPABASE_URL && env.SUPABASE_SECRET_KEY), appSecret: !!(env.APP_SECRET && String(env.APP_SECRET).length >= 32),
+          sms: { provider: env.SMS_PROVIDER || 'mock', configured: !!sms && sms.missing(env).length === 0, live: (env.SMS_PROVIDER || 'mock') !== 'mock' },
+          ai: { provider: ai ? ai.name : null, configured: !!ai && ai.missing.length === 0 },
+          testPhonesEnabled: String(env.ALLOW_TEST_PHONES) === '1' && !!env.TEST_PHONES,
+          telegram: { configured: tgConfigured(env), admins: adminIds(env).size, setupOpen: !!env.SETUP_TOKEN },
+        },
+      };
+      if (url.searchParams.get('deep') === '1') {
+        try { const db = makeDb(env); await limit(db, 'health:' + (await hmacHex(secret(env), 'ip|' + clientIp(request))), 60, 20); await db.rpc('ping', {}); out.database = 'reachable'; }
+        catch (e) { out.ok = false; out.database = e instanceof HttpError && e.status === 429 ? 'rate_limited' : 'unreachable'; }
+      }
+      return json(out.ok ? 200 : 503, out);
+    }
+    if (method === 'GET' && path === '/api/config') {
+      const c = cfg(env), ai = pickAi(env, aiProviders), ready = dbConfigured(env) && !!env.APP_SECRET && String(env.APP_SECRET).length >= 32;
+      const smsLive = (providers[env.SMS_PROVIDER || 'mock'] || { missing: () => [1] }).missing(env).length === 0 && (env.SMS_PROVIDER || 'mock') !== 'mock';
+      const channels = { telegram: ready && tgConfigured(env), sms: !bridged(env) && ready && (smsLive || String(env.ALLOW_TEST_PHONES) === '1') };
+      let access = MODES.includes(env.ACCESS_MODE) ? env.ACCESS_MODE : 'waitlist';
+      if (ready) { try { access = (await settings(env, makeDb(env))).mode; } catch (e) { /* defaults */ } }
+      return json(200, { ok: true, version: VERSION, login: channels.telegram || channels.sms, channels, bot: channels.telegram ? botUsername(env) : null, access: bridged(env) ? 'live' : access, bridge: bridged(env), otpLength: c.otpLength, resendIn: c.cooldown, ai: !!ai && ai.missing.length === 0 });
+    }
+
+    /* Telegram calls the webhook without an Origin header, so it is answered before the same-origin rule below. It proves itself with a secret header instead. */
+    if (method === 'POST' && path === '/api/telegram/webhook') return telegramWebhook(request, env, url, ctx);
+    if (method === 'POST' && path === '/api/telegram/bc-tick') return bcTickRoute(request, env, url, ctx);      /* server-to-server, proves itself with an HMAC header */
+
+    if (method !== 'GET' && method !== 'HEAD') {
+      if (!originOk(request, env, url)) throw new HttpError(403, 'bad_origin');
+    }
+    const db = (path === '/api/ai/chat' && !dbConfigured(env)) ? makeMemDb() : makeDb(env);
+
+    if (method === 'POST' && path === '/api/telegram/setup') return telegramSetup(request, env, db, url);
+
+    if (method === 'POST' && path === '/api/auth/otp/request') {
+      const body = await readJson(request, 2048);
+      return json(200, await otpRequest(request, env, db, body, 'login', null));
+    }
+    if (method === 'POST' && path === '/api/auth/otp/verify') {
+      const body = await readJson(request, 2048);
+      const { r, ih } = await otpVerify(request, env, db, body, 'login', null);
+      const s = await startSession(request, env, db, r.user_id, ih);
+      await audit(db, 'login_ok', { uid8: String(r.user_id).slice(0, 8), ih, meta: { is_new: !!r.is_new } });
+      const ph = normalizePhone(body.phone);
+      if (r.is_new && r.status === 'pending' && tgConfigured(env)) await bot.announceSignup(env, db, { id: r.user_id, mask: ph.mask });
+      return json(200, { ok: true, isNew: !!r.is_new, user: { phoneMask: ph.mask, status: await effStatus(env, db, r.status) }, csrf: s.csrf }, { 'set-cookie': s.cookie });
+    }
+    if (method === 'GET' && path === '/api/me') {
+      /* ?soft=1 is what the web app uses on every page load: "nobody is signed in" is a normal answer (200), not an error,
+         so the browser console stays free of red 401 lines. Everything else keeps the strict 401. */
+      if (url.searchParams.get('soft') === '1') {
+        const s0 = await getSession(request, env, db);
+        return json(200, s0 ? { ok: true, user: await userView(env, db, s0), csrf: s0.csrf } : { ok: true, user: null });
+      }
+      const s = await requireAuth(request, env, db, url, false);
+      return json(200, { ok: true, user: await userView(env, db, s), csrf: s.csrf });
+    }
+    if (method === 'POST' && path === '/api/auth/logout') {
+      const s = await requireAuth(request, env, db, url, true);
+      await db.rpc('session_revoke', { user_id: s.user_id, session_id: s.session_id });
+      return json(200, { ok: true }, { 'set-cookie': cookieHeader('', 0) });
+    }
+    if (method === 'POST' && path === '/api/auth/logout-all') {
+      const s = await requireAuth(request, env, db, url, true);
+      await db.rpc('session_revoke', { user_id: s.user_id, all: true });
+      await audit(db, 'logout_all', { uid8: String(s.user_id).slice(0, 8) });
+      return json(200, { ok: true }, { 'set-cookie': cookieHeader('', 0) });
+    }
+    if (method === 'GET' && path === '/api/sessions') {
+      const s = await requireAuth(request, env, db, url, false);
+      const list = await db.rpc('sessions_list', { user_id: s.user_id });
+      return json(200, { ok: true, sessions: list.map((x) => ({ id: x.id, device: x.device, createdAt: x.created_at, lastSeenAt: x.last_seen_at, current: x.id === s.session_id })) });
+    }
+    let m;
+    if (method === 'DELETE' && (m = path.match(/^\/api\/sessions\/([^/]+)$/))) {
+      const s = await requireAuth(request, env, db, url, true);
+      if (!UUID.test(m[1])) throw new HttpError(400, 'bad_id');
+      const r = await db.rpc('session_revoke', { user_id: s.user_id, session_id: m[1] });
+      return json(200, { ok: true, revoked: r.revoked }, m[1] === s.session_id ? { 'set-cookie': cookieHeader('', 0) } : {});
+    }
+    if (method === 'POST' && path === '/api/account/phone/request') {
+      const s = await requireAuth(request, env, db, url, true);
+      const body = await readJson(request, 2048);
+      return json(200, await otpRequest(request, env, db, body, 'change_phone', s));
+    }
+    if (method === 'POST' && path === '/api/account/phone/verify') {
+      const s = await requireAuth(request, env, db, url, true);
+      const body = await readJson(request, 2048);
+      const { r, ih } = await otpVerify(request, env, db, body, 'change_phone', s);
+      const ns = await startSession(request, env, db, r.user_id, ih);       /* all sessions were revoked in SQL; this device gets a fresh one */
+      await audit(db, 'phone_changed', { uid8: String(r.user_id).slice(0, 8), ih });
+      return json(200, { ok: true, user: { phoneMask: normalizePhone(body.phone).mask }, csrf: ns.csrf }, { 'set-cookie': ns.cookie });
+    }
+    if (method === 'POST' && path === '/api/account/delete') {
+      const s = await requireAuth(request, env, db, url, true);
+      const body = await readJson(request, 512);
+      if (body.confirm !== 'DELETE') throw new HttpError(400, 'confirm_required');
+      await db.rpc('account_delete', { user_id: s.user_id });
+      return json(200, { ok: true }, { 'set-cookie': cookieHeader('', 0) });
+    }
+    if (method === 'GET' && path === '/api/sync') {
+      const s = await requireAuth(request, env, db, url, false);
+      await requireApproved(env, db, s);
+      const r = await db.rpc('sync_get', { user_id: s.user_id });
+      return json(200, { ok: true, version: r.version, data: r.data, updatedAt: r.updated_at || null });
+    }
+    if (method === 'PUT' && path === '/api/sync') {
+      const s = await requireAuth(request, env, db, url, true);
+      await requireApproved(env, db, s);
+      const body = await readJson(request, 200 * 1024);
+      const ev = body.expectedVersion;
+      if (!Number.isInteger(ev) || ev < 0 || !body.data || typeof body.data !== 'object' || Array.isArray(body.data) || depth(body.data) > 8 || Object.keys(body.data).length > 40) throw new HttpError(400, 'bad_sync');
+      await limit(db, 'sync:' + s.user_id, 60, 20);
+      const r = await db.rpc('sync_put', { user_id: s.user_id, expected_version: ev, data: body.data });
+      if (!r.ok) throw new HttpError(409, 'conflict', { version: r.version });
+      return json(200, { ok: true, version: r.version });
+    }
+    if (method === 'POST' && path === '/api/auth/tg/start') { await readJson(request, 256).catch(() => null); return json(200, await tgStart(request, env, db)); }
+    if (method === 'POST' && path === '/api/auth/tg/poll') {
+      const out = await tgPoll(request, env, db, await readJson(request, 512)); const ck = out._cookie; delete out._cookie;
+      return json(200, out, ck ? { 'set-cookie': ck } : {});
+    }
+    if (method === 'POST' && path === '/api/auth/tg/webapp') {
+      const out = await tgWebApp(request, env, db, await readJson(request, 6 * 1024)); const ck = out._cookie; delete out._cookie;
+      return json(200, out, ck ? { 'set-cookie': ck } : {});
+    }
+    if (method === 'GET' && path === '/api/panel') {
+      const s = await requireAuth(request, env, db, url, false); await requireApproved(env, db, s);
+      const g = await db.rpc('panel_get', { user_id: s.user_id });
+      return json(200, { ok: true, version: g.version, doc: g.doc, owner: await ownerTag(env, s) });
+    }
+    if (method === 'PUT' && path === '/api/panel') {
+      const s = await requireAuth(request, env, db, url, true); await requireApproved(env, db, s);
+      const body = await readJson(request, 64 * 1024);
+      const inc = sanitizePanel(body.doc);
+      await limit(db, 'panel:' + s.user_id, 60, 30);
+      const r = await panelUpdate(db, s.user_id, (cur) => mergePanel(cur, inc));
+      return json(200, { ok: true, version: r.version, doc: r.doc, owner: await ownerTag(env, s) });
+    }
+    if (method === 'POST' && path === '/api/ai/chat') {
+      const body = await readJson(request, 24 * 1024);
+      return json(200, await aiChat(request, env, db, body));
+    }
+    /* ---- bridged platform: premium (Telegram Stars), medals, voice, admin kill switch. Every route: session + LIVE access. ---- */
+    if (method === 'GET' && path === '/api/premium') {
+      const s = await requireAuth(request, env, db, url, false); await requireApproved(env, db, s);
+      if (!s.tg_id) throw new HttpError(403, 'not_approved', { status: 'rejected' });
+      const trial = await db.rpc('caspier_premium_grant_trial', { tg_id: s.tg_id });             /* idempotent: grants once, then just reports */
+      const [st, md] = await Promise.all([db.rpc('caspier_premium_status', { tg_id: s.tg_id }), db.rpc('caspier_member_medals', { tg_id: s.tg_id })]);
+      const k = STARS(env), pick = pickAi(env, aiProviders);
+      return json(200, { ok: true,
+        premium: { active: !!(st && st.active), until: (st && st.premium_until) || null, paidCount: (st && st.paid_count) || 0 },
+        trial: { granted: !!(st && st.trial_granted), days: (st && st.trial_days) || null, until: (st && st.trial_until) || null, justGranted: !!(trial && trial.granted) },
+        medals: medalView(md && md.medals), medalCount: (md && md.count) || 0,
+        price: { stars: k.price, days: k.days, currency: 'XTR' },
+        ai: { chat: !!pick && !pick.missing.length, voice: !!pick && pick.name === 'gemini' && !pick.missing.length, tts: !!(env.AI_TTS_MODEL && geminiKey(env)) },
+        limits: { ai: s.premium_active ? cfg(env).aiPremium : cfg(env).aiUser, voice: s.premium_active ? cfg(env).voicePremium : cfg(env).voiceUser },
+        isAdmin: isAdminId(env, s.tg_id) });
+    }
+    if (method === 'POST' && path === '/api/premium/invoice') {
+      const s = await requireAuth(request, env, db, url, true); await requireApproved(env, db, s);   /* offered ONLY to access holders */
+      if (!s.tg_id) throw new HttpError(403, 'not_approved', { status: 'rejected' });
+      await readJson(request, 256).catch(() => null);
+      if (!env.TELEGRAM_BOT_TOKEN) throw new HttpError(503, 'telegram_not_configured');
+      await limit(db, 'stars:inv:' + s.tg_id, 600, 10);
+      const k = STARS(env);
+      const r = await tgCall(env, fetchImpl, sleep, 'createInvoiceLink', {
+        title: 'پرمیوم کاسپیر — ' + k.days + ' روز', description: 'دسترسی پرمیوم پلتفرم یادگیری کاسپیر برای ' + k.days + ' روز (روی اشتراک فعلی اضافه می‌شود). پشتیبانی پرداخت: /paysupport',
+        payload: premiumPayload(s.tg_id, k.days, k.price), provider_token: '', currency: 'XTR', prices: [{ label: 'پرمیوم ' + k.days + ' روزه', amount: k.price }] });
+      if (!r.ok || typeof r.result !== 'string') { log('stars_invoice_failed', { code: r.code }); throw new HttpError(502, 'invoice_failed', { message: 'ساخت صورتحساب انجام نشد. کمی بعد دوباره امتحان کن.' }); }
+      await audit(db, 'stars_invoice', { uid8: String(s.user_id).slice(0, 8) });
+      return json(200, { ok: true, link: r.result, slug: invoiceSlug(r.result), stars: k.price, days: k.days });
+    }
+    if (method === 'POST' && path === '/api/ai/voice') {
+      const s = await requireAuth(request, env, db, url, true); await requireApproved(env, db, s);
+      const body = await readJson(request, VOICE_MAX_B64 + 1024);
+      const mime = String(body.mime || ''), b64 = typeof body.audio === 'string' ? body.audio : '';
+      if (!VOICE_MIME.test(mime) || b64.length < 200 || b64.length > VOICE_MAX_B64 || !/^[A-Za-z0-9+/]+={0,2}$/.test(b64)) throw new HttpError(400, 'bad_audio', { message: AI_MSG.bad_audio });
+      const c = cfg(env), st = await settings(env, db), pick = pickAi(env, aiProviders);
+      if (!st.ai || !pick || pick.name !== 'gemini' || pick.missing.length) throw new HttpError(503, 'ai_disabled', { message: AI_MSG.ai_disabled });
+      try { await limit(db, 'ai:v:' + s.user_id, 86400, s.premium_active ? c.voicePremium : c.voiceUser); }
+      catch (e) { if (e instanceof HttpError && e.status === 429) throw new HttpError(429, 'rate_limited', { ...e.extra, message: AI_MSG.rate_limited }); throw e; }
+      await limit(db, 'ai:all', 86400, c.aiGlobal);
+      const t = timeout(25000); let out;
+      try { out = await geminiVoice({ env, fetchImpl, system: PERSONA.LLM_SYS, mime, b64, signal: t.signal }); }
+      catch (e) { out = { ok: false, error: e && e.name === 'AbortError' ? 'timeout' : 'network' }; } finally { t.done(); }
+      if (!out.ok) { log('ai_voice_failed', { error: out.error }); throw aiFail(out.error); }
+      return json(200, { ok: true, transcript: cleanText(out.transcript, 1200), text: cleanText(out.answer, 1800) });
+    }
+    if (method === 'POST' && path === '/api/ai/tts') {
+      const s = await requireAuth(request, env, db, url, true); await requireApproved(env, db, s);
+      const body = await readJson(request, 4096);
+      if (!env.AI_TTS_MODEL || !geminiKey(env) || !(await settings(env, db)).ai) throw new HttpError(503, 'tts_off', { message: AI_MSG.tts_off });
+      const text = cleanText(body.text, 900); if (!text) throw new HttpError(400, 'bad_request');
+      await limit(db, 'ai:tts:' + s.user_id, 86400, cfg(env).ttsDaily); await limit(db, 'ai:all', 86400, cfg(env).aiGlobal);
+      const t = timeout(25000); let out;
+      try { out = await geminiTts({ env, fetchImpl, text, signal: t.signal }); } catch (e) { out = { ok: false, error: 'network' }; } finally { t.done(); }
+      if (!out.ok) { log('ai_tts_failed', { error: out.error }); throw aiFail(out.error); }
+      return json(200, { ok: true, mime: 'audio/wav', audio: out.wav });
+    }
+    if (method === 'POST' && path === '/api/admin/ai') {           /* kill switch for admins (ADMIN_TG_IDS), from inside the platform */
+      const s = await requireAuth(request, env, db, url, true); await requireApproved(env, db, s);
+      if (!s.tg_id || !isAdminId(env, s.tg_id)) throw new HttpError(403, 'forbidden');
+      const body = await readJson(request, 256);
+      if (typeof body.enabled !== 'boolean') throw new HttpError(400, 'bad_request');
+      await setSetting(env, db, 'ai_enabled', body.enabled, 'tg:' + s.tg_id);
+      await audit(db, 'ai_switch', { uid8: String(s.user_id).slice(0, 8), meta: { enabled: body.enabled } });
+      return json(200, { ok: true, enabled: body.enabled });
+    }
+    throw new HttpError(404, 'not_found');
+  }
+
+  return {
+    async fetch(request, env, ctx) {
+      /* Cloudflare Pages has no timer, so housekeeping rides on real traffic: about one POST in 400 also clears expired codes, sessions and counters
+         (the function is idempotent and cheap). Failure is ignored; the optional pg_cron script in db/ does the same on a schedule. */
+      if (ctx && typeof ctx.waitUntil === 'function' && request.method === 'POST' && dbConfigured(env) && randomInt(400) === 0) {
+        try { ctx.waitUntil(makeDb(env).rpc('purge_expired', {}).catch(() => null)); ctx.waitUntil(makeDb(env).rpc('admin_bc_purge', {}).catch(() => null)); } catch (e) { /* housekeeping only */ }
+      }
+      try { return await handle(request, env, ctx); }
+      catch (e) {
+        if (e instanceof HttpError) return json(e.status, { ok: false, error: e.code, ...e.extra }, e.extra && e.extra.retryAfter ? { 'retry-after': String(e.extra.retryAfter) } : {});
+        log('error', { kind: e instanceof DbError ? e.message : (e && e.name) || 'Error' });   /* never the message of unknown errors: it could carry data */
+        return json(500, { ok: false, error: 'server_error' });
+      }
+    },
+  };
+}
+
+const app = createApp();
+export default { fetch: (request, env, ctx) => app.fetch(request, env, ctx) };
+export { CASPIER_MEDALS, medalView, trialDaysFor, premiumPayload, parsePremiumPayload, invoiceSlug, pcmToWavB64, bridged, legacyStandalone, STARS, geminiVoice, bcParseMessage, bcParseFilterText, bcCleanFilter, bcDescribe, bcRender, bcClassify, bcView, createBroadcaster, createBroadcastConsole, BC_CFG, brainRoute, brainNorm, createApp, normalizePhone, cfg, VERSION, deid, cleanText, deviceLabel, toJalali, fromJalali, jalaliLabel, parseDateFa, daysUntil, tehranToday, validIso,
+  verifyInitData, sanitizePanel, mergePanel, panelBrief, planText, progressText, splitText, tgWebhookSecret, contactToPhone };

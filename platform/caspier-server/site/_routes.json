@@ -1,0 +1,1 @@
+{ "version": 1, "include": ["/*"], "exclude": ["/icons/*", "/manifest.webmanifest", "/sw.js", "/robots.txt"] }

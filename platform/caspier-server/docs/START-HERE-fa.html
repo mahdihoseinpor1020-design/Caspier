@@ -1,0 +1,457 @@
+<!DOCTYPE html>
+<html xmlns="http://www.w3.org/1999/xhtml" lang="fa" xml:lang="fa" dir="rtl">
+<head>
+  <meta charset="utf-8" />
+  <meta name="generator" content="pandoc" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=yes" />
+  <title>راهنمای راه‌اندازی کاسپیر</title>
+  <style>
+code{white-space: pre-wrap;}
+span.smallcaps{font-variant: small-caps;}
+div.columns{display: flex; gap: min(4vw, 1.5em);}
+div.column{flex: auto; overflow-x: auto;}
+div.hanging-indent{margin-left: 1.5em; text-indent: -1.5em;}
+
+ul.task-list[class]{list-style: none;}
+ul.task-list li input[type="checkbox"] {
+font-size: inherit;
+width: 0.8em;
+margin: 0 0.8em 0.2em -1.6em;
+vertical-align: middle;
+}
+.display.math{display: block; text-align: center; margin: 0.5rem auto;}
+</style>
+  <style type="text/css">:root{color-scheme:light dark;--bg:#f6f7fb;--card:#fff;--text:#1b1d2a;--dim:#5b6075;--line:#d9dce8;--accent:#4f46e5}
+@media (prefers-color-scheme:dark){:root{--bg:#12131c;--card:#1b1d2a;--text:#eceefa;--dim:#a3a8c0;--line:#2e3146;--accent:#9a96ff}}
+*{box-sizing:border-box}html{-webkit-text-size-adjust:100%}
+body{margin:0;background:var(--bg);color:var(--text);font:16.5px/2 system-ui,Tahoma,"Vazirmatn",sans-serif;padding:18px 16px 60px}
+body>*{max-width:720px;margin-inline:auto}
+h1{font-size:25px;line-height:1.5;margin:10px auto 6px}
+h2{font-size:20px;line-height:1.6;margin:38px auto 8px;padding-top:14px;border-top:2px solid var(--line);color:var(--accent)}
+h3{font-size:17px;margin:22px auto 4px}
+p,li{margin-block:6px}ol,ul{padding-inline-start:26px}
+li::marker{color:var(--accent);font-weight:700}
+blockquote{margin:14px auto;padding:10px 14px;border-inline-start:4px solid #e3a008;background:color-mix(in srgb,#e3a008 12%,transparent);border-radius:12px}
+blockquote p{margin:2px 0}
+code{direction:ltr;unicode-bidi:isolate;font:14px ui-monospace,Menlo,Consolas,monospace;background:color-mix(in srgb,var(--text) 8%,transparent);padding:1px 6px;border-radius:7px}
+table{border-collapse:collapse;display:block;overflow-x:auto;width:100%;margin:14px auto;background:var(--card);border:1px solid var(--line);border-radius:14px}
+th,td{padding:8px 12px;border-bottom:1px solid var(--line);text-align:start;vertical-align:top;font-size:15px;line-height:1.8}
+th{background:color-mix(in srgb,var(--accent) 10%,transparent)}tr:last-child td{border-bottom:0}
+strong{font-weight:800}hr{border:0;border-top:1px solid var(--line);margin:28px auto}
+header{margin-bottom:6px}
+</style>
+</head>
+<body>
+<h1 id="راهنمای-راهاندازی-کاسپیر-قدمبهقدم-و-ساده">راهنمای راه‌اندازی کاسپیر؛
+قدم‌به‌قدم و ساده</h1>
+<p>این راهنما برای کسی نوشته شده که برنامه‌نویس نیست. هر قدم یک کار کوچک
+است. <strong>اگر جایی با راهنما فرق داشت</strong> (سایت‌ها گاهی ظاهرشان
+را عوض می‌کنند)، یک اسکرین‌شات بفرست؛ فقط دقت کن در عکس هیچ کلید یا رمزی
+دیده نشود.</p>
+<p>زمان لازم: حدود ۴۰ دقیقه. هزینه: با طرح رایگانِ Cloudflare و Supabase
+صفر تومان (محدودیت‌ها در پایین گفته شده).</p>
+<h2 id="قولهایی-که-باید-به-خودت-بدهی">قول‌هایی که باید به خودت بدهی</h2>
+<ul>
+<li><strong>هیچ کلید یا توکنی را در چت، تلگرام، ایمیل یا اسکرین‌شات
+نگذار.</strong> نه برای من، نه برای کسی دیگر. کلیدها فقط در یک جا وارد
+می‌شوند: بخش «Variables and Secrets» در Cloudflare.</li>
+<li>یک فایل متنی روی رایانه‌ات بساز (مثلاً <code>کلیدها.txt</code>) و
+کلیدها را آنجا نگه دار. هر وقت جایی لازم شد از همان کپی کن.</li>
+<li>اگر روزی توکن ربات جایی دیده شد: در تلگرام به
+<code>@BotFather</code> برو، <code>/revoke</code> بزن، ربات را انتخاب کن
+و توکن تازه بگیر؛ بعد در Cloudflare عوضش کن.</li>
+</ul>
+<h2 id="چیزهایی-که-لازم-داری">چیزهایی که لازم داری</h2>
+<table>
+<colgroup>
+<col style="width: 33%" />
+<col style="width: 33%" />
+<col style="width: 33%" />
+</colgroup>
+<thead>
+<tr class="header">
+<th>چیز</th>
+<th>وضعیت</th>
+<th>توضیح</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>یک ایمیل</td>
+<td>لازم</td>
+<td>برای ساختن حساب‌ها</td>
+</tr>
+<tr class="even">
+<td>حساب Cloudflare</td>
+<td>لازم</td>
+<td>سایت و سرور اینجا اجرا می‌شود (cloudflare.com)</td>
+</tr>
+<tr class="odd">
+<td>حساب Supabase</td>
+<td>لازم</td>
+<td>پایگاه‌داده اینجاست (supabase.com)</td>
+</tr>
+<tr class="even">
+<td>ربات تلگرام</td>
+<td>داری</td>
+<td>با <code>@BotFather</code> ساخته‌ای؛ توکنش را لازم داری</td>
+</tr>
+<tr class="odd">
+<td>کلید هوش مصنوعی Gemini</td>
+<td>اختیاری</td>
+<td>برای پاسخ‌های اینترنتیِ مشاور؛ بدونش هم کاسپیر کار می‌کند
+(aistudio.google.com)</td>
+</tr>
+<tr class="even">
+<td>پیامک (کاوه‌نگار)</td>
+<td>اختیاری</td>
+<td>لازم نیست؛ ورود با تلگرام جایش را می‌گیرد</td>
+</tr>
+</tbody>
+</table>
+<p>داخل پوشه‌ی تحویلی این‌ها هست: <code>caspier-site.zip</code> (برای آپلود
+در Cloudflare)، <code>ALL.sql</code> (برای Supabase)،
+<code>secret-maker.html</code> (برای ساختن کلیدهای رمز) و همین
+راهنما.</p>
+<hr />
+<h2 id="مرحله-۱-پایگاهداده-در-supabase-۱۰-دقیقه">مرحله ۱ — پایگاه‌داده در
+Supabase (۱۰ دقیقه)</h2>
+<ol type="1">
+<li>به supabase.com برو و وارد شو. روی <strong>New project</strong>
+بزن.</li>
+<li>یک نام بده (مثلاً <code>caspier</code>). <strong>Database
+password</strong>: یک رمز قوی بساز و در <code>کلیدها.txt</code> ذخیره کن
+(بعداً شاید لازم نشود، ولی گمش نکن).</li>
+<li><strong>Region</strong> را نزدیک‌ترین گزینه به ایران انتخاب کن (مثلاً
+Frankfurt یا یکی از اروپا). Create را بزن و چند دقیقه صبر کن تا پروژه
+آماده شود.</li>
+<li>از منوی کنار: <strong>SQL Editor</strong> ← <strong>New
+query</strong>.</li>
+<li>فایل <code>ALL.sql</code> را با یک ویرایشگر متن (Notepad) باز کن،
+<strong>همه‌ی متن</strong> را کپی کن و در کادر SQL Editor بچسبان. دکمه‌ی
+<strong>Run</strong> را بزن.</li>
+<li>باید پیام موفقیت ببینی (Success). اگر پیام‌های «already exists,
+skipping» دیدی مشکلی نیست؛ یعنی قبلاً ساخته شده بود. <strong>اگر خطای
+قرمز دیدی</strong>، اسکرین‌شاتش را بفرست.</li>
+<li>حالا دو مقدار را بردار:
+<ul>
+<li><strong>Project URL</strong>: در <strong>Project Settings ←
+API</strong> (یا Data API) آدرسی مثل
+<code>https://xxxx.supabase.co</code>. این را در <code>کلیدها.txt</code>
+بنویس با عنوان <code>SUPABASE_URL</code>.</li>
+<li><strong>Secret key</strong>: در همان صفحه (بخش API Keys) کلیدی که
+اسمش <strong>secret</strong> است (با <code>sb_secret_</code> شروع می‌شود؛
+در نسخه‌ی قدیمی‌تر اسمش <code>service_role</code> است). با «Reveal» ببینش،
+کپی کن و با عنوان <code>SUPABASE_SECRET_KEY</code> در
+<code>کلیدها.txt</code> بگذار.</li>
+</ul></li>
+</ol>
+<blockquote>
+<p>⚠️ کلید <strong>secret</strong> مثل کلید خانه است. هرگز در سایت، چت
+یا عکس نگذارش. (کلید <strong>anon/publishable</strong> به درد ما نمی‌خورد
+و لازم نیست.)</p>
+</blockquote>
+<h2 id="مرحله-۲-ساخت-کلیدهای-رمز-۲-دقیقه">مرحله ۲ — ساخت کلیدهای رمز (۲
+دقیقه)</h2>
+<ol type="1">
+<li>فایل <code>secret-maker.html</code> را روی رایانه‌ات با دوبار کلیک
+باز کن (در مرورگر باز می‌شود؛ به اینترنت وصل نمی‌شود).</li>
+<li>دو مقدار می‌سازد: <strong>APP_SECRET</strong> و
+<strong>SETUP_TOKEN</strong>. هرکدام را با دکمه‌ی «کپی» برداری و در
+<code>کلیدها.txt</code> ذخیره کن.</li>
+<li>این صفحه را نبند تا مطمئن شوی هر دو را ذخیره کرده‌ای. (بستن صفحه یعنی
+کلیدها برای همیشه رفتند.)</li>
+<li><strong>APP_SECRET را هرگز عوض نکن و گمش نکن.</strong> شماره‌ها فقط
+به‌صورت اثرانگشتِ رمزشده با همین کلید ذخیره می‌شوند؛ اگر عوضش کنی، سیستم
+دیگر کاربران قبلی را نمی‌شناسد و همه «حساب تازه» حساب می‌شوند. یک نسخه از
+آن را جای امن دیگری هم نگه دار.</li>
+</ol>
+<h2 id="مرحله-۳-آپلود-سایت-در-cloudflare-pages-۱۰-دقیقه">مرحله ۳ — آپلود
+سایت در Cloudflare Pages (۱۰ دقیقه)</h2>
+<ol type="1">
+<li>در dash.cloudflare.com وارد شو. از منوی کنار <strong>Workers &amp;
+Pages</strong> را بزن.</li>
+<li><strong>Create application</strong> ← تب <strong>Pages</strong> ←
+<strong>Upload assets</strong> (یا «Direct Upload»).</li>
+<li>یک نام برای پروژه بده؛ مثلاً <code>caspier</code>. آدرس سایتت می‌شود
+<code>https://caspier.pages.dev</code> (اگر نام تکراری بود چیز دیگری
+بنویس).</li>
+<li>فایل <code>caspier-site.zip</code> را بکش و رها کن (یا انتخاب کن).
+<strong>Deploy site</strong> را بزن.</li>
+<li>وقتی تمام شد، آدرس سایت را می‌بینی. هنوز کامل کار نمی‌کند، چون متغیرها
+را نگذاشتیم؛ این طبیعی است.</li>
+</ol>
+<h2 id="مرحله-۴-گذاشتن-متغیرها-۱۰-دقیقه">مرحله ۴ — گذاشتن متغیرها (۱۰
+دقیقه)</h2>
+<ol type="1">
+<li>در همان پروژه: <strong>Settings</strong> ← <strong>Variables and
+Secrets</strong> ← <strong>Add</strong> (برای محیط
+<strong>Production</strong>).</li>
+<li>این‌ها را یکی‌یکی اضافه کن. ستون «نوع» مهم است:
+<strong>Secret</strong> یعنی بعد از ذخیره دیگر نمی‌شود دید و امن‌تر
+است.</li>
+</ol>
+<table>
+<colgroup>
+<col style="width: 25%" />
+<col style="width: 25%" />
+<col style="width: 25%" />
+<col style="width: 25%" />
+</colgroup>
+<thead>
+<tr class="header">
+<th>نام (دقیقاً همین‌طور)</th>
+<th>نوع</th>
+<th>مقدار</th>
+<th>چه کاری می‌کند</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td><code>SUPABASE_URL</code></td>
+<td>Text</td>
+<td>آدرس پروژه‌ی Supabase</td>
+<td>اتصال به پایگاه‌داده</td>
+</tr>
+<tr class="even">
+<td><code>SUPABASE_SECRET_KEY</code></td>
+<td><strong>Secret</strong></td>
+<td>کلید secret مرحله ۱</td>
+<td>اتصال به پایگاه‌داده</td>
+</tr>
+<tr class="odd">
+<td><code>APP_SECRET</code></td>
+<td><strong>Secret</strong></td>
+<td>مقدار مرحله ۲</td>
+<td>امضای نشست‌ها و کدها</td>
+</tr>
+<tr class="even">
+<td><code>TELEGRAM_BOT_TOKEN</code></td>
+<td><strong>Secret</strong></td>
+<td>توکنی که BotFather داده</td>
+<td>وصل‌شدن به ربات</td>
+</tr>
+<tr class="odd">
+<td><code>TELEGRAM_BOT_USERNAME</code></td>
+<td>Text</td>
+<td>نام کاربری ربات **بدون <span class="citation" data-cites="*">@*</span>*</td>
+<td>ساختن لینک ورود</td>
+</tr>
+<tr class="even">
+<td><code>ACCESS_MODE</code></td>
+<td>Text</td>
+<td><code>waitlist</code></td>
+<td>کاربران جدید در لیست انتظار می‌روند تا تو تأیید کنی</td>
+</tr>
+<tr class="odd">
+<td><code>SETUP_TOKEN</code></td>
+<td><strong>Secret</strong></td>
+<td>مقدار مرحله ۲</td>
+<td>فقط برای وصل‌کردن ربات (بعداً پاکش می‌کنی)</td>
+</tr>
+<tr class="even">
+<td><code>AI_PROVIDER</code></td>
+<td>Text</td>
+<td><code>gemini</code></td>
+<td>(اختیاری) پاسخ‌های اینترنتی</td>
+</tr>
+<tr class="odd">
+<td><code>AI_API_KEY</code></td>
+<td><strong>Secret</strong></td>
+<td>کلید Gemini</td>
+<td>(اختیاری) پاسخ‌های اینترنتی</td>
+</tr>
+</tbody>
+</table>
+<ol start="3" type="1">
+<li><strong>مهم:</strong> بعد از گذاشتن یا عوض‌کردن هر متغیر، تغییرها فقط
+با <strong>دوباره آپلودکردن</strong> سایت اعمال می‌شوند: برو به
+<strong>Deployments</strong> ← <strong>Create deployment</strong> (یا
+«Upload new version») و باز همان <code>caspier-site.zip</code> را
+بده.</li>
+</ol>
+<h3 id="چهچیزی-در-access_mode-بنویسم">چه‌چیزی در <code>ACCESS_MODE</code>
+بنویسم؟</h3>
+<ul>
+<li><code>waitlist</code> (پیشنهادی): هر کسی ثبت‌نام کند منتظر تأیید تو
+می‌ماند.</li>
+<li><code>open</code>: همه بلافاصله فعال می‌شوند.</li>
+<li><code>closed</code>: ثبت‌نام جدید بسته است؛ فقط کسانی که حساب دارند
+وارد می‌شوند.</li>
+</ul>
+<p>بعداً هر وقت خواستی، از داخل خود ربات (پنل مدیریت ← تنظیمات) بدون
+آپلود دوباره عوضش می‌کنی.</p>
+<h2 id="مرحله-۵-وصلکردن-ربات-به-سایت-۳-دقیقه">مرحله ۵ — وصل‌کردن ربات به
+سایت (۳ دقیقه)</h2>
+<ol type="1">
+<li>در مرورگر برو به:
+<code>https://نام-پروژه-تو.pages.dev/setup</code></li>
+<li>مقدار <code>SETUP_TOKEN</code> را بنویس و <strong>وصل کن</strong> را
+بزن.</li>
+<li>باید فهرست تیک‌های سبز ✅ ببینی (شناسایی ربات، وب‌هوک، دستورها، دکمه‌ی
+منو…). اجرای دوباره‌اش بی‌خطر است.</li>
+<li>اگر یکی ❌ شد، متنش را بخوان؛ معمولاً دلیلش را می‌گوید (مثلاً «توکن
+اشتباه است»). نتیجه را بفرست اگر نفهمیدی.</li>
+</ol>
+<h2 id="مرحله-۶-ادمینشدن-تو-۵-دقیقه">مرحله ۶ — ادمین‌شدنِ تو (۵
+دقیقه)</h2>
+<p>ربات باید بداند تو صاحب‌اش هستی. این کار با شماره‌ی عددیِ حساب تلگرامت
+انجام می‌شود:</p>
+<ol type="1">
+<li>در تلگرام به ربات خودت برو و <code>/whoami</code> را بفرست. ربات یک
+<strong>عدد</strong> می‌دهد (شناسه‌ی تلگرام تو).</li>
+<li>در Cloudflare متغیر <code>ADMIN_TG_IDS</code> را اضافه کن (نوع Text)
+و آن عدد را بگذار. اگر چند مدیر داری، با ویرگول جدا کن.</li>
+<li>دوباره سایت را آپلود کن (مرحله ۴، بند ۳).</li>
+<li>دوباره <code>/setup</code> را اجرا کن تا دستور مدیریت به ربات اضافه
+شود.</li>
+<li>در ربات <code>/admin</code> بفرست. باید پنل مدیریت (آمار، صف تأیید،
+جستجو، تنظیمات) را ببینی.</li>
+</ol>
+<blockquote>
+<p>مدیر فقط <strong>چهار رقم آخر و بخشی از شماره</strong> را می‌بیند، نه
+شماره‌ی کامل. این عمدی است.</p>
+</blockquote>
+<h2 id="مرحله-۷-امتحان-همهچیز-۵-دقیقه">مرحله ۷ — امتحان همه‌چیز (۵
+دقیقه)</h2>
+<p>با یک حساب تلگرام دیگر (یا از گوشی دوستت، با اجازه‌اش) این مسیر را
+برو:</p>
+<ol type="1">
+<li>سایت را باز کن ← <strong>پروفایل</strong> ← «ورود با تلگرام». یک عدد
+دو رقمی می‌بینی.</li>
+<li>«باز کردن تلگرام» را بزن، در ربات <strong>Start</strong> را بزن.
+ربات چند عدد نشان می‌دهد؛ همان عدد صفحه را انتخاب کن.</li>
+<li>اگر اولین بار است، ربات شماره‌ات را می‌خواهد (دکمه‌ی «ارسال شماره»).
+فقط شماره‌ی خود همان حساب را قبول می‌کند.</li>
+<li>صفحه خودش وارد می‌شود و می‌نویسد «در لیست انتظار».</li>
+<li>برای خودت (مدیر) پیامی در ربات می‌آید: «درخواست جدید» با دکمه‌های
+<strong>تأیید / رد</strong>. تأیید را بزن.</li>
+<li>در سایت وضعیت خودش به «تأییدشده» عوض می‌شود. حالا پشتیبان‌گیری و مشاور
+آنلاین فعال است.</li>
+<li>در ربات <code>/add مرور فصل ۳</code> بفرست؛ چند ثانیه بعد همان تسک
+در کاسپیر هم هست (و برعکس).</li>
+<li>در ربات دکمه‌ی منو (کنار جعبه‌ی پیام) را بزن؛ کاسپیر به‌صورت مینی‌اپ باز
+می‌شود و <strong>خودش</strong> تو را وارد می‌کند.</li>
+</ol>
+<p>اگر همه‌ی این‌ها درست بود، راه‌اندازی تمام است.</p>
+<h2 id="مرحله-۸-تمیزکاری-امنیتی-۲-دقیقه-ولی-حتما">مرحله ۸ — تمیزکاری
+امنیتی (۲ دقیقه، ولی حتماً)</h2>
+<ol type="1">
+<li>متغیر <code>SETUP_TOKEN</code> را از Cloudflare <strong>پاک
+کن</strong> و دوباره آپلود کن. (از این به بعد صفحه‌ی <code>/setup</code>
+خودش بسته می‌شود.)</li>
+<li>اگر متغیر <code>TEST_PHONES</code> یا <code>ALLOW_TEST_PHONES</code>
+گذاشته بودی، پاکشان کن. (این‌ها فقط برای آزمایش‌اند.)</li>
+<li>اگر کلید هوش مصنوعی‌ای قبلاً در جایی دیده شده یا برای کسی فرستاده شده،
+در سایت صادرکننده‌اش <strong>کلید جدید</strong> بگیر و کلید قدیمی را حذف
+کن.</li>
+<li>در BotFather: <code>/mybots</code> ← ربات ← <strong>Bot
+Settings</strong> ← <strong>Allow Groups?</strong> را خاموش کن (کاسپیر فقط
+گفتگوی خصوصی را می‌خواهد).</li>
+</ol>
+<hr />
+<h2 id="محدودیتهای-طرح-رایگان-صادقانه">محدودیت‌های طرح رایگان
+(صادقانه)</h2>
+<ul>
+<li><strong>Supabase رایگان</strong> پشتیبان‌گیری خودکار ندارد، و اگر ۷
+روز هیچ‌کس از برنامه استفاده نکند، پروژه «متوقف» می‌شود (با یک کلیک در
+داشبورد دوباره روشن می‌شود). برای جدی‌شدن، طرح پولی (حدود ۲۵ دلار در ماه)
+پیشنهاد می‌شود. تا آن موقع، ماهی یک بار از <strong>Database ←
+Backups</strong> یا Export داده‌ها را نگه دار.</li>
+<li><strong>Cloudflare رایگان</strong> روزانه حدود صدهزار درخواست می‌دهد؛
+برای شروع کاملاً کافی است.</li>
+<li>یادآوری‌های زمان‌بندی‌شده (مثلاً «هر روز ساعت ۸ صبح») در این ساختار ممکن
+نیست. ربات فقط در پاسخ به یک رویداد پیام می‌دهد: پیام تو، ثبت‌نام تازه
+(برای مدیر)، یا تأیید/ردِ درخواست (برای کاربر).</li>
+</ul>
+<h2 id="نکتهی-مهم-دربارهی-دسترسی-از-ایران">نکته‌ی مهم درباره‌ی دسترسی از
+ایران</h2>
+<ul>
+<li>تلگرام در بعضی اینترنت‌ها فیلتر است. اگر کاربران برای باز کردن تلگرام
+«پروکسی» می‌گذارند، <strong>مینی‌اپ</strong> و صفحه‌ی
+<code>pages.dev</code> ممکن است با پروکسی‌های معمولی باز نشود، ولی خودِ چت
+با ربات کار می‌کند.</li>
+<li>راه‌حل پایدارتر: یک <strong>دامنه‌ی اختصاصی</strong> (مثلاً
+<code>caspier.ir</code> یا <code>.app</code>) و وصل‌کردنش به Cloudflare
+Pages (Custom domains). وقتی دامنه گرفتی، بگو تا مراحل را قدم‌به‌قدم
+بگویم. بعد از آن باید یک بار <code>/setup</code> را دوباره اجرا
+کنی.</li>
+<li><strong>مینی‌اپ در «تلگرام وب» (web.telegram.org)</strong> عمداً بسته
+است (برای امنیت)؛ در اپ موبایل و دسکتاپ تلگرام کار می‌کند.</li>
+</ul>
+<h2 id="اگر-مشکلی-پیش-آمد">اگر مشکلی پیش آمد</h2>
+<table>
+<colgroup>
+<col style="width: 50%" />
+<col style="width: 50%" />
+</colgroup>
+<thead>
+<tr class="header">
+<th>نشانه</th>
+<th>معنی و راه‌حل</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td><code>/setup</code> می‌گوید 404</td>
+<td><code>SETUP_TOKEN</code> گذاشته نشده یا بعد از گذاشتنش دوباره آپلود
+نکرده‌ای</td>
+</tr>
+<tr class="even">
+<td>در <code>/setup</code> «توکن را قبول نکرد»</td>
+<td><code>TELEGRAM_BOT_TOKEN</code> اشتباه کپی شده؛ از BotFather دوباره
+بگیر</td>
+</tr>
+<tr class="odd">
+<td>ربات به <code>/start</code> جواب نمی‌دهد</td>
+<td><code>/setup</code> را اجرا کن؛ بعد در <code>/setup</code> بخش
+«وضعیت وب‌هوک» را نگاه کن</td>
+</tr>
+<tr class="even">
+<td>سایت می‌گوید «ورود در دسترس نیست»</td>
+<td><code>SUPABASE_URL</code>، <code>SUPABASE_SECRET_KEY</code>،
+<code>APP_SECRET</code> را بررسی کن و دوباره آپلود کن</td>
+</tr>
+<tr class="odd">
+<td>عدد را انتخاب کردم ولی صفحه وارد نشد</td>
+<td>تا ۵ دقیقه اعتبار دارد؛ «دوباره امتحان کن» را بزن. اگر باز نشد، ساعت
+گوشی/رایانه را بررسی کن</td>
+</tr>
+<tr class="even">
+<td>ربات می‌گوید «ثبت‌نام بسته است»</td>
+<td><code>ACCESS_MODE</code> روی <code>closed</code> است؛ از پنل مدیریت
+یا Cloudflare عوضش کن</td>
+</tr>
+<tr class="odd">
+<td>پیام «در لیست انتظار» برای همیشه</td>
+<td>تو باید در ربات (پنل مدیریت ← صف) تأییدش کنی</td>
+</tr>
+<tr class="even">
+<td>پاسخ‌های اینترنتی مشاور کار نمی‌کند</td>
+<td><code>AI_PROVIDER</code> و <code>AI_API_KEY</code> را بررسی کن؛
+سهمیه‌ی روزانه‌ی Gemini ممکن است تمام شده باشد</td>
+</tr>
+<tr class="odd">
+<td>می‌خواهم یک نفر را مسدود کنم</td>
+<td>در ربات: <code>/admin</code> ← جستجو با ۴ رقم آخر ← کارت کاربر ←
+«تعلیق»</td>
+</tr>
+</tbody>
+</table>
+<h2 id="چهچیزهایی-هنوز-واقعی-امتحان-نشده">چه‌چیزهایی هنوز واقعی امتحان
+نشده؟</h2>
+<p>برای اینکه بدانی کجا باید با دقت تست کنی:</p>
+<ul>
+<li><strong>همه‌چیز با سرور و پایگاه‌داده‌ی واقعی و ربات ساختگی</strong>
+آزمایش شده (بیش از ۲۷۰ آزمون خودکار، از جمله با مرورگر واقعی). اما
+<strong>تلگرامِ واقعی، Cloudflare و Supabase واقعی</strong> از محیط من در
+دسترس نبود؛ پس رفتار دقیق آن‌ها را اولین بار تو می‌بینی. به همین دلیل
+مرحله‌ی ۷ را حتماً انجام بده.</li>
+<li>امضای مینی‌اپ فقط با داده‌ی خودساخته آزمایش شده؛ روی تلگرام واقعی اگر
+ورود خودکار کار نکرد، خبر بده.</li>
+<li>پیامک کاوه‌نگار و کلید Gemini واقعی امتحان نشده‌اند.</li>
+<li>اپ‌های بومی (اندروید/iOS/دسکتاپ) ساخته نشده‌اند؛ فقط نسخه‌ی وب/PWA و
+مینی‌اپ هست.</li>
+</ul>
+</body>
+</html>

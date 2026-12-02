@@ -1,0 +1,2737 @@
+<!DOCTYPE html>
+<html lang="fa" dir="rtl" data-build="standalone" data-ui="13">
+<head>
+<meta http-equiv="Content-Security-Policy" content="__CSP__">
+<meta name="referrer" content="no-referrer">
+<script data-inlined-from="html-guard.js">/*@inline html-guard.js*/</script>
+<script data-inlined-from="action-bus.js">/*@inline action-bus.js*/</script>
+
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content">
+<meta name="theme-color" content="#F2F3F6">
+<title>کاسپیر — همراه هوشمند یادگیری</title>
+<!--@online-head-->
+<style id="local-fonts">/*@inline-fonts*/</style>
+<style>
+[hidden]{display:none !important;} /* phase 2: authored display rules must not defeat the hidden attribute */
+/* ==========================================================================
+   کاسپیر — RESPONSIVE DESIGN SYSTEM
+   One product identity, purpose-built compositions per device class.
+
+   Architecture
+   ├─ 1. Tokens ......... palette (unchanged), fluid type, fluid spacing, density
+   ├─ 2. Shell .......... body → [nav] + .app(topbar / main / dock)
+   ├─ 3. Navigation ..... dock (phone) → floating dock (tablet) → rail → sidebar
+   ├─ 4. Views .......... every view owns its scroll region; no global padding hacks
+   ├─ 5. Primitives ..... buttons, chips, cards, bars, panels, switches
+   ├─ 6. Features ....... home / practice / coach / progress / profile
+   ├─ 7. Surfaces ....... sheets (mobile) ↔ dialogs (pointer-rich), screens
+   └─ 8. Adaptation ..... width, height, orientation, pointer, container queries
+   ========================================================================== */
+
+/* ------------------------------------------------------------------ 1. TOKENS */
+:root{
+  /* — identity: preserved exactly — */
+  --bg:#F2F3F6; --surface:#FFFFFF; --surface-2:#F7F8FA; --surface-3:#EDEFF4; --border:#E3E6ED;
+  --text:#12204F; --text-dim:#5B6584; --text-faint:#8891AA;
+  --accent:#1657F5; --accent-dim:rgba(22,87,245,.10); --accent-glow:rgba(22,87,245,.25);
+  --good:#25A644; --good-dim:rgba(37,166,68,.12);
+  --bad:#E5484D; --bad-dim:rgba(229,72,77,.12);
+  --warn:#F0A020; --warn-dim:rgba(240,160,32,.14);
+  --r-sm:calc(var(--r-mul) * 10px); --r-md:calc(var(--r-mul) * 16px);
+  --r-lg:calc(var(--r-mul) * 22px); --r-xl:calc(var(--r-mul) * 26px);
+  --shadow-soft:0 1px 2px rgba(18,32,79,.04), 0 10px 28px -16px rgba(18,32,79,.16);
+  --shadow-lift:0 2px 6px rgba(18,32,79,.05), 0 30px 60px -28px rgba(18,32,79,.28);
+  --ease:cubic-bezier(.4,0,.2,1);
+  --dur-fast:150ms; --dur-med:280ms; --dur-slow:600ms;
+
+  /* — fluid type scale: one ramp, every component references it — */
+  --t-micro:calc(var(--fs-mul, 1) * clamp(10.5px, .18vw + 10px, 12px));
+  --t-caption:calc(var(--fs-mul, 1) * clamp(11.5px, .28vw + 10.6px, 13.5px));
+  --t-small:calc(var(--fs-mul, 1) * clamp(12.5px, .3vw + 11.6px, 14.5px));
+  --t-body:calc(var(--fs-mul, 1) * clamp(13.5px, .34vw + 12.5px, 16px));
+  --t-lead:calc(var(--fs-mul, 1) * clamp(14.5px, .45vw + 13.2px, 17.5px));
+  --t-title:calc(var(--fs-mul, 1) * clamp(14.5px, .5vw + 13px, 19px));
+  --t-h2:calc(var(--fs-mul, 1) * clamp(17px, .9vw + 14px, 23px));
+  --t-hero:calc(var(--fs-mul, 1) * clamp(21px, 1.5vw + 16px, 34px));
+  --t-display:calc(var(--fs-mul, 1) * clamp(40px, 3.2vw + 28px, 64px));
+
+  /* — fluid spacing scale — */
+  /* --sp-mul and --r-mul are set by html[data-density] / html[data-radius], so
+     one setting rescales the whole layout without touching a single rule. */
+  --sp-mul:1;
+  --r-mul:1;
+  --ls-extra:0em;
+  --sp-1:calc(var(--sp-mul) * 4px);
+  --sp-2:calc(var(--sp-mul) * clamp(6px, .3vw + 5px, 9px));
+  --sp-3:calc(var(--sp-mul) * clamp(9px, .4vw + 7.5px, 13px));
+  --sp-4:calc(var(--sp-mul) * clamp(12px, .6vw + 10px, 18px));
+  --sp-5:calc(var(--sp-mul) * clamp(16px, .9vw + 13px, 26px));
+  --sp-6:calc(var(--sp-mul) * clamp(22px, 1.4vw + 17px, 38px));
+  --sp-7:calc(var(--sp-mul) * clamp(30px, 2vw + 22px, 52px));
+
+  /* — layout — */
+  --gutter:clamp(14px, 3.4vw, 26px);
+  --content-max:640px;      /* measure cap, widened per device class */
+  --card-min:150px;         /* auto-fit floor for tile grids */
+  --mode-min:100%;
+  --nav-h:64px;             /* reserved space for the dock, used by toast */
+  --rail-w:0px;
+  --safe-l:env(safe-area-inset-left, 0px);
+  --safe-r:env(safe-area-inset-right, 0px);
+  --safe-b:env(safe-area-inset-bottom, 0px);
+  --safe-t:env(safe-area-inset-top, 0px);
+  --app-height:100vh;
+  --sheet-max:var(--content-max);
+}
+
+/* ------------------------------------------------------------- 1b. THEMES
+   Dark mode is a full token swap, not a filter over the light theme: every
+   surface, border, shadow and semantic colour is re-derived so contrast stays
+   inside WCAG AA on both. Accent is a separate axis, so any accent works in
+   either theme. */
+html{color-scheme:light; --fs-mul:1;}
+html[data-fs="sm"]{--fs-mul:.92;}
+html[data-fs="lg"]{--fs-mul:1.10;}
+html[data-fs="xl"]{--fs-mul:1.22;}
+
+html[data-theme="dark"]{
+  color-scheme:dark;
+  --bg:#0B1020; --surface:#141B30; --surface-2:#1A2238; --surface-3:#232C46; --border:#2C3654;
+  --text:#E8ECF8; --text-dim:#9AA5C6; --text-faint:#6B7699;
+  --good:#3FD068; --good-dim:rgba(63,208,104,.16);
+  --bad:#FF6E73;  --bad-dim:rgba(255,110,115,.16);
+  --warn:#FFBE52; --warn-dim:rgba(255,190,82,.18);
+  --shadow-soft:0 1px 2px rgba(0,0,0,.4), 0 12px 30px -16px rgba(0,0,0,.6);
+  --shadow-lift:0 2px 8px rgba(0,0,0,.45), 0 34px 66px -28px rgba(0,0,0,.75);
+  --cs-ink:#DDE4FA;
+  --frame-bg:#070B15;
+  --topbar-bg:rgba(20,27,48,.90);
+  --orb-hi:#2A3554;
+}
+/* reduced-contrast night variant: same hues, softer separation for dark rooms */
+html[data-theme="dark"][data-contrast="soft"]{
+  --bg:#0E131F; --surface:#161C2A; --surface-2:#1B2231; --surface-3:#212939;
+  --border:#242D3E; --text:#CFD6E8; --text-dim:#8F99B4; --text-faint:#646E88;
+}
+
+/* --- accent axis: light values first, dark values overridden below --- */
+html[data-accent="blue"]  {--accent:#1657F5; --accent-dim:rgba(22,87,245,.10);  --accent-glow:rgba(22,87,245,.25);}
+html[data-accent="teal"]  {--accent:#0B8A8F; --accent-dim:rgba(11,138,143,.11); --accent-glow:rgba(11,138,143,.26);}
+html[data-accent="violet"]{--accent:#6D35C4; --accent-dim:rgba(109,53,196,.11); --accent-glow:rgba(109,53,196,.26);}
+html[data-accent="green"] {--accent:#127F45; --accent-dim:rgba(18,127,69,.11);  --accent-glow:rgba(18,127,69,.26);}
+html[data-theme="dark"][data-accent="blue"]  {--accent:#5E90FF; --accent-dim:rgba(94,144,255,.16); --accent-glow:rgba(94,144,255,.34);}
+html[data-theme="dark"][data-accent="teal"]  {--accent:#3ECEC8; --accent-dim:rgba(62,206,200,.16); --accent-glow:rgba(62,206,200,.34);}
+html[data-theme="dark"][data-accent="violet"]{--accent:#A98BF5; --accent-dim:rgba(169,139,245,.16);--accent-glow:rgba(169,139,245,.34);}
+html[data-theme="dark"][data-accent="green"] {--accent:#4CD97B; --accent-dim:rgba(76,217,123,.16); --accent-glow:rgba(76,217,123,.34);}
+
+/* surfaces that were hard-coded white in the light theme */
+html[data-theme="dark"] .topbar{background:rgba(20,27,48,.90);}
+html[data-theme="dark"] .ambient-grain{mix-blend-mode:screen; opacity:.05;}
+html[data-theme="dark"] .blob{opacity:.20;}
+html[data-theme="dark"] .aurora{opacity:.30;}
+html[data-theme="dark"] img, html[data-theme="dark"] .cs-host{--cs-bg:transparent;}
+
+*{box-sizing:border-box; -webkit-tap-highlight-color:transparent;}
+html,body{margin:0; padding:0;}
+html{-webkit-text-size-adjust:100%;}
+body{
+  font-family:var(--font-body, 'Vazirmatn'), system-ui, -apple-system, 'Segoe UI', sans-serif;
+  background:var(--bg); color:var(--text);
+  font-size:var(--t-body); line-height:var(--lh-body, 1.75);
+  letter-spacing:var(--ls-extra);
+  font-feature-settings:"tnum" 1;
+  height:var(--app-height); height:100svh; height:100dvh;
+  display:flex; overflow:hidden; position:relative;
+}
+img,svg{display:block; max-width:100%;}
+button,input,select,textarea{font:inherit; color:inherit;}
+
+/* --------------------------------------------------- AMBIENT LIVING BACKGROUND
+   Signature "environment reacts" layer — pure CSS transforms/opacity, no rAF.
+   Scales with the viewport so it stays atmospheric on ultrawide instead of
+   collapsing into three small dots in one corner. */
+.ambient{position:fixed; inset:0; z-index:0; overflow:hidden; pointer-events:none;
+  contain:layout paint;}
+/* the canvas renderer: ONE compositing layer instead of seven blurred ones */
+.amb-canvas{position:absolute; inset:0; width:100%; height:100%; display:block;}
+/* when the canvas is live the CSS stack stands down entirely */
+body.amb-gpu .blob, body.amb-gpu .aurora, body.amb-gpu .ambient-sweep,
+body.amb-gpu .ambient-grain{display:none !important;}
+/* iPad cause #2: the CSS fallback keeps the layer count and blur radii low
+   enough to stay inside Safari's compositing budget */
+body.amb-css .blob-c, body.amb-css .blob-d{display:none;}
+body.amb-css .blob{filter:blur(clamp(30px,3.5vw,54px));}
+body.amb-css .aurora{filter:blur(clamp(32px,4vw,60px));}
+body.amb-css .ambient{filter:none !important;}
+.blob{position:absolute; border-radius:50%; filter:blur(clamp(48px, 5vw, 90px)); opacity:.13;
+  transition:opacity .9s ease, filter .9s ease; will-change:transform;}
+.blob-a{width:min(46vw, 620px); aspect-ratio:1; top:min(-14vh,-120px); inset-inline-end:-8vw;
+  background:radial-gradient(circle, rgba(22,87,245,.55), transparent 70%); animation:driftA 36s ease-in-out infinite;}
+.blob-b{width:min(40vw, 540px); aspect-ratio:1; bottom:min(-16vh,-140px); inset-inline-start:-6vw;
+  background:radial-gradient(circle, rgba(37,166,68,.4), transparent 70%); animation:driftB 42s ease-in-out infinite;}
+.blob-c{width:min(34vw, 460px); aspect-ratio:1; top:36%; inset-inline-start:34%;
+  background:radial-gradient(circle, rgba(240,160,32,.3), transparent 70%); animation:driftC 48s ease-in-out infinite;}
+.blob-d{width:min(30vw, 400px); aspect-ratio:1; bottom:6%; inset-inline-end:18%;
+  background:radial-gradient(circle, rgba(122,57,187,.26), transparent 70%); animation:driftD 54s ease-in-out infinite;}
+@keyframes driftA{0%,100%{transform:translate(0,0) scale(1);} 33%{transform:translate(-26px,30px) scale(1.06);} 66%{transform:translate(18px,52px) scale(1.02);}}
+@keyframes driftB{0%,100%{transform:translate(0,0) scale(1);} 40%{transform:translate(44px,-24px) scale(1.05);} 70%{transform:translate(12px,-40px) scale(.98);}}
+@keyframes driftC{0%,100%{transform:translate(0,0) scale(1);} 30%{transform:translate(-22px,-30px) scale(1.1);} 65%{transform:translate(26px,-8px) scale(1.04);}}
+@keyframes driftD{0%,100%{transform:translate(0,0) scale(1);} 45%{transform:translate(-38px,-18px) scale(1.12);}}
+
+/* slow rotating light sweep — the "colour dance" grazing the surface */
+.ambient-sweep{position:absolute; inset:-30%; opacity:.5;
+  background:conic-gradient(from 0deg, transparent 0deg, rgba(22,87,245,.10) 42deg, transparent 96deg,
+    rgba(37,166,68,.09) 168deg, transparent 226deg, rgba(240,160,32,.09) 292deg, transparent 350deg);
+  animation:sweepSpin 96s linear infinite; will-change:transform;}
+@keyframes sweepSpin{to{transform:rotate(1turn);}}
+/* film grain so the gradients never band */
+/* ---- aurora: the slow colour dance behind everything ---- */
+.aurora{position:absolute; left:-30%; right:-30%; height:72%; border-radius:50%;
+  filter:blur(clamp(50px, 6vw, 96px)); opacity:.22; will-change:transform;}
+.aurora-1{top:-14%;
+  background:linear-gradient(102deg, rgba(22,87,245,0) 8%, rgba(22,87,245,.55) 34%,
+    rgba(37,166,68,.34) 58%, rgba(240,160,32,.28) 74%, rgba(240,160,32,0) 92%);
+  animation:auroraA 38s ease-in-out infinite;}
+.aurora-2{bottom:-18%;
+  background:linear-gradient(258deg, rgba(122,57,187,0) 10%, rgba(122,57,187,.32) 30%,
+    rgba(22,87,245,.45) 54%, rgba(37,166,68,.3) 76%, rgba(37,166,68,0) 94%);
+  animation:auroraB 52s ease-in-out infinite;}
+@keyframes auroraA{
+  0%,100%{transform:translate3d(-4%,0,0) rotate(-6deg) scaleY(1);}
+  33%{transform:translate3d(3%,3%,0) rotate(3deg) scaleY(1.22);}
+  66%{transform:translate3d(7%,-2%,0) rotate(7deg) scaleY(.9);}
+}
+@keyframes auroraB{
+  0%,100%{transform:translate3d(5%,0,0) rotate(4deg) scaleY(1.1);}
+  40%{transform:translate3d(-4%,-4%,0) rotate(-4deg) scaleY(.84);}
+  70%{transform:translate3d(-7%,3%,0) rotate(-8deg) scaleY(1.16);}
+}
+/* each screen gets its own light temperature */
+.ambient{transition:filter 1.6s var(--ease);}
+/* iPad cause #3 — a `filter:hue-rotate()` on the ancestor of a `contain`ed,
+   blurred, composited subtree makes WebKit drop the whole layer. The per-view
+   tint now lives inside the renderer (Ambient.setView) where it costs nothing,
+   and the CSS tier tints the individual blobs instead of their container. */
+body.amb-css[data-view="practice"] .blob, body.amb-css[data-view="practice"] .aurora{filter:blur(clamp(30px,3.5vw,54px)) hue-rotate(-16deg);}
+body.amb-css[data-view="progress"] .blob, body.amb-css[data-view="progress"] .aurora{filter:blur(clamp(30px,3.5vw,54px)) hue-rotate(26deg);}
+body.amb-css[data-view="coach"] .blob, body.amb-css[data-view="coach"] .aurora{filter:blur(clamp(30px,3.5vw,54px)) hue-rotate(10deg);}
+body.amb-css[data-view="profile"] .blob, body.amb-css[data-view="profile"] .aurora{filter:blur(clamp(30px,3.5vw,54px)) hue-rotate(-30deg);}
+body.mood-thinking .aurora{opacity:.30; animation-duration:22s;}
+body.mood-focus .aurora{opacity:.09;}
+.ambient-grain{position:absolute; inset:0; opacity:.038; mix-blend-mode:multiply;
+  background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='140' height='140'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='3'/%3E%3C/filter%3E%3Crect width='140' height='140' filter='url(%23n)'/%3E%3C/svg%3E");}
+body.mood-thinking .ambient-sweep{opacity:.85; animation-duration:42s;}
+body.mood-focus .ambient-sweep{opacity:.22;}
+body.mood-thinking .blob{opacity:.22; filter:blur(clamp(42px,4vw,78px)) saturate(1.3);}
+body.mood-focus .blob{opacity:.08; filter:blur(clamp(60px,6vw,100px));}
+.ambient-ping{position:absolute; inset:0; opacity:0;
+  background:radial-gradient(circle at 50% 38%, var(--ping-color, rgba(22,87,245,.28)), transparent 62%);}
+.ambient-ping.play{animation:pingPulse 1.15s var(--ease) forwards;}
+@keyframes pingPulse{0%{opacity:0; transform:scale(.92);} 32%{opacity:1;} 100%{opacity:0; transform:scale(1.16);}}
+
+/* ------------------------------------------------------------------- 2. SHELL */
+/* no z-index here on purpose: the shell must not become a stacking context,
+   otherwise overlays inside it would be trapped below the navigation */
+.app{
+  position:relative;
+  flex:1; min-width:0; height:100%;
+  display:flex; flex-direction:column;
+}
+.mainnav{position:relative; z-index:2;}
+
+/* topbar — compact utility row on phones, page header on pointer-rich screens */
+.topbar{
+  flex-shrink:0;
+  display:flex; align-items:center; justify-content:space-between; gap:var(--sp-3);
+  padding:calc(var(--safe-t) + var(--sp-4)) calc(var(--gutter) + var(--safe-r)) var(--sp-3) calc(var(--gutter) + var(--safe-l));
+}
+.topbar-inner{
+  width:100%; max-width:var(--content-max); margin-inline:auto;
+  display:flex; align-items:center; justify-content:space-between; gap:var(--sp-3);
+}
+.topbar-title{font-size:var(--t-title); font-weight:700; line-height:1.3; min-width:0;
+  overflow:hidden; text-overflow:ellipsis; white-space:nowrap;}
+.topbar-right{display:flex; align-items:center; gap:var(--sp-3); flex-shrink:0;}
+.streak-chip{display:flex; align-items:center; gap:6px; background:var(--surface); border:1px solid var(--border);
+  border-radius:999px; padding:7px 12px; font-size:var(--t-caption); color:var(--text-dim); white-space:nowrap;}
+.streak-chip b{color:var(--text); font-weight:600;}
+.avatar-btn{width:clamp(34px,2.4vw + 28px,42px); aspect-ratio:1; border-radius:50%; background:var(--accent-dim);
+  color:var(--accent); display:flex; align-items:center; justify-content:center; font-weight:700;
+  font-size:var(--t-caption); cursor:pointer; border:1px solid var(--border); flex-shrink:0;
+  transition:background var(--dur-fast) ease;}
+
+/* ------------------------------------------------------- 4. VIEWS + SCROLLING
+   Each view is a flex column that owns its own scroll region. This replaces the
+   old "pad main by nav height and absolutely position the composer" approach,
+   so the dock can never overlap content and the coach composer can dock
+   naturally at any height. */
+main.main{flex:1; min-height:0; display:flex; overflow:hidden;}
+.view{display:none; flex:1; min-width:0; min-height:0; flex-direction:column;}
+.view.active{display:flex; animation:viewIn var(--dur-med) var(--ease);}
+/* transform-only entrance: if a throttled/background tab freezes the animation
+   mid-flight the view stays readable instead of getting stuck invisible */
+@keyframes viewIn{from{transform:translateY(6px);} to{transform:translateY(0);}}
+@keyframes fadeIn{from{opacity:0; transform:translateY(6px);} to{opacity:1; transform:translateY(0);}}
+.view-scroll{
+  flex:1; min-height:0; overflow-y:auto; -webkit-overflow-scrolling:touch; overscroll-behavior:contain;
+  padding:var(--sp-1) calc(var(--gutter) + var(--safe-r)) calc(var(--sp-6) + var(--safe-b)) calc(var(--gutter) + var(--safe-l));
+  scroll-padding-block-end:var(--sp-6);
+}
+.view-inner{width:100%; max-width:var(--content-max); margin-inline:auto;}
+.scroll-thin{scrollbar-width:none;}
+.scroll-thin::-webkit-scrollbar{width:0; height:0;}
+
+/* ------------------------------------------------------------- 3. NAVIGATION */
+/* Dock (phones + tablet portrait) — in normal flow, so it never overlaps. */
+.bottomnav{
+  flex-shrink:0; display:flex; align-self:stretch;
+  background:var(--topbar-bg, rgba(255,255,255,.92));
+  -webkit-backdrop-filter:blur(14px) saturate(1.2); -webkit-backdrop-filter:blur(14px) saturate(1.2); backdrop-filter:blur(14px) saturate(1.2);
+  border-top:1px solid var(--border);
+  padding:8px calc(6px + var(--safe-r)) calc(var(--safe-b) + 8px) calc(6px + var(--safe-l));
+}
+.nav-item{
+  flex:1; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:4px;
+  min-height:48px; padding:6px 2px; cursor:pointer; color:var(--text-faint);
+  background:none; border:none; border-radius:14px; font-family:inherit;
+  transition:color var(--dur-fast) ease, background var(--dur-fast) ease;
+}
+.nav-item svg{width:21px; height:21px; stroke:currentColor; fill:none; stroke-width:2;
+  stroke-linecap:round; stroke-linejoin:round; transition:stroke var(--dur-fast) ease;}
+.nav-item span{font-size:var(--t-micro); line-height:1;}
+.nav-item.active{color:var(--accent);}
+.nav-item.active svg{stroke:var(--accent);}
+
+/* Rail / sidebar (laptop, desktop, landscape phone) — same items, new composition. */
+.sidenav{
+  display:none; flex-direction:column; flex-shrink:0; height:100%;
+  width:var(--rail-w);
+  background:var(--surface); border-inline-end:1px solid var(--border);
+  padding:calc(var(--safe-t) + var(--sp-5)) var(--sp-3) var(--sp-4);
+  gap:2px; overflow-y:auto; scrollbar-width:none;
+}
+.sidenav::-webkit-scrollbar{width:0;}
+.sidenav-brand{
+  font-size:var(--t-title); font-weight:800; color:var(--text);
+  padding:6px 10px var(--sp-5); display:flex; align-items:center; gap:8px; white-space:nowrap;
+}
+/* the mark inherits the wordmark's colour instead of forcing the accent, so
+   `mono` has exactly one value to get right in every theme/accent pair */
+.brand-mark{color:var(--text); line-height:0; display:inline-grid; place-items:center; width:34px; height:34px; flex:none;}
+.brand-mark svg{width:30px; height:30px; display:block;}
+.brand-mark.lg-live{width:34px; height:34px;}
+.lg-live-box{width:34px; height:34px; display:block;}
+@media (min-width:1040px){ .brand-mark svg{width:32px; height:32px;} }
+.sidenav .nav-item{flex:0 0 auto; width:100%;}
+
+/* --------------------------------------------------------------- 5. PRIMITIVES */
+.section-label{font-size:var(--t-caption); color:var(--text-dim); margin:var(--sp-6) 2px var(--sp-3);
+  font-weight:500; display:flex; justify-content:space-between; align-items:center; gap:var(--sp-3);}
+.section-label:first-child{margin-top:var(--sp-2);}
+.panel > .section-label:first-child{margin-top:0;}
+
+.btn{border:none; cursor:pointer; font-family:inherit; border-radius:12px; font-size:var(--t-small);
+  font-weight:600; padding:12px 18px; min-height:44px;
+  transition:transform var(--dur-fast) ease, opacity var(--dur-fast) ease, background var(--dur-fast) ease;}
+.btn:active{transform:scale(.97);}
+.btn-primary{background:var(--accent); color:#fff; flex:1;}
+.btn-ghost{background:var(--surface-2); color:var(--text); border:1px solid var(--border);}
+.btn-block{width:100%;}
+.btn[disabled]{opacity:.4; pointer-events:none;}
+.btn-row{display:flex; flex-wrap:wrap; gap:var(--sp-3); margin-top:var(--sp-4);}
+.btn-row .btn{flex:1 1 min(100%, 190px);}
+
+.chip{background:var(--surface); border:1px solid var(--border); border-radius:999px;
+  padding:9px 15px; min-height:38px; display:inline-flex; align-items:center; gap:6px;
+  font-size:var(--t-caption); white-space:nowrap; color:var(--text-dim); cursor:pointer; flex-shrink:0;
+  transition:background var(--dur-fast), color var(--dur-fast), border-color var(--dur-fast);}
+.chip.active{background:var(--accent-dim); border-color:transparent; color:var(--accent); font-weight:600;}
+.action-chip{font-size:var(--t-caption); background:var(--surface-2); border:1px solid var(--border);
+  color:var(--text-dim); padding:7px 12px; border-radius:9px; cursor:pointer;
+  transition:background var(--dur-fast), color var(--dur-fast);}
+.action-chip.selected{background:var(--accent-dim); color:var(--accent); border-color:transparent;}
+.action-chip:active{background:var(--surface-3);}
+
+.panel{background:transparent; min-width:0;}
+.panel-card{background:var(--surface); border:1px solid var(--border); border-radius:var(--r-lg);
+  padding:var(--sp-5); min-width:0;}
+
+.stat-row{display:grid; grid-template-columns:repeat(auto-fit, minmax(92px, 1fr)); gap:var(--sp-3); margin-top:var(--sp-4);}
+.stat-card{background:var(--surface); border:1px solid var(--border); border-radius:var(--r-md);
+  padding:var(--sp-4) var(--sp-3); text-align:center; min-width:0;}
+.stat-num{font-size:var(--t-title); font-weight:700;}
+.stat-label{font-size:var(--t-micro); color:var(--text-dim); margin-top:4px;}
+
+.weak-item{display:flex; align-items:center; justify-content:space-between; gap:var(--sp-4);
+  padding:var(--sp-4) 4px; border-bottom:1px solid var(--border); cursor:pointer; border-radius:8px;
+  transition:background var(--dur-fast) ease;}
+.weak-item:last-child{border-bottom:none;}
+.weak-name{font-size:var(--t-small); font-weight:500;}
+.weak-meta{display:flex; align-items:center; gap:var(--sp-3);}
+.weak-pct{font-size:var(--t-caption); color:var(--bad); font-weight:600; min-width:34px; text-align:end;}
+.bar-track{width:clamp(56px, 8vw, 96px); height:5px; background:var(--surface-3); border-radius:99px;
+  position:relative; overflow:hidden;}
+.bar-fill{position:absolute; inset-inline-start:0; top:0; bottom:0; border-radius:99px; background:var(--bad);
+  transition:width var(--dur-slow) var(--ease);}
+.insight-dot{width:8px; height:8px; border-radius:50%; background:var(--accent); margin-top:6px;
+  flex-shrink:0; box-shadow:0 0 12px var(--accent-glow);}
+.badge{font-size:var(--t-micro); font-weight:600; padding:4px 9px; border-radius:99px; white-space:nowrap; flex-shrink:0;}
+.badge-new{background:var(--accent-dim); color:var(--accent);}
+.badge-recurring{background:var(--bad-dim); color:var(--bad);}
+.badge-improving{background:var(--warn-dim); color:var(--warn);}
+.badge-resolved{background:var(--good-dim); color:var(--good);}
+.lock-badge{background:var(--warn-dim); color:var(--warn); font-size:var(--t-micro); font-weight:700;
+  padding:3px 9px; border-radius:99px; flex-shrink:0;}
+.readiness-note{font-size:var(--t-caption); color:var(--text-faint); text-align:center; margin-top:var(--sp-3); line-height:1.85;}
+.switch{width:44px; height:26px; border-radius:99px; background:var(--surface-3); position:relative;
+  cursor:pointer; flex-shrink:0; transition:background var(--dur-fast);}
+.switch::after{content:""; position:absolute; top:3px; inset-inline-start:3px; width:20px; height:20px;
+  border-radius:50%; background:#fff; box-shadow:0 1px 3px rgba(0,0,0,.2); transition:inset-inline-start var(--dur-fast);}
+.switch.on{background:var(--accent);}
+.switch.on::after{inset-inline-start:21px;}
+
+/* composer — shared by home hero and coach dock */
+.composer{display:flex; align-items:center; gap:6px; background:var(--surface); border:1px solid var(--border);
+  border-radius:18px; padding:7px; padding-inline-start:16px; box-shadow:var(--shadow-soft);
+  transition:border-color var(--dur-fast), box-shadow var(--dur-fast);}
+.composer:focus-within{border-color:var(--accent); box-shadow:0 0 0 3px var(--accent-dim);}
+.composer input{flex:1; border:none; outline:none; background:transparent; font-family:inherit;
+  font-size:max(16px, var(--t-body)); color:var(--text); min-width:0;}
+.composer button{border:none; cursor:pointer; flex-shrink:0;}
+.composer-mic{width:38px; height:38px; border-radius:50%; background:transparent; color:var(--text-faint);
+  display:flex; align-items:center; justify-content:center; transition:color var(--dur-fast), background var(--dur-fast);}
+.composer-mic svg{width:18px; height:18px; stroke:currentColor;}
+.composer-send{width:38px; height:38px; border-radius:50%; background:var(--accent); color:#fff;
+  display:flex; align-items:center; justify-content:center; transition:opacity var(--dur-fast);}
+.composer-send svg{width:16px; height:16px; stroke:#fff;}
+.composer-send:disabled{opacity:.4;}
+
+/* --------------------------------------------------------------- ONBOARDING */
+.onboarding-overlay{position:fixed; inset:0; z-index:200; background:rgba(18,32,79,.5);
+  -webkit-backdrop-filter:blur(8px); backdrop-filter:blur(8px); display:flex; align-items:center; justify-content:center;
+  opacity:0; pointer-events:none; transition:opacity var(--dur-med) var(--ease);
+  padding:calc(var(--gutter) + var(--safe-t)) var(--gutter) calc(var(--gutter) + var(--safe-b));}
+.onboarding-overlay.open{opacity:1; pointer-events:auto;}
+.onboarding-card{width:min(420px, 100%); max-height:100%; overflow-y:auto; background:var(--surface);
+  border-radius:var(--r-xl); padding:var(--sp-6) var(--sp-5) var(--sp-5); text-align:center;
+  box-shadow:var(--shadow-lift); transform:translateY(14px) scale(.98); opacity:0;
+  transition:transform var(--dur-slow) var(--ease), opacity var(--dur-slow) var(--ease);}
+.onboarding-overlay.open .onboarding-card{transform:translateY(0) scale(1); opacity:1;}
+.onboarding-icon{width:clamp(52px,4vw + 42px,68px); aspect-ratio:1; border-radius:18px; background:var(--accent-dim);
+  display:flex; align-items:center; justify-content:center; margin:0 auto var(--sp-4);}
+.onboarding-icon svg{width:44%; height:44%; stroke:var(--accent);}
+.onboarding-title{font-size:var(--t-lead); font-weight:700; margin-bottom:var(--sp-2); line-height:1.6;}
+.onboarding-text{font-size:var(--t-small); color:var(--text-dim); line-height:1.9; margin-bottom:var(--sp-4);}
+.onboarding-name-input{width:100%; padding:13px 15px; border:1px solid var(--border); border-radius:12px;
+  font-family:inherit; font-size:max(16px, var(--t-small)); margin-bottom:var(--sp-4);
+  background:var(--surface-2); color:var(--text); outline:none;}
+.onboarding-name-input:focus{border-color:var(--accent);}
+.onboarding-dots{display:flex; justify-content:center; gap:6px; margin-bottom:var(--sp-5);}
+.onboarding-dot{width:6px; height:6px; border-radius:50%; background:var(--border);
+  transition:background var(--dur-fast), width var(--dur-fast);}
+.onboarding-dot.active{background:var(--accent); width:18px; border-radius:3px;}
+.onboarding-actions{display:flex; gap:var(--sp-3);}
+.onboarding-skip{font-size:var(--t-caption); color:var(--text-faint); margin-top:var(--sp-4); cursor:pointer;}
+
+/* --------------------------------------------------------------------- HOME */
+.home-grid{display:grid; gap:var(--sp-5); align-items:start;}
+.home-main{min-width:0;}
+.home-hero{text-align:center; padding:var(--sp-2) 0 0;}
+.engine-prog{display:inline-block; width:56px; height:4px; border-radius:99px; background:var(--surface-3); overflow:hidden; margin-inline-start:4px;}
+.engine-prog i{display:block; height:100%; width:0%; border-radius:99px; background:var(--accent); transition:width .45s var(--ease);}
+.home-status-pill[data-engine="model"] .home-status-dot{background:var(--accent);}
+.home-status-pill[data-engine="loading"] .home-status-dot{background:var(--warn);}
+.home-status-pill[data-engine="blocked"] .home-status-dot{background:var(--text-faint);}
+.home-status-pill{display:inline-flex; align-items:center; gap:7px; background:var(--surface);
+  border:1px solid var(--border); border-radius:999px; padding:7px 14px; font-size:var(--t-caption);
+  color:var(--text-dim); margin-bottom:var(--sp-5);}
+.home-status-dot{width:7px; height:7px; border-radius:50%; background:var(--good); box-shadow:0 0 0 3px var(--good-dim);}
+.home-orb{width:clamp(96px, 9vw + 56px, 132px); aspect-ratio:1; margin:0 auto var(--sp-4); border-radius:50%;
+  background:radial-gradient(circle at 34% 26%, var(--orb-hi, #fff) 0%, var(--surface) 46%, var(--accent-dim) 118%);
+  display:flex; align-items:center; justify-content:center;
+  box-shadow:0 0 0 1px var(--border), 0 24px 44px -22px var(--accent-glow); animation:breathe 5.5s ease-in-out infinite;}
+@keyframes breathe{0%,100%{transform:scale(1);} 50%{transform:scale(1.06);}}
+.home-greeting{font-size:var(--t-hero); font-weight:800; margin-bottom:6px; line-height:1.35;}
+.home-subgreeting{font-size:var(--t-small); color:var(--text-dim); line-height:1.85;
+  max-width:46ch; margin:0 auto var(--sp-5); cursor:pointer;}
+.home-suggest-row{display:flex; flex-wrap:wrap; justify-content:center; gap:var(--sp-2); margin-top:var(--sp-4);}
+.home-suggest-chip{white-space:nowrap; background:var(--surface); border:1px solid var(--border); border-radius:999px;
+  padding:9px 15px; font-size:var(--t-caption); color:var(--text-dim); cursor:pointer;
+  transition:background var(--dur-fast), border-color var(--dur-fast);}
+.starter-label{font-size:var(--t-caption); color:var(--text-dim); margin:var(--sp-6) 2px var(--sp-3); text-align:center;}
+.starter-grid{display:grid; grid-template-columns:repeat(auto-fit, minmax(var(--card-min), 1fr)); gap:var(--sp-3);}
+.starter-card{background:var(--surface); border:1px solid var(--border); border-radius:var(--r-md);
+  padding:var(--sp-4); text-align:center; cursor:pointer; display:flex; flex-direction:column;
+  align-items:center; gap:var(--sp-2); min-width:0;
+  transition:background var(--dur-fast), border-color var(--dur-fast), transform var(--dur-fast), box-shadow var(--dur-fast);}
+.starter-card:active{transform:scale(.97);}
+.starter-card.span-all{grid-column:1 / -1;}
+.starter-icon{width:clamp(38px,2vw + 32px,46px); aspect-ratio:1; border-radius:12px; display:flex;
+  align-items:center; justify-content:center; flex-shrink:0;}
+.starter-icon svg{width:42%; height:42%; stroke:#fff; fill:none; stroke-width:2; stroke-linecap:round; stroke-linejoin:round;}
+.starter-icon.c-explain{background:#8B5CF6;}
+.starter-icon.c-quiz{background:var(--accent);}
+.starter-icon.c-challenge{background:var(--good);}
+.starter-icon.c-mistakes{background:var(--warn);}
+.starter-icon.c-plan{background:#EC4899;}
+.starter-title{font-size:var(--t-caption); font-weight:600; line-height:1.5;}
+.starter-desc{font-size:var(--t-micro); color:var(--text-dim); line-height:1.65;}
+.continue-card{margin-top:var(--sp-5); background:var(--surface); border:1px solid var(--border);
+  border-radius:var(--r-md); padding:var(--sp-4); display:flex; align-items:center; gap:var(--sp-3);
+  cursor:pointer; transition:background var(--dur-fast), border-color var(--dur-fast);}
+.continue-icon{width:38px; height:38px; border-radius:11px; background:var(--accent-dim);
+  display:flex; align-items:center; justify-content:center; flex-shrink:0;}
+.continue-icon svg{width:17px; height:17px; stroke:var(--accent);}
+.continue-body{flex:1; min-width:0;}
+.continue-title{font-size:var(--t-caption); font-weight:600;}
+.continue-meta{font-size:var(--t-micro); color:var(--text-dim); margin-top:2px;}
+.continue-cta{font-size:var(--t-caption); font-weight:600; color:var(--accent); display:flex;
+  align-items:center; gap:4px; white-space:nowrap; flex-shrink:0;}
+
+/* side rail: hidden on phones, its data lives in the sheet-free right column later */
+.home-side{display:none; min-width:0;}
+.side-card{background:var(--surface); border:1px solid var(--border); border-radius:var(--r-lg); padding:var(--sp-5);}
+.side-title{font-size:var(--t-caption); font-weight:700; margin-bottom:var(--sp-2);
+  display:flex; justify-content:space-between; align-items:center;}
+.side-stat-row{display:flex; justify-content:space-between; align-items:center; gap:var(--sp-3);
+  padding:11px 0; border-bottom:1px solid var(--border); font-size:var(--t-caption); color:var(--text-dim);}
+.side-stat-row:last-of-type{border-bottom:none;}
+.side-stat-row span{min-width:0;}
+.side-stat-row b{color:var(--text); font-weight:600; white-space:nowrap;}
+.side-note{margin-top:var(--sp-4); background:var(--surface-2); border-radius:12px; padding:var(--sp-4);
+  font-size:var(--t-caption); line-height:1.85; color:var(--text-dim); display:flex; gap:9px;}
+.side-note .insight-dot{margin-top:5px;}
+
+/* ----------------------------------------------------------------- PRACTICE */
+.mode-grid{display:grid; grid-template-columns:repeat(auto-fit, minmax(var(--mode-min), 1fr)); gap:var(--sp-3);}
+.mode-card{background:var(--surface); border:1px solid var(--border); border-radius:var(--r-md);
+  padding:var(--sp-4); display:flex; align-items:center; gap:var(--sp-3); cursor:pointer; min-width:0;
+  transition:background var(--dur-fast), border-color var(--dur-fast), box-shadow var(--dur-fast), transform var(--dur-fast);}
+.mode-card:active{background:var(--surface-2); transform:scale(.99);}
+.mode-icon{width:clamp(40px,2vw + 34px,50px); aspect-ratio:1; border-radius:13px; background:var(--surface-3);
+  display:flex; align-items:center; justify-content:center; flex-shrink:0;}
+.mode-icon svg{width:44%; height:44%; stroke:var(--text-dim); fill:none; stroke-width:2; stroke-linecap:round;}
+.mode-card.featured{border-color:var(--accent-dim); background:linear-gradient(180deg, var(--surface), var(--surface));}
+.mode-card.featured .mode-icon{background:var(--accent-dim);}
+.mode-card.featured .mode-icon svg{stroke:var(--accent);}
+.mode-title{font-size:var(--t-small); font-weight:600;}
+.mode-desc{font-size:var(--t-caption); color:var(--text-dim); margin-top:2px;}
+.mode-text{flex:1; min-width:0;}
+
+/* -------------------------------------------------------------------- COACH */
+.coach-shell{flex:1; min-height:0; display:flex; flex-direction:column; gap:var(--sp-3);
+  padding:var(--sp-2) calc(var(--gutter) + var(--safe-r)) calc(var(--sp-3) + var(--safe-b)) calc(var(--gutter) + var(--safe-l));}
+.coach-modes{display:flex; flex-direction:column; min-width:0;}
+.coach-side-title{display:none; font-size:var(--t-caption); color:var(--text-dim); font-weight:600; margin-bottom:var(--sp-3);}
+.coach-chips{display:flex; gap:var(--sp-2); overflow-x:auto; padding-bottom:4px; scrollbar-width:none;}
+.coach-chips::-webkit-scrollbar{display:none;}
+.coach-thread{flex:1; min-height:0; display:flex; flex-direction:column; min-width:0;}
+#coachMessages{flex:1; min-height:0; overflow-y:auto; overscroll-behavior:contain; scrollbar-width:none;
+  padding:var(--sp-3) 2px var(--sp-4); display:flex; flex-direction:column; align-items:stretch;}
+#coachMessages::-webkit-scrollbar{width:0;}
+.msg{max-width:min(88%, 68ch); margin-bottom:var(--sp-3); font-size:var(--t-small); line-height:1.9;
+  animation:msgIn var(--dur-med) var(--ease);}
+@keyframes msgIn{from{opacity:0; transform:translateY(8px);} to{opacity:1; transform:translateY(0);}}
+.msg-user{margin-inline-start:auto; background:var(--surface-2); border-radius:14px 14px 3px 14px; padding:11px 14px;}
+.msg-ai{margin-inline-end:auto; background:var(--surface); border:1px solid var(--border);
+  border-radius:14px 14px 14px 3px; padding:13px 15px; box-shadow:var(--shadow-soft);}
+.msg-actions{display:flex; flex-wrap:wrap; gap:7px; margin-top:var(--sp-3);}
+.msg-ai{white-space:pre-wrap;}
+.msg-ai .msg-actions, .msg-ai .msg-trace{white-space:normal;}
+/* the reasoning trace — collapsed by default, one tap to open */
+.msg-trace{margin-top:var(--sp-3); border-top:1px dashed var(--border); padding-top:9px;}
+.trace-toggle{background:none; border:0; padding:0; cursor:pointer; display:inline-flex; align-items:center; gap:7px;
+  font-size:var(--t-micro); color:var(--text-faint); font-weight:600; text-align:start;}
+.trace-toggle:hover{color:var(--accent);}
+.trace-dot{width:6px; height:6px; border-radius:50%; background:var(--good); flex:0 0 6px;
+  box-shadow:0 0 0 3px var(--good-dim); animation:tracePulse 2.6s ease-in-out infinite;}
+@keyframes tracePulse{0%,100%{box-shadow:0 0 0 3px var(--good-dim);} 50%{box-shadow:0 0 0 6px transparent;}}
+.trace-body{max-height:0; overflow:hidden; opacity:0; margin-top:0;
+  transition:max-height var(--dur-med) var(--ease), opacity var(--dur-med) var(--ease), margin-top var(--dur-med) var(--ease);}
+.msg-trace.open .trace-body{max-height:420px; opacity:1; margin-top:8px;}
+.trace-row{display:flex; gap:8px; font-size:var(--t-micro); line-height:1.8; padding:3px 0;
+  border-bottom:1px solid var(--surface-3);}
+.trace-row:last-child{border-bottom:0;}
+.trace-row b{color:var(--text-dim); font-weight:700; flex:0 0 auto;}
+.trace-row span{color:var(--text-faint); min-width:0; overflow-wrap:anywhere;}
+.coach-thinking{display:flex; align-items:center; gap:8px; padding:10px 14px; background:var(--surface);
+  border:1px solid var(--border); border-radius:14px 14px 14px 3px; width:fit-content;
+  margin-bottom:var(--sp-3); box-shadow:var(--shadow-soft);}
+.coach-input{flex-shrink:0;}
+.coach-input input{font-size:max(16px, var(--t-body));}
+
+/* ----------------------------------------------------------------- PROGRESS */
+.progress-grid{display:grid; gap:var(--sp-5); align-items:start;}
+.subject-block{margin-bottom:var(--sp-5);}
+.subject-block:last-child{margin-bottom:0;}
+.subject-head{display:flex; justify-content:space-between; align-items:baseline; gap:var(--sp-3); margin-bottom:var(--sp-3);}
+.subject-name{font-size:var(--t-title); font-weight:700;}
+.subject-pct{font-size:var(--t-caption); color:var(--text-dim);}
+.topic-row{display:flex; align-items:center; gap:var(--sp-3); padding:9px 0;}
+.topic-name{font-size:var(--t-caption); color:var(--text-dim); flex:1; min-width:0;}
+.topic-bar{flex:0 1 clamp(72px, 14vw, 180px); height:6px; background:var(--surface-3); border-radius:99px;
+  position:relative; overflow:hidden;}
+.topic-fill{position:absolute; inset-inline-start:0; top:0; bottom:0; border-radius:99px;
+  transition:width var(--dur-slow) var(--ease);}
+.topic-pct{font-size:var(--t-caption); font-weight:600; min-width:36px; text-align:end;}
+#masteryMap{background:var(--surface); border:1px solid var(--border); border-radius:var(--r-md); padding:var(--sp-5);}
+.trend-box{background:var(--surface); border:1px solid var(--border); border-radius:var(--r-md); padding:var(--sp-5);}
+.trend-label{font-size:var(--t-caption); color:var(--text-dim); margin-bottom:var(--sp-3);}
+.trend-box svg{width:100%; height:clamp(90px, 14vh, 190px);}
+
+/* ------------------------------------------------------------------ PROFILE */
+.profile-grid{display:grid; gap:var(--sp-5); align-items:start;}
+.profile-hero{text-align:center; padding:var(--sp-6) var(--sp-5); border-radius:var(--r-lg);}
+.profile-avatar{width:clamp(56px,4vw + 46px,76px); aspect-ratio:1; border-radius:50%; background:var(--accent-dim);
+  display:flex; align-items:center; justify-content:center; margin:0 auto var(--sp-3);
+  font-size:var(--t-h2); font-weight:700; color:var(--accent);}
+.profile-name{font-size:var(--t-title); font-weight:700; margin-bottom:2px; cursor:pointer;}
+.profile-sub{font-size:var(--t-caption); color:var(--text-dim);}
+.settings-row{display:flex; justify-content:space-between; align-items:center; gap:var(--sp-4);
+  padding:var(--sp-4) 4px; border-bottom:1px solid var(--border); border-radius:8px;}
+.settings-row:last-of-type{border-bottom:none;}
+.settings-label{font-size:var(--t-small); font-weight:500;}
+.settings-desc{font-size:var(--t-micro); color:var(--text-dim); margin-top:2px;}
+.beta-note{font-size:var(--t-micro); color:var(--text-faint); line-height:1.9; text-align:center;
+  margin:var(--sp-6) 4px var(--sp-3); max-width:70ch; margin-inline:auto;}
+
+/* ------------------------------------------------ 7. SHEETS ↔ DIALOGS */
+.modal-overlay{position:fixed; inset:0; z-index:70; background:rgba(9,17,44,.55);
+  display:flex; justify-content:center; align-items:flex-end;
+  opacity:0; pointer-events:none; transition:opacity var(--dur-med) ease;
+  padding:0; -webkit-backdrop-filter:blur(2px); backdrop-filter:blur(2px);}
+.modal-overlay.open{opacity:1; pointer-events:auto;}
+.modal-sheet{
+  width:100%; max-width:var(--sheet-max); max-height:min(92dvh, 100%); overflow-y:auto;
+  background:var(--bg); border:1px solid var(--border); border-bottom:none;
+  border-radius:var(--r-lg) var(--r-lg) 0 0;
+  padding:var(--sp-3) calc(var(--gutter) + var(--safe-r)) calc(var(--safe-b) + var(--sp-6)) calc(var(--gutter) + var(--safe-l));
+  transform:translateY(3%); transition:transform var(--dur-med) var(--ease);
+  scrollbar-width:thin;
+}
+.modal-overlay.open .modal-sheet{transform:translateY(0);}
+/* drag grip — a touch affordance, so it only exists in the sheet composition */
+.modal-sheet::before{content:""; display:block; width:42px; height:4px; border-radius:99px;
+  background:var(--border); margin:2px auto var(--sp-3);}
+.modal-head{display:flex; justify-content:space-between; align-items:center; gap:var(--sp-3); margin-bottom:var(--sp-4);}
+.sheet-title{font-size:var(--t-title); font-weight:700; color:var(--text);}
+.qmeta{font-size:var(--t-caption); color:var(--text-dim); line-height:1.7;}
+.qmeta b{color:var(--text);}
+.close-x{width:34px; height:34px; border-radius:50%; background:var(--surface); border:1px solid var(--border);
+  display:flex; align-items:center; justify-content:center; cursor:pointer; color:var(--text-dim);
+  font-size:var(--t-caption); flex-shrink:0; transition:background var(--dur-fast);}
+.qprogress{height:4px; background:var(--surface-3); border-radius:99px; margin-bottom:var(--sp-5); overflow:hidden;}
+.qprogress-fill{height:100%; background:var(--accent); border-radius:99px; transition:width var(--dur-med) ease;}
+.qtext{font-size:var(--t-lead); line-height:1.95; font-weight:500; margin-bottom:var(--sp-4); max-width:72ch;}
+.opt{border:1px solid var(--border); background:var(--surface); border-radius:13px; padding:14px 15px;
+  margin-bottom:var(--sp-3); font-size:var(--t-small); line-height:1.7; cursor:pointer; display:flex;
+  align-items:center; gap:11px; transition:border-color var(--dur-fast), background var(--dur-fast);}
+.opt-letter{width:26px; height:26px; border-radius:8px; background:var(--surface-3); display:flex;
+  align-items:center; justify-content:center; font-size:var(--t-caption); font-weight:600;
+  flex-shrink:0; color:var(--text-dim);}
+.opt.selected{border-color:var(--accent); background:var(--accent-dim);}
+.opt.selected .opt-letter{background:var(--accent); color:#fff;}
+.opt.correct{border-color:var(--good); background:var(--good-dim);}
+.opt.correct .opt-letter{background:var(--good); color:#fff;}
+.opt.incorrect{border-color:var(--bad); background:var(--bad-dim);}
+.opt.incorrect .opt-letter{background:var(--bad); color:#fff;}
+.feedback{display:none; margin-top:var(--sp-2);}
+.feedback.show{display:block; animation:fadeIn var(--dur-med) ease;}
+.result-tag{display:inline-flex; align-items:center; gap:7px; font-size:var(--t-caption); font-weight:700;
+  padding:8px 14px; border-radius:999px; margin-bottom:var(--sp-4);}
+.result-tag.wrong{background:var(--bad-dim); color:var(--bad);}
+.result-tag.right{background:var(--good-dim); color:var(--good);}
+.fb-block{margin-bottom:var(--sp-4);}
+.fb-label{font-size:var(--t-caption); color:var(--text-dim); margin-bottom:6px; font-weight:500;}
+.fb-text{font-size:var(--t-small); line-height:1.9;}
+.fb-insight{background:var(--surface); border:1px solid var(--border); border-radius:13px; padding:var(--sp-4);
+  display:flex; gap:10px; margin-bottom:var(--sp-4);}
+.fb-actions{display:flex; flex-wrap:wrap; gap:var(--sp-2); margin-top:4px;}
+.premium-feature{font-size:var(--t-small); padding:9px 0; color:var(--text-dim);}
+.plan-price-card{border:1px solid var(--border); background:var(--surface); border-radius:var(--r-md);
+  padding:var(--sp-4); margin-bottom:var(--sp-3); display:flex; justify-content:space-between;
+  align-items:center; gap:var(--sp-3); cursor:pointer; transition:border-color var(--dur-fast), background var(--dur-fast);}
+.plan-price-card.selected{border-color:var(--accent); background:var(--accent-dim);}
+.price-name{font-size:var(--t-small); font-weight:600;}
+.price-desc{font-size:var(--t-micro); color:var(--text-dim); margin-top:2px;}
+.price-amount{font-size:var(--t-caption); font-weight:600;}
+.price-radio{width:20px; height:20px; border-radius:50%; border:2px solid var(--border); flex-shrink:0;}
+.plan-price-card.selected .price-radio{border-color:var(--accent);
+  background:radial-gradient(circle, var(--accent) 40%, transparent 42%);}
+.price-side{display:flex; align-items:center; gap:var(--sp-3);}
+
+/* --------------------------------------- FULL-SCREEN TASK SURFACES (screens) */
+.screen-overlay{position:fixed; inset:0; z-index:60; display:flex; justify-content:center; align-items:stretch;
+  background:var(--bg); opacity:0; pointer-events:none; transform:translateY(14px);
+  transition:opacity .22s ease, transform .22s ease;}
+.screen-overlay.open{opacity:1; pointer-events:auto; transform:translateY(0);}
+.screen-inner{width:100%; max-width:var(--content-max); display:flex; flex-direction:column;
+  height:100%; background:var(--bg); min-width:0;}
+.screen-head{display:flex; align-items:center; gap:var(--sp-3); flex-shrink:0;
+  padding:calc(var(--safe-t) + var(--sp-4)) calc(var(--gutter) + var(--safe-r)) var(--sp-4) calc(var(--gutter) + var(--safe-l));
+  border-bottom:1px solid var(--border);}
+.screen-head-text{min-width:0; flex:1;}
+.back-btn{width:36px; height:36px; border-radius:50%; background:var(--surface); border:1px solid var(--border);
+  display:flex; align-items:center; justify-content:center; cursor:pointer; color:var(--text-dim);
+  flex-shrink:0; font-size:var(--t-small); transition:background var(--dur-fast);}
+.screen-title{font-size:var(--t-title); font-weight:700;}
+.screen-sub{font-size:var(--t-caption); color:var(--text-dim); margin-top:2px;}
+.screen-body{flex:1; min-height:0; overflow-y:auto; -webkit-overflow-scrolling:touch; overscroll-behavior:contain;
+  padding:var(--sp-4) calc(var(--gutter) + var(--safe-r)) calc(var(--sp-7) + var(--safe-b)) calc(var(--gutter) + var(--safe-l));}
+.screen-grid{display:grid; gap:var(--sp-5); align-items:start;}
+.timer-box{display:flex; align-items:center; gap:7px; background:var(--surface); border:1px solid var(--border);
+  border-radius:99px; padding:8px 15px; font-size:var(--t-caption); font-weight:600; white-space:nowrap;}
+
+.pattern-card{background:var(--surface); border:1px solid var(--border); border-radius:var(--r-md);
+  padding:var(--sp-4); margin-bottom:var(--sp-3); cursor:pointer; min-width:0;
+  transition:background var(--dur-fast), border-color var(--dur-fast);}
+.pattern-head{display:flex; justify-content:space-between; align-items:flex-start; gap:var(--sp-3); margin-bottom:8px;}
+.pattern-title{font-size:var(--t-small); font-weight:600; line-height:1.7;}
+.pattern-freq{font-size:var(--t-caption); color:var(--text-dim);}
+#patternList{min-width:0;}
+
+.plan-tabs{display:flex; gap:var(--sp-2); margin-bottom:var(--sp-5); background:var(--surface-3);
+  padding:4px; border-radius:14px;}
+.plan-tab{flex:1; text-align:center; padding:10px 8px; border-radius:10px; font-size:var(--t-caption);
+  background:transparent; border:none; color:var(--text-dim); cursor:pointer; min-height:42px;
+  display:flex; align-items:center; justify-content:center; transition:background var(--dur-fast), color var(--dur-fast);}
+.plan-tab.active{background:var(--surface); color:var(--accent); font-weight:600; box-shadow:var(--shadow-soft);}
+.plan-pane{display:none;}
+.plan-pane.active{display:block;}
+.plan-item{display:flex; align-items:center; gap:var(--sp-3); padding:var(--sp-4) 0; border-bottom:1px solid var(--border);}
+.plan-check{width:24px; height:24px; border-radius:50%; border:2px solid var(--border); flex-shrink:0;
+  display:flex; align-items:center; justify-content:center; font-size:var(--t-micro);}
+.plan-check.done{background:var(--good); border-color:var(--good); color:#fff;}
+.plan-item-title{font-size:var(--t-small); font-weight:500;}
+.plan-item-meta{font-size:var(--t-caption); color:var(--text-dim); margin-top:2px;}
+.countdown-box{text-align:center; padding:var(--sp-6) 0 var(--sp-4);}
+.countdown-num{font-size:var(--t-display); font-weight:800; color:var(--accent); line-height:1;}
+.countdown-label{font-size:var(--t-caption); color:var(--text-dim); margin-top:var(--sp-2);}
+.priority-row{display:flex; justify-content:space-between; align-items:center; gap:var(--sp-3);
+  padding:11px 0; border-bottom:1px solid var(--border); font-size:var(--t-caption);}
+.priority-row:last-child{border-bottom:none;}
+
+.exam-state{display:none;}
+.exam-state.active{display:block;}
+.exam-layout{display:grid; gap:var(--sp-5); align-items:start;}
+.exam-side{display:flex; flex-direction:column; gap:var(--sp-3); min-width:0;}
+.exnav-grid{display:grid; grid-template-columns:repeat(auto-fit, minmax(40px, 1fr)); gap:var(--sp-2); margin:var(--sp-3) 0;}
+.exnav-item{aspect-ratio:1; border-radius:10px; background:var(--surface); border:1px solid var(--border);
+  display:flex; align-items:center; justify-content:center; font-size:var(--t-caption); color:var(--text-dim);
+  cursor:pointer; transition:background var(--dur-fast), border-color var(--dur-fast);}
+.exnav-item.answered{background:var(--accent-dim); color:var(--accent); border-color:transparent;}
+.exnav-item.current{border-color:var(--accent); border-width:2px; color:var(--text);}
+.exnav-item.flagged{border-color:var(--warn); color:var(--warn);}
+.result-score{text-align:center; padding:var(--sp-5) 0;}
+.result-score-num{font-size:var(--t-display); font-weight:800; line-height:1;}
+.result-score-label{font-size:var(--t-caption); color:var(--text-dim); margin-top:6px;}
+
+/* -------------------------------------------------------------------- TOAST */
+.toast{position:fixed; z-index:90;
+  bottom:calc(var(--nav-h) + var(--safe-b) + var(--sp-4));
+  inset-inline-start:50%; transform:translateX(50%) translateY(8px);
+  background:var(--surface-3); border:1px solid var(--border); border-radius:12px; padding:12px 18px;
+  font-size:var(--t-caption); color:var(--text-dim); display:flex; align-items:center; gap:9px;
+  opacity:0; pointer-events:none; transition:opacity .25s ease, transform .25s ease;
+  max-width:min(92vw, 420px);}
+.toast.show{opacity:1; transform:translateX(50%) translateY(0);}
+.toast-dot{width:7px; height:7px; border-radius:50%; background:var(--accent);
+  animation:pulse 1s infinite ease-in-out; flex-shrink:0;}
+@keyframes pulse{0%,100%{opacity:.4} 50%{opacity:1}}
+
+/* ==========================================================================
+   8. DEVICE COMPOSITIONS
+   Breakpoints are set where a composition stops being balanced, not by convention:
+   · 420  small phone → large phone: tiles can hold two readable columns
+   · 600  large phone/foldable-open: starter tiles gain a third column
+   · 700  small tablet: sheets stop being thumb-reach sheets, become dialogs
+   · 900  tablet: two-column compositions, screens become panels
+   · 1040 tablet-landscape/small laptop: dock → side rail
+   · 1280 laptop: rail → labelled sidebar, home/coach gain side regions
+   · 1600 desktop: measure caps, secondary regions widen
+   · 1920 ultrawide: layout stops growing, gutters absorb the rest
+   ========================================================================== */
+
+/* ------------------------------------------------ REGION-LEVEL COMPOSITIONS
+   Sub-layouts inside overlay screens. They start as single columns and are
+   promoted to real multi-region compositions by the breakpoints below. */
+.mistake-main{min-width:0;}
+.mistake-side{min-width:0;}
+.mistake-side:has(#calibrationCard[style*="none"]){display:none;}
+.exam-intro-card, .exam-results-body{max-width:var(--content-max); margin-inline:auto;}
+.exam-results-grid > .fb-block{min-width:0;}
+.premium-grid{display:grid; gap:0 var(--sp-6);}
+.premium-grid > *{min-width:0;}
+.conf-chips{margin-bottom:var(--sp-4);}
+
+/* small phone → large phone */
+@media (min-width:420px){
+  :root{ --card-min:132px; }
+}
+
+/* large phone / unfolded foldable */
+@media (min-width:600px){
+  :root{ --card-min:150px; --content-max:min(680px, 100%); }
+  .starter-card.span-all{grid-column:auto;}
+  .home-suggest-row{justify-content:center;}
+}
+
+/* small tablet — bottom sheets become centred dialogs, dock starts floating */
+@media (min-width:700px){
+  /* Tile floor grows with the measure so the starter grid settles on three
+     roomy columns instead of four cramped ones with an orphan row. */
+  :root{ --nav-h:78px; --sheet-max:min(600px, 92vw); --card-min:190px; }
+  .modal-overlay{align-items:center; padding:var(--gutter);}
+  .modal-sheet{border-radius:var(--r-xl); border-bottom:1px solid var(--border);
+    max-height:min(86dvh, 100%); box-shadow:var(--shadow-lift);
+    padding:var(--sp-5) var(--sp-5) var(--sp-6); transform:translateY(12px) scale(.99);}
+  .modal-overlay.open .modal-sheet{transform:translateY(0) scale(1);}
+  .modal-sheet::before{display:none;}
+  .bottomnav{align-self:center; width:min(560px, 100%); border:1px solid var(--border);
+    border-radius:var(--r-lg); margin:var(--sp-2) auto calc(var(--safe-b) + var(--sp-3));
+    padding:8px 10px; box-shadow:var(--shadow-lift); background:var(--topbar-bg, rgba(255,255,255,.86));}
+  .premium-grid{grid-template-columns:repeat(auto-fit, minmax(240px, 1fr));}
+  .conf-chips{flex-wrap:wrap; overflow:visible;}
+  .nav-item{border-radius:12px;}
+  .nav-item.active{background:var(--accent-dim);}
+}
+
+/* tablet portrait — real two-column compositions */
+@media (min-width:900px){
+  :root{ --content-max:min(880px, 100%); --card-min:170px; --mode-min:280px; --sheet-max:min(680px, 88vw); }
+  .home-grid{grid-template-columns:minmax(0, 1.5fr) minmax(260px, 1fr); column-gap:var(--sp-6);}
+  .home-side{display:block; position:sticky; top:0;}
+  .home-hero{text-align:start;}
+  .home-hero .home-orb{margin-inline:0;}
+  .home-subgreeting{margin-inline:0;}
+  .home-suggest-row{justify-content:flex-start;}
+  .starter-label{text-align:start;}
+  .progress-grid{grid-template-columns:repeat(auto-fit, minmax(340px, 1fr)); column-gap:var(--sp-6);}
+  .profile-grid{grid-template-columns:repeat(auto-fit, minmax(320px, 1fr)); column-gap:var(--sp-6);}
+  .profile-hero-wrap{grid-column:1 / -1;}
+  .profile-hero{display:flex; align-items:center; gap:var(--sp-5); text-align:start; padding:var(--sp-5) var(--sp-6);}
+  .profile-hero .profile-avatar{margin:0;}
+  /* screens become large panels instead of hijacking the whole viewport */
+  .screen-overlay{background:rgba(9,17,44,.5); align-items:center; padding:clamp(16px, 3vh, 48px) var(--gutter);
+    -webkit-backdrop-filter:blur(3px); backdrop-filter:blur(3px);}
+  /* height follows content up to a cap, so a short panel (study plan) is a
+     compact dialog while a long one (mistake lab) fills the available height */
+  .screen-inner{max-width:min(1000px, 100%); height:auto; max-height:min(880px, 100%);
+    border:1px solid var(--border);
+    border-radius:var(--r-xl); overflow:hidden; box-shadow:var(--shadow-lift);}
+  .screen-body{padding-bottom:var(--sp-6);}
+  .exam-layout{grid-template-columns:minmax(0, 1.6fr) minmax(230px, 300px); column-gap:var(--sp-6);}
+  .exam-side{position:sticky; top:0;}
+  .exam-side .btn{width:100%;}
+  .mistake-grid{grid-template-columns:minmax(0, 1.5fr) minmax(240px, 320px);}
+  /* no calibration data yet → collapse back to one column instead of a void */
+  .mistake-grid:has(#calibrationCard[style*="none"]){grid-template-columns:minmax(0, 1fr);}
+  #calibrationCard{position:sticky; top:0; background:var(--surface); border:1px solid var(--border);
+    border-radius:var(--r-lg); padding:var(--sp-5);}
+  .plan-body{max-width:760px;}
+}
+
+/* tablet landscape / small laptop — dock becomes a side rail */
+@media (min-width:1040px){
+  :root{ --nav-h:0px; --rail-w:92px; --content-max:min(900px, 100%); }
+  body{background:radial-gradient(1000px 560px at 60% -10%, var(--accent-dim), transparent 60%), var(--frame-bg, #E9EBF1);}
+  .sidenav{display:flex; align-items:stretch;}
+  .bottomnav{display:none;}
+  .sidenav .nav-item{flex-direction:column; gap:6px; padding:11px 4px; min-height:60px;}
+  .sidenav .nav-item span{font-size:var(--t-micro);}
+  .sidenav-brand{justify-content:center; padding-inline:0; font-size:var(--t-h2);}
+  .brand-word{display:none;}
+  .app{background:var(--bg); border-inline-start:none;}
+  .topbar{padding-block:calc(var(--safe-t) + var(--sp-5)) var(--sp-3);}
+}
+
+/* laptop — labelled sidebar, side regions, desktop chrome */
+@media (min-width:1280px){
+  :root{ --rail-w:252px; --content-max:min(1100px, 100%); --card-min:180px; --sheet-max:min(720px, 80vw); }
+  .sidenav{padding-inline:var(--sp-3);}
+  .sidenav-brand{justify-content:flex-start; padding-inline:12px; font-size:var(--t-title);}
+  .brand-word{display:inline;}
+  .sidenav .nav-item{flex-direction:row; justify-content:flex-start; gap:13px; padding:12px 13px;
+    border-radius:12px; min-height:48px;}
+  .sidenav .nav-item span{font-size:var(--t-small); font-weight:500;}
+  .sidenav .nav-item svg{width:20px; height:20px;}
+  .sidenav .nav-item.active{background:var(--accent-dim);}
+
+  .home-grid{grid-template-columns:minmax(0, 1.6fr) minmax(300px, 380px); column-gap:var(--sp-7);}
+  .starter-grid{gap:var(--sp-4);}
+  .mode-card{padding:var(--sp-5);}
+
+  /* coach: the mode chips move from a horizontal scroller to a vertical control column */
+  .coach-shell{flex-direction:row; gap:var(--sp-6); padding-block:var(--sp-4) var(--sp-4);}
+  .coach-modes{flex:0 0 240px; background:var(--surface); border:1px solid var(--border);
+    border-radius:var(--r-lg); padding:var(--sp-5); align-self:start; max-height:100%; overflow-y:auto;}
+  .coach-side-title{display:block;}
+  .coach-chips{flex-direction:column; overflow:visible; gap:var(--sp-2); padding:0;}
+  .coach-chips .chip{width:100%; justify-content:flex-start; border-radius:12px; padding:11px 14px;}
+  .coach-thread{background:var(--surface); border:1px solid var(--border); border-radius:var(--r-lg);
+    padding:var(--sp-4) var(--sp-5) var(--sp-4); box-shadow:var(--shadow-soft);}
+  #coachMessages{padding-inline:var(--sp-2);}
+  .msg{max-width:min(76%, 72ch);}
+  .msg-ai{box-shadow:none; background:var(--surface-2); border-color:transparent;}
+
+  .progress-grid{column-gap:var(--sp-7);}
+  .profile-grid{grid-template-columns:repeat(2, minmax(0, 1fr)); column-gap:var(--sp-7);}
+  /* desktop toast: corner notification instead of a thumb-level pill */
+  .toast{inset-inline-start:auto; inset-inline-end:var(--sp-6); bottom:var(--sp-6);
+    transform:translateY(8px); box-shadow:var(--shadow-lift); background:var(--surface);}
+  .toast.show{transform:translateY(0);}
+}
+
+/* desktop — cap the measure, let secondary regions breathe */
+@media (min-width:1600px){
+  :root{ --rail-w:268px; --content-max:min(1280px, 100%); --card-min:200px; --mode-min:320px; }
+  .home-grid{grid-template-columns:minmax(0, 1.7fr) minmax(340px, 420px);}
+  .progress-grid{grid-template-columns:repeat(auto-fit, minmax(420px, 1fr));}
+  .screen-inner{max-width:min(1180px, 100%);}
+  .qtext{font-size:var(--t-lead);}
+}
+
+/* ultrawide — stop growing, keep balance */
+@media (min-width:1920px){
+  :root{ --content-max:1400px; --gutter:clamp(26px, 3vw, 56px); }
+  .home-grid{grid-template-columns:minmax(0, 1.55fr) minmax(380px, 460px);}
+  .coach-modes{flex-basis:280px;}
+  .msg{max-width:min(64%, 76ch);}
+}
+
+/* --------------------------------------------------- ORIENTATION + HEIGHT */
+/* Landscape phones and very short windows: vertical space is the scarce axis,
+   so navigation moves to the side and the hero compresses instead of scrolling. */
+@media (max-height:560px) and (orientation:landscape){
+  :root{ --nav-h:0px; --rail-w:74px; }
+  .sidenav{display:flex; padding-block:var(--sp-3);}
+  .sidenav-brand{display:none;}
+  .sidenav .nav-item{flex-direction:column; gap:4px; padding:8px 2px; min-height:46px;}
+  .sidenav .nav-item span{font-size:9.5px;}
+  .bottomnav{display:none;}
+  .topbar{padding-block:var(--sp-3) 6px;}
+  .home-orb{display:none;}
+  .home-status-pill{margin-bottom:var(--sp-3);}
+  .home-greeting{font-size:var(--t-title);}
+  .home-subgreeting{margin-bottom:var(--sp-3);}
+  .home-hero{padding-top:0;}
+  .starter-label{margin-block:var(--sp-4) var(--sp-2);}
+  .countdown-box{padding-block:var(--sp-3);}
+  .screen-inner{height:auto; max-height:100%;}
+}
+@media (max-height:560px) and (orientation:landscape) and (min-width:840px){
+  .home-grid{grid-template-columns:minmax(0, 1.4fr) minmax(240px, 1fr); column-gap:var(--sp-5);}
+  .home-side{display:block;}
+  .home-hero{text-align:start;}
+  .home-hero .home-orb{margin-inline:0;}
+  .home-subgreeting{margin-inline:0;}
+  .home-suggest-row{justify-content:flex-start;}
+}
+/* short laptop windows: trim vertical rhythm rather than clipping controls */
+@media (min-width:1040px) and (max-height:760px){
+  :root{ --sp-6:22px; --sp-7:28px; }
+  .home-orb{width:clamp(56px, 4vw + 40px, 72px);}
+  .sidenav-brand{padding-bottom:var(--sp-4);}
+}
+/* very small phones: drop non-essential words before shrinking touch targets */
+@media (max-width:379px){
+  .streak-word{display:none;}
+  .topbar{padding-inline:calc(var(--gutter) + var(--safe-r) - 2px) calc(var(--gutter) + var(--safe-l) - 2px);}
+  .nav-item span{font-size:10px;}
+}
+
+/* --------------------------------------------- CONTAINER-LEVEL RESPONSIVENESS
+   Components react to their own region, so a card behaves correctly even when a
+   wide viewport gives it a narrow column. */
+.home-main, .home-side, .panel, .mistake-main, .exam-main, .exam-results-body,
+.plan-body, .coach-thread{container-type:inline-size;}
+@container (max-width:380px){
+  .starter-grid{grid-template-columns:repeat(auto-fit, minmax(120px, 1fr));}
+  .mode-card{gap:var(--sp-2);}
+  .side-stat-row{flex-direction:column; align-items:flex-start; gap:2px;}
+  .continue-cta{display:none;}
+}
+@container (min-width:560px){
+  .plan-columns{columns:2; column-gap:var(--sp-6);}
+  .plan-columns .plan-item{break-inside:avoid;}
+}
+@container (min-width:640px){
+  .mode-card.featured{grid-column:1 / -1;}
+  .mistake-main #patternList{display:grid; grid-template-columns:repeat(auto-fit, minmax(280px, 1fr)); gap:var(--sp-3);}
+  .mistake-main #patternList .pattern-card{margin-bottom:0;}
+  .exam-results-grid{display:grid; grid-template-columns:repeat(auto-fit, minmax(240px, 1fr)); gap:0 var(--sp-5);}
+}
+
+/* ------------------------------------------------- INPUT MODALITY + MOTION */
+@media (hover:hover) and (pointer:fine){
+  .nav-item:hover{color:var(--text); background:var(--surface-2);}
+  .nav-item.active:hover{color:var(--accent);}
+  .starter-card:hover, .mode-card:hover, .weak-item:hover, .pattern-card:hover, .continue-card:hover,
+  .plan-price-card:hover, .settings-row:hover{background:var(--surface-2); border-color:var(--accent-dim);}
+  .starter-card:hover, .mode-card:hover{box-shadow:var(--shadow-soft); transform:translateY(-1px);}
+  .chip:hover, .home-suggest-chip:hover{border-color:var(--accent-dim); background:var(--surface-2);}
+  .opt:hover{border-color:var(--accent-dim);}
+  .action-chip:hover{background:var(--surface-3);}
+  .btn-ghost:hover{background:var(--surface-3);}
+  .btn-primary:hover{opacity:.92;}
+  .close-x:hover, .back-btn:hover, .avatar-btn:hover{background:var(--surface-2);}
+  .composer-mic:hover{color:var(--text-dim); background:var(--surface-2);}
+  .exnav-item:hover{border-color:var(--accent-dim);}
+  /* mouse users get real scrollbars where content scrolls */
+  .view-scroll, .screen-body, #coachMessages, .modal-sheet{scrollbar-width:thin; scrollbar-color:var(--border) transparent;}
+  .view-scroll::-webkit-scrollbar, .screen-body::-webkit-scrollbar,
+  #coachMessages::-webkit-scrollbar, .modal-sheet::-webkit-scrollbar{width:10px; height:10px;}
+  .view-scroll::-webkit-scrollbar-thumb, .screen-body::-webkit-scrollbar-thumb,
+  #coachMessages::-webkit-scrollbar-thumb, .modal-sheet::-webkit-scrollbar-thumb{
+    background:var(--border); border-radius:99px; border:3px solid transparent; background-clip:content-box;}
+}
+@media (pointer:coarse){
+  .nav-item{min-height:52px;}
+  .chip{min-height:42px; padding-inline:16px;}
+  .action-chip{padding:9px 14px;}
+  .close-x, .back-btn{width:40px; height:40px;}
+  .weak-item, .settings-row{padding-block:var(--sp-4);}
+}
+:focus-visible{outline:2px solid var(--accent); outline-offset:2px; border-radius:8px;}
+.nav-item:focus-visible{outline-offset:-3px;}
+/* ============================================================ MARK LOADER
+   The signature brand loop: think (closed skull, mark turning) -> the mind
+   hinges open -> a sprout grows -> "Mark." is written -> everything reverses
+   -> loop. Pure CSS keyframes over inline SVG, one --loop clock. */
+.cs-loader{
+  --mz:120px;
+  width:var(--mz); height:var(--mz); flex:none; line-height:0;
+  display:flex; align-items:center; justify-content:center;
+}
+/* the artwork is injected into a shadow root by caspier-mark.js, so it runs
+   from file:// and costs one document instead of one per loader */
+.cs-loader .cs-host, .cs-stage .cs-host{
+  width:100%; height:100%; display:block; pointer-events:none;
+}
+.cs-loader .cs-host:not([data-mounted]){opacity:0;}
+.cs-loader .cs-host{opacity:1; transition:opacity .32s var(--ease);}
+.cs-loader.is-sm{--mz:42px;}
+.cs-loader.is-md{--mz:88px;}
+.cs-loader.is-orb{--mz:84%;}
+.cs-loader.is-brand{--mz:34px;}
+.cs-loader.is-lg{--mz:clamp(128px, 22vw, 200px);}
+/* the boot stage shows the whole lock-up, wordmark and all */
+.cs-stage{width:min(88vw, 700px); aspect-ratio:26/15; max-height:58vh;}
+/* loader blocks used inside panels, lists and sheets */
+.cs-block{display:flex; flex-direction:column; align-items:center; justify-content:center;
+  gap:var(--sp-2); padding:var(--sp-5) var(--sp-3); text-align:center; min-height:180px;}
+.exam-move{display:flex; gap:10px; margin-top:var(--sp-4);}
+.exam-move .btn{flex:1;}
+.exam-move .btn[disabled]{opacity:.4; pointer-events:none;}
+.exnav-item.flagged{box-shadow:inset 0 0 0 2px var(--warn);}
+.exam-review-row{display:flex; gap:10px; align-items:flex-start; padding:12px 0; border-top:1px solid var(--border); font-size:var(--t-caption); line-height:1.7;}
+.exam-review-row .rv-n{flex:0 0 26px; height:26px; border-radius:50%; display:grid; place-items:center; font-weight:700; font-size:var(--t-micro); color:#fff;}
+.exam-review-row.ok .rv-n{background:var(--good);}
+.exam-review-row.no .rv-n{background:var(--bad);}
+.exam-review-row .rv-t{color:var(--text-dim);}
+.exam-review-row .rv-t b{color:var(--text); font-weight:700;}
+.cs-caption{font-size:var(--t-caption); color:var(--text-faint); line-height:1.8;}
+
+/* ---- today card: streak ring + daily goal + badges ---- */
+.today-card .goal-row{display:flex; align-items:center; gap:var(--sp-4);}
+.streak-ring{position:relative; width:clamp(72px, 7vw, 92px); aspect-ratio:1; flex:none;}
+.streak-ring svg{width:100%; height:100%; transform:rotate(-90deg);}
+.ring-track{stroke:var(--surface-3); stroke-width:7;}
+.ring-fill{stroke:var(--accent); stroke-width:7; stroke-linecap:round;
+  stroke-dasharray:214; stroke-dashoffset:214; transition:stroke-dashoffset 1.1s var(--ease);}
+.ring-label{position:absolute; inset:0; display:grid; place-content:center; text-align:center; line-height:1.1;}
+.ring-label b{font-size:var(--text-lg); color:var(--text); font-variant-numeric:tabular-nums;}
+.ring-label span{font-size:10px; color:var(--text-faint);}
+.goal-body{flex:1; min-width:0;}
+.goal-head{display:flex; align-items:center; justify-content:space-between; gap:var(--sp-2);
+  font-size:var(--text-sm); color:var(--text-dim); margin-bottom:6px;}
+.goal-steps{display:flex; gap:4px; flex:none;}
+.goal-steps button{width:24px; height:24px; border-radius:8px; border:1px solid var(--border);
+  background:var(--surface); color:var(--text-dim); font-size:15px; line-height:1; cursor:pointer;
+  display:grid; place-items:center; transition:background .18s var(--ease), color .18s var(--ease), transform .18s var(--ease);}
+@media (hover:hover) and (pointer:fine){ .goal-steps button:hover{background:var(--accent); border-color:var(--accent); color:#fff;} }
+.goal-steps button:active{transform:scale(.9);}
+.goal-bar{height:8px; border-radius:99px; background:var(--surface-3); overflow:hidden;}
+.goal-bar i{display:block; height:100%; width:0; border-radius:99px;
+  background:linear-gradient(90deg, var(--accent), var(--good)); transition:width 1.1s var(--ease);}
+.badge-row{display:flex; flex-wrap:wrap; gap:6px; margin-top:10px;}
+.badge{font-size:11px; padding:4px 9px; border-radius:99px; border:1px solid var(--border);
+  background:var(--surface-2); color:var(--text-faint); white-space:nowrap;}
+.badge.on{border-color:transparent; background:rgba(22,87,245,.1); color:var(--accent);}
+.badge.on.good{background:rgba(37,166,68,.12); color:var(--good);}
+
+/* boot splash */
+.boot-caption{margin-top:var(--sp-2); font-size:var(--t-caption); color:var(--text-faint);
+  letter-spacing:.01em; text-align:center; animation:bootCapIn .9s var(--ease) both .5s;}
+@keyframes bootCapIn{from{opacity:0; transform:translateY(6px);} to{opacity:1; transform:none;}}
+.boot-splash-inner{display:flex; flex-direction:column; align-items:center; justify-content:center;}
+.boot-splash{position:fixed; inset:0; z-index:300; display:grid; place-items:center;
+  background:var(--bg); transition:opacity .55s var(--ease), visibility .55s var(--ease);}
+.boot-splash.done{opacity:0; visibility:hidden;}
+
+/* skeleton shimmer for text that has not arrived yet */
+.skel{display:block; border-radius:999px; background:linear-gradient(90deg,
+  var(--surface-3) 0%, var(--surface-2) 42%, var(--surface-3) 82%);
+  background-size:220% 100%; animation:skelShift 1.5s ease-in-out infinite;}
+.skel-line{height:.72em; width:min(28ch, 82%); margin:.42em auto;}
+.skel-line-sm{width:min(18ch, 58%);}
+@keyframes skelShift{0%{background-position:120% 0;} 100%{background-position:-40% 0;}}
+
+/* staggered entrance for tile and card groups */
+.starter-grid > *, .stat-grid > *, .mode-grid > *{animation:tileIn .52s var(--ease) both;}
+.starter-grid > :nth-child(2), .stat-grid > :nth-child(2), .mode-grid > :nth-child(2){animation-delay:.05s;}
+.starter-grid > :nth-child(3), .stat-grid > :nth-child(3), .mode-grid > :nth-child(3){animation-delay:.1s;}
+.starter-grid > :nth-child(4), .stat-grid > :nth-child(4), .mode-grid > :nth-child(4){animation-delay:.15s;}
+.starter-grid > :nth-child(5), .stat-grid > :nth-child(5), .mode-grid > :nth-child(5){animation-delay:.2s;}
+.starter-grid > :nth-child(n+6), .stat-grid > :nth-child(n+6), .mode-grid > :nth-child(n+6){animation-delay:.25s;}
+@keyframes tileIn{from{opacity:.001; transform:translateY(10px) scale(.99);} to{opacity:1; transform:none;}}
+
+/* active nav indicator slides in instead of just switching colour */
+.nav-item{position:relative;}
+.sidenav .nav-item.active::before{content:""; position:absolute; inset-block:22%; inset-inline-start:0;
+  width:3px; border-radius:3px; background:var(--accent); animation:navPill .34s var(--ease) both;}
+@keyframes navPill{from{transform:scaleY(0);} to{transform:scaleY(1);}}
+
+/* iPad causes #1 and #8.
+   #1 was: an OS Reduce Motion flag switched every animation off with no way
+   back. #8 is the one that shipped anyway — even after #1 was "fixed", the
+   default path on an iPad with Reduce Motion on still ended at a frozen
+   background, because the engine fell to the CSS tier and this block then
+   froze the CSS tier. Reduce Motion now means SLOWER, not STOPPED: the
+   ambient layers keep drifting at roughly a third of the speed and a lower
+   amplitude, which is not vestibular-triggering, while genuinely snappy UI
+   motion (tiles flying in, pings, grain) is what actually gets suppressed.
+   `body.motion-still` is the real off switch and is set by settings.js when
+   the user picks "بی‌حرکت" or opts into strict OS compliance. */
+@media (prefers-reduced-motion: reduce){
+  body:not(.motion-force):not(.motion-still) .blob{animation-duration:58s !important; opacity:.13 !important;}
+  body:not(.motion-force):not(.motion-still) .aurora{animation-duration:72s !important; opacity:.16 !important;}
+  body:not(.motion-force):not(.motion-still) .ambient-sweep{animation-duration:46s !important; opacity:.20 !important;}
+  body.motion-still .blob, body.motion-still .aurora{animation:none !important; opacity:.1 !important;}
+  body.motion-still .ambient-sweep{animation:none !important; opacity:.28 !important;}
+  body:not(.motion-force) .ring-fill, body:not(.motion-force) .goal-bar i{transition:none !important;}
+  body:not(.motion-force) .ambient-ping, body:not(.motion-force) .ambient-grain{display:none !important;}
+  body:not(.motion-force) .home-orb{animation:none !important;}
+  body:not(.motion-force) .view.active, body:not(.motion-force) .msg, body:not(.motion-force) .feedback.show, body:not(.motion-force) .skel{animation:none !important;}
+  body:not(.motion-force) .starter-grid > *, body:not(.motion-force) .stat-grid > *, body:not(.motion-force) .mode-grid > *{animation:none !important;}
+  body:not(.motion-force) .sidenav .nav-item.active::before{animation:none !important;}
+  /* calm, fully drawn static state of the brand mark */
+  .cs-figure, .cs-th, .cs-glow, .cs-lid, .cs-spiral, .cs-worddot{animation:none !important;}
+  .cs-skull, .cs-rim, .cs-brow, .cs-disc, .cs-spiral, .cs-stem{animation:none !important; stroke-dasharray:none !important; stroke-dashoffset:0 !important;}
+  .cs-leaf{animation:none !important; transform:none !important;}
+  .cs-word{animation:none !important; clip-path:none !important;}
+  .cs-worddot{transform:none !important;}
+  .cs-th{opacity:.35 !important;}
+  body:not(.motion-force) *{transition-duration:1ms !important;}
+}
+
+/* ---- v9: Reduce Motion is a real global switch ---- */
+body.motion-still *, body.motion-still *::before, body.motion-still *::after{
+  animation-duration:.001ms !important; animation-iteration-count:1 !important;
+  transition-duration:.001ms !important; transition-delay:0s !important; scroll-behavior:auto !important;}
+/* ---- v9: nav pill hugs its item and never hides icon/label ---- */
+html[data-glass="liquid"] .lg-ind{ border-radius:999px !important; z-index:0;
+  background:color-mix(in srgb, var(--accent) 14%, transparent) !important;
+  box-shadow:inset 0 0 0 1px color-mix(in srgb, var(--accent) 22%, transparent) !important; }
+html[data-theme="dark"][data-glass="liquid"] .lg-ind{ background:color-mix(in srgb, var(--accent) 22%, transparent) !important; }
+html[data-glass="liquid"] .nav-item{ isolation:isolate; }
+html[data-glass="liquid"] .nav-item > svg, html[data-glass="liquid"] .nav-item > span{ position:relative; z-index:2; }
+html[data-glass="liquid"] .nav-item.active{ color:color-mix(in srgb, var(--accent) 80%, var(--text)); }
+html[data-glass="liquid"] .nav-item.active svg{ stroke:currentColor; }
+/* ---- v9: in-app dialog ---- */
+.kdlg{z-index:9500;}
+.kdlg-form{display:flex; flex-direction:column; gap:12px;}
+.kdlg-field{display:flex; flex-direction:column; gap:6px; font-size:14px; color:var(--text-2, var(--text));}
+.kdlg-text{margin:0; line-height:1.8; font-size:15px;}
+.kdlg-err{min-height:20px; color:var(--bad); font-size:14px;}
+.kdlg-actions{display:flex; gap:10px; justify-content:flex-end;}
+.kdlg-actions .btn{flex:1;}
+</style>
+<style>
+/* =========================================================================
+   v3 option layer. Every selector here is driven by a real Settings key, so
+   no switch in the settings sheet is cosmetic. Grouped by the four families
+   the user asked for: appearance, reading, accessibility, analytics.
+   ========================================================================= */
+
+/* ---- appearance: density, radius, type, cards, texture ----------------- */
+html[data-density="compact"]{ --sp-mul:.78; --lh-body:1.6; }
+html[data-density="roomy"]  { --sp-mul:1.26; --lh-body:1.85; }
+
+html[data-radius="soft"]  { --r-mul:.62; }
+html[data-radius="square"]{ --r-mul:.16; }
+
+html[data-font="system"]{ --font-body:system-ui; }
+html[data-font="serif"] { --font-body:'Vazir Serif', 'Noto Naskh Arabic', Georgia; }
+
+html[data-lh="tight"]{ --lh-body:1.55; }
+html[data-lh="loose"]{ --lh-body:2.0; }
+
+/* NOTE: this app has no generic `.card` class — the real card classes are
+   listed below. Targeting `.card` was a real bug found in testing: every
+   card-related option silently did nothing. */
+html[data-cards="flat"] :is(.starter-card, .side-card, .mode-card, .stat-card, .continue-card, .trend-box, .exam-intro-card, .plan-price-card, .set-group, .topic-row){
+  box-shadow:none !important; background:var(--surface-2) !important;
+}
+html[data-cards="outline"] :is(.starter-card, .side-card, .mode-card, .stat-card, .continue-card, .trend-box, .exam-intro-card, .plan-price-card, .set-group, .topic-row){
+  box-shadow:none !important; background:transparent !important;
+  border:1px solid var(--border) !important;
+}
+
+/* paper grain — one repeating SVG, no image request, no layout cost */
+body.opt-grain::after{
+  content:''; position:fixed; inset:0; pointer-events:none; z-index:2; opacity:.5;
+  background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='120'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='3'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3C/filter%3E%3Crect width='120' height='120' filter='url(%23n)' opacity='.05'/%3E%3C/svg%3E");
+  mix-blend-mode:overlay;
+}
+html[data-theme="dark"] body.opt-grain::after{ opacity:.9; mix-blend-mode:soft-light; }
+
+html[data-wallpaper="plain"] .amb-canvas,
+html[data-wallpaper="plain"] .blob,
+html[data-wallpaper="plain"] .aurora,
+html[data-wallpaper="plain"] .ambient-sweep{ display:none !important; }
+html[data-wallpaper="mesh"] .aurora{ opacity:.05 !important; }
+html[data-wallpaper="mesh"] .ambient-mesh{ display:block; }
+
+/* ---- reading tools ----------------------------------------------------- */
+body.opt-ruler #readingRuler{
+  position:fixed; inset-inline:0; height:34px; z-index:80; pointer-events:none;
+  background:linear-gradient(var(--accent-weak,rgba(22,87,245,.10)), var(--accent-weak,rgba(22,87,245,.10)));
+  border-block:1px solid color-mix(in srgb, var(--accent) 35%, transparent);
+  display:block; will-change:transform;
+}
+#readingRuler{ display:none; }
+body.opt-focus-dim :is(.starter-card, .side-card, .mode-card, .stat-card, .continue-card, .trend-box, .exam-intro-card, .plan-price-card, .set-group, .topic-row){ transition:opacity var(--dur-med) var(--ease); }
+body.opt-focus-dim :is(.starter-card, .side-card, .mode-card, .stat-card, .continue-card, .trend-box, .exam-intro-card, .plan-price-card, .set-group, .topic-row):not(:hover):not(:focus-within){ opacity:.5; }
+
+/* ---- accessibility ----------------------------------------------------- */
+body.opt-hc{ --border:#000; }
+html[data-theme="dark"] body.opt-hc{ --border:#fff; }
+body.opt-hc :is(.starter-card, .side-card, .mode-card, .stat-card, .continue-card, .trend-box, .exam-intro-card, .plan-price-card, .set-group, .topic-row), body.opt-hc .btn, body.opt-hc .chip{
+  border:2px solid var(--border) !important;
+}
+body.opt-hc{ --text-dim:var(--text); }
+body.opt-hc .btn-primary{ outline:2px solid var(--text); outline-offset:1px; }
+
+body.opt-ul-links a, body.opt-ul-links .link{ text-decoration:underline !important; text-underline-offset:3px; }
+
+body.opt-big-targets button, body.opt-big-targets .chip, body.opt-big-targets .nav-item,
+body.opt-big-targets .action-chip, body.opt-big-targets .opt{
+  min-height:48px !important; min-width:48px;
+}
+body.opt-big-targets .sw{ min-height:32px; }
+
+body.opt-kbd-hints [data-kbd]::after{
+  content:attr(data-kbd); margin-inline-start:6px; font-size:11px; opacity:.65;
+  border:1px solid var(--border); border-radius:5px; padding:0 4px; font-variant-numeric:tabular-nums;
+}
+
+body.opt-dyslexic{ word-spacing:.16em; letter-spacing:calc(var(--ls-extra) + .03em); line-height:2.05; }
+
+body.opt-no-transparency .topbar, body.opt-no-transparency .dock,
+body.opt-no-transparency .sheet, body.opt-no-transparency .screen-overlay{
+  backdrop-filter:none !important; -webkit-backdrop-filter:none !important;
+  background:var(--surface) !important;
+}
+body.opt-no-transparency .blob, body.opt-no-transparency .aurora{ opacity:.04 !important; }
+
+html[data-theme="dark"] body.opt-invert-img img:not([data-noinvert]),
+html[data-theme="dark"] body.opt-invert-img .diagram{ filter:invert(1) hue-rotate(180deg); }
+
+body:not(.opt-sticky-head) .topbar{ position:relative; }
+
+/* visible focus ring for keyboard users, always on — not an option, a floor */
+:focus-visible{ outline:2px solid var(--accent); outline-offset:2px; border-radius:6px; }
+
+/* ---- study-option chrome ------------------------------------------------ */
+.qhead-right{ display:flex; align-items:center; gap:10px; }
+.q-timer{
+  font-size:var(--t-xs); font-weight:700; color:var(--text-dim);
+  font-variant-numeric:tabular-nums; background:var(--surface-2);
+  border:1px solid var(--border); border-radius:999px; padding:3px 10px; white-space:nowrap;
+}
+.hint-box{ margin:var(--sp-3) 0 0; }
+.hint-btn{
+  font-family:inherit; font-size:var(--t-xs); font-weight:600; cursor:pointer;
+  color:var(--accent); background:color-mix(in srgb, var(--accent) 8%, transparent);
+  border:1px dashed color-mix(in srgb, var(--accent) 40%, transparent);
+  border-radius:var(--r-sm); padding:8px 14px; min-height:40px;
+}
+.hint-text{
+  font-size:var(--t-sm); line-height:1.8; color:var(--text-dim);
+  background:var(--surface-2); border-inline-start:3px solid var(--accent);
+  border-radius:var(--r-sm); padding:10px 14px;
+}
+.reveal-wait{
+  font-size:var(--t-sm); font-weight:600; color:var(--text-dim); text-align:center;
+  padding:var(--sp-5) var(--sp-4);
+}
+
+/* ---- pomodoro chip ----------------------------------------------------- */
+.pom-chip{
+  --pom-pct:0%;
+  position:relative; border:1px solid var(--border); background:var(--surface-2);
+  color:var(--text); font-family:inherit; font-size:var(--t-xs); font-weight:600;
+  border-radius:999px; padding:6px 12px; cursor:pointer; overflow:hidden;
+  font-variant-numeric:tabular-nums; white-space:nowrap;
+}
+.pom-chip::before{
+  content:''; position:absolute; inset-block:0; inset-inline-start:0; width:var(--pom-pct);
+  background:color-mix(in srgb, var(--accent) 20%, transparent); transition:width 1s linear;
+}
+.pom-chip[data-phase="break"]::before{ background:color-mix(in srgb, var(--good) 24%, transparent); }
+.pom-chip > *{ position:relative; }
+
+/* ---- charts ------------------------------------------------------------ */
+html[data-chart="bar"] .spark-line{ display:none; }
+html[data-chart="bar"] .spark-bars{ display:flex; }
+.spark-bars{ display:none; }
+</style>
+<style id="lg-css">
+/* =========================================================================
+   Liquid glass — the p1 material and motion language, applied to کاسپیر.
+   Everything is scoped to html[data-glass="liquid"], so "classic" in the
+   settings hub returns the previous look untouched. Selector lists sit in
+   :where() on purpose: zero specificity means every existing state rule
+   (.opt.correct, .chip.active, .nav-item.active …) still wins over the glass.
+   ========================================================================= */
+@property --lg-bx1{ syntax:'<percentage>'; inherits:true; initial-value:0%; }
+@property --lg-bx2{ syntax:'<percentage>'; inherits:true; initial-value:0%; }
+
+html[data-glass="liquid"]{
+  --lg-jelly:cubic-bezier(.34,1.9,.5,1);
+  --lg-out:cubic-bezier(.16,1,.3,1);
+  --lg-fill-1:rgba(255,255,255,.68);
+  --lg-fill-2:rgba(255,255,255,.34);
+  --lg-lite-1:rgba(255,255,255,.62);
+  --lg-lite-2:rgba(255,255,255,.38);
+  --lg-hover-1:rgba(255,255,255,.88);
+  --lg-hover-2:rgba(255,255,255,.58);
+  --lg-hi:rgba(255,255,255,.95);
+  --lg-lo:rgba(255,255,255,.28);
+  --lg-edge-r:rgba(238,116,98,.30);
+  --lg-edge-b:rgba(84,116,238,.30);
+  --lg-shadow:0 1px 1px rgba(18,32,79,.05), 0 14px 40px -14px rgba(18,32,79,.30), 0 40px 80px -44px rgba(18,32,79,.28);
+  --lg-shadow-lite:0 8px 22px -12px rgba(18,32,79,.32);
+  --lg-blob-1:rgba(250,184,150,.55);
+  --lg-blob-2:rgba(160,175,245,.55);
+  --lg-blob-3:rgba(150,222,205,.55);
+  --lg-rim-op:.55;
+  --lg-blur:26px;
+  --bg:#F1EEF7;
+  --text-dim:#4E5977;
+  --text-faint:#6F7996;
+  --r-md:calc(var(--r-mul) * 20px);
+  --r-lg:calc(var(--r-mul) * 28px);
+  --r-xl:calc(var(--r-mul) * 34px);
+}
+html[data-glass="liquid"][data-theme="dark"]{
+  --lg-fill-1:rgba(255,255,255,.115);
+  --lg-fill-2:rgba(255,255,255,.04);
+  --lg-lite-1:rgba(255,255,255,.095);
+  --lg-lite-2:rgba(255,255,255,.04);
+  --lg-hover-1:rgba(255,255,255,.18);
+  --lg-hover-2:rgba(255,255,255,.08);
+  --lg-hi:rgba(255,255,255,.26);
+  --lg-lo:rgba(255,255,255,.05);
+  --lg-edge-r:rgba(255,120,110,.26);
+  --lg-edge-b:rgba(110,140,255,.30);
+  --lg-shadow:0 1px 1px rgba(0,0,0,.4), 0 16px 44px -16px rgba(0,0,0,.65), 0 40px 80px -44px rgba(0,0,0,.7);
+  --lg-shadow-lite:0 8px 22px -12px rgba(0,0,0,.6);
+  --lg-blob-1:rgba(250,150,120,.20);
+  --lg-blob-2:rgba(120,140,255,.26);
+  --lg-blob-3:rgba(90,200,180,.20);
+  --lg-rim-op:.38;
+  --text-dim:#9AA5C6;
+  --text-faint:#7C87AB;
+}
+html[data-glass="liquid"][data-theme="dark"][data-contrast="soft"]{ --bg:#0E131F; }
+html[data-glass="liquid"][data-theme="dark"]:not([data-contrast="soft"]){ --bg:#0A0E1F; }
+
+/* ------------------------------------------------------------ big glass */
+html[data-glass="liquid"] :where(.sidenav,.bottomnav,.panel-card,.continue-card,.side-card,.starter-card,.mode-card,
+  .exam-intro-card,.plan-price-card,.trend-box,#calibrationCard,#masteryMap,.coach-modes,.coach-thread,.modal-sheet,.toast,.onboarding-card){
+  background:
+    radial-gradient(360px circle at var(--mx,50%) var(--my,0%), rgba(255,255,255,calc(var(--glow,0) * .42)), transparent 62%),
+    linear-gradient(160deg, var(--lg-fill-1), var(--lg-fill-2));
+  border-color:transparent;
+  -webkit-backdrop-filter:blur(var(--lg-blur)) saturate(170%);
+  backdrop-filter:blur(var(--lg-blur)) saturate(170%);
+  box-shadow:var(--lg-shadow), inset 0 1px 0 var(--lg-hi), inset 0 -1px 0 var(--lg-lo),
+    inset 1.5px 0 0 var(--lg-edge-r), inset -1.5px 0 0 var(--lg-edge-b);
+  isolation:isolate;
+}
+/* a blurred surface inside another blurred surface only costs frames */
+html[data-glass="liquid"] :where(.panel-card,.continue-card,.side-card,.starter-card,.mode-card,.exam-intro-card,.plan-price-card,.modal-sheet,.coach-thread,.coach-modes)
+  :where(.panel-card,.continue-card,.side-card,.starter-card,.mode-card,.exam-intro-card,.plan-price-card,.trend-box,.toast,.msg-ai,.msg-user){
+  -webkit-backdrop-filter:none; backdrop-filter:none;
+}
+
+/* hero cards: drifting colour pools along the bottom edge, like p1's gravity blobs */
+html[data-glass="liquid"] .lg-hero{
+  --lg-gx:0px;
+  background:
+    radial-gradient(360px circle at var(--mx,50%) var(--my,0%), rgba(255,255,255,calc(var(--glow,0) * .42)), transparent 62%),
+    radial-gradient(circle at calc(8% + var(--lg-bx1) + var(--lg-gx)) 112%, var(--lg-blob-1) 0, transparent 46%),
+    radial-gradient(circle at calc(50% + var(--lg-bx2)) 116%, var(--lg-blob-2) 0, transparent 40%),
+    radial-gradient(circle at calc(92% - var(--lg-bx1) - var(--lg-gx)) 112%, var(--lg-blob-3) 0, transparent 42%),
+    linear-gradient(160deg, var(--lg-fill-1), var(--lg-fill-2));
+  animation:lgDriftA 11s ease-in-out infinite alternate, lgDriftB 16s ease-in-out infinite alternate;
+}
+html[data-glass="liquid"] .lg-hero.lg-paused{ animation-play-state:paused; }
+@keyframes lgDriftA{ from{ --lg-bx1:-6%; } to{ --lg-bx1:12%; } }
+@keyframes lgDriftB{ from{ --lg-bx2:8%; }  to{ --lg-bx2:-10%; } }
+
+/* pointer-lit rim + slow rainbow edge. Only added where JS proved the element has no pseudo-elements. */
+html[data-glass="liquid"] .lg-rim{ position:relative; }
+html[data-glass="liquid"] .lg-rim::before,
+html[data-glass="liquid"] .lg-rim::after{
+  content:""; position:absolute; inset:0; border-radius:inherit; padding:1.5px; pointer-events:none;
+  -webkit-mask:linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite:xor;
+  mask:linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
+}
+html[data-glass="liquid"] .lg-rim::before{
+  z-index:3;
+  background:radial-gradient(420px circle at var(--mx,50%) var(--my,0%), rgba(255,255,255,.95), rgba(255,255,255,.22) 38%, rgba(255,255,255,.05) 70%);
+  opacity:calc(.35 + var(--glow,0) * .65);
+}
+html[data-theme="dark"][data-glass="liquid"] .lg-rim::before{
+  background:radial-gradient(420px circle at var(--mx,50%) var(--my,0%), rgba(255,255,255,.55), rgba(255,255,255,.12) 38%, rgba(255,255,255,.03) 70%);
+}
+html[data-glass="liquid"] .lg-rim::after{
+  inset:-1px; z-index:2; opacity:var(--lg-rim-op);
+  background:conic-gradient(from var(--ang,0deg), rgba(240,150,120,.7), rgba(246,214,120,.5), rgba(130,215,200,.7), rgba(130,140,250,.7), rgba(240,150,120,.7));
+}
+
+/* --------------------------------------------------------------- lite glass */
+html[data-glass="liquid"] :where(.stat-card,.set-group,.topic-row,.pattern-card,.side-note,.msg-ai,.msg-user,.opt,.timer-box,
+  .fb-insight,.coach-thinking,.mode-icon,.tools-tab,.home-status-pill,.home-suggest-chip,.streak-chip,.chip,.action-chip,.btn-ghost,
+  .back-btn,.close-x,.composer,.onboarding-name-input,.plan-tabs,.avatar-btn,.exnav-item){
+  background:linear-gradient(160deg, var(--lg-lite-1), var(--lg-lite-2));
+  border-color:transparent;
+  box-shadow:inset 0 1px 0 var(--lg-hi), inset 1px 0 0 var(--lg-edge-r), inset -1px 0 0 var(--lg-edge-b), var(--lg-shadow-lite);
+}
+html[data-glass="liquid"] :is(.chip,.home-suggest-chip,.action-chip,.btn-ghost,.back-btn,.close-x,.avatar-btn,.opt,.topic-row):hover{
+  background:linear-gradient(160deg, var(--lg-hover-1), var(--lg-hover-2));
+  border-color:transparent;
+}
+html[data-glass="liquid"] .chip.active,
+html[data-glass="liquid"] .action-chip.selected{
+  background:linear-gradient(160deg, color-mix(in srgb, var(--accent) 24%, transparent), color-mix(in srgb, var(--accent) 10%, transparent));
+  box-shadow:inset 0 1px 0 var(--lg-hi), inset 0 0 0 1.5px color-mix(in srgb, var(--accent) 45%, transparent);
+}
+html[data-glass="liquid"] .opt.selected{
+  background:linear-gradient(160deg, color-mix(in srgb, var(--accent) 22%, transparent), color-mix(in srgb, var(--accent) 8%, transparent));
+  box-shadow:inset 0 1px 0 var(--lg-hi), inset 0 0 0 2px var(--accent), var(--lg-shadow-lite);
+}
+html[data-glass="liquid"] .opt.correct{
+  background:linear-gradient(160deg, color-mix(in srgb, var(--good) 26%, transparent), color-mix(in srgb, var(--good) 10%, transparent));
+  box-shadow:inset 0 1px 0 var(--lg-hi), inset 0 0 0 2px var(--good), var(--lg-shadow-lite);
+}
+html[data-glass="liquid"] .opt.incorrect{
+  background:linear-gradient(160deg, color-mix(in srgb, var(--bad) 24%, transparent), color-mix(in srgb, var(--bad) 8%, transparent));
+  box-shadow:inset 0 1px 0 var(--lg-hi), inset 0 0 0 2px var(--bad), var(--lg-shadow-lite);
+}
+html[data-glass="liquid"] .composer:focus-within{
+  box-shadow:inset 0 0 0 2px var(--accent), 0 0 0 5px var(--accent-dim), var(--lg-shadow-lite);
+}
+html[data-glass="liquid"] .composer-send,
+html[data-glass="liquid"] .btn-primary{
+  background:radial-gradient(circle at 30% 18%, color-mix(in srgb, var(--accent) 88%, #fff), var(--accent) 70%);
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.55), 0 12px 24px -10px var(--accent-glow);
+}
+html[data-glass="liquid"] .qprogress-fill{
+  background:linear-gradient(90deg, var(--accent), color-mix(in srgb, var(--accent) 55%, #fff));
+  box-shadow:0 0 14px var(--accent-glow);
+}
+html[data-glass="liquid"] .avatar-btn{ color:var(--accent); font-weight:700; }
+
+/* app chrome: topbar floats on the aurora, rail + dock become floating glass */
+html[data-glass="liquid"] .topbar{ background:transparent; border-color:transparent; box-shadow:none;
+  -webkit-backdrop-filter:none; backdrop-filter:none; }
+html[data-glass="liquid"] .topbar-title{ font-weight:800; letter-spacing:-.01em; }
+html[data-glass="liquid"] .sidenav{
+  height:auto; align-self:stretch; margin:12px; margin-inline-end:0; border-radius:var(--r-xl);
+}
+html[data-glass="liquid"] .bottomnav{
+  margin:0 calc(10px + var(--safe-r)) calc(8px + var(--safe-b)) calc(10px + var(--safe-l));
+  padding:6px; border-radius:var(--r-xl); align-self:stretch;
+}
+html[data-glass="liquid"] .bottomnav,
+html[data-glass="liquid"] .sidenav{ border-top:0; border-inline-end:0; }
+html[data-glass="liquid"] .nav-item{ position:relative; z-index:1; border-radius:calc(var(--r-lg) - 6px); }
+html[data-glass="liquid"] .sidenav .nav-item.active::before{ display:none; }
+html[data-glass="liquid"] .nav-item svg{ will-change:transform; transform-origin:50% 60%; }
+html[data-glass="liquid"] .nav-item.active{ font-weight:700; }
+
+/* the sliding liquid pill behind the active nav item (see glass.js) */
+.lg-ind{ display:none; }
+html[data-glass="liquid"] .lg-ind{
+  display:block; position:absolute; left:0; top:0; z-index:0; pointer-events:none; will-change:transform;
+  border-radius:calc(var(--r-lg) - 6px);
+  background:radial-gradient(circle at 30% 20%, color-mix(in srgb, var(--accent) 34%, rgba(255,255,255,.7)), color-mix(in srgb, var(--accent) 14%, transparent) 78%);
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.8), inset 0 -2px 6px color-mix(in srgb, var(--accent) 22%, transparent), 0 8px 18px -10px var(--accent-glow);
+  opacity:0; transition:opacity .35s ease;
+}
+html[data-glass="liquid"] .lg-ind.on{ opacity:1; }
+html[data-theme="dark"][data-glass="liquid"] .lg-ind{
+  background:radial-gradient(circle at 30% 20%, color-mix(in srgb, var(--accent) 38%, rgba(255,255,255,.18)), color-mix(in srgb, var(--accent) 16%, transparent) 78%);
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.3), 0 8px 18px -10px var(--accent-glow);
+}
+
+/* ---------------------------------------------------------- jelly press */
+html[data-glass="liquid"] :where(.btn,.chip,.action-chip,.home-suggest-chip,.nav-item,.close-x,.back-btn,.avatar-btn,
+  .composer-send,.composer-mic,.opt,.plan-tab,.exnav-item,.goal-steps button,.streak-chip){
+  transition:transform .6s var(--lg-jelly), background .2s ease, color .2s ease, box-shadow .3s ease, border-color .2s ease;
+}
+html[data-glass="liquid"] :where(.btn,.chip,.action-chip,.home-suggest-chip,.close-x,.back-btn,.avatar-btn,.composer-send,
+  .composer-mic,.opt,.plan-tab,.exnav-item,.goal-steps button):active{
+  transform:scale(.93); transition-duration:.08s;
+}
+html[data-glass="liquid"] .nav-item:active{ transform:scale(.9); transition-duration:.08s; }
+html[data-glass="liquid"] .opt:active{ transform:scale(.975); }
+html[data-glass="liquid"] .home-orb{
+  background:radial-gradient(circle at 34% 26%, #fff 0%, color-mix(in srgb, var(--accent) 22%, #fff) 52%, color-mix(in srgb, var(--accent) 46%, transparent) 118%);
+  box-shadow:inset 0 2px 0 rgba(255,255,255,.9), inset 0 -10px 24px color-mix(in srgb, var(--accent) 22%, transparent), 0 26px 50px -22px var(--accent-glow);
+}
+html[data-theme="dark"][data-glass="liquid"] .home-orb{
+  background:radial-gradient(circle at 34% 26%, rgba(255,255,255,.42) 0%, color-mix(in srgb, var(--accent) 30%, #1a2238) 55%, color-mix(in srgb, var(--accent) 50%, transparent) 118%);
+}
+
+/* switch: knob stretches while pressed and settles with overshoot */
+html[data-glass="liquid"] .switch{
+  box-shadow:inset 0 1px 3px rgba(18,32,79,.22), inset 0 -1px 0 rgba(255,255,255,.5);
+}
+html[data-glass="liquid"] .switch::after{
+  transition:inset-inline-start .55s var(--lg-jelly), width .25s var(--lg-out);
+  background:radial-gradient(circle at 35% 28%, #fff, #eef0f8 70%);
+  box-shadow:0 2px 6px rgba(18,32,79,.35), inset 0 1px 0 #fff;
+}
+html[data-glass="liquid"] .switch:active::after{ width:26px; }
+html[data-glass="liquid"] .switch.on:active::after{ inset-inline-start:15px; }
+html[data-glass="liquid"] .switch.on{ box-shadow:inset 0 1px 3px color-mix(in srgb, var(--accent) 60%, #000), 0 0 14px var(--accent-glow); }
+
+/* range inputs: liquid track, glossy thumb that swells under the finger */
+html[data-glass="liquid"] input.rng{ -webkit-appearance:none; appearance:none; background:transparent; height:28px; }
+html[data-glass="liquid"] input.rng::-webkit-slider-runnable-track{
+  height:6px; border-radius:6px; background:rgba(18,32,79,.14); box-shadow:inset 0 1px 2px rgba(18,32,79,.2);
+}
+html[data-glass="liquid"] input.rng::-moz-range-track{ height:6px; border-radius:6px; background:rgba(18,32,79,.14); }
+html[data-theme="dark"][data-glass="liquid"] input.rng::-webkit-slider-runnable-track,
+html[data-theme="dark"][data-glass="liquid"] input.rng::-moz-range-track{ background:rgba(255,255,255,.16); }
+html[data-glass="liquid"] input.rng::-webkit-slider-thumb{
+  -webkit-appearance:none; width:22px; height:22px; margin-top:-8px; border-radius:50%; border:0;
+  background:radial-gradient(circle at 35% 28%, #fff, var(--accent) 78%);
+  box-shadow:0 4px 12px -2px var(--accent-glow), inset 0 1px 0 #fff;
+  transition:transform .5s var(--lg-jelly);
+}
+html[data-glass="liquid"] input.rng::-moz-range-thumb{
+  width:22px; height:22px; border-radius:50%; border:0;
+  background:radial-gradient(circle at 35% 28%, #fff, var(--accent) 78%);
+  box-shadow:0 4px 12px -2px var(--accent-glow);
+}
+html[data-glass="liquid"] input.rng:active::-webkit-slider-thumb{ transform:scale(1.35); }
+
+/* ---------------------------------------------------------- entrances */
+@keyframes lgRise{ from{ opacity:0; transform:translateY(20px) scale(.97); } to{ opacity:1; transform:none; } }
+@keyframes lgSheet{ from{ transform:translateY(9%) scale(.97); opacity:.4; } to{ transform:none; opacity:1; } }
+@keyframes lgToast{
+  0%{ transform:translateX(50%) translateY(18px) scale(.6,.78); }
+  60%{ transform:translateX(50%) translateY(-3px) scale(1.04,.98); }
+  100%{ transform:translateX(50%) translateY(0) scale(1); }
+}
+html[data-glass="liquid"] .view.lg-enter :is(.view-inner,.home-main,.home-side,.panel,.home-grid) > *{
+  animation:lgRise .75s var(--lg-out) both;
+}
+html[data-glass="liquid"] .view.lg-enter :is(.view-inner,.home-main,.home-side,.panel,.home-grid) > *:nth-child(2){ animation-delay:.06s; }
+html[data-glass="liquid"] .view.lg-enter :is(.view-inner,.home-main,.home-side,.panel,.home-grid) > *:nth-child(3){ animation-delay:.12s; }
+html[data-glass="liquid"] .view.lg-enter :is(.view-inner,.home-main,.home-side,.panel,.home-grid) > *:nth-child(4){ animation-delay:.18s; }
+html[data-glass="liquid"] .view.lg-enter :is(.view-inner,.home-main,.home-side,.panel,.home-grid) > *:nth-child(n+5){ animation-delay:.24s; }
+html[data-glass="liquid"] .modal-overlay.open{ -webkit-backdrop-filter:blur(10px); backdrop-filter:blur(10px); }
+html[data-glass="liquid"] .modal-overlay.open .modal-sheet{ animation:lgSheet .7s var(--lg-jelly); }
+html[data-glass="liquid"] .toast.show{ animation:lgToast .75s var(--lg-jelly); }
+
+/* -------------------------------------------- lens + particles (glass.js) */
+.lg-lens, #lgfx{ display:none; }
+html[data-glass="liquid"] #lgfx{ display:block; position:fixed; inset:0; width:100%; height:100%; pointer-events:none; z-index:200; }
+html[data-glass="liquid"] .lg-lens{
+  display:block; position:fixed; left:0; top:0; width:44px; height:44px; margin:-22px 0 0 -22px; border-radius:50%;
+  pointer-events:none; z-index:199; opacity:0; will-change:transform;
+  -webkit-backdrop-filter:saturate(1.8) brightness(1.07) contrast(1.04); backdrop-filter:saturate(1.8) brightness(1.07) contrast(1.04);
+  background:radial-gradient(circle at 34% 28%, rgba(255,255,255,.5), rgba(255,255,255,.05) 58%);
+  box-shadow:inset 0 0 0 1px rgba(255,255,255,.7), inset 2px 0 3px rgba(240,130,100,.4), inset -2px 0 3px rgba(100,130,240,.4), 0 6px 18px rgba(18,32,79,.16);
+  transition:opacity .3s ease;
+}
+html[data-glass="liquid"] .lg-lens.on{ opacity:1; }
+@media (hover:none), (pointer:coarse){ .lg-lens{ display:none !important; } }
+
+/* ------------------------------------------------ honour the user's switches */
+/* «کاهش شفافیت» — real opaque surfaces, no blur, no rainbow rim */
+html[data-glass="liquid"] body.opt-no-transparency :where(.sidenav,.bottomnav,.panel-card,.continue-card,.side-card,.starter-card,
+  .mode-card,.exam-intro-card,.plan-price-card,.trend-box,#calibrationCard,#masteryMap,.coach-modes,.coach-thread,.modal-sheet,.toast,.onboarding-card,.modal-overlay.open){
+  -webkit-backdrop-filter:none; backdrop-filter:none; background:var(--surface);
+}
+html[data-glass="liquid"] body.opt-no-transparency .lg-hero{ background:var(--surface); animation:none; }
+html[data-glass="liquid"] body.opt-no-transparency .lg-rim::before,
+html[data-glass="liquid"] body.opt-no-transparency .lg-rim::after,
+html[data-glass="liquid"] body.opt-no-transparency .lg-lens{ display:none; }
+/* «ثابت» / motion off — nothing moves */
+html[data-glass="liquid"] body.motion-still .lg-hero{ animation:none; }
+html[data-glass="liquid"] body.motion-still .view.lg-enter :is(.view-inner,.home-main,.home-side,.panel,.home-grid) > *,
+html[data-glass="liquid"] body.motion-still .modal-overlay.open .modal-sheet,
+html[data-glass="liquid"] body.motion-still .toast.show{ animation:none; }
+html[data-glass="liquid"] body.motion-still .lg-rim::after{ opacity:.25; }
+/* card style setting still means something in glass */
+html[data-glass="liquid"][data-cards="flat"] :where(.panel-card,.continue-card,.side-card,.starter-card,.mode-card,.stat-card){
+  box-shadow:inset 0 1px 0 var(--lg-hi);
+}
+html[data-glass="liquid"][data-cards="outline"] :where(.panel-card,.continue-card,.side-card,.starter-card,.mode-card,.stat-card){
+  background:transparent; -webkit-backdrop-filter:none; backdrop-filter:none; box-shadow:inset 0 0 0 1.5px var(--border);
+}
+@media (prefers-reduced-motion:reduce){
+  html[data-glass="liquid"] .lg-hero{ animation-duration:40s, 60s; }
+}
+html[data-glass="liquid"] body.opt-hc :where(.panel-card,.continue-card,.side-card,.starter-card,.mode-card,.stat-card,.opt,.chip){
+  box-shadow:inset 0 0 0 2px var(--text);
+}
+
+/* ------------------------------------------------ adaptive quality (glass.js)
+   glass.js samples the real frame rate after boot. Below ~28fps it sets
+   data-glass-quality="lite": same material, cheaper paint — smaller blur,
+   no animated colour pools, no rainbow rim, no lens. Nothing is removed that
+   changes layout or meaning. */
+html[data-glass="liquid"][data-glass-quality="lite"]{ --lg-blur:12px; }
+html[data-glass="liquid"][data-glass-quality="lite"] .lg-hero{ animation:none; }
+html[data-glass="liquid"][data-glass-quality="lite"] .lg-rim::after,
+html[data-glass="liquid"][data-glass-quality="lite"] .lg-lens{ display:none; }
+html[data-glass="liquid"][data-glass-quality="lite"] :where(.sidenav,.bottomnav,.panel-card,.continue-card,.side-card,.starter-card,.mode-card,
+  .exam-intro-card,.plan-price-card,.trend-box,#calibrationCard,#masteryMap,.coach-modes,.coach-thread,.modal-sheet,.toast,.onboarding-card){
+  -webkit-backdrop-filter:blur(var(--lg-blur)); backdrop-filter:blur(var(--lg-blur));
+}
+
+/* ===================================================================
+   UNIFIED DESIGN LAYER (phase 3)
+   One card, one icon tile, one row, one chip, one section label.
+   Every screen draws from these so nothing looks borrowed from another app.
+   Loaded last on purpose: it wins over the per-screen rules above.
+=================================================================== */
+:root{
+  --u-radius:var(--r-lg);          /* every card */
+  --u-radius-sm:14px;              /* every icon tile, inner row */
+  --u-pad:var(--sp-4);
+  --u-gap:var(--sp-3);
+  --u-icon:44px;
+  --u-chip-h:38px;
+}
+
+/* --- 1. one card recipe ------------------------------------------- */
+html body :is(.starter-card,.mode-card,.side-card,.stat-card,.continue-card,.trend-box,#masteryMap,
+  .exam-intro-card,.plan-price-card,.u-list,.profile-hero){
+  border-radius:var(--u-radius);
+}
+html[data-glass="liquid"] body :is(.starter-card,.mode-card,.side-card,.stat-card,.continue-card,.trend-box,#masteryMap,
+  .exam-intro-card,.plan-price-card,.u-list,.profile-hero,.coach-thread,.msg-ai,.composer){
+  --lg-edge-r:transparent; --lg-edge-b:transparent;
+}
+/* the drifting colour pools made each card a different colour: one calm frosted fill instead */
+html[data-glass="liquid"] body .lg-hero{
+  background:
+    radial-gradient(360px circle at var(--mx,50%) var(--my,0%), rgba(255,255,255,calc(var(--glow,0) * .42)), transparent 62%),
+    linear-gradient(160deg, var(--lg-fill-1), var(--lg-fill-2));
+  animation:none;
+}
+html[data-glass="liquid"] body .lg-rim::after{ display:none; }
+html[data-glass="liquid"] body .u-list,
+html[data-glass="liquid"] body .stat-card.profile-hero{
+  background:linear-gradient(160deg, var(--lg-fill-1), var(--lg-fill-2));
+  border-color:transparent;
+  -webkit-backdrop-filter:blur(var(--lg-blur)) saturate(170%);
+  backdrop-filter:blur(var(--lg-blur)) saturate(170%);
+  box-shadow:var(--lg-shadow), inset 0 1px 0 var(--lg-hi), inset 0 -1px 0 var(--lg-lo);
+}
+html[data-glass="liquid"] body :where(.stat-card,.set-group,.topic-row,.pattern-card,.side-note,.msg-ai,.msg-user,.opt,.timer-box,
+  .fb-insight,.coach-thinking,.mode-icon,.tools-tab,.home-status-pill,.home-suggest-chip,.streak-chip,.chip,.action-chip,.btn-ghost,
+  .back-btn,.close-x,.composer,.onboarding-name-input,.plan-tabs,.avatar-btn,.exnav-item){
+  box-shadow:inset 0 1px 0 var(--lg-hi), var(--lg-shadow-lite);
+}
+html[data-glass="liquid"] body :where(.sidenav,.bottomnav,.panel-card,.continue-card,.side-card,.starter-card,.mode-card,
+  .exam-intro-card,.plan-price-card,.trend-box,#calibrationCard,#masteryMap,.coach-modes,.coach-thread,.modal-sheet,.toast,.onboarding-card){
+  box-shadow:var(--lg-shadow), inset 0 1px 0 var(--lg-hi), inset 0 -1px 0 var(--lg-lo);
+}
+/* mastery rows sit inside a card: no second card around each row */
+html[data-glass="liquid"] body #masteryMap .topic-row{ background:none; box-shadow:none; }
+
+/* --- 2. one icon tile ---------------------------------------------- */
+html body :is(.starter-icon,.mode-icon,.continue-icon){
+  width:var(--u-icon); height:var(--u-icon); aspect-ratio:1; border-radius:var(--u-radius-sm);
+  background:var(--accent-dim); box-shadow:none; flex-shrink:0;
+  display:flex; align-items:center; justify-content:center;
+}
+html body :is(.starter-icon,.mode-icon,.continue-icon) svg{
+  width:20px; height:20px; stroke:var(--accent); fill:none; stroke-width:2; stroke-linecap:round; stroke-linejoin:round;
+}
+html body .starter-icon:is(.c-explain,.c-quiz,.c-challenge,.c-mistakes,.c-plan){ background:var(--accent-dim); }
+
+/* --- 3. one card layout: icon at the start, text beside it ---------- */
+html body .starter-card,
+html body .mode-card{
+  flex-direction:row; align-items:center; text-align:start;
+  padding:var(--u-pad); gap:var(--u-gap); min-height:76px;
+}
+html body .starter-text{ flex:1; min-width:0; }
+html body :is(.starter-title,.mode-title,.continue-title,.weak-name,.settings-label,.side-title){
+  font-size:var(--t-small); font-weight:600; line-height:1.5; color:var(--text);
+}
+html body :is(.starter-desc,.mode-desc,.continue-meta,.settings-desc){
+  font-size:var(--t-caption); color:var(--text-dim); line-height:1.6; margin-top:2px;
+}
+html body .starter-grid{ grid-template-columns:1fr; gap:var(--u-gap); }
+@media (min-width:600px){ html body .starter-grid{ grid-template-columns:repeat(2, minmax(0,1fr)); } }
+
+/* --- 4. one section label ------------------------------------------ */
+html body :is(.section-label,.starter-label,.trend-label){
+  font-size:var(--t-caption); font-weight:600; color:var(--text-dim);
+  text-align:start; margin:var(--sp-6) 4px var(--sp-3); letter-spacing:0;
+}
+html body .trend-label{ margin:0 0 var(--sp-3); }
+html body .view-inner > .section-label:first-child,
+html body .panel > .section-label:first-child{ margin-top:var(--sp-4); }
+
+/* --- 5. one row (inside a list card) -------------------------------- */
+html body .u-list{ padding:0 var(--u-pad); overflow:hidden; }
+html body .u-list > :is(.weak-item,.settings-row){
+  display:flex; align-items:center; justify-content:space-between; gap:var(--sp-4);
+  min-height:56px; padding:var(--sp-3) 0; margin:0; border-radius:0;
+  background:none; box-shadow:none; border:0; border-bottom:1px solid var(--border);
+}
+html body .u-list > :is(.weak-item,.settings-row):last-child{ border-bottom:0; }
+html body .u-action{
+  font-size:var(--t-caption); font-weight:600; color:var(--accent);
+  display:flex; align-items:center; gap:4px; white-space:nowrap;
+}
+html body .u-action::after{ content:"‹"; font-size:1.25em; line-height:1; color:var(--text-faint); font-weight:400; }
+html body .u-action.u-muted{ color:var(--text-dim); font-weight:500; }
+
+/* --- 6. one chip ---------------------------------------------------- */
+html body :is(.chip,.home-suggest-chip,.action-chip,.streak-chip){
+  min-height:var(--u-chip-h); padding:0 16px; border-radius:999px;
+  display:inline-flex; align-items:center; justify-content:center; gap:6px;
+  font-size:var(--t-caption); font-weight:500; color:var(--text-dim);
+}
+html body :is(.chip.active,.action-chip.selected){ color:var(--accent); font-weight:600; }
+html body .home-suggest-row{ justify-content:center; }
+
+/* --- 7. charts follow the same rhythm ------------------------------ */
+html body .trend-box{ padding:var(--sp-5); }
+html body .trend-box svg{ height:clamp(90px, 12vh, 150px); }
+html body #masteryMap{ padding:var(--sp-4) var(--sp-5); }
+
+/* --- 8. lock badges match the chip language ------------------------- */
+html body .lock-badge{ border-radius:999px; padding:3px 10px; font-size:var(--t-micro); font-weight:600; }
+
+
+/* --- 14. sheet header + scroller edges ------------------------------ */
+html body .modal-head{ align-items:flex-start; }
+html body .q-why{ font-size:var(--t-caption); color:var(--text-dim); line-height:1.8; background:var(--surface-2);
+  border:1px solid var(--border); border-radius:var(--u-radius-sm); padding:var(--sp-2) var(--sp-3); margin:calc(-1 * var(--sp-2)) 0 var(--sp-4); }
+html body .plan-tab{ white-space:nowrap; }
+html body :is(.coach-chips,.tools-tabs,.home-suggest-row){
+  -webkit-mask-image:linear-gradient(to left, transparent 0, #000 14px, #000 calc(100% - 14px), transparent 100%);
+  mask-image:linear-gradient(to left, transparent 0, #000 14px, #000 calc(100% - 14px), transparent 100%);
+  padding-inline:14px; margin-inline:-14px;
+}
+@media (min-width:1040px){ html body .coach-chips{ -webkit-mask-image:none; mask-image:none; padding-inline:0; margin-inline:0; } }
+/* ===================================================================
+   UNIFIED LAYER, part 2: surface levels
+   L0 page · L1 card (frosted) · L2 inside a card or sheet (flat, rounded)
+   Overlay = opaque sheet. Nothing painted is ever square.
+=================================================================== */
+
+/* --- 9. coach: chips sit on the page, the thread is one rounded card --- */
+html body .coach-modes{ background:none !important; box-shadow:none !important; border:0 !important;
+  -webkit-backdrop-filter:none !important; backdrop-filter:none !important; border-radius:0; padding:0; }
+html body .coach-chips{ padding:4px 2px 8px; margin-inline:-2px; scroll-padding-inline:2px; }
+html body .coach-thread{
+  border-radius:var(--u-radius) !important; overflow:hidden;
+  padding:var(--sp-4) var(--sp-4) var(--sp-3);
+}
+html body #coachMessages{ padding-inline:2px; }
+html body .msg{ max-width:min(86%, 68ch); }
+html body .msg-ai{ background:var(--surface-2) !important; border:1px solid var(--border) !important;
+  box-shadow:none !important; border-radius:16px 16px 16px 4px; }
+html body .msg-user{ background:var(--accent) !important; color:#fff; border:0 !important; box-shadow:none !important;
+  border-radius:16px 16px 4px 16px; }
+html body .coach-thread .composer{ border-radius:999px; }
+@media (min-width:1040px){
+  html[data-glass="liquid"] body .coach-modes{
+    background:linear-gradient(160deg, var(--lg-fill-1), var(--lg-fill-2)) !important;
+    box-shadow:var(--lg-shadow), inset 0 1px 0 var(--lg-hi) !important;
+    border-radius:var(--u-radius); padding:var(--sp-5);
+  }
+  html body .coach-chips .chip{ border-radius:var(--u-radius-sm); justify-content:flex-start; }
+}
+
+/* --- 10. overlays are opaque sheets, never grey glass on a dark scrim --- */
+html body :is(.modal-sheet,.onboarding-card,.screen-inner){
+  background:var(--surface) !important;
+  -webkit-backdrop-filter:none !important; backdrop-filter:none !important;
+}
+html body .modal-sheet{ border-radius:var(--r-xl) var(--r-xl) 0 0; box-shadow:0 -20px 60px -20px rgba(9,17,44,.35) !important; }
+@media (min-width:700px){ html body .modal-sheet{ border-radius:var(--r-xl); } }
+html body .onboarding-card{ border-radius:var(--r-xl); box-shadow:0 30px 80px -30px rgba(9,17,44,.45) !important; }
+html body .screen-overlay{ background:var(--bg); }
+html body .screen-inner{ background:transparent !important; }
+@media (min-width:700px){
+  html body .screen-overlay{ background:rgba(9,17,44,.5); }
+  html body .screen-inner{ background:var(--bg) !important; border-radius:var(--r-xl); overflow:hidden; }
+}
+
+/* L2: everything that sits on a sheet or inside a card */
+html body :is(.modal-sheet,.onboarding-card,.u-list,.trend-box,#masteryMap,#calibrationCard,.coach-thread,.exam-q-card)
+  :is(.opt,.close-x,.btn-ghost,.back-btn,.plan-price-card,.onboarding-name-input,.stat-card,.fb-insight,.timer-box,
+      .pattern-card,.side-note,.composer,.topic-row,.hint-box){
+  -webkit-backdrop-filter:none !important; backdrop-filter:none !important;
+  background:var(--surface-2) !important; border:1px solid var(--border) !important; box-shadow:none !important;
+}
+html body :is(.modal-sheet,.screen-inner) :is(.plan-price-card,.exam-intro-card).lg-hero,
+html body :is(.modal-sheet,.screen-inner) :is(.plan-price-card,.exam-intro-card){ animation:none; }
+html body .lg-rim::before{ display:none; }
+html body #masteryMap .topic-row{ background:none !important; border:0 !important; }
+html body .opt{ border-radius:var(--u-radius-sm); }
+html body .opt-letter{ border-radius:10px; }
+html body :is(.modal-sheet,.screen-inner) .opt.selected{ background:var(--accent-dim) !important; border-color:var(--accent) !important; }
+html body :is(.modal-sheet,.screen-inner) .opt.correct{ background:var(--good-dim) !important; border-color:var(--good) !important; }
+html body :is(.modal-sheet,.screen-inner) .opt.incorrect{ background:var(--bad-dim) !important; border-color:var(--bad) !important; }
+html body :is(.modal-sheet,.screen-inner) .plan-price-card.selected{ background:var(--accent-dim) !important; border-color:var(--accent) !important; }
+/* the exam intro is a wrapper; the stat-card inside it is the one card */
+html body .exam-intro-card{
+  background:none !important; border:0 !important; box-shadow:none !important; padding:0 !important;
+  -webkit-backdrop-filter:none !important; backdrop-filter:none !important; animation:none !important;
+}
+html body .exam-intro-card > .stat-card{
+  background:var(--surface) !important; border:1px solid var(--border) !important; box-shadow:var(--shadow-soft) !important;
+  border-radius:var(--u-radius) !important; -webkit-backdrop-filter:none !important; backdrop-filter:none !important;
+}
+
+/* --- 11. one button family ------------------------------------------ */
+html body :is(.btn,.btn-primary,.btn-ghost){ border-radius:var(--u-radius-sm); min-height:48px; font-weight:600; }
+html body .btn-primary{ background:var(--accent) !important; color:#fff; box-shadow:0 8px 20px -12px var(--accent-glow) !important; }
+html body .btn-primary:disabled, html body .btn-primary[disabled], html body .btn-primary.disabled{
+  background:var(--surface-3) !important; color:var(--text-faint) !important; box-shadow:none !important; opacity:1; }
+html body :is(.close-x,.back-btn){ border-radius:50%; }
+
+/* --- 12. one "selected" language: solid accent, white text ---------- */
+html body :is(.chip.active,.action-chip.selected,.tools-tab.active,.plan-tab.active,.seg button.on){
+  background:var(--accent) !important; color:#fff !important; border-color:var(--accent) !important;
+  box-shadow:0 6px 16px -10px var(--accent-glow) !important; font-weight:600;
+}
+html body .plan-tabs{ background:var(--surface-2); border:1px solid var(--border); border-radius:999px; padding:4px; box-shadow:none !important; }
+html body .plan-tab{ border-radius:999px; min-height:38px; line-height:1.4; }
+html body .tools-tabs{ padding:2px 2px 6px; }
+html body .tools-tab{ min-height:38px; border-radius:999px; }
+
+/* --- 13. lists inside full screens are cards too -------------------- */
+html body .plan-columns:has(.plan-item){
+  background:var(--surface); border:1px solid var(--border); border-radius:var(--u-radius);
+  padding:0 var(--u-pad); box-shadow:var(--shadow-soft);
+}
+html body .plan-item:last-child{ border-bottom:0; }
+html body .plan-item{ min-height:60px; }
+html body #calibrationCard{
+  position:static; background:var(--surface) !important; border:1px solid var(--border) !important;
+  border-radius:var(--u-radius) !important; padding:var(--sp-4) var(--sp-5) !important; overflow:hidden;
+  box-shadow:var(--shadow-soft) !important; margin-top:var(--sp-5);
+  -webkit-backdrop-filter:none !important; backdrop-filter:none !important;
+}
+html body #calibrationCard .priority-row{ padding:var(--sp-3) 0; }
+
+html body .screen-inner :is(.opt,.timer-box,.fb-insight,.hint-box){
+  -webkit-backdrop-filter:none !important; backdrop-filter:none !important;
+  background:var(--surface) !important; border:1px solid var(--border) !important; box-shadow:none !important;
+}
+html body .screen-body .pattern-card{ padding:var(--sp-4) var(--sp-5); }
+@media (min-width:700px) and (max-width:899px){
+  html body .screen-overlay{ align-items:center; padding:clamp(16px,3vh,40px) var(--gutter); }
+  html body .screen-inner{ max-height:100%; height:100%; }
+}
+html body .screen-body :is(.pattern-card){
+  background:var(--surface) !important; border:1px solid var(--border) !important; border-radius:var(--u-radius) !important;
+  box-shadow:var(--shadow-soft) !important; -webkit-backdrop-filter:none !important; backdrop-filter:none !important;
+}
+
+
+/* island styles live in v10.css */
+/* ---------- why this question ---------- */
+html body details.q-why{padding:0; overflow:hidden;}
+details.q-why > summary{list-style:none; cursor:pointer; display:flex; align-items:center; gap:8px; padding:var(--sp-2) var(--sp-3); min-height:36px; color:var(--text-dim);}
+details.q-why > summary::-webkit-details-marker{display:none;}
+details.q-why > summary::after{content:''; margin-inline-start:auto; width:7px; height:7px; border:solid currentColor; border-width:0 0 1.6px 1.6px; transform:rotate(-45deg); transition:transform var(--dur-med) var(--ease);}
+details.q-why[open] > summary::after{transform:rotate(135deg);}
+details.q-why > summary:focus-visible{outline:2px solid var(--accent); outline-offset:-2px; border-radius:inherit;}
+.ad-chip{display:inline-flex; align-items:center; height:24px; padding:0 10px; border-radius:999px; background:var(--accent-dim); color:var(--accent); font-weight:600; font-size:var(--t-caption); white-space:nowrap;}
+.ad-chip.is-fallback{background:var(--warn-dim); color:var(--warn);}
+.ad-why-body{padding:0 var(--sp-3) var(--sp-3); color:var(--text); font-size:var(--t-small); line-height:1.9;}
+.ad-why-body p{margin:0 0 4px;}
+.ad-why-meta{color:var(--text-faint); font-size:var(--t-caption); margin-top:6px;}
+
+/* ---------- feedback: error analysis + recovery path ---------- */
+.ad-fb{display:grid; gap:12px;}
+.ad-cat{display:flex; flex-wrap:wrap; align-items:baseline; gap:6px 10px;}
+.ad-cat b{font-size:var(--t-body); color:var(--text);}
+.ad-hedge{font-size:var(--t-caption); color:var(--text-dim);}
+.ad-ev{margin:4px 0 0; padding:0; list-style:none; display:grid; gap:2px; font-size:var(--t-small); color:var(--text-dim); width:100%;}
+.ad-ev li::before{content:'· '; color:var(--text-faint);}
+.ad-mis{border-radius:var(--r-md); background:var(--surface-2); padding:12px 14px; display:grid; gap:6px;}
+.ad-mis-row{display:flex; align-items:center; gap:8px; flex-wrap:wrap; font-size:var(--t-small); color:var(--text);}
+.ad-pill{height:22px; padding:0 9px; border-radius:999px; display:inline-flex; align-items:center; font-size:var(--t-caption); font-weight:600; white-space:nowrap;}
+.ad-pill[data-s="suspected"]{background:var(--surface-3); color:var(--text-dim);}
+.ad-pill[data-s="active"], .ad-pill[data-s="confirmed"]{background:var(--bad-dim); color:var(--bad);}
+.ad-pill[data-s="resolving"]{background:var(--warn-dim); color:var(--warn);}
+.ad-pill[data-s="resolved"]{background:var(--good-dim); color:var(--good);}
+.ad-meter{flex:none; width:44px; height:5px; border-radius:5px; background:var(--surface-3); overflow:hidden;}
+.ad-meter i{display:block; height:100%; background:currentColor; border-radius:inherit;}
+.ad-mastery{font-size:var(--t-caption); color:var(--text-dim); font-variant-numeric:tabular-nums;}
+.ad-path{display:grid; gap:10px;}
+.ad-steps{display:grid; grid-template-columns:repeat(3, 1fr); gap:6px; counter-reset:none;}
+.ad-step{position:relative; padding-top:14px; font-size:var(--t-caption); color:var(--text-faint); text-align:center;}
+.ad-step::before{content:''; position:absolute; top:0; inset-inline:0; height:5px; border-radius:5px; background:var(--surface-3);}
+.ad-step::after{content:''; position:absolute; top:0; inset-inline-start:0; height:5px; border-radius:5px; background:var(--accent); width:var(--p, 0%); transition:width var(--dur-slow) var(--ease);}
+.ad-step.is-now{color:var(--accent); font-weight:700;}
+.ad-step.is-done{color:var(--text);}
+.ad-step.is-bad::after{background:var(--bad);}
+.ad-path-cta{justify-self:start;}
+
+/* ---------- progress: concept graph + learning DNA ---------- */
+.ad-topic{border-radius:var(--r-md); margin-bottom:6px;}
+.ad-topic > summary{list-style:none; cursor:pointer; display:flex; align-items:center; gap:10px; padding:10px 2px; font-weight:600; color:var(--text);}
+.ad-topic > summary::-webkit-details-marker{display:none;}
+.ad-topic > summary:focus-visible{outline:2px solid var(--accent); outline-offset:2px; border-radius:8px;}
+.ad-topic-name{flex:1; min-width:0;}
+.ad-topic-flag{width:7px; height:7px; border-radius:50%; background:var(--bad); flex:none;}
+.ad-topic-pct{font-variant-numeric:tabular-nums; color:var(--text-dim); font-size:var(--t-small); font-weight:500;}
+.ad-concepts{display:grid; gap:2px; padding:0 0 8px;}
+.ad-c{display:grid; grid-template-columns:minmax(0,1fr) 34% auto; align-items:center; gap:4px 12px; padding:7px 0; padding-inline-start:calc(var(--d, 0) * 18px);}
+.ad-c-name{font-size:var(--t-small); color:var(--text); display:flex; align-items:center; gap:6px; min-width:0;}
+.ad-c-name span{overflow:hidden; text-overflow:ellipsis; white-space:nowrap;}
+.ad-c-name::before{content:''; flex:none; width:6px; height:6px; border-radius:50%; background:var(--border);}
+.ad-c[data-d="1"] .ad-c-name::before, .ad-c[data-d="2"] .ad-c-name::before{width:10px; height:1.5px; border-radius:0; background:var(--text-faint);}
+.ad-c-bar{height:6px; border-radius:6px; background:var(--surface-3); position:relative; overflow:hidden;}
+.ad-c-bar i{position:absolute; inset-block:0; inset-inline-start:0; border-radius:inherit;}
+.ad-c-bar u{position:absolute; inset-block:0; background:currentColor; opacity:.18; text-decoration:none;}
+.ad-c-pct{font-size:var(--t-caption); color:var(--text-dim); font-variant-numeric:tabular-nums; min-width:5.5em; text-align:end;}
+.ad-c-none{font-size:var(--t-caption); color:var(--text-faint);}
+.ad-c-mis{grid-column:1 / -1; display:flex; flex-wrap:wrap; gap:6px; padding-inline-start:12px;}
+.ad-c-mis .ad-pill{height:auto; min-height:22px; padding:3px 9px; white-space:normal; line-height:1.6;}
+.ad-c-pre{grid-column:1 / -1; font-size:var(--t-caption); color:var(--text-faint); padding-inline-start:12px;}
+.ad-dna{display:grid; gap:10px;}
+.ad-dna-item{display:grid; grid-template-columns:auto 1fr; gap:4px 10px; align-items:start;}
+.ad-dna-k{grid-row:span 2; width:28px; height:28px; border-radius:9px; display:grid; place-items:center; font-size:14px; font-weight:700;}
+.ad-dna-k[data-k="strength"]{background:var(--good-dim); color:var(--good);}
+.ad-dna-k[data-k="weakness"]{background:var(--bad-dim); color:var(--bad);}
+.ad-dna-k[data-k="pattern"]{background:var(--accent-dim); color:var(--accent);}
+.ad-dna-t{font-size:var(--t-small); color:var(--text); line-height:1.8;}
+.ad-dna-e{font-size:var(--t-caption); color:var(--text-faint); font-variant-numeric:tabular-nums;}
+.ad-dna-practice{display:flex; flex-wrap:wrap; gap:6px; margin-top:4px;}
+.ad-note{font-size:var(--t-small); color:var(--text-dim); line-height:1.9;}
+</style>
+<style id="v10-ui">/*@inline-css v10.css*/</style>
+<style id="v11-ui">/*@inline-css refined.css*/</style>
+<style id="v12-ui">/*@inline-css v12.css*/</style>
+<style id="v13-ui">/*@inline-css v13.css*/</style>
+<style id="v13-account">/*@inline-css account.css*/</style>
+<style id="v14-ui">/*@inline-css v14.css*/</style>
+</head>
+<body>
+
+<!-- BOOT SPLASH — signature Mark thinking loop -->
+<div class="boot-splash" id="bootSplash">
+  <div class="boot-splash-inner">
+    <div class="cs-stage" role="img" aria-label="کاسپیر در حال آماده‌سازی است">
+      <div class="cs-host" id="bootFrame" data-beat="hero" aria-hidden="true"></div>
+    </div>
+    <div class="boot-caption" id="bootCaption">در حال آماده‌سازی کاسپیر…</div>
+    <noscript><div class="boot-caption" style="color:#B3261E;max-width:320px;text-align:center;line-height:1.8">جاوااسکریپت اجرا نمی‌شود. اگر فایل را از برنامه‌ی Files یا پیش‌نمایش باز کرده‌ای، آن پیش‌نمایش اسکریپت اجرا نمی‌کند. لینک آنلاین کاسپیر را در Safari یا Chrome باز کن.</div></noscript>
+    <script>
+    /* early failsafe: runs before any module, so a crash later can never trap the user on the splash */
+    (function(){
+      var shown=false;
+      function show(msg){
+        var s=document.getElementById('bootSplash'); if(!s||shown) return; shown=true;
+        var c=document.getElementById('bootCaption');
+        if(c){ c.style.color='#B3261E'; c.style.maxWidth='340px'; c.style.textAlign='center';
+          c.textContent='کاسپیر موقع شروع به خطا خورد: '+msg; }
+        setTimeout(function(){ s.classList.add('done'); }, 4000);
+      }
+      window.addEventListener('error', function(e){ if(document.getElementById('bootSplash')) show((e && e.message) || 'خطای ناشناخته'); });
+      setTimeout(function(){ var s=document.getElementById('bootSplash'); if(s && !s.classList.contains('done')) s.classList.add('done'); }, 10000);
+    })();
+    </script>
+  </div>
+</div>
+
+<!-- loading / thinking art now comes from the real Mark animation document -->
+
+<div class="ambient" aria-hidden="true">
+  <div class="ambient-sweep"></div>
+  <div class="aurora aurora-1"></div>
+  <div class="aurora aurora-2"></div>
+  <div class="blob blob-a"></div>
+  <div class="blob blob-b"></div>
+  <div class="blob blob-c"></div>
+  <div class="blob blob-d"></div>
+  <div class="ambient-ping" id="ambientPing"></div>
+  <div class="ambient-grain"></div>
+</div>
+
+<!-- ONBOARDING -->
+<div class="onboarding-overlay" id="onboarding" role="dialog" aria-modal="true" aria-label="راهنمای شروع">
+  <div class="onb-col">
+    <!-- v13 welcome stage: the live Caspier mark (engine pixels, never redrawn) with the tools of learning rising out of its open crown (welcome13.js) -->
+    <div class="onb-stage" id="onbStage" aria-hidden="true">
+      <div class="onb-aura"></div>
+      <div class="onb-layer" id="onbBack"></div>
+      <div class="onb-mark" id="onbMark" data-stage="1"></div>
+      <div class="onb-layer" id="onbFront"></div>
+      <div class="onb-layer onb-launch" id="onbLaunch"></div>
+      <i class="onb-flash" id="onbFlash"></i>
+    </div>
+    <div class="onboarding-card" id="onboardingCard"></div>
+  </div>
+</div>
+
+<!-- PRIMARY NAV — rail/sidebar composition (laptop, desktop, landscape phone) -->
+<nav class="mainnav sidenav" aria-label="ناوبری اصلی">
+  <div class="sidenav-brand">
+    <span class="brand-mark"></span>
+    <span class="brand-word">کاسپیر</span>
+  </div>
+  <button class="nav-item active" data-nav="home" data-on-click="goto('home')"><svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m3 11 9-7 9 7v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg><span>خانه</span></button>
+  <button class="nav-item" data-nav="practice" data-on-click="goto('practice')"><svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2 3 14h7l-1 8 10-12h-7l1-8z"/></svg><span>تمرین</span></button>
+  <button class="nav-item" data-nav="coach" data-on-click="goto('coach')"><svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5a8.5 8.5 0 0 1-8.5 8.5 8.4 8.4 0 0 1-4-1L3 20l1-5.5A8.5 8.5 0 1 1 21 11.5z"/></svg><span>کاسپیر</span></button>
+  <button class="nav-item" data-nav="progress" data-on-click="goto('progress')"><svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v18h18"/><path d="M7 15l4-5 3 3 5-7"/></svg><span>پیشرفت</span></button>
+  <button class="nav-item" data-nav="profile" data-on-click="goto('profile')"><svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="4"/><path d="M4 20c0-4 4-6 8-6s8 2 8 6"/></svg><span>پروفایل</span></button>
+  <button type="button" class="rail-plus" data-dock-plus="rail" hidden aria-label="ابزارهای کوچک" aria-haspopup="dialog" aria-expanded="false" aria-controls="dockPop"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 5v14M5 12h14"/></svg><span>ابزارها</span></button>
+</nav>
+
+<div class="app">
+
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-title" id="topbarTitle">خانه</div>
+      <div class="topbar-right">
+        <div class="streak-chip">🔥 <b id="streakNum">۰</b> <span class="streak-word">روز پیاپی</span></div>
+        <button class="avatar-btn" id="avatarBtn" data-on-click="goto('profile')" aria-label="پروفایل">?</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="main">
+
+    <!-- HOME -->
+    <section class="view active" data-view="home" aria-label="خانه">
+      <div class="view-scroll">
+        <div class="view-inner">
+          <div class="home-grid">
+            <div class="home-main">
+              <div class="home-hero">
+                <div class="home-status-pill" id="enginePill" role="status" aria-live="polite"><span class="home-status-dot" id="engineDot"></span> <span id="engineText">آماده‌ی کمک به شما هستم</span><span class="engine-prog" id="engineProg" hidden><i></i></span></div>
+                <div class="home-orb"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1 7 17M17 7l2.1-2.1"/><circle cx="12" cy="12" r="3"/></svg></div>
+                <div class="home-greeting" id="homeGreeting">سلام!</div>
+                <div class="home-subgreeting" id="homeSub" data-on-click="openExamGoalPrompt()"><span class="skel skel-line"></span></div>
+
+                <div class="composer" role="search">
+                  <input id="homeComposerInput" type="text" placeholder="هر چیزی می‌خوای بپرس…" aria-label="پرسش از کاسپیر" data-on-input="updateHomeSendState()" data-on-keydown="if(event.key==='Enter') sendHomeComposer();">
+                  <button class="composer-mic" type="button" aria-label="ورودی صوتی" data-on-click="voiceAsk()"><svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 11a7 7 0 0 1-14 0M12 18v4"/></svg></button>
+                  <button class="composer-send" id="homeSendBtn" type="button" aria-label="ارسال" data-on-click="sendHomeComposer()" disabled><svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M6 11l6-6 6 6"/></svg></button>
+                </div>
+                <div class="home-suggest-row" id="homeSuggestRow"></div>
+              </div>
+
+              <div class="starter-label">می‌تونی از این گزینه‌ها شروع کنی</div>
+              <div class="starter-grid">
+                <div class="starter-card" data-on-click="goto('coach'); setCoachMode('explain');">
+                  <div class="starter-icon c-explain"><svg viewBox="0 0 24 24" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18h6M10 22h4M12 2a6 6 0 0 0-3.6 10.8c.6.4 1 1.1 1 1.9v.3h5.2v-.3c0-.8.4-1.5 1-1.9A6 6 0 0 0 12 2Z"/></svg></div>
+                  <div class="starter-text">
+                  <div class="starter-title">توضیح بده</div>
+                  <div class="starter-desc">مفهوم رو ساده برام توضیح بده</div>
+                  </div>
+                </div>
+                <div class="starter-card" data-on-click="goto('coach'); setCoachMode('quiz');">
+                  <div class="starter-icon c-quiz"><svg viewBox="0 0 24 24" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="4"/><circle cx="12" cy="12" r=".3"/></svg></div>
+                  <div class="starter-text">
+                  <div class="starter-title">من رو امتحان کن</div>
+                  <div class="starter-desc">یه سوال با هوش مصنوعی برام آماده کن</div>
+                  </div>
+                </div>
+                <div class="starter-card" data-on-click="goto('coach'); setCoachMode('challenge');">
+                  <div class="starter-icon c-challenge"><svg viewBox="0 0 24 24" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2 3 14h7l-1 8 10-12h-7l1-8z"/></svg></div>
+                  <div class="starter-text">
+                  <div class="starter-title">به چالش بکش</div>
+                  <div class="starter-desc">یه موضوع سخت‌تر رو بهم بده</div>
+                  </div>
+                </div>
+                <div class="starter-card" data-on-click="openMistakeLab()">
+                  <div class="starter-icon c-mistakes"><svg viewBox="0 0 24 24" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg></div>
+                  <div class="starter-text">
+                  <div class="starter-title">بررسی اشتباهات</div>
+                  <div class="starter-desc">اشتباهاتم رو تحلیل و مرور کن</div>
+                  </div>
+                </div>
+                <div class="starter-card span-all" data-on-click="openStudyPlan()">
+                  <div class="starter-icon c-plan"><svg viewBox="0 0 24 24" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="17" rx="2"/><path d="M3 9h18M8 2v4M16 2v4"/></svg></div>
+                  <div class="starter-text">
+                  <div class="starter-title">برنامه بساز</div>
+                  <div class="starter-desc">برام یه برنامه‌ی مطالعه تنظیم کن</div>
+                  </div>
+                </div>
+              </div>
+
+              <div class="continue-card" id="continueCard" style="display:none;" data-on-click="handleContinueCard()">
+                <div class="continue-icon"><svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M13 5l7 7-7 7"/></svg></div>
+                <div class="continue-body">
+                  <div class="continue-title" id="continueTitle">ادامه‌ی مسیر یادگیری</div>
+                  <div class="continue-meta" id="continueMeta">—</div>
+                </div>
+                <div class="continue-cta">ادامه بده ‹</div>
+              </div>
+            </div>
+
+            <aside class="home-side" aria-label="وضعیت امروز">
+              <div class="side-card today-card">
+                <div class="side-title">هدف امروز</div>
+                <div class="goal-row">
+                  <div class="streak-ring" role="img" aria-label="روزهای پیاپی مطالعه">
+                    <svg viewBox="0 0 84 84" fill="none" aria-hidden="true">
+                      <circle class="ring-track" cx="42" cy="42" r="34"/>
+                      <circle class="ring-fill" id="ringFill" cx="42" cy="42" r="34"/>
+                    </svg>
+                    <div class="ring-label"><b id="ringNum">۰</b><span>روز پیاپی</span></div>
+                  </div>
+                  <div class="goal-body">
+                    <div class="goal-head">
+                      <span id="goalLabel">—</span>
+                      <span class="goal-steps">
+                        <button type="button" data-on-click="adjustGoal(-10)" aria-label="کاهش هدف">−</button>
+                        <button type="button" data-on-click="adjustGoal(10)" aria-label="افزایش هدف">+</button>
+                      </span>
+                    </div>
+                    <div class="goal-bar"><i id="goalBar"></i></div>
+                    <div class="badge-row" id="badgeRow"></div>
+                  </div>
+                </div>
+              </div>
+              <div class="side-card">
+                <div class="side-title">وضعیت امروز</div>
+                <div class="side-stat-row"><span>مجموع زمان مطالعه</span><b id="sideMinutes">—</b></div>
+                <div class="side-stat-row"><span id="sideWeakLabel">تسلط روی ضعیف‌ترین مبحث</span><b id="sideWeakPct">—</b></div>
+                <div class="side-stat-row"><span>اشتباهات تکرارشونده</span><b id="sideMistakes">—</b></div>
+                <div class="side-stat-row"><span>دقت کلی</span><b id="sideAccuracy">—</b></div>
+                <div class="side-note" id="sideInsight" style="display:none;"><div class="insight-dot"></div><div id="sideInsightText"></div></div>
+              </div>
+            </aside>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- PRACTICE -->
+    <section class="view" data-view="practice" aria-label="تمرین">
+      <div class="view-scroll">
+        <div class="view-inner">
+          <section class="panel">
+            <div class="section-label">حالت‌های تمرین</div>
+            <div class="mode-grid">
+              <div class="mode-card featured" data-on-click="startSmartSession()">
+                <div class="mode-icon"><svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round"><path d="M12 2v4M12 18v4M4.9 4.9l2.8 2.8M16.3 16.3l2.8 2.8M2 12h4M18 12h4M4.9 19.1l2.8-2.8M16.3 7.7l2.8-2.8"/><circle cx="12" cy="12" r="3"/></svg></div>
+                <div class="mode-text"><div class="mode-title">تمرین هوشمند</div><div class="mode-desc">هوش مصنوعی بهترین سوال‌ها رو انتخاب می‌کنه</div></div>
+              </div>
+              <div class="mode-card" data-on-click="openQuestion()">
+                <div class="mode-icon"><svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round"><path d="M13 2 3 14h7l-1 8 10-12h-7l1-8z"/></svg></div>
+                <div class="mode-text"><div class="mode-title">تمرین سریع</div><div class="mode-desc">برای وقت‌های کوتاه</div></div>
+              </div>
+              <div class="mode-card" data-on-click="openQuestion()">
+                <div class="mode-icon"><svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round"><path d="M4 19V6a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v13H6a2 2 0 0 0-2 2Z"/></svg></div>
+                <div class="mode-text"><div class="mode-title">تمرین عمیق</div><div class="mode-desc">جلسه‌های طولانی‌تر و متمرکز</div></div>
+              </div>
+              <div class="mode-card" data-on-click="openQuestion()">
+                <div class="mode-icon"><svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round"><path d="M18 20V10M12 20V4M6 20v-6"/></svg></div>
+                <div class="mode-text"><div class="mode-title">تمرین نقاط ضعف</div><div class="mode-desc">دقیقاً روی جاهایی که ضعیفی</div></div>
+              </div>
+              <div class="mode-card" data-on-click="openMistakeLab()">
+                <div class="mode-icon"><svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg></div>
+                <div class="mode-text"><div class="mode-title">مرور اشتباهات</div><div class="mode-desc">برگشت به مفاهیمی که اشتباه زدی</div></div>
+              </div>
+              <div class="mode-card" data-on-click="openPremium(null)">
+                <div class="mode-icon"><svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round"><path d="m12 2 3 7h7l-5.5 4.5L18.5 21 12 16.5 5.5 21l2-7.5L2 9h7z"/></svg></div>
+                <div class="mode-text"><div class="mode-title">حالت المپیاد</div><div class="mode-desc">استدلال عمیق و مسائل چندمرحله‌ای</div></div>
+                <div class="lock-badge">پرمیوم</div>
+              </div>
+              <div class="mode-card" data-on-click="openPremium('exam')">
+                <div class="mode-icon"><svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 3"/></svg></div>
+                <div class="mode-text"><div class="mode-title">شبیه‌سازی آزمون</div><div class="mode-desc">محیط زمان‌دار و واقعی</div></div>
+                <div class="lock-badge">پرمیوم</div>
+              </div>
+            </div>
+          </section>
+        </div>
+      </div>
+    </section>
+
+    <!-- COACH — thread owns its own scroll; composer docks to the thread, not the page -->
+    <section class="view" data-view="coach" aria-label="کاسپیر">
+      <div class="coach-shell">
+        <div class="coach-modes">
+          <div class="coach-side-title">حالت گفتگو</div>
+          <div class="coach-bar">
+          <div class="coach-tools" role="toolbar" aria-label="ابزار گفتگو">
+            <button type="button" class="coach-tool" data-act="coach-history" aria-label="تاریخچه‌ی گفتگوها"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v5h5"/><path d="M12 7v5l3 2"/></svg><span class="coach-tool-l">تاریخچه</span></button>
+            <button type="button" class="coach-tool" data-act="coach-new" aria-label="گفتگوی جدید"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg><span class="coach-tool-l">گفتگوی جدید</span></button>
+          </div>
+          <div class="coach-chips" role="tablist">
+            <div class="chip active" data-c="explain" data-on-click="setCoachMode('explain')">توضیح بده</div>
+            <div class="chip" data-c="quiz" data-on-click="setCoachMode('quiz')">کوییزم کن</div>
+            <div class="chip" data-c="challenge" data-on-click="setCoachMode('challenge')">به چالش بکش</div>
+            <div class="chip" data-c="mistakes" data-on-click="setCoachMode('mistakes')">اشتباهاتم رو مرور کن</div>
+            <div class="chip" data-c="plan" data-on-click="setCoachMode('plan')">برنامه بساز</div>
+          </div>
+          </div>
+        </div>
+        <div class="coach-thread">
+          <div id="coachMessages">
+            <div class="msg msg-ai">سلام! یکی از حالت‌های بالا رو انتخاب کن یا پایین هر سوالی داری بپرس.</div>
+          </div>
+          <div class="composer coach-input">
+            <input id="coachTextInput" type="text" placeholder="هر چیزی می‌خوای بپرس…" aria-label="پیام به کاسپیر"
+              data-on-keydown="if(event.key==='Enter') sendCoachMessage();">
+            <button class="composer-send" type="button" data-on-click="sendCoachMessage()" aria-label="ارسال"><svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M6 11l6-6 6 6"/></svg></button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- PROGRESS -->
+    <section class="view" data-view="progress" aria-label="پیشرفت">
+      <div class="view-scroll">
+        <div class="view-inner">
+          <div class="progress-grid">
+            <section class="atlas-hero" id="atlasHero" aria-label="خلاصه‌ی پیشرفت"></section>
+            <div class="atlas-stats" id="atlasStats"></div>
+            <section class="atlas-next" id="atlasNext"></section>
+            <section class="panel atlas-trend">
+              <div class="section-label" id="trendLabel">روند دقت ثبت‌شده</div>
+              <div class="trend-box" id="trendWrap">
+                <div class="readiness-note">در حال بارگذاری…</div>
+              </div>
+            </section>
+            <section class="panel atlas-mastery">
+              <div class="section-label" id="masteryLabel">نقشه‌ی تسلط</div>
+              <div id="masteryMap"></div>
+            </section>
+            <section class="panel atlas-concepts">
+              <div class="section-label">نقشه‌ی مفهومی و بدفهمی‌ها</div>
+              <div id="adGraph"><div class="ad-note">در حال بارگذاری…</div></div>
+            </section>
+            <section class="panel atlas-dna">
+              <div class="section-label">DNA یادگیری</div>
+              <div id="adDna"></div>
+            </section>
+            <section class="panel atlas-road"><div class="section-label">مسیر پیشنهادی مرور</div><div id="atlasRoute"></div></section>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- PROFILE -->
+    <section class="view" data-view="profile" aria-label="پروفایل">
+      <div class="view-scroll">
+        <div class="view-inner">
+          <div class="profile-grid">
+            <div class="profile-hero-wrap">
+              <div class="stat-card profile-hero">
+                <div class="profile-avatar" id="profileInitial">؟</div>
+                <div>
+                  <div class="profile-name" id="profileName" data-on-click="editProfileName()">—</div>
+                  <div class="profile-sub" id="profileSub"><span class="skel skel-line skel-line-sm"></span></div>
+                </div>
+              </div>
+            </div>
+
+            <section class="panel">
+              <div class="section-label">اشتراک</div>
+              <div class="u-list">
+              <div class="weak-item" data-on-click="openPremium(null)">
+                <div><div class="weak-name">پلن رایگان</div><div class="settings-desc">دسترسی پایه به تمرین و کاسپیر</div></div>
+                <div class="u-action">ارتقا</div>
+              </div>
+              </div>
+
+
+              <div class="section-label">حافظه‌ی یادگیری</div>
+              <div class="u-list">
+              <div class="weak-item" data-on-click="openMemory('stable')"><div class="weak-name">پروفایل ثابت</div><div class="u-action u-muted">مشاهده</div></div>
+              <div class="weak-item" data-on-click="openMemory('state')"><div class="weak-name">وضعیت یادگیری فعلی</div><div class="u-action u-muted">مشاهده</div></div>
+              <div class="weak-item" data-on-click="openMemory('recent')"><div class="weak-name">تاریخچه‌ی اخیر</div><div class="u-action u-muted">مشاهده</div></div>
+              </div>
+
+
+              <div class="section-label">هدف‌ها</div>
+              <div class="u-list">
+              <div class="weak-item" data-on-click="openExamGoalPrompt()"><div class="weak-name" id="profileGoalSubject">آزمون</div><div class="u-action u-muted" id="profileGoalDays">تنظیم نشده</div></div>
+              </div>
+
+            </section>
+
+            <section class="panel">
+              <div class="section-label">تنظیمات</div>
+              <div class="u-list">
+              <div class="settings-row" data-on-click="replayOnboarding()" style="cursor:pointer;">
+                <div><div class="settings-label">مشاهده‌ی دوباره‌ی راهنما</div><div class="settings-desc">معرفی کوتاه امکانات اپ</div></div>
+                <div class="u-action u-muted"></div>
+              </div>
+              <div class="settings-row">
+                <div><div class="settings-label">اعلان‌های هوشمند</div><div class="settings-desc">بازخورد رسیدن به هدف، فقط داخل اپ</div></div>
+                <div class="switch on" data-on-click="this.classList.toggle('on')" role="switch" aria-label="اعلان‌های هوشمند"></div>
+              </div>
+              <div class="settings-row">
+                <div><div class="settings-label">کاهش انیمیشن</div><div class="settings-desc">حرکت کمتر در رابط کاربری</div></div>
+                <div class="switch" data-on-click="this.classList.toggle('on')" role="switch" aria-label="کاهش انیمیشن"></div>
+              </div>
+              <div class="settings-row">
+                <div><div class="settings-label">زبان</div><div class="settings-desc">فارسی</div></div>
+              </div>
+              </div>
+
+            </section>
+
+            <div class="profile-hero-wrap">
+              <div class="beta-note">نسخه‌ی بتا ۰.۱ — خانه، تمرین، کاسپیر، آزمایشگاه اشتباهات و پیشرفت روی داده‌ی واقعی‌ات کار می‌کنن. برنامه‌ی مطالعه، شبیه‌سازی آزمون و حالت المپیاد هنوز نمایشی‌اند.</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+  </main>
+
+  <!-- PRIMARY NAV — dock composition (phones, tablet portrait) -->
+  <div class="dock-row">
+    <nav class="mainnav bottomnav" aria-label="ناوبری اصلی">
+      <button class="nav-item active" data-nav="home" data-on-click="goto('home')"><svg viewBox="0 0 24 24" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m3 11 9-7 9 7v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg><span>خانه</span></button>
+      <button class="nav-item" data-nav="practice" data-on-click="goto('practice')"><svg viewBox="0 0 24 24" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2 3 14h7l-1 8 10-12h-7l1-8z"/></svg><span>تمرین</span></button>
+      <button class="nav-item" data-nav="coach" data-on-click="goto('coach')"><svg viewBox="0 0 24 24" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5a8.5 8.5 0 0 1-8.5 8.5 8.4 8.4 0 0 1-4-1L3 20l1-5.5A8.5 8.5 0 1 1 21 11.5z"/></svg><span>کاسپیر</span></button>
+      <button class="nav-item" data-nav="progress" data-on-click="goto('progress')"><svg viewBox="0 0 24 24" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v18h18"/><path d="M7 15l4-5 3 3 5-7"/></svg><span>پیشرفت</span></button>
+      <button class="nav-item" data-nav="profile" data-on-click="goto('profile')"><svg viewBox="0 0 24 24" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="4"/><path d="M4 20c0-4 4-6 8-6s8 2 8 6"/></svg><span>پروفایل</span></button>
+    </nav>
+    <button type="button" class="dock-plus" data-dock-plus="bottom" hidden aria-label="ابزارهای کوچک" aria-haspopup="dialog" aria-expanded="false" aria-controls="dockPop"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 5v14M5 12h14"/></svg></button>
+  </div>
+
+  <!-- QUESTION SHEET / DIALOG -->
+  <div class="modal-overlay" id="qModal" role="dialog" aria-modal="true" aria-label="سوال">
+    <div class="modal-sheet">
+      <div class="modal-head">
+        <div class="qmeta">زیست‌شناسی › زیست سلولی · <b>متوسط</b><br>سوال <span id="qNum">۱</span> از ۳</div>
+        <div class="qhead-right">
+          <span class="q-timer" id="qTimer" role="timer" aria-label="زمان این سؤال" style="display:none">۰۰:۰۰</span>
+          <div class="close-x" data-on-click="closeQuestion()" aria-label="بستن">✕</div>
+        </div>
+      </div>
+      <div class="qprogress"><div class="qprogress-fill" id="qProgFill" style="width:33%"></div></div>
+
+      <div class="qtext"><span class="skel skel-line"></span><span class="skel skel-line skel-line-sm"></span></div>
+
+      <div id="hintBox" class="hint-box" style="display:none"></div>
+
+      <div id="options"></div>
+
+      <div id="answerArea"><button class="btn btn-primary btn-block" id="submitBtn" data-on-click="askConfidence()" disabled>ثبت پاسخ</button></div>
+
+      <div id="confidenceArea" style="display:none;">
+        <div class="fb-label" style="margin-top:6px;">چقدر به این پاسخ مطمئن بودی؟</div>
+        <div class="coach-chips conf-chips" id="confChips">
+          <div class="chip" data-on-click="pickConfidence(this,'حدس زدم')">حدس زدم</div>
+          <div class="chip" data-on-click="pickConfidence(this,'نامطمئن بودم')">نامطمئن بودم</div>
+          <div class="chip" data-on-click="pickConfidence(this,'نسبتاً مطمئن')">نسبتاً مطمئن</div>
+          <div class="chip" data-on-click="pickConfidence(this,'خیلی مطمئن')">خیلی مطمئن</div>
+        </div>
+      </div>
+
+      <div class="feedback" id="feedback">
+        <div class="result-tag wrong">✕ نادرست</div>
+        <div class="fb-block"><div class="fb-label">استدلال درست</div><div class="fb-text" id="fbReasoning"></div></div>
+        <div class="fb-block"><div class="fb-label">چرا پاسخ شما وسوسه‌انگیز بود</div><div class="fb-text" id="fbTempting"></div></div>
+        <div class="fb-insight"><div class="insight-dot"></div><div class="fb-text" id="confNote"></div></div>
+        <div class="fb-block" id="fbDiagBlock" hidden><div class="fb-label">تشخیص و قدم بعدی</div><div class="fb-text" id="fbDiagnosis"></div>
+          <button type="button" class="action-chip" id="fbNextBtn" style="margin-top:8px">انجامش بده</button></div>
+        <div class="fb-block ad-fb" id="fbAdaptive" hidden>
+          <div class="fb-label">تحلیل این پاسخ</div>
+          <div class="ad-cat" id="adCat"></div>
+          <div class="ad-mis" id="adMis" hidden></div>
+          <div class="ad-path" id="adPath" hidden></div>
+        </div>
+
+        <div class="fb-label">این اشتباه به چه دلیل بود؟ (می‌تونی خودت اصلاح کنی)</div>
+        <div class="fb-actions" id="mistakeCats" style="margin-bottom:16px;">
+          <div class="action-chip" data-on-click="selCat(this)">بدفهمی مفهومی</div>
+          <div class="action-chip" data-on-click="selCat(this)">فراموشی</div>
+          <div class="action-chip" data-on-click="selCat(this)">بی‌دقتی</div>
+          <div class="action-chip" data-on-click="selCat(this)">بدخوانی سوال</div>
+          <div class="action-chip" data-on-click="selCat(this)">اشتباه محاسباتی</div>
+        </div>
+
+        <div class="fb-label">گام بعدی پیشنهادی</div>
+        <div class="fb-actions">
+          <div class="action-chip" style="background:var(--accent-dim); color:var(--accent); border-color:transparent;" data-on-click="closeQuestion(); goto('coach'); setCoachMode('explain');">آموزش بده</div>
+          <div class="action-chip" data-on-click="nextQuestion()">سوال مشابه</div>
+          <div class="action-chip" data-on-click="showToast('ذخیره شد')">ذخیره</div>
+          <div class="action-chip" data-on-click="closeQuestion(); goto('coach'); setCoachMode('mistakes');">پرسش از کاسپیر</div>
+        </div>
+
+        <button class="btn btn-primary btn-block" style="margin-top:18px;" id="nextBtn" data-on-click="nextQuestion()">سوال بعدی</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- WHY DIALOG -->
+  <div class="modal-overlay" id="whyModal" role="dialog" aria-modal="true">
+    <div class="modal-sheet">
+      <div class="modal-head"><div class="sheet-title">چرا این جلسه رو پیشنهاد دادیم؟</div><div class="close-x" data-on-click="closeSheet('whyModal')" aria-label="بستن">✕</div></div>
+      <div id="whyReasons"></div>
+      <div class="readiness-note">این یک تخمینه بر اساس عملکرد واقعی‌ات توی این اپه، نه یک قطعیت. هر وقت خواستی می‌تونی خودت موضوع رو عوض کنی.</div>
+      <div class="btn-row">
+        <button class="btn btn-primary" data-on-click="closeSheet('whyModal'); startSmartSession();">قبول دارم، شروع کن</button>
+        <button class="btn btn-ghost" data-on-click="closeSheet('whyModal'); goto('practice');">موضوع دیگه پیشنهاد بده</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- SESSION SUMMARY -->
+  <div class="modal-overlay" id="summaryModal" role="dialog" aria-modal="true">
+    <div class="modal-sheet">
+      <div class="modal-head"><div class="sheet-title">خلاصه‌ی جلسه</div><div class="close-x" data-on-click="closeSheet('summaryModal')" aria-label="بستن">✕</div></div>
+      <div class="stat-row">
+        <div class="stat-card"><div class="stat-num" id="summaryCount">۰</div><div class="stat-label">سوال</div></div>
+        <div class="stat-card"><div class="stat-num" id="summaryAccuracy">—</div><div class="stat-label">دقت این جلسه</div></div>
+        <div class="stat-card"><div class="stat-num" id="summaryDelta">—</div><div class="stat-label">نتیجه</div></div>
+      </div>
+      <div class="fb-block" style="margin-top:18px;"><div class="fb-label">مفاهیم بهتر شده</div><div class="fb-text" id="summaryImproved">—</div></div>
+      <div class="fb-block"><div class="fb-label">هنوز نیاز به کار داره</div><div class="fb-text" id="summaryNeedsWork">—</div></div>
+      <div class="fb-insight" style="margin-bottom:6px;"><div class="insight-dot"></div><div class="fb-text" id="summaryInsight"></div></div>
+      <button class="btn btn-primary btn-block" style="margin-top:16px;" data-on-click="closeSheet('summaryModal'); goto('home');">بازگشت به خانه</button>
+    </div>
+  </div>
+
+  <!-- PATTERN DETAIL -->
+  <div class="modal-overlay" id="patternModal" role="dialog" aria-modal="true">
+    <div class="modal-sheet" id="patternBody"></div>
+  </div>
+
+  <!-- CHAT HISTORY SHEET (v13.1) -->
+  <div class="modal-overlay" id="histModal" role="dialog" aria-modal="true" aria-labelledby="histTitle">
+    <div class="modal-sheet" id="histBody"></div>
+  </div>
+
+  <!-- MEMORY SHEET -->
+  <div class="modal-overlay" id="memoryModal" role="dialog" aria-modal="true">
+    <div class="modal-sheet" id="memoryBody"></div>
+  </div>
+
+  <!-- PREMIUM SHEET -->
+  <div class="modal-overlay" id="premiumModal" role="dialog" aria-modal="true">
+    <div class="modal-sheet">
+      <div class="modal-head"><div class="sheet-title">ارتقا به پرمیوم</div><div class="close-x" data-on-click="closeSheet('premiumModal')" aria-label="بستن">✕</div></div>
+      <div class="premium-grid">
+        <div>
+          <div class="premium-feature">✦ تمرین و کاسپیر نامحدود</div>
+          <div class="premium-feature">✦ تحلیل عمیق پیشرفت</div>
+          <div class="premium-feature">✦ برنامه‌ی مطالعه‌ی تطبیقی</div>
+          <div class="premium-feature">✦ شبیه‌سازی آزمون</div>
+          <div class="premium-feature">✦ حالت المپیاد</div>
+        </div>
+        <div>
+          <div class="plan-price-card selected" data-on-click="selectPrice(this)">
+            <div><div class="price-name">۳۰ روز پرمیوم</div><div class="price-desc">پرداخت با ستارهٔ تلگرام · روی اشتراک فعلی اضافه می‌شود</div></div>
+            <div class="price-side"><div class="price-amount">۵۰ ⭐</div><div class="price-radio"></div></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="btn-row">
+        <button class="btn btn-primary" data-on-click="closeSheet('premiumModal'); premiumBuy();">شروع اشتراک</button>
+        <button class="btn btn-ghost" data-on-click="premiumGhost()">فقط نمایش دمو</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MISTAKE LAB SCREEN -->
+  <div class="screen-overlay" id="mistakeLabScreen" role="dialog" aria-modal="true">
+    <div class="screen-inner">
+      <div class="screen-head"><div class="back-btn" data-on-click="closeScreen('mistakeLabScreen')" aria-label="بازگشت">‹</div><div class="screen-head-text"><div class="screen-title">آزمایشگاه اشتباهات</div><div class="screen-sub">الگوهای تکراری، نه فقط لیست سوالات غلط</div></div></div>
+      <div class="screen-body">
+        <div class="screen-grid mistake-grid">
+          <div class="mistake-main"><div id="patternList"></div></div>
+          <aside class="mistake-side"><div id="calibrationCard" style="display:none;"></div></aside>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- STUDY PLAN SCREEN -->
+  <div class="screen-overlay" id="studyPlanScreen" role="dialog" aria-modal="true">
+    <div class="screen-inner">
+      <div class="screen-head"><div class="back-btn" data-on-click="closeScreen('studyPlanScreen')" aria-label="بازگشت">‹</div><div class="screen-head-text"><div class="screen-title">برنامه‌ی مطالعه</div><div class="screen-sub">تطبیق‌پذیر با عملکرد و زمانت</div></div></div>
+      <div class="screen-body">
+        <div class="plan-body">
+          <div class="plan-tabs" role="tablist">
+            <button class="plan-tab active" data-p="today" data-on-click="setPlanTab(this,'today')">امروز</button>
+            <button class="plan-tab" data-p="week" data-on-click="setPlanTab(this,'week')">این هفته</button>
+            <button class="plan-tab" data-p="countdown" data-on-click="setPlanTab(this,'countdown')">تا آزمون</button>
+          </div>
+
+          <div class="plan-pane active" data-pane="today">
+            <div class="plan-columns">
+              <div class="readiness-note">در حال خواندن نقشه‌ی تسلط…</div>
+            </div>
+          </div>
+
+          <div class="plan-pane" data-pane="week">
+            <div class="plan-columns">
+            </div>
+          </div>
+
+          <div class="plan-pane" data-pane="countdown"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- EXAM SIMULATION SCREEN -->
+  <div class="screen-overlay" id="examScreen" role="dialog" aria-modal="true">
+    <div class="screen-inner">
+      <div class="screen-head">
+        <div class="back-btn" data-on-click="closeScreen('examScreen')" aria-label="بازگشت">‹</div>
+        <div class="screen-head-text"><div class="screen-title">شبیه‌سازی آزمون</div><div class="screen-sub" id="examSub">زیست‌شناسی · ۱۰ سوال</div></div>
+        <div class="timer-box" id="timerBox" style="display:none;">⏱ <span id="timerText">۲۰:۰۰</span></div>
+      </div>
+      <div class="screen-body">
+
+        <div class="exam-state active" id="examIntro">
+          <div class="exam-intro-card">
+            <div class="stat-card" style="text-align:center; padding:var(--sp-6); border-radius:var(--r-lg);">
+              <div style="font-size:var(--t-h2); font-weight:700; margin-bottom:8px;">آماده‌ای برای شروع؟</div>
+              <div style="font-size:var(--t-small); color:var(--text-dim);">۱۰ سوال · ۲۰ دقیقه · سطح دشواری مثل آزمون واقعی</div>
+            </div>
+            <div class="readiness-note" style="margin-top:16px;">سوال‌ها از همان بانک تمرین انتخاب می‌شن؛ نتیجه، زمان و تحلیل پایانی از پاسخ‌های واقعی خودت محاسبه می‌شه.</div>
+            <button class="btn btn-primary btn-block" style="margin-top:20px;" id="startExamBtn" data-on-click="startExam()">شروع آزمون</button>
+          </div>
+        </div>
+
+        <div class="exam-state" id="examLive">
+          <div class="exam-layout">
+            <div class="exam-main">
+              <div class="qmeta" style="margin-bottom:14px;">سوال <span id="exQNum">۱</span> از <span id="exQTotal">۱۰</span><span id="exQTopic"></span></div>
+              <div class="qtext" id="exQText"></div>
+              <div id="exOptions"></div>
+              <div class="exam-move">
+                <button class="btn btn-ghost" id="exPrevBtn" data-on-click="exStep(-1)">سوال قبلی</button>
+                <button class="btn btn-ghost" id="exNextBtn" data-on-click="exStep(1)">سوال بعدی</button>
+              </div>
+            </div>
+            <aside class="exam-side">
+              <button class="btn btn-ghost" data-on-click="toggleFlag()" id="flagBtn">🚩 پرچم‌گذاری این سوال</button>
+              <div class="exnav-grid" id="exGrid"></div>
+              <button class="btn btn-primary" data-on-click="confirmSubmitExam()">پایان و ثبت آزمون</button>
+            </aside>
+          </div>
+        </div>
+
+        <div class="exam-state" id="examLoading"></div>
+
+        <div class="exam-state" id="examResults">
+          <div class="exam-results-body">
+            <div class="result-score"><div class="result-score-num" id="exResScore" style="color:var(--accent);">۰٪</div><div class="result-score-label">نتیجه‌ی کلی</div></div>
+            <div class="stat-row">
+              <div class="stat-card"><div class="stat-num" id="exResTime">—</div><div class="stat-label">زمان صرف‌شده</div></div>
+              <div class="stat-card"><div class="stat-num" id="exResFlags">۰</div><div class="stat-label">سوال پرچم‌شده</div></div>
+              <div class="stat-card"><div class="stat-num" id="exResWrong">۰</div><div class="stat-label">اشتباه</div></div>
+            </div>
+            <div class="exam-results-grid">
+              <div class="fb-block" style="margin-top:16px;"><div class="fb-label">نقاط قوت</div><div class="fb-text" id="exResStrong">—</div></div>
+              <div class="fb-block" style="margin-top:16px;"><div class="fb-label">نیاز به تمرکز بیشتر</div><div class="fb-text" id="exResWeak">—</div></div>
+              <div class="fb-block" style="margin-top:16px;"><div class="fb-label">دسته‌بندی اشتباهات</div><div class="fb-text" id="exResKinds">—</div></div>
+            </div>
+            <div class="fb-insight"><div class="insight-dot"></div><div class="fb-text" id="exResInsight"></div></div>
+            <div id="exResReview"></div>
+            <button class="btn btn-primary btn-block" style="margin-top:18px;" data-on-click="closeScreen('examScreen'); goto('home');">بازگشت به خانه</button>
+          </div>
+        </div>
+
+      </div>
+    </div>
+  </div>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"><div class="toast-dot"></div><span id="toastText"></span></div>
+
+</div>
+
+<script data-inlined-from="security.js">/*@inline security.js*/</script>
+<script data-inlined-from="caspier-store.js">/*@inline caspier-store.js*/</script>
+<script>
+/* Phase 1: demoStore delegates to CaspierStore, which persists to localStorage
+   when the browser really allows it and otherwise falls back to memory (and
+   reports that via CaspierStore.mode). If caspier-store.js failed to load we keep
+   the old in-memory behaviour so boot never breaks. */
+var demoStore = window.CaspierStore ? window.CaspierStore.kv : (function(){
+  var m = Object.create(null);
+  return {
+    getItem: function(k){ return Object.prototype.hasOwnProperty.call(m, k) ? m[k] : null; },
+    setItem: function(k, v){ m[k] = String(v); },
+    removeItem: function(k){ delete m[k]; }
+  };
+})();
+</script>
+<script data-inlined-from="caspier-mark.js">/*@inline caspier-mark.js*/</script>
+<script data-inlined-from="ambient-engine.js">/*@inline ambient-engine.js*/</script>
+<script data-inlined-from="settings.js">/*@inline settings.js*/</script>
+<script data-inlined-from="context-fabric.js">/*@inline context-fabric.js*/</script>
+<script data-inlined-from="learning-engine.js">/*@inline learning-engine.js*/</script>
+<script data-inlined-from="ai-config.js">/*@inline ai-config.js*/</script>
+<script data-inlined-from="agent.js">/*@inline agent.js*/</script>
+<script data-inlined-from="island.js">/*@inline island.js*/</script>
+<script data-inlined-from="a11y.js">/*@inline a11y.js*/</script>
+<script data-inlined-from="logo.js">/*@inline logo.js*/</script>
+<script data-inlined-from="vendor/web-llm.iife.js">/*@vendor-webllm*/</script>
+<script data-inlined-from="local-ai.js">/*@inline local-ai.js*/</script>
+<script data-inlined-from="caspier-brain.js">/*@inline caspier-brain.js*/</script>
+<script data-inlined-from="extras.js">/*@inline extras.js*/</script>
+<script data-inlined-from="concept-graph.js">/*@inline concept-graph.js*/</script>
+<script data-inlined-from="adaptive-engine.js">/*@inline adaptive-engine.js*/</script>
+<script data-inlined-from="student-memory.js">/*@inline student-memory.js*/</script>
+<script data-inlined-from="demo-backend.js">/*@inline demo-backend.js*/</script>
+<script data-inlined-from="options.js">/*@inline options.js*/</script>
+<script data-inlined-from="glass.js">/*@inline glass.js*/</script>
+<script>
+/* ---------------------------------------------------------------------------
+   Boot guard — cause #9, the real reason "it does not work locally".
+   If index.html is saved on its own, every sibling <script src> 404s and the
+   page shows a white screen with no explanation. Each module publishes its own
+   global, so a missing global is proof that its file never loaded. Instead of a
+   white screen we name the missing files and offer the single-file build.
+   This block must stay AFTER all <script src> tags and BEFORE the app script,
+   and must not depend on anything those files define.
+--------------------------------------------------------------------------- */
+(function () {
+  var need = [
+    ['caspier-mark.js', 'CaspierMark'],
+    ['ambient-engine.js', 'Ambient'],
+    ['settings.js',       'Settings'],
+    ['logo.js',           'CaspierLogo'],
+    ['local-ai.js',       'LocalAI'],
+    ['extras.js',         'Tools'],
+    ['demo-backend.js',   'DEMO'],
+    ['options.js',        'CaspierOptions'],
+    ['glass.js',          'LiquidGlass'],
+    ['caspier-store.js',    'CaspierStore'],
+    ['context-fabric.js', 'ContextFabric'],
+    ['learning-engine.js','LearningEngine'],
+    ['agent.js',          'Agent'],
+    ['a11y.js',           'CaspierA11y'],
+    ['concept-graph.js',  'ConceptGraph'],
+    ['adaptive-engine.js','AdaptiveEngine'],
+    ['student-memory.js', 'CaspierMemory'],
+    ['island.js',         'CaspierIsland']
+  ];
+  var missing = [];
+  for (var i = 0; i < need.length; i++) if (!window[need[i][1]]) missing.push(need[i][0]);
+  window.CASPIER_MISSING = missing;
+  if (!missing.length) return;
+
+  var isFile = location.protocol === 'file:';
+  var list = missing.map(function (f) { return '<code>' + f + '</code>'; }).join('، ');
+  var why = isFile
+    ? 'این صفحه از روی فایل باز شده، ولی فایل‌های جانبی‌اش کنارش نیستند. مرورگر فقط همان چیزی را می‌بیند که در همان پوشه باشد.'
+    : ('این فایل‌ها از سرور بارگذاری نشدند: ' + list + '. معمولاً یعنی فقط index.html منتقل شده است.');
+  var fix = isFile
+    ? 'راه‌حل قطعی: نسخه‌ی <b>تک‌فایلی</b> (<code>caspier-standalone.html</code>) را باز کن — همه‌چیز داخل خودش است و به هیچ فایل کنارش نیاز ندارد. یا کل پوشه را با هم نگه دار (index.html به‌همراه ' + missing.length + ' فایل جاوااسکریپت).'
+    : 'اگر فایل‌ها را جابه‌جا کرده‌ای، کل پوشه را با هم بگذار یا نسخه‌ی تک‌فایلی را استفاده کن.';
+
+  var d = document.createElement('div');
+  d.setAttribute('dir', 'rtl');
+  d.style.cssText = 'position:fixed;inset:0;z-index:99999;display:flex;align-items:center;'
+    + 'justify-content:center;padding:24px;background:#F2F3F6;color:#12204F;'
+    + 'font:400 15px/1.75 Vazirmatn,system-ui,-apple-system,"Segoe UI",Tahoma,sans-serif;';
+  d.innerHTML = '<div style="max-width:560px;background:#fff;border:1px solid #E3E6ED;'
+    + 'border-radius:22px;padding:28px 26px;box-shadow:0 18px 50px rgba(18,32,79,.10)">'
+    + '<div style="font-size:30px;line-height:1;margin-bottom:14px">\u26A0\uFE0F</div>'
+    + '<h1 style="margin:0 0 10px;font-size:19px;font-weight:700">کاسپیر کامل بارگذاری نشد</h1>'
+    + '<p style="margin:0 0 12px;color:#5B6584">' + why + '</p>'
+    + '<p style="margin:0 0 4px;color:#5B6584">' + fix + '</p>'
+    + (isFile ? '<p style="margin:12px 0 0;color:#5B6584">فایل‌های غایب: ' + list + '</p>' : '')
+    + '<p style="margin:16px 0 0;font-size:13px;color:#8891AA">این پیام جای صفحه‌ی سفید را گرفته تا بدانی چه چیزی کم است — نه اینکه حدس بزنی.</p>'
+    + '</div>';
+  function mount() { (document.body || document.documentElement).appendChild(d); }
+  if (document.body) mount(); else document.addEventListener('DOMContentLoaded', mount);
+})();
+</script>
+<script data-inlined-from="app-main.js">/*@inline app-main.js*/</script>
+<script data-inlined-from="reasoning-plus.js">/*@inline reasoning-plus.js*/</script>
+<script data-inlined-from="refined.js">/*@inline refined.js*/</script>
+<script data-inlined-from="perf-governor.js">/*@inline perf-governor.js*/</script>
+<script data-inlined-from="lens.js">/*@inline lens.js*/</script>
+<script data-inlined-from="profile-hub.js">/*@inline profile-hub.js*/</script>
+<script data-inlined-from="timer-alarm.js">/*@inline timer-alarm.js*/</script>
+<script data-inlined-from="avatar-crop.js">/*@inline avatar-crop.js*/</script>
+
+
+<style id="caspier-v5">
+.brain-card{white-space:normal}
+.brain-cat{display:inline-flex;align-items:center;gap:6px;font-size:var(--t-caption,12px);font-weight:700;color:var(--accent);margin-bottom:6px}
+.brain-cat::before{content:"";width:6px;height:6px;border-radius:50%;background:var(--accent)}
+.brain-title{font-weight:800;font-size:1.06em;margin-bottom:6px}
+.brain-big{font-size:2em;font-weight:800;color:var(--accent);line-height:1.3;margin:4px 0}
+.brain-body{line-height:1.95}
+.brain-body ul{margin:6px 0;padding-inline-start:18px;list-style:disc}
+.brain-body li{margin:3px 0}
+.brain-act{margin-top:10px}
+.brain-reveal{animation:brainIn .42s cubic-bezier(.2,.8,.2,1) both}
+@keyframes brainIn{from{opacity:0;transform:translateY(10px) scale(.98)}to{opacity:1;transform:none}}
+.brain-tasks{margin-top:8px;display:flex;flex-direction:column;gap:6px}
+.brain-task{display:flex;gap:8px;align-items:center;padding:8px 10px;border-radius:12px;background:var(--accent-dim);cursor:pointer}
+.brain-task.done span{text-decoration:line-through;opacity:.55}
+#askPop{position:fixed;inset:0;z-index:250;display:flex;flex-direction:column;align-items:center;justify-content:flex-end;gap:14px;padding:20px 16px max(20px,env(safe-area-inset-bottom));background:color-mix(in srgb,var(--bg,#eef) 55%,transparent);-webkit-backdrop-filter:blur(14px);backdrop-filter:blur(14px);opacity:0;pointer-events:none;transition:opacity .28s}
+#askPop.open{opacity:1;pointer-events:auto}
+#askPop .ap-card{width:min(600px,100%);max-height:52vh;overflow:auto;background:var(--surface);border:1px solid var(--border);border-radius:22px;padding:18px 20px;box-shadow:0 30px 60px -30px var(--accent-glow,rgba(22,87,245,.35));transform:translateY(16px) scale(.97);opacity:0;transition:all .38s cubic-bezier(.2,.8,.2,1)}
+#askPop .ap-card.show{transform:none;opacity:1}
+#askPop .ap-q{font-weight:800;font-size:1.05em;color:var(--text);text-align:center;min-height:1.6em}
+#askPop .ap-orb{width:clamp(110px,22vw,150px);aspect-ratio:1}
+#askPop .ap-orb .cs-host{width:100%;height:100%}
+#askPop .ap-row{display:flex;gap:10px;width:min(600px,100%);align-items:center}
+#askPop .ap-row input{flex:1;min-width:0;padding:14px 16px;border-radius:18px;border:1px solid var(--border);background:var(--surface);color:var(--text);font:inherit;outline:none}
+#askPop .ap-row input:focus{border-color:var(--accent)}
+#askPop .ap-btn{flex:none;width:46px;height:46px;border-radius:50%;display:grid;place-items:center;background:var(--accent);color:#fff;border:0;font-size:18px}
+#askPop .ap-x{background:var(--surface);color:var(--text);border:1px solid var(--border)}
+</style>
+<div id="askPop" role="dialog" aria-modal="true" aria-label="از کاسپیر بپرس">
+  <div class="ap-card" id="apCard" aria-live="polite"></div>
+  <div class="ap-q" id="apQ">بپرس، می‌شنوم…</div>
+  <div class="ap-think" aria-hidden="true"><span>در حال فکر کردن</span><span class="k-dots"><i style="--n:0"></i><i style="--n:1"></i><i style="--n:2"></i><i style="--n:3"></i><i style="--n:4"></i></span></div>
+  <div class="ap-orb"><div class="cs-host" id="apOrb" data-beat="listen" data-stage="1" aria-hidden="true"></div></div>
+  <div class="ap-row">
+    <button class="ap-btn ap-x" type="button" aria-label="بستن" data-on-click="closeAskPop()">✕</button>
+    <input id="apInput" maxlength="600" autocomplete="off" placeholder="از کاسپیر بپرس…" data-on-keydown="if(event.key==='Enter'){event.preventDefault();apSend();}">
+    <button class="ap-btn" type="button" aria-label="ارسال" data-on-click="apSend()">↑</button>
+  </div>
+</div>
+
+
+<script data-inlined-from="brain-bridge.js">/*@inline brain-bridge.js*/</script>
+<script data-inlined-from="motion13.js">/*@inline motion13.js*/</script>
+<script data-inlined-from="dock13.js">/*@inline dock13.js*/</script>
+<script data-inlined-from="island13.js">/*@inline island13.js*/</script>
+<script data-inlined-from="welcome13.js">/*@inline welcome13.js*/</script>
+<script data-inlined-from="account.js">/*@inline account.js*/</script>
+<script data-inlined-from="premium.js">/*@inline premium.js*/</script>
+<script data-inlined-from="panel-sync.js">/*@inline panel-sync.js*/</script>
+</body>
+</html>

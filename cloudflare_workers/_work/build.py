@@ -33,6 +33,6 @@ admin_src = admin_path.read_text(encoding="utf-8")
 marker_start = "const HTML = String.raw`"
 a = admin_src.index(marker_start) + len(marker_start)
 b = admin_src.index("</html>", a) + len("</html>")
-admin_path.write_text(admin_src[:a] + ui.rstrip("\n") + "\n" + admin_src[b:], encoding="utf-8")
+admin_path.write_text(admin_src[:a] + ui.rstrip("\n") + admin_src[b:], encoding="utf-8")
 
 print("built: 2_bot_worker/index.js, 2_bot_worker/app.html, 3_admin_worker/admin.js")

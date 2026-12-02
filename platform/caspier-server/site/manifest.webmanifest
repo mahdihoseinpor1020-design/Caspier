@@ -1,0 +1,20 @@
+{
+  "id": "/",
+  "name": "کاسپیر — همراه هوشمند یادگیری",
+  "short_name": "کاسپیر",
+  "description": "کاسپیر شخصی تو برای درس خواندن و آزمون: تمرین، تحلیل اشتباهات و برنامه‌ی روزانه.",
+  "lang": "fa",
+  "dir": "rtl",
+  "start_url": "/?source=pwa",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#F2F3F6",
+  "theme_color": "#F2F3F6",
+  "categories": ["education", "productivity"],
+  "icons": [
+    { "src": "/icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/icons/maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}

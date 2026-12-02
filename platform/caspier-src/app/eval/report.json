@@ -1,0 +1,190 @@
+{
+  "engine": "adaptive-engine@0.1.0",
+  "generatedAt": "2026-10-02T15:39:46.812Z",
+  "scenarios": {
+    "A": {
+      "adaptive": {
+        "relevance": 0.42,
+        "basicsDrillRateAfterWarmup": 0.63,
+        "repetitionRate": 0,
+        "sameConceptBackToBack": 0.08,
+        "coverage": 1,
+        "difficultyAppropriate": 0.92,
+        "misconceptions": {
+          "flagged": [],
+          "precision": null,
+          "falsePositiveRate": 0,
+          "maxConfidenceNonHeld": 0
+        },
+        "strategies": [
+          "exploration",
+          "exploration",
+          "transfer",
+          "misconception_check",
+          "misconception_check",
+          "misconception_check",
+          "prerequisite_repair",
+          "remediation",
+          "verification",
+          "misconception_check",
+          "prerequisite_repair",
+          "transfer"
+        ]
+      },
+      "random": {
+        "relevance": 0.5,
+        "basicsDrillRateAfterWarmup": 0.5,
+        "repetitionRate": 0,
+        "sameConceptBackToBack": 0.25,
+        "coverage": 1,
+        "difficultyAppropriate": 0.75
+      },
+      "weakestTopic": {
+        "relevance": 0.25,
+        "basicsDrillRateAfterWarmup": 0.75,
+        "repetitionRate": 0,
+        "sameConceptBackToBack": 0.25,
+        "coverage": 1,
+        "difficultyAppropriate": 0.75
+      },
+      "pass": false,
+      "expectation": "target the advanced weakness without drilling mastered basics"
+    },
+    "B": {
+      "expectation": "no strong misconception from one slip",
+      "confidenceAfterSlip": 0.32,
+      "finalConfidence": 0.13,
+      "finalStatus": "resolved",
+      "everActive": false,
+      "pass": true
+    },
+    "C": {
+      "adaptive": {
+        "prerequisiteShare": 0.67,
+        "prereqRepairedBeforeEscalation": true,
+        "firstHardSecondaryAt": -1,
+        "strategies": [
+          "exploration",
+          "exploration",
+          "exploration",
+          "misconception_check",
+          "misconception_check",
+          "remediation",
+          "misconception_check",
+          "prerequisite_repair",
+          "prerequisite_repair",
+          "remediation",
+          "misconception_check",
+          "prerequisite_repair"
+        ],
+        "categories": [
+          "knowledge_gap",
+          "conceptual_misunderstanding",
+          "conceptual_misunderstanding",
+          "conceptual_misunderstanding",
+          "conceptual_misunderstanding",
+          "prerequisite_weakness",
+          "knowledge_gap",
+          "knowledge_gap",
+          "prerequisite_weakness"
+        ],
+        "misconceptions": {
+          "flagged": [
+            "secondary_independent"
+          ],
+          "precision": 1,
+          "falsePositiveRate": 0,
+          "maxConfidenceNonHeld": 0
+        },
+        "truePumpMasteryEnd": 0.45
+      },
+      "random": {
+        "prerequisiteShare": 0.58,
+        "prereqRepairedBeforeEscalation": false,
+        "firstHardSecondaryAt": 3,
+        "truePumpMasteryEnd": 0.35
+      },
+      "weakestTopic": {
+        "prerequisiteShare": 0.75,
+        "prereqRepairedBeforeEscalation": true,
+        "firstHardSecondaryAt": -1,
+        "truePumpMasteryEnd": 0.35
+      },
+      "expectation": "repair the prerequisite before escalating to the hard item",
+      "pass": true
+    },
+    "D": {
+      "expectation": "schedule reinforcement of the stale concept, not permanent exclusion",
+      "staleConceptPickedAt": 0,
+      "strategyThen": "retention",
+      "picks": [
+        "ساختار DNA:retention",
+        "مسیر ترشح پروتئین:reinforcement",
+        "ترجمه:reinforcement",
+        "میتوکندری:reinforcement",
+        "پمپ سدیم-پتاسیم:challenge"
+      ],
+      "pass": true
+    },
+    "E": {
+      "expectation": "raise difficulty cautiously and verify transfer",
+      "firstHardAt": 3,
+      "mediumRightBeforeHard": true,
+      "transferAsked": true,
+      "sequence": [
+        "q-gen-3:medium:✓:exploration",
+        "q-gp-1:easy:✓:exploration",
+        "q-gen-1:easy:✓:reinforcement",
+        "q-gen-4:hard:✕:transfer",
+        "q-gen-1:easy:✓:remediation",
+        "q-gen-3:medium:✕:transfer",
+        "q-gen-4:hard:✕:verification",
+        "q-gp-1:easy:✓:prerequisite_repair",
+        "q-gen-1:easy:✓:remediation",
+        "q-gen-3:medium:✕:transfer",
+        "q-gp-1:easy:✓:misconception_check",
+        "q-gen-4:hard:✕:verification"
+      ],
+      "pass": true
+    },
+    "precision": {
+      "learners": 40,
+      "precision": 1,
+      "falsePositiveRate": 0,
+      "recallWhenExposed": 0.03,
+      "pass": true
+    },
+    "learningProgression": {
+      "adaptive": {
+        "meanTrueGainWeakConcepts": 0.19,
+        "misconceptionDissolvedRate": 1
+      },
+      "random": {
+        "meanTrueGainWeakConcepts": 0.18,
+        "misconceptionDissolvedRate": 0.5
+      },
+      "weakestTopic": {
+        "meanTrueGainWeakConcepts": 0.11,
+        "misconceptionDissolvedRate": 0
+      },
+      "note": "simulated learner gains +0.05 per wrong-with-feedback, +0.02 per right; trap exposure can dissolve a misconception. Toy dynamics, not a claim about real students.",
+      "pass": true
+    },
+    "latencyAndCost": {
+      "selections": 200,
+      "bankSize": 33,
+      "meanMs": 0.2,
+      "p95Ms": 0.27,
+      "maxMs": 1.64,
+      "modelCalls": 0,
+      "tokens": 0,
+      "note": "ranking, mastery, misconception and profile updates are local deterministic code; no provider is called",
+      "pass": true
+    },
+    "failureRecovery": {
+      "engineThrowFallsBackVisibly": true,
+      "malformedModelOutputRejected": true,
+      "pass": true
+    }
+  }
+}

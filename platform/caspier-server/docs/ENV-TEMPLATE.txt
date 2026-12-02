@@ -1,0 +1,44 @@
+# Variables for Cloudflare Pages -> Settings -> Variables and Secrets (Production).
+# NAMES ONLY. Never write real values into this file, into chat, or into git.
+# "Secret" = encrypted variable. "Text" = plain variable.
+
+# --- required
+SUPABASE_URL               Text     https://<project>.supabase.co
+SUPABASE_SECRET_KEY        Secret   the Supabase *secret* key (sb_secret_... or legacy service_role)
+APP_SECRET                 Secret   >= 32 random characters (docs/secret-maker.html). NEVER rotate casually.
+TELEGRAM_BOT_TOKEN         Secret   from @BotFather
+TELEGRAM_BOT_USERNAME      Text     bot username without @
+ACCESS_MODE                Text     waitlist | open | closed
+# GATE_MODE was REMOVED (no bypass of the access gate exists any more).
+
+# --- bridged platform (next to the live Caspier bot) — set by CI from GitHub secrets
+# Entry = the live bot's access (casper_members); ACCESS_MODE no longer opens anything.
+PREMIUM_STARS              Text     50   (Telegram Stars per purchase; must match the bot worker's PREMIUM_STARS)
+PREMIUM_DAYS               Text     30   (days per purchase; must match the bot worker)
+AI_PREMIUM_DAILY           Text     80   AI_USER_DAILY 20 · AI_GLOBAL_DAILY 240 · AI_VOICE_DAILY 5 · AI_VOICE_PREMIUM_DAILY 20
+AI_TTS_MODEL               Text     (optional) e.g. gemini-2.5-flash-preview-tts — spoken answers; unset = browser speech
+CASPIER_LEGACY_STANDALONE  (tests only; ignored unless SUPABASE_URL is a local http address)
+
+# --- needed once, then delete
+SETUP_TOKEN                Secret   >= 12 random characters; opens /setup. Delete after the bot is connected.
+
+# --- after you know your Telegram id (send /whoami to the bot)
+ADMIN_TG_IDS               Text     123456789   (comma separated for several admins)
+
+# --- optional: online answers of the consultant
+AI_PROVIDER                Text     gemini | openai
+AI_API_KEY                 Secret   (or GEMINI_API_KEY)
+AI_MODEL                   Text     default gemini-flash-latest
+AI_BASE_URL                Text     only for an OpenAI-compatible provider
+
+# --- optional: SMS door (Telegram works without it)
+SMS_PROVIDER               Text     kavenegar
+KAVENEGAR_API_KEY          Secret
+KAVENEGAR_TEMPLATE         Text
+
+# --- optional tuning (sane defaults exist)
+OTP_LENGTH OTP_TTL OTP_COOLDOWN OTP_PER_WINDOW OTP_DAILY SMS_GLOBAL_DAILY
+AI_ANON_DAILY AI_USER_DAILY AI_GLOBAL_DAILY SESSION_IDLE_DAYS SESSION_ABS_DAYS ALLOWED_ORIGINS
+
+# --- TESTS ONLY. Must NOT exist in production:
+# ALLOW_TEST_PHONES  TEST_PHONES  TELEGRAM_API_BASE

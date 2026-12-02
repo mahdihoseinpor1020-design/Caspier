@@ -1,0 +1,263 @@
+<!doctype html>
+<html lang="fa" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="__CSP__">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="color-scheme" content="dark light">
+<meta name="theme-color" content="#0b1020">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex,nofollow">
+<title>__BRAND__</title>
+<style>
+:root{--bg1:#0b1020;--bg2:#141c3a;--ink:#f3f5ff;--mute:#a9b2d6;--line:rgba(255,255,255,.12);--card:rgba(255,255,255,.07);--acc:#7dd3fc;--acc-ink:#04202e;--bad:#fda4af;--ok:#86efac;--tile-line:rgba(255,255,255,.3)}
+@media (prefers-color-scheme:light){:root{--bg1:#f4f6ff;--bg2:#e4e9ff;--ink:#101633;--mute:#4b5578;--line:rgba(16,22,51,.14);--card:rgba(255,255,255,.8);--acc:#0b6aa2;--acc-ink:#fff;--bad:#b4233a;--ok:#16794a;--tile-line:transparent}}
+*{box-sizing:border-box;margin:0}
+html,body{height:100%}
+body{font-family:system-ui,-apple-system,"Segoe UI","Vazirmatn","Noto Sans Arabic",Tahoma,sans-serif;color:var(--ink);background:linear-gradient(160deg,var(--bg1),var(--bg2));-webkit-text-size-adjust:100%;line-height:1.7;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
+.stage{min-height:100%;display:flex;align-items:center;justify-content:center;padding:24px 16px}
+.card{width:100%;max-width:400px;background:var(--card);border:1px solid var(--line);border-radius:24px;padding:28px 22px 22px;text-align:center}
+.brand{font-size:26px;font-weight:700;letter-spacing:.2px}
+.tag{color:var(--mute);font-size:14px;margin-top:2px}
+.orb{position:relative;width:96px;height:96px;margin:22px auto 14px}
+.orb i{position:absolute;inset:0;border-radius:50%;border:2px solid var(--acc);opacity:0}
+.orb svg{position:absolute;left:20px;top:20px;width:56px;height:56px;display:block}.orb .tile{stroke:var(--tile-line);stroke-width:10}
+.orb i{animation:ring 3.2s ease-out infinite}.orb i:nth-child(2){animation-delay:1.05s}.orb i:nth-child(3){animation-delay:2.1s}
+@keyframes ring{0%{transform:scale(.35);opacity:.65}100%{transform:scale(1);opacity:0}}
+.lite .orb i,.still .orb i{animation:none}
+@media (prefers-reduced-motion:reduce){.orb i{animation:none}}
+h1{font-size:19px;margin:6px 0 8px}
+p{color:var(--mute);font-size:15px}
+.big{font-size:56px;font-weight:700;color:var(--acc);line-height:1.15;margin:10px 0 2px;font-variant-numeric:tabular-nums}
+.pos{font-size:34px;font-weight:700;color:var(--acc)}
+.row{display:flex;flex-direction:column;gap:10px;margin-top:18px}
+.btn{appearance:none;border:1px solid var(--line);background:transparent;color:var(--ink);font:inherit;font-size:16px;min-height:48px;padding:10px 16px;border-radius:14px;cursor:pointer;text-decoration:none;display:flex;align-items:center;justify-content:center}
+.btn.main{background:var(--acc);color:var(--acc-ink);border-color:transparent;font-weight:700}
+.btn:focus-visible{outline:3px solid var(--acc);outline-offset:2px}
+.btn[disabled]{opacity:.55;cursor:default}
+.msg{font-size:14px;margin-top:12px;min-height:22px}.msg.bad{color:var(--bad)}.msg.ok{color:var(--ok)}
+.small{font-size:13px;margin-top:14px}
+noscript p{margin-top:14px}
+</style>
+</head>
+<body>
+<main class="stage">
+<section class="card" id="card" role="status" aria-live="polite" aria-busy="true">
+<div class="brand">__BRAND__</div>
+<div class="tag">__TAGLINE__</div>
+<div class="orb" aria-hidden="true"><i></i><i></i><i></i><svg viewBox="215 243 482 467" aria-hidden="true"><rect class="tile" x="215" y="243" width="482" height="467" rx="92" fill="#0b0b0c"/><path d="M277 482H380C392 455 410 430 440 430H603C560 380 510 353 462 353C400 353 330 400 277 482Z" fill="#f6f6f6"/><path d="M285 502H635C590 560 530 602 462 602C390 602 330 560 285 502Z" fill="#f6f6f6"/></svg></div>
+<p>در حال بررسی…</p>
+<noscript><p>برای ادامه، جاوااسکریپت باید فعال باشد.</p></noscript>
+</section>
+</main>
+<script>
+(function () {
+  'use strict';
+  var card = document.getElementById('card'), doc = document, csrf = '', S = { gen: 0, timer: 0, onVisible: null };
+  var BRAND = card.children[0].textContent, TAG = card.children[1].textContent;
+  try {
+    var n = navigator, cn = n.connection;
+    if ((n.deviceMemory && n.deviceMemory <= 2) || (n.hardwareConcurrency && n.hardwareConcurrency <= 2) || (cn && cn.saveData)) doc.documentElement.className += ' lite';
+  } catch (e) { /* tier hint only */ }
+
+  function fa(x) { return String(x).replace(/\d/g, function (d) { return '۰۱۲۳۴۵۶۷۸۹'.charAt(+d); }); }
+  function h(tag, cls, text) { var e = doc.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
+  /* the Caspier mark (exact logo paths), built with the DOM API only */
+  function mark() {
+    var NS = 'http://www.w3.org/2000/svg', s = doc.createElementNS(NS, 'svg'), r = doc.createElementNS(NS, 'rect');
+    s.setAttribute('viewBox', '215 243 482 467'); s.setAttribute('aria-hidden', 'true');
+    r.setAttribute('class', 'tile'); r.setAttribute('x', '215'); r.setAttribute('y', '243'); r.setAttribute('width', '482'); r.setAttribute('height', '467'); r.setAttribute('rx', '92'); r.setAttribute('fill', '#0b0b0c'); s.appendChild(r);
+    ['M277 482H380C392 455 410 430 440 430H603C560 380 510 353 462 353C400 353 330 400 277 482Z', 'M285 502H635C590 560 530 602 462 602C390 602 330 560 285 502Z'].forEach(function (d) { var p = doc.createElementNS(NS, 'path'); p.setAttribute('d', d); p.setAttribute('fill', '#f6f6f6'); s.appendChild(p); });
+    return s;
+  }
+  function orb() { var o = h('div', 'orb'); o.setAttribute('aria-hidden', 'true'); o.appendChild(h('i')); o.appendChild(h('i')); o.appendChild(h('i')); o.appendChild(mark()); return o; }
+  function btn(label, cls, fn) { var b = h('button', 'btn' + (cls ? ' ' + cls : ''), label); b.type = 'button'; b.addEventListener('click', fn); return b; }
+  function put(parts, withOrb) {
+    while (card.firstChild) card.removeChild(card.firstChild);
+    card.appendChild(h('div', 'brand', BRAND)); card.appendChild(h('div', 'tag', TAG));
+    if (withOrb) card.appendChild(orb());
+    parts.forEach(function (p) { card.appendChild(p); });
+    card.setAttribute('aria-busy', 'false');
+  }
+  function stop() { S.gen++; clearTimeout(S.timer); S.onVisible = null; }
+
+  function api(path, body, timeout) {
+    var ctl = new AbortController(), t = setTimeout(function () { ctl.abort(); }, timeout || 10000);
+    var init = { method: body === undefined ? 'GET' : 'POST', credentials: 'same-origin', cache: 'no-store', signal: ctl.signal, headers: {} };
+    if (body !== undefined) { init.headers['content-type'] = 'application/json'; init.body = JSON.stringify(body); }
+    return fetch(path, init).then(function (r) {
+      return r.text().then(function (txt) { var j = null; try { j = JSON.parse(txt); } catch (e) { /* not json */ } return { status: r.status, body: j && typeof j === 'object' ? j : {} }; });
+    }, function () { return { status: 0, body: {} }; }).then(function (x) { clearTimeout(t); return x; });
+  }
+  /* Telegram Mini App bridge — the same few events the app itself sends (no SDK is loaded; CSP forbids remote scripts) */
+  function tgEvent(name, data) {
+    try {
+      if (window.TelegramWebviewProxy && window.TelegramWebviewProxy.postEvent) window.TelegramWebviewProxy.postEvent(name, JSON.stringify(data || {}));
+      else if (window.parent && window.parent !== window) window.parent.postMessage(JSON.stringify({ eventType: name, eventData: data || {} }), 'https://web.telegram.org');
+    } catch (e) { /* not inside Telegram */ }
+  }
+  function tgInit() {
+    try { var d = new URLSearchParams(location.hash.replace(/^#/, '')).get('tgWebAppData'); return d && d.length < 6000 ? d : ''; } catch (e) { return ''; }
+  }
+
+  /* the app is only ever requested again (a plain reload: same URL, so the Mini App launch hash stays) once the server says "approved";
+     a counter stops a redirect loop when the browser refuses cookies */
+  function enter() {
+    var n = 0, now = Date.now();
+    try { var v = (sessionStorage.getItem('kg_t') || '').split(':'); n = v.length === 2 && now - +v[1] < 60000 ? +v[0] || 0 : 0; sessionStorage.setItem('kg_t', (n + 1) + ':' + now); } catch (e) { /* storage may be blocked */ }
+    if (n >= 2) { stop(); return fail('کوکی‌های مرورگر بسته است', 'برای ورود، کوکی باید فعال باشد. تنظیمات مرورگر را بررسی کن و دوباره امتحان کن.'); }
+    stop(); put([h('h1', null, 'تأیید شد'), h('p', null, 'در حال باز کردن…')], true);
+    location.reload();   /* NOT location.replace('/'+hash): inside the Mini App that is the very same URL, i.e. a fragment-only navigation that would never reload */
+  }
+  function fail(title, text) {
+    stop();
+    var parts = [h('h1', null, title || 'ارتباط برقرار نشد'), h('p', null, text || 'اینترنت یا سرور در دسترس نیست.')];
+    var row = h('div', 'row'); row.appendChild(btn('تلاش دوباره', 'main', start)); parts.push(row);
+    put(parts, false);
+  }
+  function ended(kind) {
+    stop();
+    var rej = kind === 'rejected';
+    var parts = [h('h1', null, rej ? 'درخواست تأیید نشد' : 'حساب فعلاً غیرفعال است'),
+      h('p', null, rej ? 'درخواست ثبت‌نام شما تأیید نشد. اگر فکر می‌کنید اشتباهی رخ داده، با پشتیبانی در ربات تلگرام تماس بگیرید.' : 'دسترسی این حساب موقتاً متوقف شده است. برای پیگیری با پشتیبانی تماس بگیرید.')];
+    var row = h('div', 'row'); row.appendChild(btn('خروج از حساب', '', logout)); parts.push(row);
+    put(parts, false);
+  }
+  function logout() {
+    var ctl = new AbortController(), t = setTimeout(function () { ctl.abort(); }, 8000);
+    fetch('/api/auth/logout', { method: 'POST', credentials: 'same-origin', cache: 'no-store', signal: ctl.signal, headers: { 'content-type': 'application/json', 'x-csrf-token': csrf }, body: '{}' })
+      .catch(function () { /* the cookie simply stays; start() below shows the truth */ }).then(function () { clearTimeout(t); csrf = ''; start(); });
+  }
+
+  function route(user) {
+    if (!user) return login();
+    if (user.status === 'approved') return enter();
+    if (user.status === 'pending') return waiting(user.position);
+    if (user.status === 'rejected' || user.status === 'suspended') return ended(user.status);
+    return fail();
+  }
+
+  function waiting(pos) {
+    stop(); var gen = S.gen;
+    var posEl = h('div', 'pos', pos ? fa(pos) : '…');
+    var parts = [h('h1', null, 'هنوز دسترسی نداری'),
+      h('p', null, 'پلتفرم کاسپیر فقط برای اعضایی باز است که در ربات کاسپیر پذیرفته شده‌اند. به‌محض اینکه دسترسی‌ات در ربات فعال شود، همین صفحه خودکار باز می‌شود.')];
+    if (pos) { parts.push(posEl); parts.push(h('p', 'small', 'جایگاه شما در صف')); }
+    var row = h('div', 'row'); row.appendChild(btn('خروج از حساب', '', logout)); parts.push(row);
+    put(parts, true);
+    var delay = 20000, tries = 0;
+    function check() {
+      if (gen !== S.gen) return;
+      api('/api/me?soft=1').then(function (r) {
+        if (gen !== S.gen) return;
+        if (r.status === 200 && r.body.csrf) csrf = r.body.csrf;
+        if (r.status === 200) {
+          tries = 0; delay = 20000;
+          var u = r.body.user;
+          if (!u || u.status !== 'pending') { route(u || null); return; }
+          if (u.position && posEl.textContent !== fa(u.position)) posEl.textContent = fa(u.position);
+        } else { tries++; delay = Math.min(120000, delay * 1.6); }
+        schedule();
+      });
+    }
+    function schedule() { clearTimeout(S.timer); S.timer = setTimeout(function () { if (doc.hidden) schedule(); else check(); }, delay * (0.85 + Math.random() * 0.3)); }
+    S.onVisible = function () { clearTimeout(S.timer); check(); };
+    schedule();
+  }
+
+  function login() {
+    stop(); var gen = S.gen;
+    put([h('h1', null, 'ورود'), h('p', null, 'در حال آماده‌سازی…')], true);
+    api('/api/config').then(function (r) {
+      if (gen !== S.gen) return;
+      if (r.status !== 200) return fail();
+      var c = r.body, tgOk = c.channels && c.channels.telegram;
+      var parts = [h('h1', null, 'ورود')];
+      if (c.bridge) {                       /* the platform is opened from the Caspier bot (Mini App); there is no other door */
+        parts.push(h('p', null, 'پلتفرم کاسپیر از داخل ربات تلگرام کاسپیر باز می‌شود. ربات را باز کن و دکمهٔ «پلتفرم یادگیری» را بزن.'));
+        if (c.bot) { var rb = h('div', 'row'), ab = h('a', 'btn main', 'باز کردن ربات کاسپیر'); ab.href = 'https://t.me/' + encodeURIComponent(c.bot); ab.target = '_blank'; ab.rel = 'noopener noreferrer'; rb.appendChild(ab); parts.push(rb); }
+        put(parts, true); return;
+      }
+      if (!tgOk) { parts.push(h('p', null, 'ورود فعلاً در دسترس نیست. کمی بعد دوباره سر بزن.')); put(parts, true); return; }
+      parts.push(h('p', null, c.access === 'closed' ? 'ثبت‌نام جدید فعلاً بسته است؛ اگر قبلاً تأیید شده‌ای، با تلگرام وارد شو.' : 'اول در ربات تلگرام ثبت‌نام کن، بعد اینجا با تلگرام وارد شو.'));
+      var row = h('div', 'row'); row.appendChild(btn('ورود با تلگرام', 'main', startTg));
+      if (c.bot) { var a = h('a', 'btn', 'باز کردن ربات'); a.href = 'https://t.me/' + encodeURIComponent(c.bot); a.target = '_blank'; a.rel = 'noopener noreferrer'; row.appendChild(a); }
+      parts.push(row); put(parts, true);
+    });
+  }
+
+  function startTg() {
+    stop(); var gen = S.gen;
+    put([h('h1', null, 'در حال ساخت کد…')], true);
+    api('/api/auth/tg/start', {}).then(function (r) {
+      if (gen !== S.gen) return;
+      var b = r.body;
+      if (r.status !== 200 || !b.ok || !b.nonce || !b.secret) return fail(r.status === 429 ? 'تلاش‌ها زیاد بود' : 'ورود با تلگرام در دسترس نیست', r.status === 429 ? 'چند دقیقه صبر کن و دوباره امتحان کن.' : '');
+      var numEl = h('div', 'big', fa(b.number)), left = h('p', 'small', ''), end = Date.now() + (b.expiresIn || 300) * 1000;
+      var parts = [h('h1', null, 'این عدد را در تلگرام انتخاب کن'), numEl,
+        h('p', null, 'ربات چهار عدد نشان می‌دهد؛ همین عدد را بزن.')];
+      var row = h('div', 'row');
+      var a = h('a', 'btn main', 'باز کردن تلگرام'); a.href = String(b.link || ''); a.target = '_blank'; a.rel = 'noopener noreferrer';
+      if (/^https:\/\/t\.me\//.test(a.href)) row.appendChild(a);
+      row.appendChild(btn('لغو', '', login)); parts.push(row); parts.push(left); put(parts, false);
+      var misses = 0;
+      function tick() {
+        if (gen !== S.gen) return;
+        var s = Math.max(0, Math.round((end - Date.now()) / 1000));
+        left.textContent = 'اعتبار کد: ' + fa(Math.floor(s / 60)) + ':' + fa(('0' + (s % 60)).slice(-2));
+        if (s <= 0) return fail('کد منقضی شد', 'دوباره شروع کن.');
+        api('/api/auth/tg/poll', { nonce: b.nonce, secret: b.secret }, 8000).then(function (p) {
+          if (gen !== S.gen) return;
+          if (p.status === 200 && p.body.status === 'done') { if (p.body.csrf) csrf = p.body.csrf; return route(p.body.user || null); }
+          if (p.status === 200 && (p.body.status === 'failed' || p.body.status === 'gone' || p.body.status === 'expired')) return fail(p.body.status === 'failed' ? 'ورود انجام نشد' : 'کد منقضی شد', 'دوباره شروع کن.');
+          if (p.status === 0 || p.status >= 500) misses++; else if (p.status === 429) misses += 2; else misses = 0;
+          if (misses > 8) return fail();
+          S.timer = setTimeout(tick, 2000 + Math.min(8000, misses * 1000));
+        });
+      }
+      tick();
+    });
+  }
+
+  function tgEnter(init) {
+    stop(); var gen = S.gen;
+    put([h('h1', null, 'در حال ورود با تلگرام…')], true);
+    api('/api/auth/tg/webapp', { initData: init }).then(function (r) {
+      if (gen !== S.gen) return;
+      var b = r.body;
+      if (r.status === 200 && b.ok && b.linked === false) {
+        var parts = [h('h1', null, 'اول در ربات عضو شو'), h('p', null, 'این حساب تلگرام هنوز در ربات کاسپیر ثبت‌نام نکرده. در ربات عضو شو؛ بعد از پذیرش، پلتفرم برایت باز می‌شود.')];
+        if (b.bot) { var row = h('div', 'row'), a = h('a', 'btn main', 'رفتن به ربات'); a.href = 'https://t.me/' + encodeURIComponent(b.bot); a.target = '_blank'; a.rel = 'noopener noreferrer'; row.appendChild(a); parts.push(row); }
+        return put(parts, true);
+      }
+      if (r.status === 200 && b.ok && b.linked) { if (b.csrf) csrf = b.csrf; return route(b.user || null); }
+      if (r.status === 403 && b.error === 'not_approved') return ended(b.status === 'rejected' ? 'rejected' : 'suspended');
+      if (r.status === 401) return fail('نشست تلگرام معتبر نیست', 'مینی‌اپ را از داخل ربات دوباره باز کن.');
+      if (r.status === 429) return fail('تلاش‌ها زیاد بود', 'چند دقیقه صبر کن و دوباره امتحان کن.');
+      return fail();
+    });
+  }
+
+  function me() {
+    stop(); var gen = S.gen;
+    api('/api/me?soft=1').then(function (r) {
+      if (gen !== S.gen) return;
+      if (r.status !== 200) return fail();
+      if (r.body.csrf) csrf = r.body.csrf;
+      route(r.body.user || null);
+    });
+  }
+
+  function start() {
+    var i = tgInit();
+    if (i) { tgEvent('web_app_ready'); tgEvent('web_app_expand'); tgEvent('web_app_setup_swipe_behavior', { allow_vertical_swipe: false }); tgEvent('web_app_set_header_color', { color: '#0b1020' }); tgEvent('web_app_set_background_color', { color: '#0b1020' }); tgEnter(i); }
+    else me();
+  }
+  doc.addEventListener('visibilitychange', function () { if (!doc.hidden && S.onVisible) S.onVisible(); });
+  window.addEventListener('pageshow', function (e) { if (e.persisted) start(); });
+  window.addEventListener('online', function () { if (doc.querySelector('.btn.main') && /ارتباط برقرار نشد/.test(card.textContent)) start(); });
+  start();
+})();
+</script>
+</body>
+</html>

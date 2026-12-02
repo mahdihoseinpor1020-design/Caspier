@@ -1,0 +1,43 @@
+{
+ "note": "Reviewed HTML sinks. A=static literal, C=dynamic, sanitized by app/modules/html-guard.js at the sink. Raising a number requires review.",
+ "sinks": {
+  "app/modules/app-main.js": {
+   "A": 19,
+   "C": 41
+  },
+  "app/modules/brain-bridge.js": {
+   "A": 0,
+   "C": 2
+  },
+  "app/modules/extras.js": {
+   "A": 5,
+   "C": 11
+  },
+  "app/modules/island.js": {
+   "A": 0,
+   "C": 5
+  },
+  "app/modules/logo.js": {
+   "A": 1,
+   "C": 1
+  },
+  "app/modules/profile-hub.js": {
+   "A": 1,
+   "C": 3
+  },
+  "app/modules/refined.js": {
+   "A": 1,
+   "C": 7
+  }
+ },
+ "navigation": {
+  "app/modules/account.js": 2,
+  "app/modules/premium.js": 2
+ },
+ "localStorageUsers": {
+  "app/modules/account.js": 7,
+  "app/modules/caspier-store.js": 1,
+  "app/modules/context-fabric.js": 3,
+  "app/modules/security.js": 3
+ }
+}

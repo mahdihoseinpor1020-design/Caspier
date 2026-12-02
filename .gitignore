@@ -16,3 +16,6 @@
 local.properties
 .env
 debug.keystore
+
+# built learning-platform site (CI builds it)
+/platform/caspier-server/dist/

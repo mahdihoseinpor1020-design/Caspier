@@ -232,6 +232,7 @@ function updateUserId(update) {
   const id =
     update?.message?.from?.id ??
     update?.callback_query?.from?.id ??
+    update?.pre_checkout_query?.from?.id ??
     update?.edited_message?.from?.id ??
     update?.message?.chat?.id;
   return id === undefined || id === null ? "" : String(id);
@@ -354,6 +355,8 @@ async function dispatcherStats(env) {
 // Webhook watchdog (replaces 1-minute polling as the primary transport)
 // ---------------------------------------------------------------------------
 let webhookOkUntil = 0;
+// pre_checkout_query is required for Telegram Stars (premium); Telegram must deliver it to this webhook.
+const BOT_ALLOWED_UPDATES = ["message", "callback_query", "pre_checkout_query"];
 const TG_SECRET_RE = /^[A-Za-z0-9_-]{1,256}$/;
 
 async function webhookLocked(env) {
@@ -373,7 +376,9 @@ async function ensureWebhook(env, force = false) {
   const info = await tgRaw(env, "getWebhookInfo", {}, 5000);
   if (!info.ok) return { ok: false, reason: `info_${info.code}` };
   const cur = info.result || {};
-  if (cur.url === desired && Number(cur.max_connections || 40) >= 80) {
+  const curUpd = Array.isArray(cur.allowed_updates) ? cur.allowed_updates : [];
+  const updOk = !curUpd.length || BOT_ALLOWED_UPDATES.every((u) => curUpd.includes(u)); // empty = Telegram's default set (includes pre_checkout_query)
+  if (cur.url === desired && Number(cur.max_connections || 40) >= 80 && updOk) {
     webhookOkUntil = Date.now() + 5 * 60_000;
     return { ok: true, pending: cur.pending_update_count || 0 };
   }
@@ -384,7 +389,7 @@ async function ensureWebhook(env, force = false) {
       url: desired,
       secret_token: env.WEBHOOK_SECRET,
       max_connections: 100,
-      allowed_updates: ["message", "callback_query"],
+      allowed_updates: BOT_ALLOWED_UPDATES,
       drop_pending_updates: false,
     },
     8000
@@ -399,6 +404,7 @@ async function ensureWebhook(env, force = false) {
 
 async function runScheduledCycleV2(env, ctx) {
   const wh = await ensureWebhook(env).catch((e) => ({ ok: false, reason: e?.message || "wh_error" }));
+  await retryPendingStarPayments(env).catch(() => 0); // parked Stars payments (database was down when they arrived)
   if (wh.ok) {
     await Promise.all([
       kickOutbox(env, null, 30, 3),
@@ -1462,7 +1468,7 @@ let modeCacheAt = 0;
 async function processUpdatesConcurrently(ups, env, ctx) {
   const byUser = new Map();
   for (const u of ups) {
-    const uid = String(u.message?.from?.id || u.callback_query?.from?.id || `u_${u.update_id}`);
+    const uid = String(u.message?.from?.id || u.callback_query?.from?.id || u.pre_checkout_query?.from?.id || `u_${u.update_id}`);
     if (!byUser.has(uid)) byUser.set(uid, []);
     byUser.get(uid).push(u);
   }
@@ -1565,7 +1571,7 @@ async function pollLoop(env, opts = {}, ctx = null) {
             offset,
             timeout: secs,
             limit: 100,
-            allowed_updates: ["message", "callback_query"],
+            allowed_updates: BOT_ALLOWED_UPDATES,
           },
           (secs + 5) * 1000
         );
@@ -2020,9 +2026,11 @@ async function resolveAccessContext(env, row) {
 // ============================================================================
 
 async function handleUpdate(update, env, ctx = null) {
+  if (update.pre_checkout_query) return handlePreCheckout(update.pre_checkout_query, env);
   if (update.callback_query) return handleCallback(update.callback_query, env, ctx);
   const message = update.message;
   if (!message?.chat?.id || !message.from) return;
+  if (message.successful_payment) return handleSuccessfulPayment(message, env); // before any gate: a paid update is always recorded
   const text = (message.text || "").trim();
   const cmd = (re) => re.test(text);
 
@@ -2037,6 +2045,12 @@ async function handleUpdate(update, env, ctx = null) {
   if (cmd(/^\/panel(?:@\w+)?(?:\s|$)/i)) return handlePanel(message, env);
   if (cmd(/^\/selftest(?:@\w+)?(?:\s|$)/i)) return handleBotSelfTest(message, env);
   if (cmd(/^\/start(?:@\w+)?(?:\s|$)/i)) return handleStart(message, env, ctx);
+  // Payments: Telegram requires /paysupport (and terms) to always answer.
+  if (cmd(/^\/paysupport(?:@\w+)?(?:\s|$)/i)) return handlePaySupport(message, env);
+  if (cmd(/^\/terms(?:@\w+)?(?:\s|$)/i)) return sendMessage(env, message.chat.id, PREMIUM_TERMS_TEXT.replace("{days}", fa(premiumCfg(env).days)));
+  if (cmd(/^\/premium(?:@\w+)?(?:\s|$)/i)) return handlePremiumCommand(message, env);
+  if (cmd(/^\/platform(?:@\w+)?(?:\s|$)/i)) return handlePlatformCommand(message, env);
+  if (cmd(/^\/refund(?:@\w+)?(?:\s|$)/i)) return handleRefundCommand(message, env, text);
 
   const userId = String(message.from.id);
   const name = nameOf(message.from);
@@ -3470,6 +3484,7 @@ async function buildUnifiedClientPayload(env, user, row, member, appUrl) {
     site: siteUrl(env),
     app_url: appUrl,
     medals: MEDALS.map((m) => ({ id: m.id, unlocked: !!m.test(c), hint: m.hint })),
+    platform_url: access.mainAppUnlocked ? (await platformUrl(env).catch(() => "")) || null : null,
   };
 }
 
@@ -4110,6 +4125,222 @@ async function handleAppOptOut(request, env) {
     console.error("api/optout error:", e?.message || "unknown");
     return J({ error: RETRY }, 500);
   }
+}
+
+// ============================================================================
+// Learning platform bridge + Telegram Stars premium
+// ----------------------------------------------------------------------------
+//  • This worker keeps the ONLY Telegram webhook. pre_checkout_query and
+//    successful_payment for invoices made by the platform arrive here.
+//  • Premium is offered and sold ONLY to members with access (the same
+//    mainAppUnlocked rule the bot uses everywhere): checked when the invoice is
+//    made (here and on the platform) AND again in pre_checkout_query.
+//  • successful_payment is recorded idempotently by telegram_payment_charge_id
+//    (SQL caspier_premium_apply_payment); days stack on an unexpired premium.
+//    If the database is unreachable the charge is parked in casper_kv and the
+//    cron watchdog retries it, so a paid update is never lost.
+// ============================================================================
+
+const PREMIUM_PAYLOAD_RE = /^cpm1:(\d{1,20}):(\d{1,3}):(\d{1,5}):[A-Za-z0-9_-]{6,24}$/;
+function premiumCfg(env) {
+  const n = (v, d, lo, hi) => {
+    const x = parseInt(v, 10);
+    return Number.isFinite(x) ? Math.min(hi, Math.max(lo, x)) : d;
+  };
+  return { price: n(env.PREMIUM_STARS, 50, 1, 10000), days: n(env.PREMIUM_DAYS, 30, 1, 366) };
+}
+function parsePremiumPayload(s) {
+  const m = PREMIUM_PAYLOAD_RE.exec(String(s || ""));
+  return m ? { tgId: m[1], days: Number(m[2]), price: Number(m[3]) } : null;
+}
+function newPremiumPayload(env, tgId) {
+  const c = premiumCfg(env);
+  const nonce = b64u(crypto.getRandomValues(new Uint8Array(9)));
+  return `cpm1:${tgId}:${c.days}:${c.price}:${nonce}`;
+}
+
+let platformUrlCache = { v: null, at: 0 };
+async function platformUrl(env) {
+  const fromEnv = validHttpsUrl(env.PLATFORM_URL);
+  if (fromEnv) return fromEnv.replace(/\/$/, "");
+  if (platformUrlCache.v !== null && Date.now() - platformUrlCache.at < 300_000) return platformUrlCache.v;
+  const kv = await kvGet(env, "platform_url").catch(() => null);
+  platformUrlCache = { v: (validHttpsUrl(kv) || "").replace(/\/$/, ""), at: Date.now() };
+  return platformUrlCache.v;
+}
+
+async function premiumAccess(env, userId) {
+  const row = await dbGetUserUncached(env, String(userId)); // fresh: payments never trust a cached row
+  if (!row) return { ok: false, row: null };
+  const access = await resolveAccessContext(env, row);
+  return { ok: !!access.mainAppUnlocked, row };
+}
+
+const PREMIUM_DENY_TEXT =
+  "⭐ پرمیوم کاسپیر فقط برای اعضایی است که در ربات کاسپیر پذیرفته شده‌اند و دسترسی نسخه اصلی برایشان فعال است.";
+
+async function handlePreCheckout(q, env) {
+  const answer = (ok, msg) =>
+    tgRaw(env, "answerPreCheckoutQuery", ok ? { pre_checkout_query_id: q.id, ok: true } : { pre_checkout_query_id: q.id, ok: false, error_message: msg }, 6000);
+  try {
+    const c = premiumCfg(env);
+    const p = parsePremiumPayload(q.invoice_payload);
+    if (!p || q.currency !== "XTR" || Number(q.total_amount) !== p.price || p.price !== c.price || p.days !== c.days) {
+      return answer(false, "این صورتحساب دیگر معتبر نیست. لطفاً از داخل کاسپیر دوباره «خرید پرمیوم» را بزنید.");
+    }
+    if (String(q.from?.id || "") !== p.tgId) {
+      return answer(false, "این صورتحساب برای حساب دیگری ساخته شده است. لطفاً از حساب خودتان دوباره اقدام کنید.");
+    }
+    const acc = await premiumAccess(env, p.tgId);
+    if (!acc.ok) return answer(false, PREMIUM_DENY_TEXT);
+    return answer(true);
+  } catch (e) {
+    console.error("pre_checkout error:", String(e?.message || "unknown").slice(0, 160));
+    return answer(false, "بررسی پرداخت الان ممکن نشد. چند دقیقه دیگر دوباره امتحان کنید؛ هیچ مبلغی کسر نشده است.");
+  }
+}
+
+function paymentRecord(message, env) {
+  const sp = message.successful_payment || {};
+  const p = parsePremiumPayload(sp.invoice_payload);
+  return {
+    tg_id: String(message.from.id),
+    charge_id: String(sp.telegram_payment_charge_id || ""),
+    provider_charge_id: String(sp.provider_payment_charge_id || ""),
+    amount: Number(sp.total_amount || 0),
+    currency: String(sp.currency || ""),
+    payload: String(sp.invoice_payload || "").slice(0, 128),
+    days: p ? p.days : premiumCfg(env).days,
+  };
+}
+async function applyStarPayment(env, rec) {
+  return dbRpc(env, "caspier_premium_apply_payment", { p: rec });
+}
+
+async function handleSuccessfulPayment(message, env) {
+  const rec = paymentRecord(message, env);
+  const chatId = message.chat.id;
+  if (!rec.charge_id || rec.currency !== "XTR") return;
+  let out = null;
+  try {
+    out = await applyStarPayment(env, rec);
+  } catch (e) {
+    // Never lose a paid update: park it; the cron watchdog retries.
+    await kvSet(env, `stars_pending:${rec.charge_id}`, JSON.stringify(rec)).catch(() => {});
+    console.error("star payment parked:", String(e?.message || "unknown").slice(0, 160));
+  }
+  if (!out || !out.ok) {
+    await notifyAdminsStars(env, `⚠️ پرداخت ستاره ثبت موقت شد و دوباره تلاش می‌شود.\nکاربر: ${rec.tg_id}\nشناسه: ${rec.charge_id}`).catch(() => {});
+    return sendMessage(
+      env,
+      chatId,
+      "✅ پرداخت شما دریافت شد. فعال‌سازی پرمیوم چند دقیقه طول می‌کشد و خودکار انجام می‌شود.\nاگر تا یک ساعت فعال نشد: /paysupport"
+    ).catch(() => null);
+  }
+  if (out.duplicate) return null; // Telegram delivered the same payment twice: already recorded and answered
+  const until = out.premium_until ? new Date(out.premium_until).toLocaleDateString("fa-IR", { year: "numeric", month: "long", day: "numeric" }) : "";
+  const base = await platformUrl(env);
+  return sendMessage(
+    env,
+    chatId,
+    `✨ پرمیوم کاسپیر فعال شد${until ? ` — تا ${until}` : ""}.\nسپاس از همراهی شما. پشتیبانی پرداخت: /paysupport`,
+    base ? { reply_markup: { inline_keyboard: [[{ text: "🎓 ورود به پلتفرم یادگیری", web_app: { url: `${base}/` } }]] } } : {}
+  ).catch(() => null);
+}
+
+async function retryPendingStarPayments(env) {
+  let rows = [];
+  try {
+    rows = (await dbRequest(env, "casper_kv?key=like.stars_pending:*&select=key,value&limit=20", { method: "GET" })) || [];
+  } catch {
+    return 0;
+  }
+  let done = 0;
+  for (const r of rows) {
+    let rec = null;
+    try {
+      rec = JSON.parse(r.value);
+    } catch {}
+    if (!rec || !rec.charge_id) continue;
+    try {
+      const out = await applyStarPayment(env, rec);
+      if (out && out.ok) {
+        await dbRequest(env, `casper_kv?key=eq.${encodeURIComponent(r.key)}`, { method: "DELETE" });
+        done++;
+        await sendMessage(env, rec.tg_id, "✨ پرمیوم کاسپیر شما فعال شد. پشتیبانی پرداخت: /paysupport").catch(() => null);
+      }
+    } catch {}
+  }
+  return done;
+}
+
+async function notifyAdminsStars(env, text) {
+  const ids = (env.ADMIN_TELEGRAM_IDS || "").split(",").map((x) => x.trim()).filter(Boolean);
+  await Promise.all(ids.map((id) => sendMessage(env, id, text).catch(() => null)));
+}
+
+const PREMIUM_TERMS_TEXT =
+  "📜 شرایط خرید پرمیوم کاسپیر\n\n" +
+  "۱. پرمیوم یک دسترسی دیجیتال داخل پلتفرم یادگیری کاسپیر است و با ستارهٔ تلگرام (Telegram Stars) پرداخت می‌شود.\n" +
+  "۲. هر خرید {days} روز پرمیوم می‌دهد و روی اشتراک فعال قبلی اضافه می‌شود. تمدید خودکار وجود ندارد.\n" +
+  "۳. خرید فقط برای اعضایی ممکن است که در ربات کاسپیر پذیرفته شده‌اند.\n" +
+  "۴. اگر مشکلی در پرداخت یا فعال‌سازی داشتید، با /paysupport اطلاع دهید؛ درخواست بازگشت وجه بررسی و در صورت تأیید، ستاره‌ها از طریق خود تلگرام برگردانده می‌شود و روزهای همان خرید کم می‌شود.\n" +
+  "۵. پشتیبانی تلگرام و فروشگاه‌ها مسئول خریدهای داخل این ربات نیستند؛ پاسخ‌گوی پرداخت، پشتیبانی کاسپیر است.";
+
+async function handlePaySupport(message, env) {
+  const id = String(message.from.id);
+  await notifyAdminsStars(env, `💬 درخواست پشتیبانی پرداخت\nکاربر: ${id}${message.from.username ? ` (@${message.from.username})` : ""}\nبرای بازگشت وجه: /refund <charge_id>`).catch(() => {});
+  return sendMessage(
+    env,
+    message.chat.id,
+    "🛟 پشتیبانی پرداخت کاسپیر\n\nدرخواست شما برای تیم کاسپیر ارسال شد. لطفاً در پیام بعدی (از بخش «ارتباط مستقیم با تیم مدیریت» یا همین گفتگو) شرح مشکل و در صورت امکان تاریخ پرداخت را بنویسید.\n\nشرایط خرید: /terms"
+  );
+}
+
+async function handlePremiumCommand(message, env) {
+  const id = String(message.from.id);
+  const acc = await premiumAccess(env, id);
+  if (!acc.ok) return sendMessage(env, message.chat.id, PREMIUM_DENY_TEXT);
+  const c = premiumCfg(env);
+  const r = await tgRaw(env, "sendInvoice", {
+    chat_id: message.chat.id,
+    title: `پرمیوم کاسپیر — ${c.days} روز`,
+    description: `دسترسی پرمیوم پلتفرم یادگیری کاسپیر برای ${c.days} روز (روی اشتراک فعلی اضافه می‌شود). شرایط: /terms`,
+    payload: newPremiumPayload(env, id),
+    provider_token: "",
+    currency: "XTR",
+    prices: [{ label: `پرمیوم ${c.days} روزه`, amount: c.price }],
+  });
+  if (!r.ok) return sendMessage(env, message.chat.id, "ساخت صورتحساب انجام نشد. کمی بعد دوباره امتحان کنید.");
+  return r.result;
+}
+
+async function handlePlatformCommand(message, env) {
+  const id = String(message.from.id);
+  const acc = await premiumAccess(env, id);
+  const base = await platformUrl(env);
+  if (!base) return sendMessage(env, message.chat.id, "🎓 پلتفرم یادگیری کاسپیر به‌زودی از همین‌جا باز می‌شود.");
+  if (!acc.ok) return sendMessage(env, message.chat.id, "🎓 پلتفرم یادگیری کاسپیر پس از پذیرش نهایی و فعال‌شدن دسترسی شما باز می‌شود.");
+  return sendMessage(env, message.chat.id, "🎓 پلتفرم یادگیری کاسپیر آماده است:", {
+    reply_markup: { inline_keyboard: [[{ text: "🎓 ورود به پلتفرم یادگیری", web_app: { url: `${base}/` } }]] },
+  });
+}
+
+async function handleRefundCommand(message, env, text) {
+  const id = String(message.from.id);
+  if (!isAdminUser(env, id)) return sendMessage(env, message.chat.id, "این دستور فقط برای مدیران است.");
+  const chargeId = (text.split(/\s+/)[1] || "").trim();
+  if (!/^[A-Za-z0-9_.:-]{6,200}$/.test(chargeId)) return sendMessage(env, message.chat.id, "استفاده: /refund <telegram_payment_charge_id>");
+  const pay = await dbRpc(env, "caspier_payment_get", { p: { charge_id: chargeId } }).catch(() => null);
+  if (!pay || !pay.found) return sendMessage(env, message.chat.id, "پرداختی با این شناسه پیدا نشد.");
+  if (pay.refunded_at) return sendMessage(env, message.chat.id, "این پرداخت قبلاً بازگردانده شده است.");
+  const r = await tgRaw(env, "refundStarPayment", { user_id: Number(pay.tg_id), telegram_payment_charge_id: chargeId });
+  if (!r.ok && !/CHARGE_ALREADY_REFUNDED/i.test(r.desc || "")) {
+    return sendMessage(env, message.chat.id, `بازگشت وجه در تلگرام انجام نشد: ${String(r.desc || r.code).slice(0, 120)}`);
+  }
+  const out = await dbRpc(env, "caspier_premium_refund", { p: { charge_id: chargeId, by: `tg:${id}` } }).catch(() => null);
+  await sendMessage(env, pay.tg_id, `↩️ ${fa(pay.amount)} ستارهٔ پرداخت پرمیوم شما بازگردانده شد.`).catch(() => null);
+  return sendMessage(env, message.chat.id, `✅ بازگشت وجه انجام شد (کاربر ${pay.tg_id}).${out && out.ok ? "" : "\n⚠️ ثبت در پایگاه داده انجام نشد؛ دوباره /refund را بزنید."}`);
 }
 
 // ============================================================================
@@ -5644,6 +5875,32 @@ function appInstallCard(appUrl) {
   return c;
 }
 
+// Learning platform (separate site) for members with access. Inside Telegram the signed launch data is handed over in the
+// URL fragment (never sent to any server but ours: the fragment is not part of the HTTP request), so the platform signs in
+// with the same Telegram identity; the platform re-checks access on its own server for every request.
+function openPlatform(url) {
+  var safe = safeHttps(url); if (!safe) return; hap();
+  var init = initData();
+  if (init && (window.TelegramWebviewProxy || window.parent !== window)) {
+    location.href = safe.replace(/#.*$/, "") + "#tgWebAppData=" + encodeURIComponent(init) + "&tgWebAppVersion=7.0";
+    return;
+  }
+  openSite(safe);
+}
+function platformCard(d) {
+  if (!d || !d.platform_url || !safeHttps(d.platform_url)) return null;
+  var c = E("div", "glass-vessel accent in");
+  var mh = E("div", "mhead");
+  mh.appendChild(E("span", "eyebrow", "پلتفرم یادگیری"));
+  mh.appendChild(E("span", "pill ok", "ویژه اعضای پذیرفته‌شده"));
+  c.appendChild(mh);
+  c.appendChild(E("h3", "", "پلتفرم یادگیری کاسپیر"));
+  c.appendChild(E("p", "", "تمرین تطبیقی، مشاور هوشمند (متنی و صوتی)، نشان‌ها و پرمیوم با ستارهٔ تلگرام."));
+  var b = btn("ورود به پلتفرم یادگیری", "", function () { openPlatform(d.platform_url); });
+  b.style.marginTop = "14px"; c.appendChild(b);
+  return c;
+}
+
 function relayCard(d) {
   var rc = E("div", "glass-vessel in");
   var mh = E("div", "mhead");
@@ -5934,6 +6191,8 @@ function renderMainWorkspace(ui, d) {
 
     bento.appendChild(t1); bento.appendChild(t2);
     ui.appendChild(bento);
+
+    var plat = platformCard(d); if (plat) ui.appendChild(plat);
 
     var apk = appInstallCard(d.app_url); if (apk) ui.appendChild(apk);
   } else if (curTab === "studio") {

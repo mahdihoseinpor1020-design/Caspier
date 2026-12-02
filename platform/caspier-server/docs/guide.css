@@ -1,0 +1,18 @@
+:root{color-scheme:light dark;--bg:#f6f7fb;--card:#fff;--text:#1b1d2a;--dim:#5b6075;--line:#d9dce8;--accent:#4f46e5}
+@media (prefers-color-scheme:dark){:root{--bg:#12131c;--card:#1b1d2a;--text:#eceefa;--dim:#a3a8c0;--line:#2e3146;--accent:#9a96ff}}
+*{box-sizing:border-box}html{-webkit-text-size-adjust:100%}
+body{margin:0;background:var(--bg);color:var(--text);font:16.5px/2 system-ui,Tahoma,"Vazirmatn",sans-serif;padding:18px 16px 60px}
+body>*{max-width:720px;margin-inline:auto}
+h1{font-size:25px;line-height:1.5;margin:10px auto 6px}
+h2{font-size:20px;line-height:1.6;margin:38px auto 8px;padding-top:14px;border-top:2px solid var(--line);color:var(--accent)}
+h3{font-size:17px;margin:22px auto 4px}
+p,li{margin-block:6px}ol,ul{padding-inline-start:26px}
+li::marker{color:var(--accent);font-weight:700}
+blockquote{margin:14px auto;padding:10px 14px;border-inline-start:4px solid #e3a008;background:color-mix(in srgb,#e3a008 12%,transparent);border-radius:12px}
+blockquote p{margin:2px 0}
+code{direction:ltr;unicode-bidi:isolate;font:14px ui-monospace,Menlo,Consolas,monospace;background:color-mix(in srgb,var(--text) 8%,transparent);padding:1px 6px;border-radius:7px}
+table{border-collapse:collapse;display:block;overflow-x:auto;width:100%;margin:14px auto;background:var(--card);border:1px solid var(--line);border-radius:14px}
+th,td{padding:8px 12px;border-bottom:1px solid var(--line);text-align:start;vertical-align:top;font-size:15px;line-height:1.8}
+th{background:color-mix(in srgb,var(--accent) 10%,transparent)}tr:last-child td{border-bottom:0}
+strong{font-weight:800}hr{border:0;border-top:1px solid var(--line);margin:28px auto}
+header{margin-bottom:6px}
