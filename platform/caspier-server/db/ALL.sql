@@ -1309,11 +1309,11 @@ as $$
 declare v_id text := nullif(trim(p->>'tg_id'), ''); v_status text; v_stage text; v_granted boolean; v_mode text;
 begin
   if v_id is not null and to_regclass('public.casper_members') is not null then
-    execute 'select status, screening_stage, app_access_granted from public.casper_members where telegram_user_id = $1'
+    execute 'select status, screening_stage, app_access_granted from public.casper_members where telegram_user_id::text = $1'
       into v_status, v_stage, v_granted using v_id;
   end if;
   if to_regclass('public.casper_kv') is not null then
-    execute 'select value from public.casper_kv where key = $1' into v_mode using 'main_app_release_mode';
+    execute 'select trim(both chr(34) from value::text) from public.casper_kv where key::text = $1' into v_mode using 'main_app_release_mode';
   end if;
   v_mode := case when v_mode = 'open_to_admitted' then 'open_to_admitted' else 'pre_launch_curated' end;
   if v_status is null then
@@ -1337,14 +1337,14 @@ declare v_id text := nullif(trim(p->>'tg_id'), ''); v_status text; v_invite time
         v_found boolean := false; v_pos bigint := 1; v_refs bigint := 0; v_list jsonb; v_count int;
 begin
   if v_id is not null and to_regclass('public.casper_members') is not null then
-    execute 'select status, invite_at, verified_at, updated_at from public.casper_members where telegram_user_id = $1'
+    execute 'select status, invite_at, verified_at, updated_at from public.casper_members where telegram_user_id::text = $1'
       into v_status, v_invite, v_ver, v_upd using v_id;
     v_found := v_status is not null;
     if v_found then
       -- same numbers as casper_member_snapshot (position among verified members, verified referrals)
       execute 'select greatest(1, count(*)) from public.casper_members where status = $2 and coalesce(verified_at, updated_at) <= $1'
         into v_pos using coalesce(v_ver, v_upd, now()), 'verified';
-      execute 'select count(*) from public.casper_members where status = $2 and referred_by = $1' into v_refs using v_id, 'verified';
+      execute 'select count(*) from public.casper_members where status = $2 and referred_by::text = $1' into v_refs using v_id, 'verified';
     end if;
   end if;
   v_list := jsonb_build_array(
