@@ -27,6 +27,82 @@ function buildTelegramInitData(botToken, userObj) {
   return params.toString();
 }
 
+// ---------------------------------------------------------------------------
+// In-process Durable Object emulation for Edge Runtime v2 (CASPER_TEST_EDGE=1)
+// ---------------------------------------------------------------------------
+const sqliteMod = process.env.CASPER_TEST_EDGE === "1" ? await import("node:sqlite") : null;
+function attachEdgeBindings(env, waitTasks) {
+  const { DatabaseSync } = sqliteMod;
+  function makeState() {
+    const db = new DatabaseSync(":memory:");
+    let alarmAt = null;
+    let inst = null;
+    const state = {
+      waitUntil(p) {
+        if (p) waitTasks.push(Promise.resolve(p).catch(() => {}));
+      },
+      storage: {
+        sql: {
+          exec(q, ...params) {
+            const st = db.prepare(q);
+            if (/^\s*select/i.test(q)) return st.all(...params);
+            if (/^\s*(create)/i.test(q)) {
+              db.exec(q);
+              return [];
+            }
+            st.run(...params);
+            return [];
+          },
+        },
+        async getAlarm() {
+          return alarmAt;
+        },
+        async setAlarm(at) {
+          alarmAt = at;
+          const delay = Math.max(0, at - Date.now());
+          if (delay > 1500) return;
+          const job = new Promise((r) => setTimeout(r, delay)).then(async () => {
+            if (alarmAt !== at) return;
+            alarmAt = null;
+            await inst.alarm();
+          });
+          waitTasks.push(job.catch(() => {}));
+        },
+      },
+      bind(o) {
+        inst = o;
+      },
+    };
+    return state;
+  }
+  function ns(Cls) {
+    const objs = new Map();
+    return {
+      idFromName(n) {
+        return String(n);
+      },
+      get(id) {
+        if (!objs.has(id)) {
+          const st = makeState();
+          const o = new Cls(st, env);
+          st.bind(o);
+          objs.set(id, o);
+        }
+        const o = objs.get(id);
+        return {
+          fetch(input, init) {
+            const req = input instanceof Request ? input : new Request(input, init);
+            return o.fetch(req);
+          },
+        };
+      },
+      _objs: objs,
+    };
+  }
+  env.USER_ACTOR = ns(botMod.CasperUserActor);
+  env.DISPATCHER = ns(botMod.CasperDispatcher);
+}
+
 function makeMockBackend({ unmigratedSchema = false } = {}) {
   const unmigratedCols = new Set([
     "session_version",
@@ -144,6 +220,7 @@ function makeMockBackend({ unmigratedSchema = false } = {}) {
       if (p) waitTasks.push(Promise.resolve(p));
     },
   };
+  if (process.env.CASPER_TEST_EDGE === "1") attachEdgeBindings(env, waitTasks);
   async function drainWaitTasks() {
     while (waitTasks.length) {
       const batch = waitTasks.splice(0, waitTasks.length);
