@@ -939,7 +939,19 @@ function fetchTimeoutSignal(ms) {
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+// A message effect (message_effect_id) is decoration: private chats only, and when Telegram refuses it (400: unknown or
+// unavailable effect) the very same message is sent again without it — every path (direct, outbox, dispatcher) goes through here.
 async function tgRaw(env, method, payload, timeoutMs = 9500) {
+  if (payload && payload.message_effect_id !== undefined) {
+    const { message_effect_id: effect, ...plain } = payload;
+    if (!/^\d{1,20}$/.test(String(plain.chat_id ?? "")) || !effect) return tgRawOnce(env, method, plain, timeoutMs);
+    const first = await tgRawOnce(env, method, payload, timeoutMs);
+    if (first.ok || first.code !== 400) return first;
+    return tgRawOnce(env, method, plain, timeoutMs);
+  }
+  return tgRawOnce(env, method, payload, timeoutMs);
+}
+async function tgRawOnce(env, method, payload, timeoutMs = 9500) {
   if (!env.TELEGRAM_BOT_TOKEN) {
     return { ok: false, code: 500, result: null, desc: "TELEGRAM_BOT_TOKEN missing", retry_after: 0 };
   }
@@ -2719,7 +2731,7 @@ async function handleContact(message, env, ctx = null) {
     : `✅ ${name} عزیز، هویت و شماره شما توسط سرور با موفقیت وریفای و تایید شد!\n\n` +
       "🏅 نشان اولیه «عضو کاسپیر» در کلکسیون شما ثبت گردید.\n📜 اکنون برنامه کاسپیر را باز کنید، قوانین و خط مشی را مطالعه و امضا نمایید؛ به محض انتخاب حساب شما از سوی مدیریت، پیام «✨ شما انتخاب شدید!» همین‌جا برایتان ارسال خواهد شد.";
 
-  await sendMessage(env, chatId, verifyLead, { reply_markup: { remove_keyboard: true } });
+  await sendMessage(env, chatId, verifyLead, { reply_markup: { remove_keyboard: true }, ...fxExtra(chatId, "party") }); // new medal «عضو کاسپیر»
 
   const homePromise = sendHome(env, chatId, doneRow, "🚀 برنامه کاسپیر و وضعیت پرونده شما آماده است:", ctx);
   const firstQuestionPromise = openImmediately
@@ -2741,6 +2753,7 @@ async function handleContact(message, env, ctx = null) {
             `✨ یکی از همراهانی که معرفی کردید در کاسپیر تایید اولیه شد!` +
             (n ? ` تا اینجا ${fa(n)} همراه تاییدشده از مسیر شما پیوسته‌اند.` : "") +
             (MS[n] ? `\n\n${MS[n]}` : ""),
+          ...(MS[n] ? fxExtra(row.referred_by, "party") : {}), // a new medal → celebration effect
         }, null, 1).catch(() => {});
       })()
     : Promise.resolve();
@@ -3081,7 +3094,7 @@ async function revealInvite(env, chatId, row) {
       (link ? `🔗 نشانی مستقیم:\n${link}\n\n` : "") +
       "✨ هر همراهی که با لینک شما وارد شود، امتیاز اجتماعی و نشان‌های کلکسیون شما را ارتقا می‌دهد." +
       (first ? "\n\n🏅 نشان «کاشف» هم‌اکنون در کلکسیون شما باز شد!" : ""),
-    { parse_mode: "HTML", disable_web_page_preview: true, reply_markup: { inline_keyboard: rows } }
+    { parse_mode: "HTML", disable_web_page_preview: true, reply_markup: { inline_keyboard: rows }, ...(first ? fxExtra(chatId, "party") : {}) } // new medal «کاشف»
   );
 }
 
@@ -4325,7 +4338,7 @@ async function handleSuccessfulPayment(message, env) {
     env,
     chatId,
     `✨ پرمیوم کاسپیر فعال شد${until ? ` — تا ${until}` : ""}.\nسپاس از همراهی شما. پشتیبانی پرداخت: /paysupport`,
-    base ? { reply_markup: { inline_keyboard: [[{ text: "🎓 ورود به پلتفرم یادگیری", web_app: { url: `${base}/` } }]] } } : {}
+    { ...fxExtra(chatId, "party"), ...(base ? { reply_markup: { inline_keyboard: [[{ text: "🎓 ورود به پلتفرم یادگیری", web_app: { url: `${base}/` } }]] } } : {}) }
   ).catch(() => null);
 }
 

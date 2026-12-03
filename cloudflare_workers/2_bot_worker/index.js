@@ -939,7 +939,19 @@ function fetchTimeoutSignal(ms) {
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+// A message effect (message_effect_id) is decoration: private chats only, and when Telegram refuses it (400: unknown or
+// unavailable effect) the very same message is sent again without it — every path (direct, outbox, dispatcher) goes through here.
 async function tgRaw(env, method, payload, timeoutMs = 9500) {
+  if (payload && payload.message_effect_id !== undefined) {
+    const { message_effect_id: effect, ...plain } = payload;
+    if (!/^\d{1,20}$/.test(String(plain.chat_id ?? "")) || !effect) return tgRawOnce(env, method, plain, timeoutMs);
+    const first = await tgRawOnce(env, method, payload, timeoutMs);
+    if (first.ok || first.code !== 400) return first;
+    return tgRawOnce(env, method, plain, timeoutMs);
+  }
+  return tgRawOnce(env, method, payload, timeoutMs);
+}
+async function tgRawOnce(env, method, payload, timeoutMs = 9500) {
   if (!env.TELEGRAM_BOT_TOKEN) {
     return { ok: false, code: 500, result: null, desc: "TELEGRAM_BOT_TOKEN missing", retry_after: 0 };
   }
@@ -2719,7 +2731,7 @@ async function handleContact(message, env, ctx = null) {
     : `✅ ${name} عزیز، هویت و شماره شما توسط سرور با موفقیت وریفای و تایید شد!\n\n` +
       "🏅 نشان اولیه «عضو کاسپیر» در کلکسیون شما ثبت گردید.\n📜 اکنون برنامه کاسپیر را باز کنید، قوانین و خط مشی را مطالعه و امضا نمایید؛ به محض انتخاب حساب شما از سوی مدیریت، پیام «✨ شما انتخاب شدید!» همین‌جا برایتان ارسال خواهد شد.";
 
-  await sendMessage(env, chatId, verifyLead, { reply_markup: { remove_keyboard: true } });
+  await sendMessage(env, chatId, verifyLead, { reply_markup: { remove_keyboard: true }, ...fxExtra(chatId, "party") }); // new medal «عضو کاسپیر»
 
   const homePromise = sendHome(env, chatId, doneRow, "🚀 برنامه کاسپیر و وضعیت پرونده شما آماده است:", ctx);
   const firstQuestionPromise = openImmediately
@@ -2741,6 +2753,7 @@ async function handleContact(message, env, ctx = null) {
             `✨ یکی از همراهانی که معرفی کردید در کاسپیر تایید اولیه شد!` +
             (n ? ` تا اینجا ${fa(n)} همراه تاییدشده از مسیر شما پیوسته‌اند.` : "") +
             (MS[n] ? `\n\n${MS[n]}` : ""),
+          ...(MS[n] ? fxExtra(row.referred_by, "party") : {}), // a new medal → celebration effect
         }, null, 1).catch(() => {});
       })()
     : Promise.resolve();
@@ -3081,7 +3094,7 @@ async function revealInvite(env, chatId, row) {
       (link ? `🔗 نشانی مستقیم:\n${link}\n\n` : "") +
       "✨ هر همراهی که با لینک شما وارد شود، امتیاز اجتماعی و نشان‌های کلکسیون شما را ارتقا می‌دهد." +
       (first ? "\n\n🏅 نشان «کاشف» هم‌اکنون در کلکسیون شما باز شد!" : ""),
-    { parse_mode: "HTML", disable_web_page_preview: true, reply_markup: { inline_keyboard: rows } }
+    { parse_mode: "HTML", disable_web_page_preview: true, reply_markup: { inline_keyboard: rows }, ...(first ? fxExtra(chatId, "party") : {}) } // new medal «کاشف»
   );
 }
 
@@ -4325,7 +4338,7 @@ async function handleSuccessfulPayment(message, env) {
     env,
     chatId,
     `✨ پرمیوم کاسپیر فعال شد${until ? ` — تا ${until}` : ""}.\nسپاس از همراهی شما. پشتیبانی پرداخت: /paysupport`,
-    base ? { reply_markup: { inline_keyboard: [[{ text: "🎓 ورود به پلتفرم یادگیری", web_app: { url: `${base}/` } }]] } } : {}
+    { ...fxExtra(chatId, "party"), ...(base ? { reply_markup: { inline_keyboard: [[{ text: "🎓 ورود به پلتفرم یادگیری", web_app: { url: `${base}/` } }]] } } : {}) }
   ).catch(() => null);
 }
 
@@ -5601,9 +5614,13 @@ async function proPracticeStart(env, chatId, messageId, uid, subject = "auto") {
       return showView(env, chatId, messageId, PRO_MSG.bank_empty, await kb(env, uid, [[{ t: "🎯 درس دیگر", a: "pr" }, { t: "🏠 منو", a: "h" }]]));
     }
     const q = pick.question;
-    await ustore(env, uid).put("pq", { sid: pick.serve_id, subj, at: Date.now() }).catch(() => {});
+    const store = ustore(env, uid);
+    const prev = (await store.get("pq").catch(() => null)) || {};
+    const round = { n: (prev.n | 0) % PRACTICE_ROUND, ok: (prev.n | 0) % PRACTICE_ROUND ? prev.ok | 0 : 0 }; // a finished round starts over
+    await store.put("pq", { sid: pick.serve_id, subj, at: Date.now(), ...round }).catch(() => {});
     const text =
       `🎯 تمرین · ${q.topic}\n` +
+      `${progressBar(round.n, PRACTICE_ROUND)} ${fa(round.n + 1)}/${fa(PRACTICE_ROUND)}\n` +
       `درجه سختی: ${DIFF_FA[q.difficulty] || "متوسط"} · ${subjectFa(q.subject)}\n\n` +
       `${q.stem}\n\n${optionLines(q.options)}\n\n👇 گزینه‌ات را بزن:`;
     const sid = String(pick.serve_id);
@@ -5646,7 +5663,10 @@ async function proPracticeAnswer(env, chatId, messageId, uid, arg, cbId) {
   }
   if (!sv || !sv.found || !sv.question) return answerCallback(env, cbId, PRO_MSG.gone, true);
   const q = sv.question;
-  const subj = (await ustore(env, uid).get("pq").catch(() => null))?.subj || "auto";
+  const pstore = ustore(env, uid);
+  const pq = (await pstore.get("pq").catch(() => null)) || {};
+  const subj = pq.subj || "auto";
+  let fresh = false;
   let result;
   if (sv.answered && sv.result) {
     result = sv.result;
@@ -5676,8 +5696,22 @@ async function proPracticeAnswer(env, chatId, messageId, uid, arg, cbId) {
     if (c.notFound) return answerCallback(env, cbId, PRO_MSG.gone, true);
     if (c.busy) return answerCallback(env, cbId, PRO_MSG.busy, true);
     result = c.dup ? c.result : c.out;
+    fresh = !c.dup;
   }
   const ok = !!result?.correct;
+  // the round's progress bar: counts this answer once (a repeated tap on an old question does not move it)
+  let n = pq.n | 0;
+  let good = pq.ok | 0;
+  if (fresh && pq.sid === sid) {
+    n += 1;
+    good += ok ? 1 : 0;
+    await pstore.put("pq", { ...pq, n, ok: good }).catch(() => {});
+  }
+  const secs = Math.max(0, Math.round((Date.now() - Date.parse(sv.served_at)) / 1000));
+  const roundLine =
+    `\n\n${progressBar(n, PRACTICE_ROUND)} ${fa(Math.min(n, PRACTICE_ROUND))}/${fa(PRACTICE_ROUND)} · ✅ ${fa(good)}` +
+    (Number.isFinite(secs) && secs < 3600 ? ` · ⏱ ${mmss(secs)}` : "") +
+    (n >= PRACTICE_ROUND && fresh ? `\n🏆 دور ${fa(PRACTICE_ROUND)} سؤالی تمام شد — ${fa(good)} درست از ${fa(PRACTICE_ROUND)}!` : "");
   await answerCallback(env, cbId, ok ? "✅ درست!" : "❌ نادرست", false);
   const ci = q.correct_index;
   const text =
@@ -5685,7 +5719,8 @@ async function proPracticeAnswer(env, chatId, messageId, uid, arg, cbId) {
     (ok ? "✅ درست جواب دادی!" : `❌ پاسخ تو: ${LEARN_LETTERS[picked]} · پاسخ درست: ${LEARN_LETTERS[ci]}) ${q.options[ci]}`) +
     `\n\n📖 ${q.explanation}` +
     (!ok && q.why_tempting ? `\n\n🪤 چرا گزینه‌ی غلط جذاب بود: ${q.why_tempting}` : "") +
-    (result?.diagnosis?.nextFa ? `\n\n🧭 ${result.diagnosis.labelFa ? `${result.diagnosis.labelFa}: ` : ""}${result.diagnosis.nextFa}` : "");
+    (result?.diagnosis?.nextFa ? `\n\n🧭 ${result.diagnosis.labelFa ? `${result.diagnosis.labelFa}: ` : ""}${result.diagnosis.nextFa}` : "") +
+    roundLine;
   const plat = await platformUrl(env).catch(() => "");
   return showView(
     env,
@@ -5797,8 +5832,10 @@ async function proExamRender(env, chatId, messageId, uid, session) {
   const q = session.qs[i];
   const left = session.dur - (Date.now() - session.at) / 1000;
   const short = session.id.slice(0, 8);
+  const answered = (session.a || []).slice(0, i).filter(Boolean).length;
   const text =
     `📝 آزمون · سؤال ${fa(i + 1)} از ${fa(session.n)}   ⏱ ${left > 0 ? `${mmss(left)} مانده` : "وقت تمام شد (هنوز می‌توانی تحویل بدهی)"}\n` +
+    `${progressBar(i, session.n)} ${fa(i)}/${fa(session.n)} · پاسخ‌داده: ${fa(answered)}${left > 0 && left <= 60 ? " · ⚠️ کمتر از یک دقیقه" : ""}\n` +
     `مبحث: ${q.t}\n\n${q.s}\n\n${optionLines(q.o)}`;
   return showView(
     env,
@@ -5834,6 +5871,17 @@ async function proExamSubmit(env, chatId, messageId, uid, sessionIn = null) {
   if (!session || !session.id) return showView(env, chatId, messageId, "آزمون فعالی پیدا نشد.", await kb(env, uid, [[{ t: "📝 آزمون تازه", a: "ex" }, { t: "🏠 منو", a: "h" }]]));
   const pu = await platformUser(env, uid);
   if (!pu.ok) return showView(env, chatId, messageId, PRO_MSG.platform_off, null);
+  const grading = chatAction(env, chatId, "typing"); // grading on the server…
+  try {
+    return await proExamGrade(env, chatId, messageId, uid, session, pu, grading);
+  } finally {
+    await grading.stop();
+  }
+}
+
+async function proExamGrade(env, chatId, messageId, uid, session, pu, grading) {
+  const store = ustore(env, uid);
+  let fresh = false;
   const ex = await lrpc(env, "learn_exam_get", { user_id: pu.user_id, exam_id: session.id });
   if (!ex || !ex.found) {
     await store.del("ex").catch(() => {});
@@ -5874,9 +5922,12 @@ async function proExamSubmit(env, chatId, messageId, uid, sessionIn = null) {
       return showView(env, chatId, messageId, "این آزمون پیدا نشد.", null);
     }
     result = c.dup ? c.result : c.out;
+    fresh = !c.dup;
   }
   await store.del("ex").catch(() => {});
   const r = result || {};
+  await grading.stop();
+  if (fresh) await playReveal(env, chatId, messageId, r.pct | 0); // the score bar fills up, then the full result
   const review = (r.items || [])
     .map((it, k) => `${fa(k + 1)}) ${it.correct ? "✅" : it.picked ? `❌ (${it.picked} ← درست: ${it.correctLetter})` : `⚪️ (درست: ${it.correctLetter})`}`)
     .join("   ");
@@ -5889,7 +5940,7 @@ async function proExamSubmit(env, chatId, messageId, uid, sessionIn = null) {
     (Array.isArray(r.weak) && r.weak.length ? `🎯 نیازمند تمرین: ${r.weak.slice(0, 3).join("، ")}\n` : "") +
     (review ? `\n🧾 مرور پاسخ‌ها:\n${review}` : "");
   const plat = await platformUrl(env).catch(() => "");
-  return showView(
+  const shown = await showView(
     env,
     chatId,
     messageId,
@@ -5900,6 +5951,11 @@ async function proExamSubmit(env, chatId, messageId, uid, sessionIn = null) {
       [{ t: "📈 پیشرفت من", a: "pg" }, { t: "🏠 منو", a: "h" }],
     ])
   );
+  if (fresh) {
+    const cheer = examCheer(r.pct | 0);
+    await sendMessage(env, chatId, `${cheer.text}\n📊 ${fa(r.pct | 0)}٪`, fxExtra(chatId, cheer.fx)).catch(() => null); // exam finished → effect
+  }
+  return shown;
 }
 
 // ---------------------------------------------------------------------------
@@ -6281,15 +6337,21 @@ async function proAiMessage(env, ctx, message, row, text) {
   const chatId = message.chat.id;
   const uid = String(message.from.id);
   const intent = detectIntent(text);
-  if (intent) return proRunAction(env, ctx, chatId, uid, row, intent);
+  if (intent) {
+    const ack = react(env, chatId, message.message_id, "ok"); // 👌 understood — the action runs without spending AI quota
+    const out = await proRunAction(env, ctx, chatId, uid, row, intent);
+    await ack;
+    return out;
+  }
   if (limited(`ai:${uid}`, 8)) return sendMessage(env, chatId, "⏳ کمی آهسته‌تر؛ چند ثانیه بعد دوباره بپرس.");
 
-  const typing = tgRaw(env, "sendChatAction", { chat_id: chatId, action: "typing" }).catch(() => null);
+  const seen = react(env, chatId, message.message_id, "seen"); // 👀 question received
+  const typing = chatAction(env, chatId, "typing"); // "typing…" kept alive while the model thinks, stopped before the reply
   const pu = await platformUser(env, uid);
   const platformUid = pu.ok ? pu.user_id : null;
   const qErr = await aiQuota(env, uid, platformUid, "chat");
   if (qErr) {
-    await typing;
+    await Promise.all([typing.stop(), seen]);
     return sendMessage(env, chatId, `⚠️ ${aiErrorText(qErr)}`, qErr === "rate_limited" ? { reply_markup: await kb(env, uid, [[{ t: "⭐ پرمیوم (سهمیه بیشتر)", a: "pm" }]]) } : {});
   }
   let brief = "";
@@ -6310,7 +6372,7 @@ async function proAiMessage(env, ctx, message, row, text) {
     history,
     message: msg,
   });
-  await typing;
+  await Promise.all([typing.stop(), seen]);
   if (!out.ok) return sendMessage(env, chatId, `⚠️ ${aiErrorText(out.error)}`);
   if (out.call) {
     await store.put("chat", [...history, { role: "user", content: msg }].slice(-6)).catch(() => {});
@@ -6338,15 +6400,20 @@ async function proVoiceMessage(env, ctx, message, row) {
   if (!v?.file_id) return null;
   if (Number(v.duration || 0) > 60 || Number(v.file_size || 0) > 600 * 1024) return sendMessage(env, chatId, `⚠️ ${AI_MSG.bad_audio}`);
   if (limited(`aiv:${uid}`, 4)) return sendMessage(env, chatId, "⏳ کمی آهسته‌تر؛ چند ثانیه بعد دوباره بفرست.");
-  const typing = tgRaw(env, "sendChatAction", { chat_id: chatId, action: "typing" }).catch(() => null);
+  const seen = react(env, chatId, message.message_id, "seen"); // 👀 voice received
+  const typing = chatAction(env, chatId, "record_voice"); // listening to the voice note…
+  const done = () => Promise.all([typing.stop(), seen]);
   const pu = await platformUser(env, uid);
   const qErr = await aiQuota(env, uid, pu.ok ? pu.user_id : null, "voice");
   if (qErr) {
-    await typing;
+    await done();
     return sendMessage(env, chatId, `⚠️ ${aiErrorText(qErr)}`);
   }
   const f = await tgRaw(env, "getFile", { file_id: v.file_id }, 8000);
-  if (!f.ok || !f.result?.file_path) return sendMessage(env, chatId, `⚠️ ${AI_MSG.bad_audio}`);
+  if (!f.ok || !f.result?.file_path) {
+    await done();
+    return sendMessage(env, chatId, `⚠️ ${AI_MSG.bad_audio}`);
+  }
   let buf;
   try {
     const sig = fetchTimeoutSignal(10000);
@@ -6354,12 +6421,16 @@ async function proVoiceMessage(env, ctx, message, row) {
     if (!r.ok) throw new Error("file");
     buf = new Uint8Array(await r.arrayBuffer());
   } catch {
+    await done();
     return sendMessage(env, chatId, `⚠️ ${AI_MSG.bad_audio}`);
   }
-  if (buf.length < 200 || buf.length > 600 * 1024) return sendMessage(env, chatId, `⚠️ ${AI_MSG.bad_audio}`);
+  if (buf.length < 200 || buf.length > 600 * 1024) {
+    await done();
+    return sendMessage(env, chatId, `⚠️ ${AI_MSG.bad_audio}`);
+  }
   const mime = String(v.mime_type || "audio/ogg").split(";")[0].toLowerCase();
   const out = await geminiVoiceCall(env, { system: PRO_AI_SYS, mime: /^audio\//.test(mime) ? mime : "audio/ogg", b64: bytesToB64(buf) });
-  await typing;
+  await done();
   if (!out.ok) return sendMessage(env, chatId, `⚠️ ${aiErrorText(out.error)}`);
   await sendMessage(env, chatId, `🎙 «${out.transcript || "…"}»\n\n${cleanAiText(out.answer) || AI_MSG.ai_unavailable}`);
   const intent = detectIntent(out.transcript);
@@ -6648,6 +6719,110 @@ async function handleBcKick(request, env, ctx, url) {
 async function handleBotProfileApply(request, env) {
   if (!(await verifyAdminInternal(request, env, "admin_bc"))) return J({ error: "دسترسی مجاز نیست." }, 401);
   return J(await applyBotProfile(env, true));
+}
+
+// ---------------------------------------------------------------------------
+// Chat animations (Telegram-native, standard emoji only):
+//  • chatAction(): a capped, repeating sendChatAction (typing / record_voice / upload_photo) — every ~4.5 s, at most 6 sends,
+//    cancelled the moment the reply goes out (stop()). Telegram shows an action for ~5 s, so a long Gemini call keeps "typing…" alive.
+//  • react(): setMessageReaction on the student's own message as an acknowledgement (👀 question seen, 👌 action understood, 🙏 support).
+//  • fxExtra(): message_effect_id for celebrations (premium purchase, exam finished, new medal) — private chats only; tgRaw retries
+//    the same message WITHOUT the effect when Telegram rejects it, so a celebration never costs the message itself.
+//  • progressBar() / revealFrames(): the in-chat practice / exam progress bar (n/N, timer) and the animated exam result reveal.
+// Every helper is best-effort: an animation never blocks or breaks the real answer. Free plan: ≤ 6 chat actions + ≤ 4 reveal edits.
+// ---------------------------------------------------------------------------
+const CHAT_ACTIONS = new Set(["typing", "record_voice", "upload_photo"]);
+const CHAT_ACTION_EVERY_MS = 4500;
+const CHAT_ACTION_MAX = 6;
+// Telegram's free message effects (each is a standard emoji): 🎉 🔥 👍 ❤️
+const MESSAGE_EFFECTS = { party: "5046509860389126442", fire: "5104841245755180586", like: "5107584321108051014", heart: "5159385139981059251" };
+// Standard reaction emoji (Telegram's allowed list): no custom emoji, no paid stars.
+const REACTIONS = { seen: "👀", ok: "👌", thanks: "🙏", fire: "🔥", party: "🎉", hundred: "💯", writing: "✍" };
+
+const fxInt = (v, d, lo, hi) => {
+  const x = parseInt(v, 10);
+  return Number.isFinite(x) ? Math.min(hi, Math.max(lo, x)) : d;
+};
+function isPrivateChatId(chatId) {
+  return /^\d{1,20}$/.test(String(chatId ?? "")); // users have positive ids; groups/channels are negative or @names
+}
+
+function chatAction(env, chatId, action = "typing") {
+  const act = CHAT_ACTIONS.has(action) ? action : "typing";
+  const every = fxInt(env?.CHAT_ACTION_EVERY_MS, CHAT_ACTION_EVERY_MS, 0, 60_000);
+  const max = fxInt(env?.CHAT_ACTION_MAX, CHAT_ACTION_MAX, 0, CHAT_ACTION_MAX);
+  let sent = 0;
+  let stopped = false;
+  let timer = null;
+  const inflight = [];
+  const fire = () => {
+    timer = null;
+    if (stopped || sent >= max) return;
+    sent++;
+    inflight.push(tgRaw(env, "sendChatAction", { chat_id: chatId, action: act }, 4000).catch(() => null));
+    if (sent < max) timer = setTimeout(fire, every);
+  };
+  fire();
+  return {
+    get sent() {
+      return sent;
+    },
+    async stop() {
+      stopped = true;
+      if (timer) clearTimeout(timer);
+      timer = null;
+      await Promise.all(inflight);
+    },
+  };
+}
+
+function react(env, chatId, messageId, kind) {
+  const emoji = REACTIONS[kind] || "";
+  if (!emoji || !messageId || !chatId) return Promise.resolve(null);
+  return tgRaw(env, "setMessageReaction", { chat_id: chatId, message_id: messageId, reaction: [{ type: "emoji", emoji }] }, 4000).catch(() => null);
+}
+
+function fxExtra(chatId, kind) {
+  const id = MESSAGE_EFFECTS[kind];
+  return id && isPrivateChatId(chatId) ? { message_effect_id: id } : {};
+}
+
+// 10-cell bar: ▰▰▰▱▱▱▱▱▱▱
+function progressBar(done, total, cells = 10) {
+  const t = Math.max(1, total | 0);
+  const d = Math.max(0, Math.min(t, done | 0));
+  const on = Math.round((d / t) * cells);
+  return "▰".repeat(on) + "▱".repeat(cells - on);
+}
+// The practice session goal shown as n/N (a fresh round starts after N).
+const PRACTICE_ROUND = 10;
+
+// Frames of the animated exam reveal: the score bar fills up in steps, then the full result replaces it.
+function revealFrames(pct) {
+  const p = Math.max(0, Math.min(100, Math.round(Number(pct) || 0)));
+  const steps = p <= 0 ? [0] : [Math.round(p / 3), Math.round((2 * p) / 3), p];
+  return [
+    "🏁 آزمون تحویل شد\n\n🔍 در حال تصحیح پاسخ‌ها…",
+    ...steps.map((x) => `🏁 آزمون تحویل شد\n\n📊 ${progressBar(x, 100)} ${fa(x)}٪`),
+  ];
+}
+function examCheer(pct) {
+  const p = Number(pct) || 0;
+  if (p >= 85) return { text: "🎉 فوق‌العاده بود! آزمون با درخشش تمام شد.", fx: "party" };
+  if (p >= 60) return { text: "🔥 عالی! آزمون تمام شد و پیشرفتت ثبت شد.", fx: "fire" };
+  return { text: "👍 آزمون تمام شد. نتیجه ثبت شد؛ با تمرین نقاط ضعف، دفعه‌ی بعد بهتر می‌شود.", fx: "like" };
+}
+async function playReveal(env, chatId, messageId, pct) {
+  if (!messageId) return 0;
+  const gap = fxInt(env?.CHATFX_FRAME_MS, 350, 0, 2000);
+  let n = 0;
+  for (const frame of revealFrames(pct)) {
+    const r = await tgRaw(env, "editMessageText", { chat_id: chatId, message_id: messageId, text: frame }, 5000).catch(() => null);
+    n++;
+    if (!r || (!r.ok && !/not modified/i.test(r.desc || ""))) break; // message gone / too old: just show the result
+    if (gap) await new Promise((res) => setTimeout(res, gap));
+  }
+  return n;
 }
 
 

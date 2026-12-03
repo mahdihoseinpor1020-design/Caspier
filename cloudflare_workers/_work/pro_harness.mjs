@@ -411,6 +411,10 @@ export function makeWorld(mods, opts = {}) {
         return J({ ok: false, error_code: 429, description: `Too Many Requests: retry after ${T.retryAfter}`, parameters: { retry_after: T.retryAfter } }, 429);
       }
       if (T.blocked.has(String(body.chat_id))) return J({ ok: false, error_code: 403, description: "Forbidden: bot was blocked by the user" }, 403);
+      if (body.message_effect_id && T.rejectEffects > 0) {
+        T.rejectEffects--;
+        return J({ ok: false, error_code: 400, description: "Bad Request: EFFECT_ID_INVALID" }, 400);
+      }
       T.sent.push({ ...body, chat_id: String(body.chat_id), at: Date.now() });
       return ok({ message_id: T.sent.length + 1000 });
     }

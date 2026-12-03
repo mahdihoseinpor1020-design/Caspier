@@ -231,6 +231,10 @@ test("exam: answers hidden until submission, graded on the server, result summar
   const c = L.examCommits[0];
   assert.equal(c.attempts.length, 5);
   assert.equal(c.state.exams.count, 1);
+  // the result replaces the exam message (after the animated reveal); a short celebration with a message effect follows
+  const cheer = m;
+  assert.ok(cheer.message_effect_id, "exam finished → message effect");
+  m = w.T.calls.filter((x) => x.method === "editMessageText" && /نتیجه آزمون/.test(x.body.text || "")).at(-1).body;
   assert.match(m.text, /نتیجه آزمون/);
   assert.match(m.text, /درصد/);
   assert.ok(buttons(m).some((b) => b.web_app?.url === "https://platform.casper.test/"));
