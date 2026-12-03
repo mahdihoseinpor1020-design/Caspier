@@ -141,7 +141,7 @@ const AI = {
         body: JSON.stringify({
           systemInstruction: { parts: [{ text: system }] },
           contents: messages.map((m) => ({ role: m.role === 'assistant' ? 'model' : 'user', parts: [{ text: m.content }] })),
-          generationConfig: { maxOutputTokens: 500, temperature: 0.4 },
+          generationConfig: { maxOutputTokens: 1024, temperature: 0.4, thinkingConfig: { thinkingBudget: 0 } },   /* thinking would eat the cap → empty replies */
         }),
       });
       if (!r.ok) return { ok: false, error: await geminiError(r) };       /* quota | region | key | provider_<status> */

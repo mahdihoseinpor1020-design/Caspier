@@ -39,6 +39,7 @@ jobs:
           node --test cloudflare_workers/_work/pro.test.mjs
           node --test cloudflare_workers/_work/learn_sync.test.mjs
           node --test cloudflare_workers/_work/egress.test.mjs
+          node --test cloudflare_workers/_work/thinking.test.mjs
           # free plan: keep each Worker far below the 3 MB (gzip) script limit
           for f in cloudflare_workers/2_bot_worker/index.js cloudflare_workers/3_admin_worker/admin.js; do
             sz=$(gzip -c "$f" | wc -c); echo "$f gzip=$sz"; test "$sz" -lt 1500000
@@ -52,7 +53,7 @@ jobs:
           node --test platform/caspier-src/app/tests/*.test.cjs
           (cd platform/caspier-src && node tools/sec-scan.mjs)
           # server: pure tests, then the database tests against a throw-away local PostgreSQL that also holds the live bot schema
-          (cd platform/caspier-server && node tools/build-sql.mjs --check && node --test tests/unit.test.mjs tests/gate.test.mjs tests/brain.test.mjs tests/broadcast.test.mjs tests/learn-unit.test.mjs tests/egress.test.mjs)
+          (cd platform/caspier-server && node tools/build-sql.mjs --check && node --test tests/unit.test.mjs tests/gate.test.mjs tests/brain.test.mjs tests/broadcast.test.mjs tests/learn-unit.test.mjs tests/egress.test.mjs tests/thinking-unit2.test.mjs)
           (cd platform/caspier-server && tests/run.sh tests/bridge.test.mjs tests/db.test.mjs tests/worker.test.mjs tests/telegram.test.mjs tests/db-broadcast.test.mjs tests/learn.test.mjs tests/app-worker-db.test.mjs && bash tests/check-all-sql.sh)
           # the deployable site: dist/ (app served only to sessions with access, gate page, _worker.js)
           node platform/caspier-server/tools/build-site.mjs

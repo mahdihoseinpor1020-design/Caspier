@@ -347,11 +347,11 @@ function replayOnboarding(){ showOnboarding(); }
 let HOME = null;
 const TOPBAR_TITLES = { home:'خانه', practice:'تمرین', coach:'کاسپیر', progress:'پیشرفت', profile:'پروفایل' };
 
-/* the Telegram first name from the Mini App launch data (already verified by the server at sign-in); '' outside Telegram */
+/* the Telegram first name from the Mini App launch data (the server verified the same initData at sign-in); '' outside Telegram */
 function tgFirstName(){
   try{
-    const raw = sessionStorage.getItem('caspier:tg-init') || '';
-    const u = JSON.parse(new URLSearchParams(raw).get('user') || 'null');
+    const w = window.Telegram && window.Telegram.WebApp;
+    const u = w && w.initDataUnsafe && w.initDataUnsafe.user;
     return KSafe.text(u && u.first_name, 40) || '';
   }catch(e){ return ''; }
 }

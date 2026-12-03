@@ -68,9 +68,54 @@ function egressErrorInfo(http, text) {
   return { http, status: String(e.status || '').replace(/[^A-Z_]/g, '').slice(0, 40), message: egressRedact(e.message || (j ? '' : text)) };
 }
 
+/* Thinking models (gemini-flash-latest → 2.5/3 flash) spend "thinking" tokens out of maxOutputTokens; with a small cap the
+   answer comes back EMPTY with finishReason MAX_TOKENS (the "⚠️ unavailable" replies). Callers send
+   generationConfig.thinkingConfig {thinkingBudget: 0} (or a small budget). Here, for every Gemini call:
+     • 400 INVALID_ARGUMENT while thinkingConfig was sent (a model that rejects it) → once more without thinkingConfig;
+     • 200 with no text and finishReason MAX_TOKENS → once more with thinkingBudget 0 and twice the token cap. */
+const THINK_MAX_CAP = 8192;
+function thinkBody(init) {
+  if (!init || typeof init.body !== 'string') return null;
+  try { const b = JSON.parse(init.body); return b && typeof b === 'object' ? b : null; } catch (e) { return null; }
+}
+function thinkCandidateInfo(j) {
+  const c = j && j.candidates && j.candidates[0];
+  const text = c && c.content && Array.isArray(c.content.parts) ? c.content.parts.map((x) => (x && !x.thought && x.text) || '').join('') : '';
+  const audio = !!(c && c.content && Array.isArray(c.content.parts) && c.content.parts.some((x) => x && (x.inlineData || x.functionCall)));
+  return { finish: String((c && c.finishReason) || ''), empty: !text.trim() && !audio };
+}
+async function geminiFetch(env, fetchImpl, url, init = {}) {
+  const { thinkRetried, ...plain } = init || {};
+  let res = await geminiFetchChain(env, fetchImpl, url, plain);
+  const b = thinkBody(init);
+  if (!b || !b.generationConfig) return res;
+  const gc = b.generationConfig;
+  if (res && res.status === 400 && gc.thinkingConfig && typeof res.clone === 'function') {
+    const t = await res.clone().text().catch(() => '');
+    if (/INVALID_ARGUMENT/.test(t) && !/API key not valid|API_KEY_INVALID/i.test(t) && !egressIsRegion(t)) {
+      const nb = { ...b, generationConfig: { ...gc } }; delete nb.generationConfig.thinkingConfig;
+      console.log(JSON.stringify({ evt: 'gemini_thinking_unsupported' }));
+      return geminiFetch(env, fetchImpl, url, { ...init, body: JSON.stringify(nb) });
+    }
+    return res;
+  }
+  if (res && res.ok && typeof res.clone === 'function' && !thinkRetried) {
+    const j = await res.clone().json().catch(() => null);
+    const info = thinkCandidateInfo(j);
+    if (info.empty && info.finish === 'MAX_TOKENS') {
+      const cap = Math.min(THINK_MAX_CAP, Math.max(1024, (Number(gc.maxOutputTokens) || 1024) * 2));
+      const nb = { ...b, generationConfig: { ...gc, maxOutputTokens: cap, thinkingConfig: { thinkingBudget: 0 } } };
+      console.log(JSON.stringify({ evt: 'gemini_max_tokens_retry', cap }));
+      const again = await geminiFetch(env, fetchImpl, url, { ...init, thinkRetried: true, body: JSON.stringify(nb) });
+      if (again && again.ok) return again;
+    }
+  }
+  return res;
+}
+
 /* drop-in for fetchImpl(url, init) at every Gemini call site; `init` keeps its key header for the direct fallback only.
    A 404 for the model (alias retired / renamed) retries gemini-2.5-flash, then gemini-2.0-flash (not for TTS models). */
-async function geminiFetch(env, fetchImpl, url, init = {}) {
+async function geminiFetchChain(env, fetchImpl, url, init = {}) {
   const m = EGRESS_URL.exec(String(url));
   if (!m) return egressOnce(env, fetchImpl, url, init);
   const asked = decodeURIComponent(m[2]);
@@ -142,7 +187,7 @@ async function geminiProbe(env, fetchImpl, request) {
   try {
     res = await geminiFetch(env, fetchImpl, geminiUrl(env, model), { method: 'POST', signal: AbortSignal.timeout(20000), egressProbe: true,
       headers: { 'content-type': 'application/json', 'x-goog-api-key': geminiKey(env) },
-      body: JSON.stringify({ contents: [{ role: 'user', parts: [{ text: 'ping' }] }], generationConfig: { maxOutputTokens: 64, temperature: 0 } }) });
+      body: JSON.stringify({ contents: [{ role: 'user', parts: [{ text: 'ping' }] }], generationConfig: { maxOutputTokens: 64, temperature: 0, thinkingConfig: { thinkingBudget: 0 } } }) });
   } catch (e) { return { ok: false, ...base, error: e && e.name === 'TimeoutError' ? 'timeout' : 'network', latency_ms: Date.now() - t0 }; }
   const text = await res.text().catch(() => '');
   const info = res.ok ? { status: '', message: '' } : egressErrorInfo(res.status, text);

@@ -340,8 +340,9 @@ test('T14 resilience & safety: blocked bots are noted, 429 is retried once, floo
   tg.clear(); tg.fail('sendMessage', 500, 'oops', { keep: true }); const r = await hook(h, msg(S, '/whoami')); assert.equal(r.status, 200, 'a Telegram failure never makes Telegram retry the update forever');
   script.push('الف '.repeat(1500)); tg.clear(); await hook(h, msg(S, 'یک جواب خیلی بلند بده'));
   assert.ok(tg.to(S).length >= 1 && tg.to(S).every((c) => c.text.length <= 4096));
-  tg.clear(); for (let i = 0; i < 40; i++) await hook(h, msg(S, '/whoami'));
-  assert.equal(tg.texts(S).filter((t) => /آروم‌تر/.test(t)).length, 1, 'exactly one polite note'); assert.ok(tg.texts(S).length <= 31);
+  tg.clear(); tg.hooks.rateWindow(true);                                   /* one fixed window, independent of the wall clock */
+  try { for (let i = 0; i < 40; i++) await hook(h, msg(S, '/whoami')); } finally { tg.hooks.rateWindow(false); }
+  assert.equal(tg.texts(S).filter((t) => /آروم‌تر/.test(t)).length, 1, 'exactly one polite note'); assert.equal(tg.texts(S).length, 31, '30 answers + the note');
   for (const l of h.logs) { assert.ok(!l.includes(TOKEN)); assert.ok(!/98912100|09121000/.test(l)); }
   for (const c of tg.calls) assert.ok(c.parse_mode !== 'HTML' || !/<script|<img/i.test(c.text || ''));
   const info = await h.call('GET', '/api/health'); assert.deepEqual(info.body.config.telegram, { configured: true, admins: 2, setupOpen: false }); assert.ok(!info.text.includes(TOKEN));
