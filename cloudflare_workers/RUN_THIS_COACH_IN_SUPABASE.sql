@@ -97,8 +97,9 @@ begin
   return public.coach_row_json(c);
 end $$;
 
--- p = {tg_id, profile?, ustate_patch?, enabled?, onboarded?, stopped?, pause_days?, resume?}  ->  the row
+-- p = {tg_id, profile?, ustate_patch?, enabled?, onboarded?, stopped?, pause_days?, resume?, wake_at?}  ->  the row
 -- profile replaces the stored profile; ustate_patch is merged. Any change to the schedule makes the scheduler look again now.
+-- wake_at (snooze / done for today) sets when the scheduler looks next; it wins over the other changes, never in the past.
 create or replace function public.coach_save(p jsonb) returns jsonb
 language plpgsql security definer set search_path = public, pg_temp
 as $$
@@ -120,6 +121,9 @@ begin
     perform public.coach_bump('pause');
   end if;
   if coalesce((p->>'resume')::boolean, false) then c.paused_until := null; c.stopped := false; c.enabled := true; c.next_at := now(); c.ignored := 0; end if;
+  if p ? 'wake_at' and coalesce(p->>'wake_at', '') <> '' then
+    c.next_at := least(now() + interval '30 days', greatest(now(), (p->>'wake_at')::timestamptz));
+  end if;
   if c.enabled and not c.stopped and not v_was then perform public.coach_bump('optin'); end if;
   if v_was and not (c.enabled and not c.stopped) then perform public.coach_bump('optout'); end if;
   update public.coach_profiles set profile = c.profile, ustate = c.ustate, onboarded = c.onboarded, enabled = c.enabled, stopped = c.stopped,
@@ -128,13 +132,16 @@ begin
   return public.coach_row_json(c);
 end $$;
 
--- p = {tg_id, kind}  ->  {ok}. The student reacted (tap, coach chat): not ignored.
+-- p = {tg_id, kind}  ->  {ok}. The student reacted (tap, coach chat): not ignored. A student who was being backed off
+-- (ignored > 0) is looked at again within 2 hours so the normal rhythm comes back.
 create or replace function public.coach_touch(p jsonb) returns jsonb
 language plpgsql security definer set search_path = public, pg_temp
 as $$
 declare v_n int;
 begin
-  update public.coach_profiles set last_engaged_at = now(), ignored = 0 where tg_id = (p->>'tg_id')::bigint;
+  update public.coach_profiles set last_engaged_at = now(), ignored = 0,
+         next_at = case when ignored > 0 then least(next_at, now() + interval '2 hours') else next_at end
+   where tg_id = (p->>'tg_id')::bigint;
   get diagnostics v_n = row_count;
   if v_n > 0 then perform public.coach_bump('tap'); perform public.coach_bump('tap:' || left(coalesce(p->>'kind', 'x'), 20)); end if;
   return jsonb_build_object('ok', v_n > 0);

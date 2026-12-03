@@ -54,6 +54,15 @@ R=$(Q "select public.coach_commit(jsonb_build_object('items', jsonb_build_array(
 [ "$R" = "1" ] || fail "commit with the right claim must write"
 R=$(Q "select sends_total||':'||ignored||':'||(claim_id is null)||':'||(last_sent_at is not null) from public.coach_profiles where tg_id=4242")
 [ "$R" = "1:2:true:true" ] || fail "commit result $R"
+R=$(Q "select (public.coach_save('{\"tg_id\":\"4242\",\"wake_at\":\"2030-01-02T05:00:00Z\"}')->>'next_at')::timestamptz = '2030-01-02T05:00:00Z'::timestamptz")
+[ "$R" = "f" ] || fail "wake_at must be capped at 30 days"
+R=$(Q "select (public.coach_save(jsonb_build_object('tg_id','4242','wake_at',(now() + interval '3 hours')::text))->>'next_at')::timestamptz > now() + interval '2 hours'")
+[ "$R" = "t" ] || fail "wake_at sets next_at"
+R=$(Q "select (public.coach_save(jsonb_build_object('tg_id','4242','wake_at',(now() - interval '3 hours')::text))->>'next_at')::timestamptz >= now() - interval '1 second'")
+[ "$R" = "t" ] || fail "wake_at never in the past"
+Q "update public.coach_profiles set ignored = 3, next_at = now() + interval '5 days' where tg_id=4242" >/dev/null
+R=$(Q "select public.coach_touch('{\"tg_id\":\"4242\",\"kind\":\"x\"}')->>'ok'"); [ "$R" = "true" ] || fail "touch"
+R=$(Q "select next_at < now() + interval '3 hours' from public.coach_profiles where tg_id=4242"); [ "$R" = "t" ] || fail "touch after backoff must bring next_at forward"
 R=$(Q "select public.coach_touch('{\"tg_id\":\"4242\",\"kind\":\"cq\"}')->>'ok'"); [ "$R" = "true" ] || fail "touch"
 R=$(Q "select ignored from public.coach_profiles where tg_id=4242"); [ "$R" = "0" ] || fail "touch must reset ignored"
 R=$(Q "select (public.coach_save('{\"tg_id\":\"4242\",\"pause_days\":3}')->>'paused_until') is not null"); [ "$R" = "t" ] || fail "pause"
@@ -66,7 +75,7 @@ Q "select public.coach_admin_block('{\"tg_id\":\"4242\",\"blocked\":false}')" >/
 R=$(Q "select public.coach_claim('{\"limit\":5,\"only\":[\"111\"]}')->'rows'"); [ "$R" = "[]" ] || fail "only= filter"
 R=$(Q "select jsonb_array_length(public.coach_claim('{\"limit\":5}')->'rows')"); [ "$R" = "1" ] || fail "claim after unblock"
 S=$(Q "select public.coach_admin_stats('{\"days\":7}')")
-for k in '"opted_in": 1' '"send:plan": 1' '"optin": 1' '"tap": 1'; do echo "$S" | grep -q "$k" || fail "admin stats missing $k: $S"; done
+for k in '"opted_in": 1' '"send:plan": 1' '"optin": 1' '"tap": 2'; do echo "$S" | grep -q "$k" || fail "admin stats missing $k: $S"; done
 R=$(Q "select public.coach_purge('{}')->>'ok'"); [ "$R" = "true" ] || fail "purge"
 
 # security: nothing executable by anon/authenticated, RLS on
