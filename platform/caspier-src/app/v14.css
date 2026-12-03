@@ -106,3 +106,18 @@ html body:is(#masteryMap,body):is(#calibrationCard,body) .opt.incorrect .opt-let
 /* confidence picker: four chips in a 2×2 grid instead of a half-hidden scroller (434px of chips in 364px) */
 html body:is(#masteryMap,body):is(#calibrationCard,body) .coach-chips.conf-chips{display:grid !important;grid-template-columns:1fr 1fr;gap:8px;overflow:visible !important;}
 html body:is(#masteryMap,body):is(#calibrationCard,body) .conf-chips .chip{justify-content:center;text-align:center;}
+
+/* v15 — phone fit. Nothing may pan sideways: on phones (and inside the Telegram Mini App, whose WebView ignores
+   overflow-x on body alone) a decorative glow wider than the screen made every view scroll left/right. The views
+   clip horizontally; real horizontal lists (.coach-chips, .tools-tabs) keep their own scroller. */
+html,body{max-width:100%; overflow-x:hidden; overflow-x:clip; overscroll-behavior:none;}
+.view-scroll,.screen-body,#coachMessages{overflow-x:hidden; overscroll-behavior-x:none;}
+.view-inner,.screen-inner{min-width:0; max-width:100%;}
+html[data-ui="13"] body .home-hero::before{inset-inline:calc(-1 * var(--gutter));}
+/* Telegram Mini App safe areas (set by account.js from Telegram's own events; 0 elsewhere) */
+:root{
+  --safe-t:max(env(safe-area-inset-top, 0px), calc(var(--tg-safe-t, 0px) + var(--tg-content-t, 0px)));
+  --safe-b:max(env(safe-area-inset-bottom, 0px), calc(var(--tg-safe-b, 0px) + var(--tg-content-b, 0px)));
+  --safe-l:max(env(safe-area-inset-left, 0px), var(--tg-safe-l, 0px));
+  --safe-r:max(env(safe-area-inset-right, 0px), var(--tg-safe-r, 0px));
+}
