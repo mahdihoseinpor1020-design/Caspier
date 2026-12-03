@@ -1,7 +1,0 @@
-<resources>
-    <string name="app_name">کاسپیر</string>
-    <string name="brand_casper">کاسپیر</string>
-    <string name="tagline">کاسپیر · معماری اختصاصی و احراز امن</string>
-    <string name="secrets_hint">برای اتصال، کلیدهای پروژه یا آدرس سرور امن را در تنظیمات مخزن قرار دهید.</string>
-    <string name="share_admission_text">دعوت‌نامهٔ دسترسی به کاسپیر. از این مسیر مستقیم می‌توانید پروندهٔ عضویت خود را ثبت و تأیید کنید:</string>
-</resources>
