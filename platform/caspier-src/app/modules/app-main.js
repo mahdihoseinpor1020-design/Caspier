@@ -332,6 +332,7 @@ function finishOnboarding(){
   if(nameInput) USER_NAME = KSafe.text(nameInput.value, 40) || USER_NAME;
   demoStore.setItem('coach_user_name', USER_NAME);
   demoStore.setItem('coach_onboarded', '1');
+  if(nameInput && KSafe.text(nameInput.value, 40) && window.CaspierData && CaspierData.mode === 'online') api('/api/profile/name', { name: USER_NAME }).catch(() => {});
   document.getElementById('onboarding').classList.remove('open');
   loadHome().then(renderProfile);
 }
@@ -346,11 +347,30 @@ function replayOnboarding(){ showOnboarding(); }
 let HOME = null;
 const TOPBAR_TITLES = { home:'خانه', practice:'تمرین', coach:'کاسپیر', progress:'پیشرفت', profile:'پروفایل' };
 
+/* the Telegram first name from the Mini App launch data (already verified by the server at sign-in); '' outside Telegram */
+function tgFirstName(){
+  try{
+    const raw = sessionStorage.getItem('caspier:tg-init') || '';
+    const u = JSON.parse(new URLSearchParams(raw).get('user') || 'null');
+    return KSafe.text(u && u.first_name, 40) || '';
+  }catch(e){ return ''; }
+}
 async function loadHome(){
   try{
     const data = await apiGet(`/api/home/me?name=${encodeURIComponent(USER_NAME)}`);
     HOME = data;
-    if(USER_NAME){ data.name = USER_NAME; } else { USER_NAME = KSafe.text(data.name, 40) || USER_NAME; }
+    if(window.CaspierData && CaspierData.mode === 'online'){
+      /* ONE name for the account (the bot greets with the same): the server's wins; a first visit takes the Telegram first name
+         (or the name typed in onboarding) and stores it on the server once. */
+      const server = KSafe.text(data.name, 40);
+      if(server){ USER_NAME = server; demoStore.setItem('coach_user_name', USER_NAME); }
+      else {
+        const pick = (USER_NAME && USER_NAME !== 'دانش‌آموز') ? USER_NAME : tgFirstName();
+        if(pick){ USER_NAME = pick; demoStore.setItem('coach_user_name', USER_NAME); api('/api/profile/name', { name: pick }).catch(() => {}); }
+      }
+      data.name = USER_NAME;
+    }
+    else if(USER_NAME){ data.name = USER_NAME; } else { USER_NAME = KSafe.text(data.name, 40) || USER_NAME; }
     renderHome(data);
   }catch(err){ console.error(err); }
 }
@@ -1451,7 +1471,7 @@ function resetExamScreen(){
   EXAM = null;
   examState('examIntro');
   document.getElementById('timerBox').style.display = 'none';
-  document.getElementById('examSub').textContent = (HOME ? HOME.subject : 'زیست‌شناسی') + ' · ' + toFa(EXAM_LEN) + ' سوال';
+  document.getElementById('examSub').textContent = (HOME && HOME.subject ? HOME.subject : 'کنکور تجربی') + ' · ' + toFa(EXAM_LEN) + ' سوال';
 }
 
 async function startExam(){

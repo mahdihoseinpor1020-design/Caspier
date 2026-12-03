@@ -179,7 +179,7 @@ body.motion-still .rank-bar i{animation:none;}
     ['cal',   'تقویم و نشان‌ها'],
     ['rank',  'رتبه‌بندی مباحث'],
     ['note',  'یادداشت‌ها'],
-    ['about', 'درباره‌ی دمو']
+    ['about', 'درباره‌ی کاسپیر']
   ];
 
   function build() {
@@ -571,32 +571,38 @@ body.motion-still .rank-bar i{animation:none;}
 
   /* ---------------------------------------------------------- calendar */
   function renderCal() {
+    /* every filled day is a real day with at least one recorded answer (the account's activity log on the server,
+       Tehran calendar, the same one the bot writes to); nothing here is invented */
     var st = (window.CaspierData && CaspierData.state) ? CaspierData.state : {};
+    var act = (st.activity && typeof st.activity === 'object') ? st.activity : {};
     var streak = (st.streak && st.streak.current) || 0, best = (st.streak && st.streak.best) || 0;
     var DAYS = ['ش', 'ی', 'د', 'س', 'چ', 'پ', 'ج'];
-    var total = 35, todayIdx = total - 1;
-    var cells = '';
+    var total = 35, cells = '', studied = 0, now = Date.now() + 210 * 60000;
+    var today = new Date(now), wd = (today.getUTCDay() + 1) % 7;          /* Saturday = 0 (Persian week) */
+    var start = total - 1 - (6 - wd);                                      /* align the grid so today sits in its weekday column */
     for (var i = 0; i < 7; i++) cells += '<div class="cal-h">' + DAYS[i] + '</div>';
     for (var d = 0; d < total; d++) {
-      var back = todayIdx - d;
-      var on = back < streak;                        /* the live streak, drawn backwards from today */
-      var cls = 'cal-d' + (on ? ' on' : '') + (d === todayIdx ? ' today' : '') + (d < 7 ? ' dim' : '');
-      cells += '<div class="' + cls + '" title="' + fa(back) + ' روز پیش">' + fa((d % 31) + 1) + '</div>';
+      var back = start - d;
+      if (back < 0) { cells += '<div class="cal-d dim" aria-hidden="true"></div>'; continue; }
+      var dt = new Date(now - back * 864e5), key = dt.getUTCFullYear() + '-' + (dt.getUTCMonth() + 1) + '-' + dt.getUTCDate();
+      var n = act[key] | 0; if (n > 0) studied++;
+      var label = (function () { try { return new Intl.DateTimeFormat('fa-IR-u-ca-persian', { day: 'numeric', timeZone: 'UTC' }).format(dt); } catch (e) { return fa(dt.getUTCDate()); } })();
+      cells += '<div class="cal-d' + (n > 0 ? ' on' : '') + (back === 0 ? ' today' : '') + '" title="' + (n > 0 ? fa(n) + ' پاسخ' : 'بدون تمرین') + '">' + KSafe.esc(label) + '</div>';
     }
     var L = window.LocalAI ? LocalAI.learner() : {};
     var badges = [
       ['پیوستگی ' + fa(streak) + ' روزه', streak >= 3],
       ['رکورد ' + fa(best) + ' روز', best >= 7],
-      ['دقت بالای ۷۰٪', (L.accuracy || 0) >= 70],
+      ['دقت بالای ۷۰٪', (L.attempts || 0) >= 10 && (L.accuracy || 0) >= 70],
       [fa(L.attempts || 0) + ' پاسخ ثبت‌شده', (L.attempts || 0) >= 100],
-      ['اولین اشتباه تصحیح‌شده', !!(L.patterns && L.patterns.length < 4)],
       ['یک مبحث بالای ۹۰٪', !!(L.strongest && L.strongest.value >= 90)]
     ];
     el('pane-cal').innerHTML =
-      '<div class="set-group"><div class="set-group-title">پنج هفته‌ی گذشته — بر پایه‌ی پیوستگی واقعی (' + fa(streak) + ' روز)</div>'
+      '<div class="set-group"><div class="set-group-title">پنج هفته‌ی گذشته — ' + (studied ? fa(studied) + ' روز تمرین' : 'هنوز روز تمرینی ثبت نشده') + '</div>'
       + '<div class="cal">' + cells + '</div>'
-      + '<div class="cal-legend"><span>■ پرشده = روز مطالعه</span><span>□ خالی = روز خالی</span><span>حاشیه = امروز</span></div>'
-      + '<div class="set-note">فقط پیوستگی جاری داده‌ی واقعی دارد؛ روزهای دورتر در این دمو پر نمی‌شوند چون تاریخچه‌ی روزبه‌روز ذخیره نمی‌شود.</div></div>'
+      + '<div class="cal-legend"><span>■ پرشده = روزی که تمرین کردی</span><span>حاشیه = امروز</span></div>'
+      + (studied ? '' : '<div class="set-note">هنوز داده‌ای نیست. یک سؤال تمرین کن (اینجا یا در ربات) تا اولین روزت ثبت شود.</div>')
+      + '</div>'
       + '<div class="set-group"><div class="set-group-title">نشان‌ها</div>'
       + badges.map(function (b) {
           return row(b[0], b[1] ? 'به دست آمده' : 'هنوز نه', b[1] ? '<span class="diag-v ok">✓</span>' : '<span class="diag-v" style="color:var(--text-faint)">—</span>');
@@ -642,21 +648,19 @@ body.motion-still .rank-bar i{animation:none;}
 
   /* ------------------------------------------------------------- about */
   function renderAbout() {
-    el('pane-about').innerHTML = '<div class="set-group"><div class="set-group-title">این دمو چه چیزی واقعی است و چه چیزی نیست</div>'
+    var online = !!(window.CaspierData && CaspierData.mode === 'online');
+    el('pane-about').innerHTML = '<div class="set-group"><div class="set-group-title">درباره‌ی کاسپیر</div>'
       + '<div class="set-note" style="background:transparent; padding:0">'
-      + '<b>واقعی:</b><br>'
-      + '• انیمیشن کاسپیر — همان تایم‌لاین ' + fa('15.25') + ' ثانیه‌ای اصلی، درون صفحه و بدون iframe<br>'
-      + '• رقص نور — شیدر WebGL با افت خودکار به کانواس و بعد CSS<br>'
-      + '• موتور استدلال محلی — تشخیص نیت، استخراج مبحث، بازیابی از داده‌ی یادگیرنده، حافظه‌ی چندنوبتی<br>'
-      + '• همه‌ی اعداد پاسخ‌ها از داده‌ی همین دمو خوانده می‌شود، هیچ عددی ساخته نمی‌شود<br>'
-      + '• تشخیص دستگاه — نتیجه‌ی اندازه‌گیری واقعی روی همین مرورگر<br><br>'
-      + '<b>واقعی نیست:</b><br>'
-      + '• داده‌ی یادگیرنده از پیش تعریف شده است (' + fa(148) + ' پاسخ، ' + fa(8) + ' مبحث) و به حساب واقعی وصل نیست<br>'
-      + '• داده‌های یادگیری و انتخاب‌ها روی همین دستگاه نگه داشته می‌شوند<br>'
-      + '• تأخیر پاسخ‌ها شبیه‌سازی‌شده است تا حس یک سرور واقعی را بدهد<br>'
-      + '• موتور توربو تا وقتی خودت فعالش نکنی هیچ مدلی دانلود نمی‌کند'
+      + (online
+        ? '• همه‌ی عددهای این برنامه (دقت، تسلط، پیوستگی، زمان مطالعه، آزمون‌ها) از پاسخ‌های واقعی خودت روی سرور کاسپیر حساب می‌شوند؛ تا وقتی پاسخی نداده‌ای خالی می‌مانند.<br>'
+          + '• ربات تلگرام و این برنامه یک حساب و یک داده‌ی مشترک دارند: تمرین و آزمون در ربات همین‌جا هم دیده می‌شود.<br>'
+          + '• سؤال‌ها از بانک سؤال کنکور تجربی کاسپیر می‌آیند؛ سؤال‌های تازه پیش از ورود به بانک دوباره بررسی می‌شوند.<br>'
+          + '• تصحیح پاسخ‌ها و آزمون‌ها روی سرور انجام می‌شود و پاسخ درست پیش از ثبت جواب فرستاده نمی‌شود.<br>'
+          + '• یادداشت‌ها، فلش‌کارت‌ها و تنظیمات ظاهری روی همین دستگاه می‌مانند.'
+        : '• این نسخه‌ی آفلاین فقط برای پیش‌نمایش طراحی است و به حساب واقعی وصل نیست.')
       + '</div></div>';
   }
+
 
   var RENDER = { set: renderSettings, diag: renderDiag, gal: renderGal, fc: renderFC, cal: renderCal, rank: renderRank, note: renderNote, about: renderAbout };
 

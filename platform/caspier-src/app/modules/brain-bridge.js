@@ -147,9 +147,12 @@ window.CaspierBrainUI={answer:brainAnswer};
 function presence(s){try{if(window.CaspierMark){CaspierMark.setState(s);var o=document.getElementById('apOrb');if(o&&o.__csInst)o.__csInst.setState(s)}}catch(e){}}
 window.caspierPresence=presence;
 /* ---- popup chat ---- */
-window.openAskPop=function(q){var p=document.getElementById('askPop');p.classList.add('open');if(window.mountCsHosts)mountCsHosts(p);presence('listen');var i=document.getElementById('apInput');setTimeout(function(){i.focus()},60);if(q)apSend(q)};
+window.openAskPop=function(q){if(q&&window.CaspierData&&CaspierData.mode==='online'&&typeof askCoach==='function'){goto('coach');setTimeout(function(){askCoach('ask',String(q).trim())},60);return}var p=document.getElementById('askPop');p.classList.add('open');if(window.mountCsHosts)mountCsHosts(p);presence('listen');var i=document.getElementById('apInput');setTimeout(function(){i.focus()},60);if(q)apSend(q)};
 window.closeAskPop=function(){document.getElementById('askPop').classList.remove('open');presence('idle')};
 window.apSend=function(q){var i=document.getElementById('apInput');var text=(q||i.value).trim();if(!text)return;i.value='';
+  /* ONLINE: the quick-ask goes to the same server coach as the chat (real progress, real limits) — never to the canned on-device answers */
+  if(window.CaspierData&&CaspierData.mode==='online'&&typeof askCoach==='function'){closeAskPop();goto('coach');setTimeout(function(){askCoach('ask',text)},60);return}
+
   var card=document.getElementById('apCard');card.classList.remove('show');document.getElementById('apQ').textContent=text;presence('think');
   setTimeout(function(){var __ag=(window.Agent&&window.Agent.run)?Promise.resolve().then(function(){return window.Agent.run(text)}).catch(function(){return null}):Promise.resolve(null);
   __ag.then(function(res){if(res&&res.text){card.innerHTML='<div class="brain-card"><div class="brain-body">'+KSafe.esc(String(res.text)).replace(/\n/g,'<br>')+'</div></div><div class="msg-actions" style="margin-top:10px"><div class="action-chip" data-cont>ادامه در گفتگو ←</div></div>';
