@@ -5,3 +5,5 @@ dist
 .env.local
 *.local
 /platform/caspier-server/dist/
+/platform/caspier-server/dist-worker/
+.wrangler/

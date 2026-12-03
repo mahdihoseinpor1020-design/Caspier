@@ -13,6 +13,8 @@ crons = ["* * * * *"]
 # APP_DOWNLOAD_URL = "https://github.com/<owner>/<repo>/releases/download/latest-apk/Casper-Release.apk"
 # ADMIN_URL = "https://caspier-admin.<subdomain>.workers.dev"
 # ADMIN_TELEGRAM_IDS = "123456789"
+# PLATFORM_URL = "https://caspier-app.mahdi-hoseinpor1020.workers.dev"   # the learning platform (Worker + static assets; set as a secret by CI).
+#   Not pages.dev: *.pages.dev is filtered in Iran, *.workers.dev is not.
 #
 # Required Secrets (configure via `wrangler secret put` or Cloudflare Dashboard -> Settings -> Variables and Secrets):
 # - TELEGRAM_BOT_TOKEN
