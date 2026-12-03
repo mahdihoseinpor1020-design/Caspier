@@ -39,7 +39,11 @@ jobs:
             echo "::notice::APP_SECRET is not set in repository secrets: skipping the question-bank top-up."
             exit 0
           fi
-          BASE="${PLATFORM_URL:-https://caspier-platform.pages.dev}"
+          # the platform's Worker on workers.dev (pages.dev is filtered in Iran); a PLATFORM_URL secret that still names pages.dev is ignored
+          BASE="$PLATFORM_URL"
+          case "$BASE" in
+            ""|*.pages.dev*) BASE="https://caspier-app.mahdi-hoseinpor1020.workers.dev" ;;
+          esac
           BASE="${BASE%/}"
           case "$BATCHES" in 1|2|3) ;; *) BATCHES=2 ;; esac
           TS="$(date +%s)"

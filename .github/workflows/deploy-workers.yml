@@ -52,9 +52,12 @@ jobs:
           (cd platform/caspier-src && node tools/sec-scan.mjs)
           # server: pure tests, then the database tests against a throw-away local PostgreSQL that also holds the live bot schema
           (cd platform/caspier-server && node tools/build-sql.mjs --check && node --test tests/unit.test.mjs tests/gate.test.mjs tests/brain.test.mjs tests/broadcast.test.mjs tests/learn-unit.test.mjs)
-          (cd platform/caspier-server && tests/run.sh tests/bridge.test.mjs tests/db.test.mjs tests/worker.test.mjs tests/telegram.test.mjs tests/db-broadcast.test.mjs tests/learn.test.mjs && bash tests/check-all-sql.sh)
+          (cd platform/caspier-server && tests/run.sh tests/bridge.test.mjs tests/db.test.mjs tests/worker.test.mjs tests/telegram.test.mjs tests/db-broadcast.test.mjs tests/learn.test.mjs tests/app-worker-db.test.mjs && bash tests/check-all-sql.sh)
           # the deployable site: dist/ (app served only to sessions with access, gate page, _worker.js)
           node platform/caspier-server/tools/build-site.mjs
+          # the same build packed as a Worker with static assets (workers.dev host, reachable from Iran): dist-worker/ + routing proof
+          node platform/caspier-server/tools/build-app-worker.mjs
+          node --test platform/caspier-server/tests/app-worker.test.mjs
 
       - name: Upload Ready-to-Deploy Worker Bundle Artifact
         uses: actions/upload-artifact@v4
@@ -62,6 +65,58 @@ jobs:
           name: Caspier-Cloudflare-Workers
           path: cloudflare_workers/
           retention-days: 30
+
+      - name: Deploy learning platform as a Worker (workers.dev, free plan)
+        # *.pages.dev is filtered in Iran; *.workers.dev is not. The SAME build (dist/_worker.js + static assets) runs as the Worker
+        # "caspier-app" (platform/caspier-server/wrangler.app.toml). Deployed BEFORE the bot, so the bot's links never point at nothing.
+        if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY || secrets.SUPABASE_KEY }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_BOT_USERNAME: ${{ secrets.TELEGRAM_BOT_USERNAME || 'YourCaspierbot' }}
+          ADMIN_TG_IDS: ${{ secrets.ADMIN_TELEGRAM_IDS }}
+          APP_SECRET: ${{ secrets.APP_SECRET }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          AI_TTS_MODEL: ${{ secrets.AI_TTS_MODEL }}
+        run: |
+          if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; then
+            echo "::notice::Cloudflare secrets missing: platform worker built but not deployed."
+            exit 0
+          fi
+          CFG=platform/caspier-server/wrangler.app.toml
+          npx --yes wrangler@4 deploy --config "$CFG" 2>&1 | tee /tmp/app-deploy.log
+          test "${PIPESTATUS[0]}" -eq 0
+          # the real address (account's workers.dev subdomain) from wrangler's output; the known one otherwise
+          APP_URL="$(grep -oE 'https://caspier-app\.[a-z0-9-]+\.workers\.dev' /tmp/app-deploy.log | head -n1)"
+          APP_URL="${APP_URL:-https://caspier-app.mahdi-hoseinpor1020.workers.dev}"
+          echo "PLATFORM_APP_URL=$APP_URL" >> "$GITHUB_ENV"
+          echo "Learning platform Worker: $APP_URL"
+
+          put_app_secret() {
+            local name="$1"
+            local val="$2"
+            if [ -n "$val" ]; then
+              printf '%s' "$val" | npx --yes wrangler@4 secret put "$name" --config "$CFG" >/dev/null \
+                || echo "::warning::Skipped $name on caspier-app (could not set it)"
+            fi
+          }
+          # exactly the variables the Pages site gets
+          put_app_secret SUPABASE_URL "$SUPABASE_URL"
+          put_app_secret SUPABASE_SECRET_KEY "$SUPABASE_SECRET_KEY"
+          put_app_secret TELEGRAM_BOT_TOKEN "$TELEGRAM_BOT_TOKEN"
+          put_app_secret TELEGRAM_BOT_USERNAME "$TELEGRAM_BOT_USERNAME"
+          put_app_secret ADMIN_TG_IDS "$ADMIN_TG_IDS"
+          put_app_secret APP_SECRET "$APP_SECRET"
+          put_app_secret GEMINI_API_KEY "$GEMINI_API_KEY"
+          put_app_secret AI_PROVIDER "gemini"
+          put_app_secret AI_TTS_MODEL "$AI_TTS_MODEL"
+          {
+            echo "### Learning platform (Worker)"
+            echo "- URL: $APP_URL"
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Deploy Bot & Admin Workers to Cloudflare
         # Only production branch (or a manual run) deploys; other branches just build + test.
@@ -119,7 +174,12 @@ jobs:
           put_secret cloudflare_workers/2_bot_worker GITHUB_REPO "$GITHUB_REPOSITORY"
           put_secret cloudflare_workers/2_bot_worker REQUIRED_CHANNEL "@CaspierChannel"
           put_secret cloudflare_workers/2_bot_worker GEMINI_API_KEY "$GEMINI_API_KEY"
-          put_secret cloudflare_workers/2_bot_worker PLATFORM_URL "${PLATFORM_URL:-https://caspier-platform.pages.dev}"
+          # The platform lives on workers.dev now (pages.dev is filtered in Iran). A PLATFORM_URL secret that still names pages.dev is ignored.
+          APP_URL="${PLATFORM_APP_URL:-https://caspier-app.mahdi-hoseinpor1020.workers.dev}"
+          case "$PLATFORM_URL" in
+            ""|*.pages.dev*) PLATFORM_URL="$APP_URL" ;;
+          esac
+          put_secret cloudflare_workers/2_bot_worker PLATFORM_URL "$PLATFORM_URL"
 
           echo "Deploying Admin Panel Worker..."
           npx --yes wrangler@4 deploy --cwd cloudflare_workers/3_admin_worker
