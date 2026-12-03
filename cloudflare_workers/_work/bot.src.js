@@ -948,7 +948,19 @@ function fetchTimeoutSignal(ms) {
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+// A message effect (message_effect_id) is decoration: private chats only, and when Telegram refuses it (400: unknown or
+// unavailable effect) the very same message is sent again without it — every path (direct, outbox, dispatcher) goes through here.
 async function tgRaw(env, method, payload, timeoutMs = 9500) {
+  if (payload && payload.message_effect_id !== undefined) {
+    const { message_effect_id: effect, ...plain } = payload;
+    if (!/^\d{1,20}$/.test(String(plain.chat_id ?? "")) || !effect) return tgRawOnce(env, method, plain, timeoutMs);
+    const first = await tgRawOnce(env, method, payload, timeoutMs);
+    if (first.ok || first.code !== 400) return first;
+    return tgRawOnce(env, method, plain, timeoutMs);
+  }
+  return tgRawOnce(env, method, payload, timeoutMs);
+}
+async function tgRawOnce(env, method, payload, timeoutMs = 9500) {
   if (!env.TELEGRAM_BOT_TOKEN) {
     return { ok: false, code: 500, result: null, desc: "TELEGRAM_BOT_TOKEN missing", retry_after: 0 };
   }
@@ -2137,6 +2149,8 @@ async function handleUpdate(update, env, ctx = null) {
   if (cmd(/^\/panel(?:@\w+)?(?:\s|$)/i)) return handlePanel(message, env);
   if (cmd(/^\/selftest(?:@\w+)?(?:\s|$)/i)) return handleBotSelfTest(message, env);
   if (cmd(/^\/start(?:@\w+)?(?:\s|$)/i) && !/^\/start(?:@\w+)?\s+(?:practice|exam|menu|progress|coach)$/i.test(text)) {
+    // a fresh start re-reads the platform account link and premium from the database (no stale per-user cache survives /start)
+    await Promise.all([forgetPlatformUser(env, String(message.from.id)), clearPremiumCache(env, String(message.from.id))]);
     return handleStart(message, env, ctx);
   }
   // Payments: Telegram requires /paysupport (and terms) to always answer.
@@ -2728,7 +2742,7 @@ async function handleContact(message, env, ctx = null) {
     : `✅ ${name} عزیز، هویت و شماره شما توسط سرور با موفقیت وریفای و تایید شد!\n\n` +
       "🏅 نشان اولیه «عضو کاسپیر» در کلکسیون شما ثبت گردید.\n📜 اکنون برنامه کاسپیر را باز کنید، قوانین و خط مشی را مطالعه و امضا نمایید؛ به محض انتخاب حساب شما از سوی مدیریت، پیام «✨ شما انتخاب شدید!» همین‌جا برایتان ارسال خواهد شد.";
 
-  await sendMessage(env, chatId, verifyLead, { reply_markup: { remove_keyboard: true } });
+  await sendMessage(env, chatId, verifyLead, { reply_markup: { remove_keyboard: true }, ...fxExtra(chatId, "party") }); // new medal «عضو کاسپیر»
 
   const homePromise = sendHome(env, chatId, doneRow, "🚀 برنامه کاسپیر و وضعیت پرونده شما آماده است:", ctx);
   const firstQuestionPromise = openImmediately
@@ -2750,6 +2764,7 @@ async function handleContact(message, env, ctx = null) {
             `✨ یکی از همراهانی که معرفی کردید در کاسپیر تایید اولیه شد!` +
             (n ? ` تا اینجا ${fa(n)} همراه تاییدشده از مسیر شما پیوسته‌اند.` : "") +
             (MS[n] ? `\n\n${MS[n]}` : ""),
+          ...(MS[n] ? fxExtra(row.referred_by, "party") : {}), // a new medal → celebration effect
         }, null, 1).catch(() => {});
       })()
     : Promise.resolve();
@@ -3090,7 +3105,7 @@ async function revealInvite(env, chatId, row) {
       (link ? `🔗 نشانی مستقیم:\n${link}\n\n` : "") +
       "✨ هر همراهی که با لینک شما وارد شود، امتیاز اجتماعی و نشان‌های کلکسیون شما را ارتقا می‌دهد." +
       (first ? "\n\n🏅 نشان «کاشف» هم‌اکنون در کلکسیون شما باز شد!" : ""),
-    { parse_mode: "HTML", disable_web_page_preview: true, reply_markup: { inline_keyboard: rows } }
+    { parse_mode: "HTML", disable_web_page_preview: true, reply_markup: { inline_keyboard: rows }, ...(first ? fxExtra(chatId, "party") : {}) } // new medal «کاشف»
   );
 }
 
@@ -4312,6 +4327,8 @@ async function handleSuccessfulPayment(message, env) {
   let out = null;
   try {
     out = await applyStarPayment(env, rec);
+    // premium changed (bot or platform invoice — both are paid to this bot): the AI limits must see it on the very next message
+    await clearPremiumCache(env, rec.tg_id);
   } catch (e) {
     // Never lose a paid update: park it; the cron watchdog retries.
     await kvSet(env, `stars_pending:${rec.charge_id}`, JSON.stringify(rec)).catch(() => {});
@@ -4332,7 +4349,7 @@ async function handleSuccessfulPayment(message, env) {
     env,
     chatId,
     `✨ پرمیوم کاسپیر فعال شد${until ? ` — تا ${until}` : ""}.\nسپاس از همراهی شما. پشتیبانی پرداخت: /paysupport`,
-    base ? { reply_markup: { inline_keyboard: [[{ text: "🎓 ورود به پلتفرم یادگیری", web_app: { url: `${base}/` } }]] } } : {}
+    { ...fxExtra(chatId, "party"), ...(base ? { reply_markup: { inline_keyboard: [[{ text: "🎓 ورود به پلتفرم یادگیری", web_app: { url: `${base}/` } }]] } } : {}) }
   ).catch(() => null);
 }
 

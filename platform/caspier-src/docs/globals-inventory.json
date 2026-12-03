@@ -109,6 +109,9 @@
   "app/modules/panel-sync.js": [
    "CaspierPanelSync"
   ],
+  "app/modules/state-sync.js": [
+   "CaspierSync"
+  ],
   "app/modules/premium.js": [
    "CaspierPremium",
    "CaspierVoice",

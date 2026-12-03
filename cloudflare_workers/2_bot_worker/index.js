@@ -948,7 +948,19 @@ function fetchTimeoutSignal(ms) {
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+// A message effect (message_effect_id) is decoration: private chats only, and when Telegram refuses it (400: unknown or
+// unavailable effect) the very same message is sent again without it — every path (direct, outbox, dispatcher) goes through here.
 async function tgRaw(env, method, payload, timeoutMs = 9500) {
+  if (payload && payload.message_effect_id !== undefined) {
+    const { message_effect_id: effect, ...plain } = payload;
+    if (!/^\d{1,20}$/.test(String(plain.chat_id ?? "")) || !effect) return tgRawOnce(env, method, plain, timeoutMs);
+    const first = await tgRawOnce(env, method, payload, timeoutMs);
+    if (first.ok || first.code !== 400) return first;
+    return tgRawOnce(env, method, plain, timeoutMs);
+  }
+  return tgRawOnce(env, method, payload, timeoutMs);
+}
+async function tgRawOnce(env, method, payload, timeoutMs = 9500) {
   if (!env.TELEGRAM_BOT_TOKEN) {
     return { ok: false, code: 500, result: null, desc: "TELEGRAM_BOT_TOKEN missing", retry_after: 0 };
   }
@@ -2137,6 +2149,8 @@ async function handleUpdate(update, env, ctx = null) {
   if (cmd(/^\/panel(?:@\w+)?(?:\s|$)/i)) return handlePanel(message, env);
   if (cmd(/^\/selftest(?:@\w+)?(?:\s|$)/i)) return handleBotSelfTest(message, env);
   if (cmd(/^\/start(?:@\w+)?(?:\s|$)/i) && !/^\/start(?:@\w+)?\s+(?:practice|exam|menu|progress|coach)$/i.test(text)) {
+    // a fresh start re-reads the platform account link and premium from the database (no stale per-user cache survives /start)
+    await Promise.all([forgetPlatformUser(env, String(message.from.id)), clearPremiumCache(env, String(message.from.id))]);
     return handleStart(message, env, ctx);
   }
   // Payments: Telegram requires /paysupport (and terms) to always answer.
@@ -2728,7 +2742,7 @@ async function handleContact(message, env, ctx = null) {
     : `✅ ${name} عزیز، هویت و شماره شما توسط سرور با موفقیت وریفای و تایید شد!\n\n` +
       "🏅 نشان اولیه «عضو کاسپیر» در کلکسیون شما ثبت گردید.\n📜 اکنون برنامه کاسپیر را باز کنید، قوانین و خط مشی را مطالعه و امضا نمایید؛ به محض انتخاب حساب شما از سوی مدیریت، پیام «✨ شما انتخاب شدید!» همین‌جا برایتان ارسال خواهد شد.";
 
-  await sendMessage(env, chatId, verifyLead, { reply_markup: { remove_keyboard: true } });
+  await sendMessage(env, chatId, verifyLead, { reply_markup: { remove_keyboard: true }, ...fxExtra(chatId, "party") }); // new medal «عضو کاسپیر»
 
   const homePromise = sendHome(env, chatId, doneRow, "🚀 برنامه کاسپیر و وضعیت پرونده شما آماده است:", ctx);
   const firstQuestionPromise = openImmediately
@@ -2750,6 +2764,7 @@ async function handleContact(message, env, ctx = null) {
             `✨ یکی از همراهانی که معرفی کردید در کاسپیر تایید اولیه شد!` +
             (n ? ` تا اینجا ${fa(n)} همراه تاییدشده از مسیر شما پیوسته‌اند.` : "") +
             (MS[n] ? `\n\n${MS[n]}` : ""),
+          ...(MS[n] ? fxExtra(row.referred_by, "party") : {}), // a new medal → celebration effect
         }, null, 1).catch(() => {});
       })()
     : Promise.resolve();
@@ -3090,7 +3105,7 @@ async function revealInvite(env, chatId, row) {
       (link ? `🔗 نشانی مستقیم:\n${link}\n\n` : "") +
       "✨ هر همراهی که با لینک شما وارد شود، امتیاز اجتماعی و نشان‌های کلکسیون شما را ارتقا می‌دهد." +
       (first ? "\n\n🏅 نشان «کاشف» هم‌اکنون در کلکسیون شما باز شد!" : ""),
-    { parse_mode: "HTML", disable_web_page_preview: true, reply_markup: { inline_keyboard: rows } }
+    { parse_mode: "HTML", disable_web_page_preview: true, reply_markup: { inline_keyboard: rows }, ...(first ? fxExtra(chatId, "party") : {}) } // new medal «کاشف»
   );
 }
 
@@ -4312,6 +4327,8 @@ async function handleSuccessfulPayment(message, env) {
   let out = null;
   try {
     out = await applyStarPayment(env, rec);
+    // premium changed (bot or platform invoice — both are paid to this bot): the AI limits must see it on the very next message
+    await clearPremiumCache(env, rec.tg_id);
   } catch (e) {
     // Never lose a paid update: park it; the cron watchdog retries.
     await kvSet(env, `stars_pending:${rec.charge_id}`, JSON.stringify(rec)).catch(() => {});
@@ -4332,7 +4349,7 @@ async function handleSuccessfulPayment(message, env) {
     env,
     chatId,
     `✨ پرمیوم کاسپیر فعال شد${until ? ` — تا ${until}` : ""}.\nسپاس از همراهی شما. پشتیبانی پرداخت: /paysupport`,
-    base ? { reply_markup: { inline_keyboard: [[{ text: "🎓 ورود به پلتفرم یادگیری", web_app: { url: `${base}/` } }]] } } : {}
+    { ...fxExtra(chatId, "party"), ...(base ? { reply_markup: { inline_keyboard: [[{ text: "🎓 ورود به پلتفرم یادگیری", web_app: { url: `${base}/` } }]] } } : {}) }
   ).catch(() => null);
 }
 
@@ -5442,14 +5459,26 @@ async function hmacHexStr(secret, msg) {
 // Telegram id → platform account uuid. Reuses an existing link (the platform made it at Mini App sign-in);
 // otherwise creates it through the same bridge function (caspier_platform_link), which only accepts real
 // members, so the platform later finds the very same account (tg_links wins over the phone hash).
+// The cached id lives for PU_TTL_MS only (an account deleted / re-linked on the platform is picked up), and is dropped at once by
+// forgetPlatformUser (payment, /start, a learn write the database refused for that id).
+const PU_TTL_MS = 30 * 60_000;
+function puFromCache(c, now = Date.now()) {
+  if (!c) return null;
+  if (typeof c === "string") return null; // pre-TTL format (no timestamp): re-check once, then it is stored with one
+  if (typeof c === "object" && UUID_RE.test(String(c.id)) && now - (c.at || 0) < PU_TTL_MS && now >= (c.at || 0)) return String(c.id);
+  return null;
+}
+async function forgetPlatformUser(env, uid) {
+  await ustore(env, uid).del("pu").catch(() => {});
+}
 async function platformUser(env, uid) {
   const store = ustore(env, uid);
-  const cached = await store.get("pu").catch(() => null);
-  if (cached && UUID_RE.test(String(cached))) return { ok: true, user_id: String(cached) };
+  const cached = puFromCache(await store.get("pu").catch(() => null));
+  if (cached) return { ok: true, user_id: cached };
   try {
     const r = await lrpc(env, "tg_user_by_tg", { tg_id: String(uid) });
     if (r && r.linked && UUID_RE.test(String(r.user_id))) {
-      await store.put("pu", String(r.user_id)).catch(() => {});
+      await store.put("pu", { id: String(r.user_id), at: Date.now() }).catch(() => {});
       return { ok: true, user_id: String(r.user_id) };
     }
     const secret = String(env.APP_SESSION_SECRET || env.WEBHOOK_SECRET || "");
@@ -5460,7 +5489,7 @@ async function platformUser(env, uid) {
       phone_mask: `TG ••${String(uid).slice(-4)}`,
     });
     if (link && link.ok && UUID_RE.test(String(link.user_id))) {
-      await store.put("pu", String(link.user_id)).catch(() => {});
+      await store.put("pu", { id: String(link.user_id), at: Date.now() }).catch(() => {});
       return { ok: true, user_id: String(link.user_id) };
     }
     return { ok: false, reason: (link && link.reason) || "not_linked" };
@@ -5606,10 +5635,14 @@ async function proPracticeStart(env, chatId, messageId, uid, subject = "auto", t
       return showView(env, chatId, messageId, PRO_MSG.bank_empty, await kb(env, uid, [[{ t: "🎯 درس دیگر", a: "pr" }, { t: "🏠 منو", a: "h" }]]));
     }
     const q = pick.question;
+    const store = ustore(env, uid);
+    const prev = (await store.get("pq").catch(() => null)) || {};
+    const round = { n: (prev.n | 0) % PRACTICE_ROUND, ok: (prev.n | 0) % PRACTICE_ROUND ? prev.ok | 0 : 0 }; // a finished round starts over
     const tpOn = !!(tp && order[0].t.id === tp.id);
-    await ustore(env, uid).put("pq", { sid: pick.serve_id, subj, tp: tpOn ? tp.id : null, at: Date.now() }).catch(() => {});
+    await store.put("pq", { sid: pick.serve_id, subj, tp: tpOn ? tp.id : null, at: Date.now(), ...round }).catch(() => {});
     const text =
       `🎯 تمرین · ${q.topic}\n` +
+      `${progressBar(round.n, PRACTICE_ROUND)} ${fa(round.n + 1)}/${fa(PRACTICE_ROUND)}\n` +
       `درجه سختی: ${DIFF_FA[q.difficulty] || "متوسط"} · ${subjectFa(q.subject)}\n\n` +
       `${q.stem}\n\n${optionLines(q.options)}\n\n👇 گزینه‌ات را بزن:`;
     const sid = String(pick.serve_id);
@@ -5652,9 +5685,11 @@ async function proPracticeAnswer(env, chatId, messageId, uid, arg, cbId) {
   }
   if (!sv || !sv.found || !sv.question) return answerCallback(env, cbId, PRO_MSG.gone, true);
   const q = sv.question;
-  const pq = (await ustore(env, uid).get("pq").catch(() => null)) || {};
+  const pstore = ustore(env, uid);
+  const pq = (await pstore.get("pq").catch(() => null)) || {};
   const subj = pq.subj || "auto";
   const pqTopic = pq.tp && LEARN_TOPIC_BY_ID.has(pq.tp) ? pq.tp : null;
+  let fresh = false;
   let result;
   if (sv.answered && sv.result) {
     result = sv.result;
@@ -5684,8 +5719,22 @@ async function proPracticeAnswer(env, chatId, messageId, uid, arg, cbId) {
     if (c.notFound) return answerCallback(env, cbId, PRO_MSG.gone, true);
     if (c.busy) return answerCallback(env, cbId, PRO_MSG.busy, true);
     result = c.dup ? c.result : c.out;
+    fresh = !c.dup;
   }
   const ok = !!result?.correct;
+  // the round's progress bar: counts this answer once (a repeated tap on an old question does not move it)
+  let n = pq.n | 0;
+  let good = pq.ok | 0;
+  if (fresh && pq.sid === sid) {
+    n += 1;
+    good += ok ? 1 : 0;
+    await pstore.put("pq", { ...pq, n, ok: good }).catch(() => {});
+  }
+  const secs = Math.max(0, Math.round((Date.now() - Date.parse(sv.served_at)) / 1000));
+  const roundLine =
+    `\n\n${progressBar(n, PRACTICE_ROUND)} ${fa(Math.min(n, PRACTICE_ROUND))}/${fa(PRACTICE_ROUND)} · ✅ ${fa(good)}` +
+    (Number.isFinite(secs) && secs < 3600 ? ` · ⏱ ${mmss(secs)}` : "") +
+    (n >= PRACTICE_ROUND && fresh ? `\n🏆 دور ${fa(PRACTICE_ROUND)} سؤالی تمام شد — ${fa(good)} درست از ${fa(PRACTICE_ROUND)}!` : "");
   await answerCallback(env, cbId, ok ? "✅ درست!" : "❌ نادرست", false);
   const ci = q.correct_index;
   const text =
@@ -5693,7 +5742,8 @@ async function proPracticeAnswer(env, chatId, messageId, uid, arg, cbId) {
     (ok ? "✅ درست جواب دادی!" : `❌ پاسخ تو: ${LEARN_LETTERS[picked]} · پاسخ درست: ${LEARN_LETTERS[ci]}) ${q.options[ci]}`) +
     `\n\n📖 ${q.explanation}` +
     (!ok && q.why_tempting ? `\n\n🪤 چرا گزینه‌ی غلط جذاب بود: ${q.why_tempting}` : "") +
-    (result?.diagnosis?.nextFa ? `\n\n🧭 ${result.diagnosis.labelFa ? `${result.diagnosis.labelFa}: ` : ""}${result.diagnosis.nextFa}` : "");
+    (result?.diagnosis?.nextFa ? `\n\n🧭 ${result.diagnosis.labelFa ? `${result.diagnosis.labelFa}: ` : ""}${result.diagnosis.nextFa}` : "") +
+    roundLine;
   const plat = await platformUrl(env).catch(() => "");
   return showView(
     env,
@@ -5812,8 +5862,10 @@ async function proExamRender(env, chatId, messageId, uid, session) {
   const q = session.qs[i];
   const left = session.dur - (Date.now() - session.at) / 1000;
   const short = session.id.slice(0, 8);
+  const answered = (session.a || []).slice(0, i).filter(Boolean).length;
   const text =
     `📝 آزمون · سؤال ${fa(i + 1)} از ${fa(session.n)}   ⏱ ${left > 0 ? `${mmss(left)} مانده` : "وقت تمام شد (هنوز می‌توانی تحویل بدهی)"}\n` +
+    `${progressBar(i, session.n)} ${fa(i)}/${fa(session.n)} · پاسخ‌داده: ${fa(answered)}${left > 0 && left <= 60 ? " · ⚠️ کمتر از یک دقیقه" : ""}\n` +
     `مبحث: ${q.t}\n\n${q.s}\n\n${optionLines(q.o)}`;
   return showView(
     env,
@@ -5849,6 +5901,17 @@ async function proExamSubmit(env, chatId, messageId, uid, sessionIn = null) {
   if (!session || !session.id) return showView(env, chatId, messageId, "آزمون فعالی پیدا نشد.", await kb(env, uid, [[{ t: "📝 آزمون تازه", a: "ex" }, { t: "🏠 منو", a: "h" }]]));
   const pu = await platformUser(env, uid);
   if (!pu.ok) return showView(env, chatId, messageId, PRO_MSG.platform_off, null);
+  const grading = chatAction(env, chatId, "typing"); // grading on the server…
+  try {
+    return await proExamGrade(env, chatId, messageId, uid, session, pu, grading);
+  } finally {
+    await grading.stop();
+  }
+}
+
+async function proExamGrade(env, chatId, messageId, uid, session, pu, grading) {
+  const store = ustore(env, uid);
+  let fresh = false;
   const ex = await lrpc(env, "learn_exam_get", { user_id: pu.user_id, exam_id: session.id });
   if (!ex || !ex.found) {
     await store.del("ex").catch(() => {});
@@ -5889,9 +5952,12 @@ async function proExamSubmit(env, chatId, messageId, uid, sessionIn = null) {
       return showView(env, chatId, messageId, "این آزمون پیدا نشد.", null);
     }
     result = c.dup ? c.result : c.out;
+    fresh = !c.dup;
   }
   await store.del("ex").catch(() => {});
   const r = result || {};
+  await grading.stop();
+  if (fresh) await playReveal(env, chatId, messageId, r.pct | 0); // the score bar fills up, then the full result
   const review = (r.items || [])
     .map((it, k) => `${fa(k + 1)}) ${it.correct ? "✅" : it.picked ? `❌ (${it.picked} ← درست: ${it.correctLetter})` : `⚪️ (درست: ${it.correctLetter})`}`)
     .join("   ");
@@ -5904,7 +5970,7 @@ async function proExamSubmit(env, chatId, messageId, uid, sessionIn = null) {
     (Array.isArray(r.weak) && r.weak.length ? `🎯 نیازمند تمرین: ${r.weak.slice(0, 3).join("، ")}\n` : "") +
     (review ? `\n🧾 مرور پاسخ‌ها:\n${review}` : "");
   const plat = await platformUrl(env).catch(() => "");
-  return showView(
+  const shown = await showView(
     env,
     chatId,
     messageId,
@@ -5915,6 +5981,11 @@ async function proExamSubmit(env, chatId, messageId, uid, sessionIn = null) {
       [{ t: "📈 پیشرفت من", a: "pg" }, { t: "🏠 منو", a: "h" }],
     ])
   );
+  if (fresh) {
+    const cheer = examCheer(r.pct | 0);
+    await sendMessage(env, chatId, `${cheer.text}\n📊 ${fa(r.pct | 0)}٪`, fxExtra(chatId, cheer.fx)).catch(() => null); // exam finished → effect
+  }
+  return shown;
 }
 
 // ---------------------------------------------------------------------------
@@ -6176,10 +6247,17 @@ async function platformSettings(env) {
   platformSettingsCache = { at: Date.now(), v };
   return v;
 }
+// Premium cache: 10 min while active, 60 s while not (a payment made anywhere shows up within a minute even when the clear below
+// never ran in this user's actor), and cleared at once on pre_checkout / successful_payment (clearPremiumCache).
+const PREM_TTL_ON_MS = 10 * 60_000;
+const PREM_TTL_OFF_MS = 60_000;
+async function clearPremiumCache(env, uid) {
+  await ustore(env, uid).del("prem").catch(() => {});
+}
 async function premiumActive(env, uid) {
   const store = ustore(env, uid);
   const c = await store.get("prem").catch(() => null);
-  if (c && Date.now() - (c.at || 0) < 10 * 60_000) return !!c.active;
+  if (c && typeof c === "object" && Date.now() - (c.at || 0) < (c.active ? PREM_TTL_ON_MS : PREM_TTL_OFF_MS)) return !!c.active;
   let active = false;
   try {
     const r = await lrpc(env, "caspier_premium_status", { tg_id: String(uid) });
@@ -6196,6 +6274,11 @@ async function rateHit(env, key, windowSeconds, limit) {
     return { allowed: null, shared: false, missing: rpcMissing(e) };
   }
 }
+const TEHRAN_DAY_WIN = 2147483647;
+// Iran: fixed UTC+03:30 (no DST since 2022) — the same arithmetic as the platform's tehranToday().
+function tehranDayIso(nowMs = Date.now()) {
+  return new Date(nowMs + 12_600_000).toISOString().slice(0, 10);
+}
 // kind: "chat" | "voice". Returns null when allowed, or an error code.
 async function aiQuota(env, uid, platformUid, kind) {
   const L = aiLimits(env);
@@ -6205,12 +6288,14 @@ async function aiQuota(env, uid, platformUid, kind) {
   const userMax =
     kind === "voice" ? (prem ? L.voicePremium : L.voiceUser) : prem ? L.premium : Number.isInteger(st.ai_user_daily) ? st.ai_user_daily : L.user;
   if (userMax <= 0) return "rate_limited";
-  const key = platformUid ? `ai:${kind === "voice" ? "v" : "u"}:${platformUid}` : `ai:bot:${kind}:${uid}`;
-  const u = await rateHit(env, key, 86400, userMax);
+  // Tehran calendar day in the key, one huge bucket (rate_hit buckets are epoch-aligned): resets at Iran midnight — the very same
+  // keys the platform builds (tehranDayWindow), so the bot and the platform spend one allowance.
+  const day = tehranDayIso();
+  const key = platformUid ? `ai:${kind === "voice" ? "v" : "u"}:${platformUid}:d${day}` : `ai:bot:${kind}:${uid}:d${day}`;
+  const u = await rateHit(env, key, TEHRAN_DAY_WIN, userMax);
   if (u.allowed === null) {
     // platform counters not installed: keep a local per-day counter with the same limits
     const store = ustore(env, uid);
-    const day = getTehranDayKey();
     const c = (await store.get(`q:${kind}`).catch(() => null)) || {};
     const n = c.day === day ? (c.n | 0) + 1 : 1;
     await store.put(`q:${kind}`, { day, n }).catch(() => {});
@@ -6218,7 +6303,7 @@ async function aiQuota(env, uid, platformUid, kind) {
     return null;
   }
   if (!u.allowed) return "rate_limited";
-  const g = await rateHit(env, "ai:all", 86400, L.global);
+  const g = await rateHit(env, `ai:all:d${day}`, TEHRAN_DAY_WIN, L.global);
   if (g.allowed === false) return "quota";
   return null;
 }
@@ -6305,15 +6390,21 @@ async function proAiMessage(env, ctx, message, row, text) {
   const chatId = message.chat.id;
   const uid = String(message.from.id);
   const intent = detectCoachIntent(text) || detectIntent(text);
-  if (intent) return proRunAction(env, ctx, chatId, uid, row, intent);
+  if (intent) {
+    const ack = react(env, chatId, message.message_id, "ok"); // 👌 understood — the action runs without spending AI quota
+    const out = await proRunAction(env, ctx, chatId, uid, row, intent);
+    await ack;
+    return out;
+  }
   if (limited(`ai:${uid}`, 8)) return sendMessage(env, chatId, "⏳ کمی آهسته‌تر؛ چند ثانیه بعد دوباره بپرس.");
 
-  const typing = tgRaw(env, "sendChatAction", { chat_id: chatId, action: "typing" }).catch(() => null);
+  const seen = react(env, chatId, message.message_id, "seen"); // 👀 question received
+  const typing = chatAction(env, chatId, "typing"); // "typing…" kept alive while the model thinks, stopped before the reply
   const pu = await platformUser(env, uid);
   const platformUid = pu.ok ? pu.user_id : null;
   const qErr = await aiQuota(env, uid, platformUid, "chat");
   if (qErr) {
-    await typing;
+    await Promise.all([typing.stop(), seen]);
     return sendMessage(env, chatId, `⚠️ ${aiErrorText(qErr)}`, qErr === "rate_limited" ? { reply_markup: await kb(env, uid, [[{ t: "⭐ پرمیوم (سهمیه بیشتر)", a: "pm" }]]) } : {});
   }
   let brief = "";
@@ -6334,7 +6425,7 @@ async function proAiMessage(env, ctx, message, row, text) {
     history,
     message: msg,
   });
-  await typing;
+  await Promise.all([typing.stop(), seen]);
   if (!out.ok) return sendMessage(env, chatId, `⚠️ ${aiErrorText(out.error)}`);
   if (out.call) {
     await store.put("chat", [...history, { role: "user", content: msg }].slice(-6)).catch(() => {});
@@ -6362,15 +6453,20 @@ async function proVoiceMessage(env, ctx, message, row) {
   if (!v?.file_id) return null;
   if (Number(v.duration || 0) > 60 || Number(v.file_size || 0) > 600 * 1024) return sendMessage(env, chatId, `⚠️ ${AI_MSG.bad_audio}`);
   if (limited(`aiv:${uid}`, 4)) return sendMessage(env, chatId, "⏳ کمی آهسته‌تر؛ چند ثانیه بعد دوباره بفرست.");
-  const typing = tgRaw(env, "sendChatAction", { chat_id: chatId, action: "typing" }).catch(() => null);
+  const seen = react(env, chatId, message.message_id, "seen"); // 👀 voice received
+  const typing = chatAction(env, chatId, "record_voice"); // listening to the voice note…
+  const done = () => Promise.all([typing.stop(), seen]);
   const pu = await platformUser(env, uid);
   const qErr = await aiQuota(env, uid, pu.ok ? pu.user_id : null, "voice");
   if (qErr) {
-    await typing;
+    await done();
     return sendMessage(env, chatId, `⚠️ ${aiErrorText(qErr)}`);
   }
   const f = await tgRaw(env, "getFile", { file_id: v.file_id }, 8000);
-  if (!f.ok || !f.result?.file_path) return sendMessage(env, chatId, `⚠️ ${AI_MSG.bad_audio}`);
+  if (!f.ok || !f.result?.file_path) {
+    await done();
+    return sendMessage(env, chatId, `⚠️ ${AI_MSG.bad_audio}`);
+  }
   let buf;
   try {
     const sig = fetchTimeoutSignal(10000);
@@ -6378,12 +6474,16 @@ async function proVoiceMessage(env, ctx, message, row) {
     if (!r.ok) throw new Error("file");
     buf = new Uint8Array(await r.arrayBuffer());
   } catch {
+    await done();
     return sendMessage(env, chatId, `⚠️ ${AI_MSG.bad_audio}`);
   }
-  if (buf.length < 200 || buf.length > 600 * 1024) return sendMessage(env, chatId, `⚠️ ${AI_MSG.bad_audio}`);
+  if (buf.length < 200 || buf.length > 600 * 1024) {
+    await done();
+    return sendMessage(env, chatId, `⚠️ ${AI_MSG.bad_audio}`);
+  }
   const mime = String(v.mime_type || "audio/ogg").split(";")[0].toLowerCase();
   const out = await geminiVoiceCall(env, { system: PRO_AI_SYS, mime: /^audio\//.test(mime) ? mime : "audio/ogg", b64: bytesToB64(buf) });
-  await typing;
+  await done();
   if (!out.ok) return sendMessage(env, chatId, `⚠️ ${aiErrorText(out.error)}`);
   await sendMessage(env, chatId, `🎙 «${out.transcript || "…"}»\n\n${cleanAiText(out.answer) || AI_MSG.ai_unavailable}`);
   const intent = detectIntent(out.transcript);
@@ -7609,6 +7709,110 @@ async function coachAdminCommand(env, chatId, uid, text) {
       `امروز: ${Object.entries(today).filter(([k]) => k.startsWith("send:")).reduce((a, [, n]) => a + (n | 0), 0).toLocaleString("fa-IR")} پیام\n\n` +
       "دستورها: /coachadmin stats 30 · /coachadmin block <id> · /coachadmin unblock <id>"
   );
+}
+
+// ---------------------------------------------------------------------------
+// Chat animations (Telegram-native, standard emoji only):
+//  • chatAction(): a capped, repeating sendChatAction (typing / record_voice / upload_photo) — every ~4.5 s, at most 6 sends,
+//    cancelled the moment the reply goes out (stop()). Telegram shows an action for ~5 s, so a long Gemini call keeps "typing…" alive.
+//  • react(): setMessageReaction on the student's own message as an acknowledgement (👀 question seen, 👌 action understood, 🙏 support).
+//  • fxExtra(): message_effect_id for celebrations (premium purchase, exam finished, new medal) — private chats only; tgRaw retries
+//    the same message WITHOUT the effect when Telegram rejects it, so a celebration never costs the message itself.
+//  • progressBar() / revealFrames(): the in-chat practice / exam progress bar (n/N, timer) and the animated exam result reveal.
+// Every helper is best-effort: an animation never blocks or breaks the real answer. Free plan: ≤ 6 chat actions + ≤ 4 reveal edits.
+// ---------------------------------------------------------------------------
+const CHAT_ACTIONS = new Set(["typing", "record_voice", "upload_photo"]);
+const CHAT_ACTION_EVERY_MS = 4500;
+const CHAT_ACTION_MAX = 6;
+// Telegram's free message effects (each is a standard emoji): 🎉 🔥 👍 ❤️
+const MESSAGE_EFFECTS = { party: "5046509860389126442", fire: "5104841245755180586", like: "5107584321108051014", heart: "5159385139981059251" };
+// Standard reaction emoji (Telegram's allowed list): no custom emoji, no paid stars.
+const REACTIONS = { seen: "👀", ok: "👌", thanks: "🙏", fire: "🔥", party: "🎉", hundred: "💯", writing: "✍" };
+
+const fxInt = (v, d, lo, hi) => {
+  const x = parseInt(v, 10);
+  return Number.isFinite(x) ? Math.min(hi, Math.max(lo, x)) : d;
+};
+function isPrivateChatId(chatId) {
+  return /^\d{1,20}$/.test(String(chatId ?? "")); // users have positive ids; groups/channels are negative or @names
+}
+
+function chatAction(env, chatId, action = "typing") {
+  const act = CHAT_ACTIONS.has(action) ? action : "typing";
+  const every = fxInt(env?.CHAT_ACTION_EVERY_MS, CHAT_ACTION_EVERY_MS, 0, 60_000);
+  const max = fxInt(env?.CHAT_ACTION_MAX, CHAT_ACTION_MAX, 0, CHAT_ACTION_MAX);
+  let sent = 0;
+  let stopped = false;
+  let timer = null;
+  const inflight = [];
+  const fire = () => {
+    timer = null;
+    if (stopped || sent >= max) return;
+    sent++;
+    inflight.push(tgRaw(env, "sendChatAction", { chat_id: chatId, action: act }, 4000).catch(() => null));
+    if (sent < max) timer = setTimeout(fire, every);
+  };
+  fire();
+  return {
+    get sent() {
+      return sent;
+    },
+    async stop() {
+      stopped = true;
+      if (timer) clearTimeout(timer);
+      timer = null;
+      await Promise.all(inflight);
+    },
+  };
+}
+
+function react(env, chatId, messageId, kind) {
+  const emoji = REACTIONS[kind] || "";
+  if (!emoji || !messageId || !chatId) return Promise.resolve(null);
+  return tgRaw(env, "setMessageReaction", { chat_id: chatId, message_id: messageId, reaction: [{ type: "emoji", emoji }] }, 4000).catch(() => null);
+}
+
+function fxExtra(chatId, kind) {
+  const id = MESSAGE_EFFECTS[kind];
+  return id && isPrivateChatId(chatId) ? { message_effect_id: id } : {};
+}
+
+// 10-cell bar: ▰▰▰▱▱▱▱▱▱▱
+function progressBar(done, total, cells = 10) {
+  const t = Math.max(1, total | 0);
+  const d = Math.max(0, Math.min(t, done | 0));
+  const on = Math.round((d / t) * cells);
+  return "▰".repeat(on) + "▱".repeat(cells - on);
+}
+// The practice session goal shown as n/N (a fresh round starts after N).
+const PRACTICE_ROUND = 10;
+
+// Frames of the animated exam reveal: the score bar fills up in steps, then the full result replaces it.
+function revealFrames(pct) {
+  const p = Math.max(0, Math.min(100, Math.round(Number(pct) || 0)));
+  const steps = p <= 0 ? [0] : [Math.round(p / 3), Math.round((2 * p) / 3), p];
+  return [
+    "🏁 آزمون تحویل شد\n\n🔍 در حال تصحیح پاسخ‌ها…",
+    ...steps.map((x) => `🏁 آزمون تحویل شد\n\n📊 ${progressBar(x, 100)} ${fa(x)}٪`),
+  ];
+}
+function examCheer(pct) {
+  const p = Number(pct) || 0;
+  if (p >= 85) return { text: "🎉 فوق‌العاده بود! آزمون با درخشش تمام شد.", fx: "party" };
+  if (p >= 60) return { text: "🔥 عالی! آزمون تمام شد و پیشرفتت ثبت شد.", fx: "fire" };
+  return { text: "👍 آزمون تمام شد. نتیجه ثبت شد؛ با تمرین نقاط ضعف، دفعه‌ی بعد بهتر می‌شود.", fx: "like" };
+}
+async function playReveal(env, chatId, messageId, pct) {
+  if (!messageId) return 0;
+  const gap = fxInt(env?.CHATFX_FRAME_MS, 350, 0, 2000);
+  let n = 0;
+  for (const frame of revealFrames(pct)) {
+    const r = await tgRaw(env, "editMessageText", { chat_id: chatId, message_id: messageId, text: frame }, 5000).catch(() => null);
+    n++;
+    if (!r || (!r.ok && !/not modified/i.test(r.desc || ""))) break; // message gone / too old: just show the result
+    if (gap) await new Promise((res) => setTimeout(res, gap));
+  }
+  return n;
 }
 
 

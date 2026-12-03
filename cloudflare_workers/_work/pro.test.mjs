@@ -7,6 +7,8 @@ import { loadWorkers, makeWorld, member, SUBREQ_LIMIT } from "./pro_harness.mjs"
 
 const UID = "4242";
 const PUID = "11111111-2222-4333-8444-555555555555";
+// AI daily counters carry the Tehran calendar day (shared with the platform): ai:u:<uuid>:d<YYYY-MM-DD>
+const TDAY = () => new Date(Date.now() + 12_600_000).toISOString().slice(0, 10);
 const APP_SOON = "اپلیکیشن هنوز آماده نیست؛ به‌زودی.";
 
 function bank() {
@@ -229,6 +231,10 @@ test("exam: answers hidden until submission, graded on the server, result summar
   const c = L.examCommits[0];
   assert.equal(c.attempts.length, 5);
   assert.equal(c.state.exams.count, 1);
+  // the result replaces the exam message (after the animated reveal); a short celebration with a message effect follows
+  const cheer = m;
+  assert.ok(cheer.message_effect_id, "exam finished → message effect");
+  m = w.T.calls.filter((x) => x.method === "editMessageText" && /نتیجه آزمون/.test(x.body.text || "")).at(-1).body;
   assert.match(m.text, /نتیجه آزمون/);
   assert.match(m.text, /درصد/);
   assert.ok(buttons(m).some((b) => b.web_app?.url === "https://platform.casper.test/"));
@@ -292,7 +298,7 @@ test("AI: Gemini tool calls are allow-listed and validated; answers use the shar
   assert.equal(L.exams.size, 1, "model asked for an exam → started (count clamped)");
   assert.deepEqual(bodies[0].tools[0].functionDeclarations.map((f) => f.name).sort(), ["buy_premium", "coach_plan", "coach_settings", "open_platform", "show_progress", "show_status", "start_exam", "start_practice"]);
   assert.ok(w.T.calls.some((c) => c.method === "sendChatAction" && c.body.action === "typing"));
-  assert.ok(L.rate.get(`ai:u:${PUID}`) === 1 && L.rate.get("ai:all") === 1, "same counters as the platform");
+  assert.ok(L.rate.get(`ai:u:${PUID}:d${TDAY()}`) === 1 && L.rate.get(`ai:all:d${TDAY()}`) === 1, "same counters as the platform");
 
   next = { candidates: [{ content: { parts: [{ text: "میتوز تقسیم برابر است." }, { functionCall: { name: "delete_all_users", args: {} } }] } }] };
   await send(w, msg(UID, "فرق میتوز و میوز؟"));
@@ -301,7 +307,7 @@ test("AI: Gemini tool calls are allow-listed and validated; answers use the shar
   assert.match(bodies[1].systemInstruction.parts[0].text, /دستیار کاسپیر/);
 
   // quota exhausted (shared with the platform) → no Gemini call
-  L.rate.set(`ai:u:${PUID}`, 20);
+  L.rate.set(`ai:u:${PUID}:d${TDAY()}`, 20);
   const n = bodies.length;
   await send(w, msg(UID, "سؤال دیگه دارم"));
   assert.equal(bodies.length, n);
@@ -336,7 +342,7 @@ test("voice: transcript + answer, voice counter, spoken intent runs the safe loc
   assert.ok(sawAudio);
   assert.ok(w.T.sent.some((m) => /🎙 «پیشرفتم رو نشون بده»/.test(m.text)));
   assert.match(lastOut(w).text, /پیشرفت من/);
-  assert.equal(L.rate.get(`ai:v:${PUID}`), 1);
+  assert.equal(L.rate.get(`ai:v:${PUID}:d${TDAY()}`), 1);
 });
 
 test("inline mode: invite card for members, a practice card WITHOUT the answer for access holders, nothing for strangers", async () => {
