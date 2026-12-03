@@ -2128,6 +2128,8 @@ async function handleUpdate(update, env, ctx = null) {
   if (cmd(/^\/panel(?:@\w+)?(?:\s|$)/i)) return handlePanel(message, env);
   if (cmd(/^\/selftest(?:@\w+)?(?:\s|$)/i)) return handleBotSelfTest(message, env);
   if (cmd(/^\/start(?:@\w+)?(?:\s|$)/i) && !/^\/start(?:@\w+)?\s+(?:practice|exam|menu|progress)$/i.test(text)) {
+    // a fresh start re-reads the platform account link and premium from the database (no stale per-user cache survives /start)
+    await Promise.all([forgetPlatformUser(env, String(message.from.id)), clearPremiumCache(env, String(message.from.id))]);
     return handleStart(message, env, ctx);
   }
   // Payments: Telegram requires /paysupport (and terms) to always answer.
@@ -4301,6 +4303,8 @@ async function handleSuccessfulPayment(message, env) {
   let out = null;
   try {
     out = await applyStarPayment(env, rec);
+    // premium changed (bot or platform invoice — both are paid to this bot): the AI limits must see it on the very next message
+    await clearPremiumCache(env, rec.tg_id);
   } catch (e) {
     // Never lose a paid update: park it; the cron watchdog retries.
     await kvSet(env, `stars_pending:${rec.charge_id}`, JSON.stringify(rec)).catch(() => {});
@@ -5431,14 +5435,26 @@ async function hmacHexStr(secret, msg) {
 // Telegram id → platform account uuid. Reuses an existing link (the platform made it at Mini App sign-in);
 // otherwise creates it through the same bridge function (caspier_platform_link), which only accepts real
 // members, so the platform later finds the very same account (tg_links wins over the phone hash).
+// The cached id lives for PU_TTL_MS only (an account deleted / re-linked on the platform is picked up), and is dropped at once by
+// forgetPlatformUser (payment, /start, a learn write the database refused for that id).
+const PU_TTL_MS = 30 * 60_000;
+function puFromCache(c, now = Date.now()) {
+  if (!c) return null;
+  if (typeof c === "string") return null; // pre-TTL format (no timestamp): re-check once, then it is stored with one
+  if (typeof c === "object" && UUID_RE.test(String(c.id)) && now - (c.at || 0) < PU_TTL_MS && now >= (c.at || 0)) return String(c.id);
+  return null;
+}
+async function forgetPlatformUser(env, uid) {
+  await ustore(env, uid).del("pu").catch(() => {});
+}
 async function platformUser(env, uid) {
   const store = ustore(env, uid);
-  const cached = await store.get("pu").catch(() => null);
-  if (cached && UUID_RE.test(String(cached))) return { ok: true, user_id: String(cached) };
+  const cached = puFromCache(await store.get("pu").catch(() => null));
+  if (cached) return { ok: true, user_id: cached };
   try {
     const r = await lrpc(env, "tg_user_by_tg", { tg_id: String(uid) });
     if (r && r.linked && UUID_RE.test(String(r.user_id))) {
-      await store.put("pu", String(r.user_id)).catch(() => {});
+      await store.put("pu", { id: String(r.user_id), at: Date.now() }).catch(() => {});
       return { ok: true, user_id: String(r.user_id) };
     }
     const secret = String(env.APP_SESSION_SECRET || env.WEBHOOK_SECRET || "");
@@ -5449,7 +5465,7 @@ async function platformUser(env, uid) {
       phone_mask: `TG ••${String(uid).slice(-4)}`,
     });
     if (link && link.ok && UUID_RE.test(String(link.user_id))) {
-      await store.put("pu", String(link.user_id)).catch(() => {});
+      await store.put("pu", { id: String(link.user_id), at: Date.now() }).catch(() => {});
       return { ok: true, user_id: String(link.user_id) };
     }
     return { ok: false, reason: (link && link.reason) || "not_linked" };
@@ -6130,10 +6146,17 @@ async function platformSettings(env) {
   platformSettingsCache = { at: Date.now(), v };
   return v;
 }
+// Premium cache: 10 min while active, 60 s while not (a payment made anywhere shows up within a minute even when the clear below
+// never ran in this user's actor), and cleared at once on pre_checkout / successful_payment (clearPremiumCache).
+const PREM_TTL_ON_MS = 10 * 60_000;
+const PREM_TTL_OFF_MS = 60_000;
+async function clearPremiumCache(env, uid) {
+  await ustore(env, uid).del("prem").catch(() => {});
+}
 async function premiumActive(env, uid) {
   const store = ustore(env, uid);
   const c = await store.get("prem").catch(() => null);
-  if (c && Date.now() - (c.at || 0) < 10 * 60_000) return !!c.active;
+  if (c && typeof c === "object" && Date.now() - (c.at || 0) < (c.active ? PREM_TTL_ON_MS : PREM_TTL_OFF_MS)) return !!c.active;
   let active = false;
   try {
     const r = await lrpc(env, "caspier_premium_status", { tg_id: String(uid) });
@@ -6150,6 +6173,11 @@ async function rateHit(env, key, windowSeconds, limit) {
     return { allowed: null, shared: false, missing: rpcMissing(e) };
   }
 }
+const TEHRAN_DAY_WIN = 2147483647;
+// Iran: fixed UTC+03:30 (no DST since 2022) — the same arithmetic as the platform's tehranToday().
+function tehranDayIso(nowMs = Date.now()) {
+  return new Date(nowMs + 12_600_000).toISOString().slice(0, 10);
+}
 // kind: "chat" | "voice". Returns null when allowed, or an error code.
 async function aiQuota(env, uid, platformUid, kind) {
   const L = aiLimits(env);
@@ -6159,12 +6187,14 @@ async function aiQuota(env, uid, platformUid, kind) {
   const userMax =
     kind === "voice" ? (prem ? L.voicePremium : L.voiceUser) : prem ? L.premium : Number.isInteger(st.ai_user_daily) ? st.ai_user_daily : L.user;
   if (userMax <= 0) return "rate_limited";
-  const key = platformUid ? `ai:${kind === "voice" ? "v" : "u"}:${platformUid}` : `ai:bot:${kind}:${uid}`;
-  const u = await rateHit(env, key, 86400, userMax);
+  // Tehran calendar day in the key, one huge bucket (rate_hit buckets are epoch-aligned): resets at Iran midnight — the very same
+  // keys the platform builds (tehranDayWindow), so the bot and the platform spend one allowance.
+  const day = tehranDayIso();
+  const key = platformUid ? `ai:${kind === "voice" ? "v" : "u"}:${platformUid}:d${day}` : `ai:bot:${kind}:${uid}:d${day}`;
+  const u = await rateHit(env, key, TEHRAN_DAY_WIN, userMax);
   if (u.allowed === null) {
     // platform counters not installed: keep a local per-day counter with the same limits
     const store = ustore(env, uid);
-    const day = getTehranDayKey();
     const c = (await store.get(`q:${kind}`).catch(() => null)) || {};
     const n = c.day === day ? (c.n | 0) + 1 : 1;
     await store.put(`q:${kind}`, { day, n }).catch(() => {});
@@ -6172,7 +6202,7 @@ async function aiQuota(env, uid, platformUid, kind) {
     return null;
   }
   if (!u.allowed) return "rate_limited";
-  const g = await rateHit(env, "ai:all", 86400, L.global);
+  const g = await rateHit(env, `ai:all:d${day}`, TEHRAN_DAY_WIN, L.global);
   if (g.allowed === false) return "quota";
   return null;
 }

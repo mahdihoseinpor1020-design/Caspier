@@ -2128,6 +2128,8 @@ async function handleUpdate(update, env, ctx = null) {
   if (cmd(/^\/panel(?:@\w+)?(?:\s|$)/i)) return handlePanel(message, env);
   if (cmd(/^\/selftest(?:@\w+)?(?:\s|$)/i)) return handleBotSelfTest(message, env);
   if (cmd(/^\/start(?:@\w+)?(?:\s|$)/i) && !/^\/start(?:@\w+)?\s+(?:practice|exam|menu|progress)$/i.test(text)) {
+    // a fresh start re-reads the platform account link and premium from the database (no stale per-user cache survives /start)
+    await Promise.all([forgetPlatformUser(env, String(message.from.id)), clearPremiumCache(env, String(message.from.id))]);
     return handleStart(message, env, ctx);
   }
   // Payments: Telegram requires /paysupport (and terms) to always answer.
@@ -4301,6 +4303,8 @@ async function handleSuccessfulPayment(message, env) {
   let out = null;
   try {
     out = await applyStarPayment(env, rec);
+    // premium changed (bot or platform invoice — both are paid to this bot): the AI limits must see it on the very next message
+    await clearPremiumCache(env, rec.tg_id);
   } catch (e) {
     // Never lose a paid update: park it; the cron watchdog retries.
     await kvSet(env, `stars_pending:${rec.charge_id}`, JSON.stringify(rec)).catch(() => {});

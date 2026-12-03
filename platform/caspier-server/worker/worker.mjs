@@ -217,6 +217,17 @@ const SEC = {
 const json = (status, obj, extra) => new Response(JSON.stringify(obj), { status, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', ...SEC, ...(extra || {}) } });
 class HttpError extends Error { constructor(status, code, extra) { super(code); this.status = status; this.code = code; this.extra = extra || {}; } }
 class DbError extends Error { constructor(fn, status) { super('db_' + fn + '_' + status); } }
+/* AI daily allowances reset at midnight in Iran (Asia/Tehran, fixed UTC+03:30), the same day the bot counts — not at UTC midnight.
+   rate_hit buckets are epoch-aligned, so the Tehran day goes INTO the key and the window is one huge bucket (no reset inside a day).
+   The bot builds the very same keys (ai:u:<uuid>:d<day>, ai:v:…, ai:all:d<day>), so both sides spend one shared allowance. */
+const TEHRAN_DAY_WIN = 2147483647;
+const TEHRAN_DAILY_KEY = /^(ai:|learn:gen:day$)/;
+function tehranDayWindow(key, windowSeconds, nowMs = Date.now()) {
+  if (windowSeconds !== 86400 || !TEHRAN_DAILY_KEY.test(key)) return null;
+  const day = new Date(nowMs + 12600000).toISOString().slice(0, 10);
+  const next = Date.UTC(+day.slice(0, 4), +day.slice(5, 7) - 1, +day.slice(8, 10) + 1) - 12600000;   // next Tehran midnight, in UTC ms
+  return { key: key + ':d' + day, window: TEHRAN_DAY_WIN, day, retryAfter: Math.max(1, Math.ceil((next - nowMs) / 1000)) };
+}
 const timeout = (ms) => { const c = new AbortController(); const t = setTimeout(() => c.abort(), ms); return { signal: c.signal, done: () => clearTimeout(t) }; };
 
 /* ---------------------------------------------------------------- parts/10-texts.mjs */
@@ -2762,10 +2773,17 @@ function createApp(deps = {}) {
   }
   const cookieHeader = (tok, maxAge) => COOKIE + '=' + tok + '; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=' + maxAge;
 
+  const nowMs = () => (deps.now ? deps.now() : Date.now());
   async function limit(db, key, windowSeconds, max) {
-    const r = await db.rpc('rate_hit', { key, window_seconds: windowSeconds, limit: max });
-    if (!r.allowed) throw new HttpError(429, 'rate_limited', { retryAfter: r.retry_after });
+    const td = tehranDayWindow(key, windowSeconds, nowMs());                 /* AI daily windows: Tehran calendar day */
+    const r = await db.rpc('rate_hit', { key: td ? td.key : key, window_seconds: td ? td.window : windowSeconds, limit: max });
+    if (!r.allowed) throw new HttpError(429, 'rate_limited', { retryAfter: td ? td.retryAfter : r.retry_after });
   }
+  /* the daily AI allowance as the admin set it (ai_user_daily, from the bot's admin) — the bot reads the same setting */
+  const aiLimitsFor = (env, st, premium) => {
+    const c = cfg(env);
+    return { ai: premium ? c.aiPremium : st && st.aiUserDaily !== null && st.aiUserDaily !== undefined ? st.aiUserDaily : c.aiUser, voice: premium ? c.voicePremium : c.voiceUser };
+  };
   const audit = (db, event, f) => db.rpc('audit', { event, uid8: f && f.uid8, ip_hash: f && f.ih, meta: (f && f.meta) || {} }).catch(() => null);
 
   /* ----- OTP request (login and phone change share one path) ----- */
@@ -2852,7 +2870,7 @@ function createApp(deps = {}) {
     if (!st.ai || !pick || pick.missing.length || !prov) throw new HttpError(503, 'ai_disabled', { message: AI_MSG.ai_disabled });
     const system = o.system + '\n\n' + AI_IDENTITY + (o.brief ? '\n\n' + PERSONA.MEM_SYS + '\nپروفایل دانش‌آموز:\n' + o.brief : '');
     const anonMax = o.noGuests ? 0 : c.aiAnon === null ? (st.mode === 'open' ? 15 : 0) : c.aiAnon;     /* guests get free answers only while the door is open (or when AI_ANON_DAILY says so); never in the bridged platform */
-    const userMax = o.premium ? c.aiPremium : st.aiUserDaily !== null ? st.aiUserDaily : c.aiUser;
+    const userMax = aiLimitsFor(env, st, !!o.premium).ai;
     if (!o.userId && anonMax <= 0) throw new HttpError(401, 'login_required');
 
     const model = prov.model ? prov.model(env) : '';
@@ -2862,7 +2880,10 @@ function createApp(deps = {}) {
       const hit = await db.rpc('ai_cache_get', { key: ckey, ttl_seconds: 86400 }).catch(() => null);
       if (hit && hit.answer) return { ok: true, text: brandSafe(hit.answer), provider: pick.name, cached: true };
     }
-    if (o.userId) { if (userMax > 0) await limit(db, 'ai:u:' + o.userId, 86400, userMax); }
+    if (o.userId) {
+      if (userMax <= 0) throw new HttpError(429, 'rate_limited', { retryAfter: tehranDayWindow('ai:u:' + o.userId, 86400, nowMs()).retryAfter });   /* 0 = no AI today (the bot reads it the same way) */
+      await limit(db, 'ai:u:' + o.userId, 86400, userMax);
+    }
     else {
       /* a guest who used the day's allowance is told so explicitly ("sign in for more"), not the generic busy message */
       try { await limit(db, 'ai:ip:' + o.ih, 86400, anonMax); }
@@ -3255,6 +3276,25 @@ function createApp(deps = {}) {
       return json(200, out);
     }
     /* ---- bridged platform: premium (Telegram Stars), medals, voice, admin kill switch. Every route: session + LIVE access. ---- */
+    /* ---- the cheap "did anything change?" read the platform polls (focus / visibility / every 60 s while visible): ONE session read +
+       two small reads in parallel. The app compares `rev` and reloads the heavy views only when it moved (a bot answer, a Stars payment,
+       a new medal, the Tehran day rolling over). ---- */
+    if (method === 'GET' && path === '/api/pulse') {
+      const s = await requireAuth(request, env, db, url, false); await requireApproved(env, db, s);
+      const [ls, md, st] = await Promise.all([
+        db.rpc('learn_state_get', { user_id: s.user_id }).catch(() => null),
+        s.tg_id ? db.rpc('caspier_member_medals', { tg_id: s.tg_id }).catch(() => null) : Promise.resolve(null),
+        settings(env, db)]);
+      const S = learnState(ls && ls.data), now = nowMs();
+      const view = {
+        premium: { active: !!s.premium_active, until: s.premium_until || null },
+        streak: { current: (S.streak && S.streak.current) | 0, best: (S.streak && S.streak.best) | 0 },
+        attempts: S.attempts | 0, correct: S.correct | 0, studyMinutes: S.studyMinutes | 0, exams: (S.exams && S.exams.count) | 0,
+        medalCount: (md && md.count) | 0, learnVersion: (ls && ls.version) | 0,
+        limits: aiLimitsFor(env, st, !!s.premium_active), ai: st.ai, day: tehranToday(now) };
+      const rev = (await sha256Hex(JSON.stringify(view))).slice(0, 16);
+      return json(200, { ok: true, rev, ...view, next: 60 });
+    }
     if (method === 'GET' && path === '/api/premium') {
       const s = await requireAuth(request, env, db, url, false); await requireApproved(env, db, s);
       if (!s.tg_id) throw new HttpError(403, 'not_approved', { status: 'rejected' });
@@ -3267,7 +3307,7 @@ function createApp(deps = {}) {
         medals: medalView(md && md.medals), medalCount: (md && md.count) || 0,
         price: { stars: k.price, days: k.days, currency: 'XTR' },
         ai: { chat: !!pick && !pick.missing.length, voice: !!pick && pick.name === 'gemini' && !pick.missing.length, tts: !!(env.AI_TTS_MODEL && geminiKey(env)) },
-        limits: { ai: s.premium_active ? cfg(env).aiPremium : cfg(env).aiUser, voice: s.premium_active ? cfg(env).voicePremium : cfg(env).voiceUser },
+        limits: aiLimitsFor(env, await settings(env, db), !!s.premium_active),
         isAdmin: isAdminId(env, s.tg_id) });
     }
     if (method === 'POST' && path === '/api/premium/invoice') {
@@ -3342,6 +3382,6 @@ function createApp(deps = {}) {
 
 const app = createApp();
 export default { fetch: (request, env, ctx) => app.fetch(request, env, ctx) };
-export { LEARN_TOPICS, LEARN_SUBJECTS, LEARN_LETTERS, learnNorm, learnStemHash, learnValidate, learnState, learnApply, learnScoreExam, learnSchedule, learnDiagnose, learnHomeView, learnMistakesView, learnBrief, learnSubjectScope, learnPublicQ, learnGenerateBatch, LEARN_GEN_SCHEMA, CASPIER_MEDALS, medalView, trialDaysFor, premiumPayload, parsePremiumPayload, invoiceSlug, pcmToWavB64, bridged, legacyStandalone, STARS, geminiVoice, bcParseMessage, bcParseFilterText, bcCleanFilter, bcDescribe, bcRender, bcClassify, bcView, createBroadcaster, createBroadcastConsole, BC_CFG, brainRoute, brainNorm, createApp, normalizePhone, cfg, VERSION, deid, cleanText, deviceLabel, toJalali, fromJalali, jalaliLabel, parseDateFa, daysUntil, tehranToday, validIso,
+export { tehranDayWindow, TEHRAN_DAY_WIN, LEARN_TOPICS, LEARN_SUBJECTS, LEARN_LETTERS, learnNorm, learnStemHash, learnValidate, learnState, learnApply, learnScoreExam, learnSchedule, learnDiagnose, learnHomeView, learnMistakesView, learnBrief, learnSubjectScope, learnPublicQ, learnGenerateBatch, LEARN_GEN_SCHEMA, CASPIER_MEDALS, medalView, trialDaysFor, premiumPayload, parsePremiumPayload, invoiceSlug, pcmToWavB64, bridged, legacyStandalone, STARS, geminiVoice, bcParseMessage, bcParseFilterText, bcCleanFilter, bcDescribe, bcRender, bcClassify, bcView, createBroadcaster, createBroadcastConsole, BC_CFG, brainRoute, brainNorm, createApp, normalizePhone, cfg, VERSION, deid, cleanText, deviceLabel, toJalali, fromJalali, jalaliLabel, parseDateFa, daysUntil, tehranToday, validIso,
   brandSafe, AI_IDENTITY, geminiFetch, geminiProbe, egressMode, egressErrorInfo, egressIsRegion, egressSign, geminiError,
   verifyInitData, sanitizePanel, mergePanel, panelBrief, planText, progressText, splitText, tgWebhookSecret, contactToPhone };
