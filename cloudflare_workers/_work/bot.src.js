@@ -860,7 +860,7 @@ async function route(request, env, ctx, local = false) {
   if (url.pathname.startsWith(GEMINI_EGRESS_ROUTE + "/")) return handleGeminiEgressEndpoint(request, env);
 
   if (request.method === "GET") {
-    if (url.pathname === "/health/gemini-egress") return handleGeminiEgressHealth(env);
+    if (url.pathname === "/health/egress") return handleGeminiEgressHealth(env);
     if (url.pathname === "/health/ai") return handleGeminiProbe(request, env);
     if (url.pathname === "/app") {
       return new Response(APP_HTML, {
@@ -1448,7 +1448,7 @@ async function handleHealth(env) {
       intake_phase: kv.intake_phase === "screening_open" ? "screening_open" : "verify_only",
       daily_cap: resolveDailyCap(kv.daily_admission_cap),
       gemini_configured: Boolean(env.GEMINI_API_KEY && env.GEMINI_API_KEY.trim().length > 10),
-      gemini_egress: geminiEgressOn(env) ? GEMINI_EGRESS_HINT : "direct",
+      upstream_egress: geminiEgressOn(env) ? GEMINI_EGRESS_HINT : "direct",
       public_url: env.PUBLIC_URL || kv.public_url || urlCache || null,
     });
   } catch (e) {
@@ -1962,8 +1962,8 @@ async function evaluateWithGemini(env, row, signalScore) {
     return {
       ai_score: aiScore,
       ai_verdict: verdict,
-      ai_summary: String(parsed.summary_fa || "").trim().slice(0, 480),
-      missing_fa: String(parsed.missing_fa || "").trim().slice(0, 260),
+      ai_summary: brandSafe(String(parsed.summary_fa || "").trim()).slice(0, 480),
+      missing_fa: brandSafe(String(parsed.missing_fa || "").trim()).slice(0, 260),
     };
   } catch {
     return null;
@@ -3975,7 +3975,7 @@ async function handleWorkspaceAnalyze(request, env) {
       if (res && res.ok) {
         const j = await res.json().catch(() => null);
         const out = j?.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
-        if (out) return J({ ok: true, mode: "gemini", analysis: out });
+        if (out) return J({ ok: true, mode: "gemini", analysis: brandSafe(out) });
       }
     }
 

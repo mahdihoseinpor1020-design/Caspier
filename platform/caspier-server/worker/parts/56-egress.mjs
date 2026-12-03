@@ -4,7 +4,7 @@
    Worker's GeminiEgress object, created with locationHint "wnam" (US West); the object adds the key and calls Gemini.
    Transports, in order:
      1. env.GEMINI_EGRESS  — Durable Object binding to class GeminiEgress of script "caspier" (set by the deploy workflow)
-     2. env.GEMINI_EGRESS_URL — the bot's signed endpoint POST /internal/gemini-egress/<gemini path>, HMAC with
+     2. env.GEMINI_EGRESS_URL — the bot's signed endpoint POST /internal/upstream/<gemini path>, HMAC with
         GEMINI_EGRESS_SECRET or, if unset, hex HMAC-SHA256(APP_SECRET, "caspier-gemini-egress-v1"); timestamp + single-use nonce
      3. the old direct call (key from this project's GEMINI_API_KEY), also used when 1/2 fail or are refused.
    Only https://generativelanguage.googleapis.com/v1beta/models/<model>:generateContent|streamGenerateContent ever goes
@@ -16,7 +16,7 @@ const EGRESS_POOL = 4;
 const EGRESS_MAX_BODY = 4 * 1024 * 1024;
 const EGRESS_PATH = /^\/v1beta\/models\/[A-Za-z0-9][A-Za-z0-9._-]{0,79}:(?:generateContent|streamGenerateContent)$/;
 const EGRESS_REGION = /location is not supported|not available in your country|unsupported_country/i;
-const EGRESS_ROUTE = '/internal/gemini-egress';
+const EGRESS_ROUTE = '/internal/upstream';
 const EGRESS_KDF = 'caspier-gemini-egress-v1';
 
 function egressMode(env) {
@@ -155,6 +155,6 @@ async function geminiProbe(env, fetchImpl, request) {
     } catch (e) { /* not JSON */ }
   }
   return { ok: res.ok, ...base, via: res.headers.get('x-caspier-egress') ? 'egress' : 'direct', proxy_colo: res.headers.get('x-caspier-egress-colo') || '',
-    gemini_http_status: res.status, error_status: info.status, error_message: info.message, region_blocked: !res.ok && egressIsRegion(text),
+    upstream_http_status: res.status, upstream_error_status: info.status, upstream_error_message: info.message, region_blocked: !res.ok && egressIsRegion(text),
     finish_reason: finish, has_text: hasText, model_used: egressUsedModel.get(res) || model, latency_ms: Date.now() - t0 };
 }

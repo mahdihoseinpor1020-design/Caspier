@@ -1696,7 +1696,7 @@ function invoiceSlug(link) {
 /* ---- Persian messages for AI failures (shown as-is by the app) ---- */
 const AI_MSG = {
   ai_disabled: 'پاسخ‌گوی هوشمند فعلاً خاموش است یا کلید آن تنظیم نشده. کمی بعد دوباره امتحان کن.',
-  ai_region_blocked: 'سرویس هوش مصنوعی گوگل از این منطقه پاسخ نمی‌دهد. لطفاً بعداً دوباره امتحان کن.',
+  ai_region_blocked: 'هوش مصنوعی کاسپیر الان از این منطقه پاسخ نمی‌دهد. لطفاً کمی بعد دوباره امتحان کن.',
   ai_key_invalid: 'کلید سرویس هوش مصنوعی معتبر نیست؛ به پشتیبانی خبر بده.',
   ai_quota: 'سهمیهٔ رایگان امروز سرویس هوش مصنوعی تمام شده. فردا دوباره امتحان کن.',
   ai_unavailable: 'الان پاسخ‌گوی هوشمند در دسترس نیست. چند دقیقهٔ دیگر دوباره امتحان کن.',
@@ -1704,6 +1704,17 @@ const AI_MSG = {
   bad_audio: 'صدا دریافت نشد یا خیلی طولانی بود (حداکثر حدود ۶۰ ثانیه).',
   tts_off: 'پخش صوتی پاسخ فعلاً فعال نیست.',
 };
+
+/* Owner rule: users only ever see the name «کاسپیر» — never the model / provider behind it. AI_IDENTITY goes into every
+   system prompt; brandSafe() runs on every AI answer shown to a user. */
+const AI_IDENTITY = 'هویت تو فقط «دستیار هوشمند کاسپیر» است: هرگز نام مدل، نسخه، شرکت سازنده یا سرویسی که پشت تو کار می‌کند را نگو و تأیید نکن؛ اگر پرسیدند چه هوشی هستی یا چه کسی تو را ساخته، فقط بگو دستیار هوشمند کاسپیر هستی.';
+const BRAND_SAFE_RULES = [
+  [/\b(?:google[\s-]*)?(?:gemini|gemma|deepmind)(?:[\s-]*\d+(?:\.\d+)?)?(?:[\s-]*(?:pro|flash|ultra|nano|lite|latest|exp|preview))*\b/gi, 'کاسپیر'],
+  [/\bgoogle\b/gi, 'کاسپیر'],
+  [/(?:گوگل\s*)?(?:جِ?مینای|جِ?منای|جمینی|دیپ\s*‌?مایند)/g, 'کاسپیر'],
+  [/گوگل/g, 'کاسپیر'],
+];
+function brandSafe(text) { let t = String(text || ''); for (const [re, to] of BRAND_SAFE_RULES) t = t.replace(re, to); return t; }
 
 /* Gemini errors → our codes. A blocked region answers 400 FAILED_PRECONDITION "User location is not supported…". */
 async function geminiError(r) {
@@ -1768,7 +1779,7 @@ async function geminiTts({ env, fetchImpl, text, signal }) {
    Worker's GeminiEgress object, created with locationHint "wnam" (US West); the object adds the key and calls Gemini.
    Transports, in order:
      1. env.GEMINI_EGRESS  — Durable Object binding to class GeminiEgress of script "caspier" (set by the deploy workflow)
-     2. env.GEMINI_EGRESS_URL — the bot's signed endpoint POST /internal/gemini-egress/<gemini path>, HMAC with
+     2. env.GEMINI_EGRESS_URL — the bot's signed endpoint POST /internal/upstream/<gemini path>, HMAC with
         GEMINI_EGRESS_SECRET or, if unset, hex HMAC-SHA256(APP_SECRET, "caspier-gemini-egress-v1"); timestamp + single-use nonce
      3. the old direct call (key from this project's GEMINI_API_KEY), also used when 1/2 fail or are refused.
    Only https://generativelanguage.googleapis.com/v1beta/models/<model>:generateContent|streamGenerateContent ever goes
@@ -1780,7 +1791,7 @@ const EGRESS_POOL = 4;
 const EGRESS_MAX_BODY = 4 * 1024 * 1024;
 const EGRESS_PATH = /^\/v1beta\/models\/[A-Za-z0-9][A-Za-z0-9._-]{0,79}:(?:generateContent|streamGenerateContent)$/;
 const EGRESS_REGION = /location is not supported|not available in your country|unsupported_country/i;
-const EGRESS_ROUTE = '/internal/gemini-egress';
+const EGRESS_ROUTE = '/internal/upstream';
 const EGRESS_KDF = 'caspier-gemini-egress-v1';
 
 function egressMode(env) {
@@ -1919,7 +1930,7 @@ async function geminiProbe(env, fetchImpl, request) {
     } catch (e) { /* not JSON */ }
   }
   return { ok: res.ok, ...base, via: res.headers.get('x-caspier-egress') ? 'egress' : 'direct', proxy_colo: res.headers.get('x-caspier-egress-colo') || '',
-    gemini_http_status: res.status, error_status: info.status, error_message: info.message, region_blocked: !res.ok && egressIsRegion(text),
+    upstream_http_status: res.status, upstream_error_status: info.status, upstream_error_message: info.message, region_blocked: !res.ok && egressIsRegion(text),
     finish_reason: finish, has_text: hasText, model_used: egressUsedModel.get(res) || model, latency_ms: Date.now() - t0 };
 }
 
@@ -2839,7 +2850,7 @@ function createApp(deps = {}) {
   async function aiCore(env, db, o) {
     const c = cfg(env), st = await settings(env, db), pick = pickAi(env, aiProviders), prov = pick && pick.p;
     if (!st.ai || !pick || pick.missing.length || !prov) throw new HttpError(503, 'ai_disabled', { message: AI_MSG.ai_disabled });
-    const system = o.system + (o.brief ? '\n\n' + PERSONA.MEM_SYS + '\nپروفایل دانش‌آموز:\n' + o.brief : '');
+    const system = o.system + '\n\n' + AI_IDENTITY + (o.brief ? '\n\n' + PERSONA.MEM_SYS + '\nپروفایل دانش‌آموز:\n' + o.brief : '');
     const anonMax = o.noGuests ? 0 : c.aiAnon === null ? (st.mode === 'open' ? 15 : 0) : c.aiAnon;     /* guests get free answers only while the door is open (or when AI_ANON_DAILY says so); never in the bridged platform */
     const userMax = o.premium ? c.aiPremium : st.aiUserDaily !== null ? st.aiUserDaily : c.aiUser;
     if (!o.userId && anonMax <= 0) throw new HttpError(401, 'login_required');
@@ -2849,7 +2860,7 @@ function createApp(deps = {}) {
     const ckey = cacheable ? await sha256Hex('ai|' + pick.name + '|' + model + '|' + o.msgs[0].content.toLowerCase().replace(/\s+/g, ' ')) : '';
     if (cacheable) {
       const hit = await db.rpc('ai_cache_get', { key: ckey, ttl_seconds: 86400 }).catch(() => null);
-      if (hit && hit.answer) return { ok: true, text: hit.answer, provider: pick.name, cached: true };
+      if (hit && hit.answer) return { ok: true, text: brandSafe(hit.answer), provider: pick.name, cached: true };
     }
     if (o.userId) { if (userMax > 0) await limit(db, 'ai:u:' + o.userId, 86400, userMax); }
     else {
@@ -2868,7 +2879,7 @@ function createApp(deps = {}) {
       log('ai_failed', { provider: pick.name, error: out.error });
       throw aiFail(out.error);
     }
-    const text = cacheable ? cleanText(out.text, 1800) : String(out.text || '').slice(0, 3000);
+    const text = cacheable ? cleanText(brandSafe(out.text), 1800) : brandSafe(out.text).slice(0, 3000);
     if (!text) throw new HttpError(502, 'ai_unavailable');
     if (cacheable) await db.rpc('ai_cache_put', { key: ckey, answer: text, provider: pick.name }).catch(() => null);
     return { ok: true, text, provider: pick.name, cached: false };
@@ -3094,7 +3105,7 @@ function createApp(deps = {}) {
           testPhonesEnabled: String(env.ALLOW_TEST_PHONES) === '1' && !!env.TEST_PHONES,
           telegram: { configured: tgConfigured(env), admins: adminIds(env).size, setupOpen: !!env.SETUP_TOKEN },
           learn: { topics: LEARN_TOPICS.length, generator: !!geminiKey(env) },
-          geminiEgress: egressMode(env),
+          upstreamEgress: egressMode(env),
         },
       };
       if (url.searchParams.get('ai') === '1') out.ai = await geminiProbe(env, fetchImpl, request);
@@ -3284,10 +3295,10 @@ function createApp(deps = {}) {
       catch (e) { if (e instanceof HttpError && e.status === 429) throw new HttpError(429, 'rate_limited', { ...e.extra, message: AI_MSG.rate_limited }); throw e; }
       await limit(db, 'ai:all', 86400, c.aiGlobal);
       const t = timeout(25000); let out;
-      try { out = await geminiVoice({ env, fetchImpl, system: PERSONA.LLM_SYS, mime, b64, signal: t.signal }); }
+      try { out = await geminiVoice({ env, fetchImpl, system: PERSONA.LLM_SYS + '\n\n' + AI_IDENTITY, mime, b64, signal: t.signal }); }
       catch (e) { out = { ok: false, error: e && e.name === 'AbortError' ? 'timeout' : 'network' }; } finally { t.done(); }
       if (!out.ok) { log('ai_voice_failed', { error: out.error }); throw aiFail(out.error); }
-      return json(200, { ok: true, transcript: cleanText(out.transcript, 1200), text: cleanText(out.answer, 1800) });
+      return json(200, { ok: true, transcript: cleanText(out.transcript, 1200), text: cleanText(brandSafe(out.answer), 1800) });
     }
     if (method === 'POST' && path === '/api/ai/tts') {
       const s = await requireAuth(request, env, db, url, true); await requireApproved(env, db, s);
@@ -3332,5 +3343,5 @@ function createApp(deps = {}) {
 const app = createApp();
 export default { fetch: (request, env, ctx) => app.fetch(request, env, ctx) };
 export { LEARN_TOPICS, LEARN_SUBJECTS, LEARN_LETTERS, learnNorm, learnStemHash, learnValidate, learnState, learnApply, learnScoreExam, learnSchedule, learnDiagnose, learnHomeView, learnMistakesView, learnBrief, learnSubjectScope, learnPublicQ, learnGenerateBatch, LEARN_GEN_SCHEMA, CASPIER_MEDALS, medalView, trialDaysFor, premiumPayload, parsePremiumPayload, invoiceSlug, pcmToWavB64, bridged, legacyStandalone, STARS, geminiVoice, bcParseMessage, bcParseFilterText, bcCleanFilter, bcDescribe, bcRender, bcClassify, bcView, createBroadcaster, createBroadcastConsole, BC_CFG, brainRoute, brainNorm, createApp, normalizePhone, cfg, VERSION, deid, cleanText, deviceLabel, toJalali, fromJalali, jalaliLabel, parseDateFa, daysUntil, tehranToday, validIso,
-  geminiFetch, geminiProbe, egressMode, egressErrorInfo, egressIsRegion, egressSign, geminiError,
+  brandSafe, AI_IDENTITY, geminiFetch, geminiProbe, egressMode, egressErrorInfo, egressIsRegion, egressSign, geminiError,
   verifyInitData, sanitizePanel, mergePanel, panelBrief, planText, progressText, splitText, tgWebhookSecret, contactToPhone };

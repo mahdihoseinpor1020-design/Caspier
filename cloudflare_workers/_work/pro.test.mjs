@@ -406,3 +406,21 @@ test("Gemini: an unreachable egress object falls back to the direct call", async
   await send(w, msg(UID, "سؤال مستقیم"));
   assert.match(lastOut(w).text, /مستقیم جواب دادم/);
 });
+
+test("owner rule: the assistant never names the model/provider — identity in the prompt, answers filtered", async () => {
+  const w = await world({ env: { GEMINI_API_KEY: "k".repeat(30) }, egress: true });
+  installLearning(w);
+  let sys = "";
+  w.setGemini((body, J) => {
+    sys = body.systemInstruction.parts[0].text;
+    return J({ candidates: [{ content: { parts: [{ text: "من Gemini 2.5 Flash هستم و گوگل من را ساخته است." }] } }] });
+  });
+  await send(w, msg(UID, "تو چه هوشی هستی؟"));
+  assert.match(sys, /دستیار هوشمند کاسپیر/);
+  const t = lastOut(w).text;
+  assert.ok(!/gemini|google|گوگل/i.test(t), t);
+  assert.match(t, /کاسپیر/);
+  w.setGemini(() => new Response(JSON.stringify({ error: { status: "FAILED_PRECONDITION", message: "User location is not supported" } }), { status: 400 }));
+  await send(w, msg(UID, "سؤال دیگر"));
+  assert.ok(!/gemini|google|گوگل/i.test(lastOut(w).text));
+});

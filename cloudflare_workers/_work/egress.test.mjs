@@ -73,7 +73,7 @@ const sign = (secret, ts, nonce, path, body) => crypto.createHmac("sha256", secr
 async function signed(env, { path = GOOD_PATH, body = '{"contents":[]}', ts = Math.floor(Date.now() / 1000), nonce = crypto.randomBytes(12).toString("hex"), sig, secret = SECRET } = {}) {
   const s = sig || sign(secret, ts, nonce, path, body);
   return bot.default.fetch(
-    new Request(`https://bot.test/internal/gemini-egress${path}`, {
+    new Request(`https://bot.test/internal/upstream${path}`, {
       method: "POST",
       headers: { "content-type": "application/json", "x-caspier-egress-ts": String(ts), "x-caspier-egress-nonce": nonce, "x-caspier-egress-sig": s },
       body,
@@ -121,7 +121,7 @@ test("health endpoint uses locationHint wnam on a fixed pool and reports colo", 
   reset();
   const env = { GEMINI_API_KEY: KEY };
   env.GEMINI_EGRESS = fakeNs(env);
-  const r = await bot.default.fetch(new Request("https://bot.test/health/gemini-egress"), env, ctx);
+  const r = await bot.default.fetch(new Request("https://bot.test/health/egress"), env, ctx);
   const j = await r.json();
   assert.equal(j.configured, true);
   assert.equal(j.objects.length, 4);
@@ -147,7 +147,7 @@ test("signed endpoint: good signature forwards; bad sig / expired / replay / bad
   assert.equal((await signed(env, { ts: Math.floor(Date.now() / 1000) - 600 })).status, 401, "expired");
   assert.equal((await signed(env, { ts: Math.floor(Date.now() / 1000) + 600 })).status, 401, "future");
   const tampered = await bot.default.fetch(
-    new Request(`https://bot.test/internal/gemini-egress${GOOD_PATH}`, {
+    new Request(`https://bot.test/internal/upstream${GOOD_PATH}`, {
       method: "POST",
       headers: { "x-caspier-egress-ts": String(Math.floor(Date.now() / 1000)), "x-caspier-egress-nonce": "abcdefabcdefabcdef12", "x-caspier-egress-sig": sign(SECRET, Math.floor(Date.now() / 1000), "abcdefabcdefabcdef12", GOOD_PATH, "{}") },
       body: '{"other":1}',
@@ -179,7 +179,7 @@ test("/health/ai probe: egress path, colo, model 404 fallback, redaction, rate l
   assert.equal(j.proxy_colo, "SJC");
   assert.equal(j.model_configured, "gemini-flash-latest");
   assert.equal(j.model_used, "gemini-2.5-flash");
-  assert.equal(j.gemini_http_status, 200);
+  assert.equal(j.upstream_http_status, 200);
   assert.equal(j.has_text, true);
   assert.ok(typeof j.latency_ms === "number");
   assert.ok(!JSON.stringify(j).includes(KEY));
@@ -189,10 +189,10 @@ test("/health/ai probe: egress path, colo, model 404 fallback, redaction, rate l
   env2.GEMINI_EGRESS = fakeNs(env2);
   const j2 = await (await bot.default.fetch(new Request("https://bot.test/health/ai"), env2, ctx)).json();
   assert.equal(j2.ok, false);
-  assert.equal(j2.gemini_http_status, 400);
-  assert.equal(j2.error_status, "INVALID_ARGUMENT");
-  assert.ok(j2.error_message.length <= 120);
-  assert.ok(!j2.error_message.includes(KEY) && j2.error_message.includes("[key]"));
+  assert.equal(j2.upstream_http_status, 400);
+  assert.equal(j2.upstream_error_status, "INVALID_ARGUMENT");
+  assert.ok(j2.upstream_error_message.length <= 120);
+  assert.ok(!j2.upstream_error_message.includes(KEY) && j2.upstream_error_message.includes("[key]"));
   await bot.default.fetch(new Request("https://bot.test/health/ai"), env2, ctx);
   const limited = await bot.default.fetch(new Request("https://bot.test/health/ai"), env2, ctx);
   assert.equal(limited.status, 429);

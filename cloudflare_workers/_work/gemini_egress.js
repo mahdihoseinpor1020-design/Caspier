@@ -285,14 +285,14 @@ export class GeminiEgress {
 
 // ---------------------------------------------------------------------------
 // Signed endpoint for callers that cannot bind the Durable Object (fallback
-// transport of the learning platform). POST /internal/gemini-egress/v1beta/models/<m>:generateContent
+// transport of the learning platform). POST /internal/upstream/v1beta/models/<m>:generateContent
 //   x-caspier-egress-ts    unix seconds (±120 s)
 //   x-caspier-egress-nonce 16-64 chars [A-Za-z0-9_-], single use
 //   x-caspier-egress-sig   hex HMAC-SHA256(GEMINI_EGRESS_SECRET, "v1\n<ts>\n<nonce>\n<path>\n<hex sha256(body)>")
 // GEMINI_EGRESS_SECRET = hex HMAC-SHA256(APP_SECRET, "caspier-gemini-egress-v1") (derived in the deploy workflow;
 // the bot never holds APP_SECRET). Without that secret the endpoint answers 404.
 // ---------------------------------------------------------------------------
-const GEMINI_EGRESS_ROUTE = "/internal/gemini-egress";
+const GEMINI_EGRESS_ROUTE = "/internal/upstream";
 const geminiHex = (buf) => [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
 async function geminiSha256Hex(data) {
   return geminiHex(await crypto.subtle.digest("SHA-256", typeof data === "string" ? new TextEncoder().encode(data) : data));
@@ -347,17 +347,17 @@ async function handleGeminiEgressEndpoint(request, env) {
   }
 }
 
-// GET /health/gemini-egress → where each pooled object (and so each Gemini call) leaves from.
+// GET /health/egress → where each pooled object (and so each Gemini call) leaves from.
 async function handleGeminiEgressHealth(env) {
   if (!env.GEMINI_EGRESS) return J({ ok: false, configured: false }, 200);
   const out = await Promise.all(
-    geminiEgressNames().map(async (name) => {
+    geminiEgressNames().map(async (name, n) => {
       try {
         const r = await geminiEgressStub(env, name).fetch("https://gemini-egress/__egress/health");
         const j = await r.json();
-        return { name, colo: j.colo || "", loc: j.loc || "" };
+        return { n, colo: j.colo || "", loc: j.loc || "" };
       } catch (e) {
-        return { name, error: String(e?.message || "unreachable").slice(0, 80) };
+        return { n, error: String(e?.message || "unreachable").slice(0, 80) };
       }
     })
   );
@@ -416,9 +416,9 @@ async function handleGeminiProbe(request, env) {
     ...base,
     via: res.headers.get("x-caspier-egress") ? "egress" : "direct",
     proxy_colo: res.headers.get("x-caspier-egress-colo") || "",
-    gemini_http_status: res.status,
-    error_status: info.status,
-    error_message: info.message,
+    upstream_http_status: res.status,
+    upstream_error_status: info.status,
+    upstream_error_message: info.message,
     region_blocked: !res.ok && geminiIsRegion(text),
     finish_reason: finish,
     has_text: hasText,

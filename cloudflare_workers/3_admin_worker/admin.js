@@ -619,11 +619,11 @@ async function apiHealth(env) {
 
   const hasGemini = Boolean(env.GEMINI_API_KEY && String(env.GEMINI_API_KEY).trim().length >= 15);
   checks.push({
-    name: hasGemini ? "موتور ارزیابی ترکیبی (سیگنال + Gemini 2.5 Flash)" : "موتور ارزیابی سیگنال قطعی (بدون کلید Gemini)",
+    name: hasGemini ? "موتور ارزیابی ترکیبی (سیگنال + هوش کاسپیر)" : "موتور ارزیابی سیگنال قطعی (هوش کاسپیر خاموش)",
     ok: true,
     hint: hasGemini
-      ? "کلید GEMINI_API_KEY متصل است و ارزیابی دوگانه کار می‌کند."
-      : "در صورت تمایل کلید GEMINI_API_KEY را در Secrets کلودفلر قرار دهید تا تحلیل متنی هوشمند هم فعال شود.",
+      ? "کلید هوش کاسپیر متصل است و ارزیابی دوگانه کار می‌کند."
+      : "در صورت تمایل کلید هوش کاسپیر را در Secrets کلودفلر قرار دهید تا تحلیل متنی هوشمند هم فعال شود.",
   });
 
   const ch = channelHandle(env, kv.required_channel);

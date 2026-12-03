@@ -64,26 +64,28 @@ adds `GEMINI_API_KEY` itself and only forwards `POST /v1beta/models/<model>:gene
 - **Platform** (Pages cannot host a Durable Object) binds the same class with `script_name = "caspier"`. The deploy
   workflow downloads the Pages project's current settings (`wrangler pages download config`), adds the binding
   (`tools/pages-egress-config.py`) and deploys with that file; if that fails it deploys exactly as before.
-  Second transport: the bot's signed endpoint `POST /internal/gemini-egress/<gemini path>` (`GEMINI_EGRESS_URL` =
+  Second transport: the bot's signed endpoint `POST /internal/upstream/<gemini path>` (`GEMINI_EGRESS_URL` =
   the bot URL from the `CASPER_WORKER_URL` secret; HMAC-SHA256 over ts + single-use nonce + path + body hash, ±120 s,
   key = HMAC(APP_SECRET, "caspier-gemini-egress-v1"), set on the bot as `GEMINI_EGRESS_SECRET`).
 - **Fallback**: object unreachable / refusing / without a key → the old direct call; a region answer from the object →
   one direct retry. The Persian error mapping (region / key / quota) is unchanged; daily limits are unchanged.
 - A model that answers 404 (retired alias) is retried with `gemini-2.5-flash`, then `gemini-2.0-flash` (not for TTS).
 - `GEMINI_EGRESS_OFF=1` (bot or platform variable) switches the proxy off.
-- `locationHint` is applied only when an object is first created. If `/health/gemini-egress` ever shows a blocked
+- `locationHint` is applied only when an object is first created. If `/health/egress` ever shows a blocked
   `loc`, change `GEMINI_EGRESS_PREFIX` in `cloudflare_workers/_work/gemini_egress.js` **and** `EGRESS_PREFIX` in
   `platform/caspier-server/worker/parts/56-egress.mjs` (e.g. `gemini-wnam-v2-`) and redeploy.
 
 **Check after deploy** (no secrets in any answer):
-- `https://<bot>.workers.dev/health/gemini-egress` → `objects[].colo/loc` of the 4 objects (expect a US colo such as
+- `https://<bot>.workers.dev/health/egress` → `objects[].colo/loc` of the 4 objects (expect a US colo such as
   SJC/LAX/SEA, `loc: "US"`), `ok: true`.
 - `https://<bot>.workers.dev/health/ai` → one tiny real Gemini call (max 3 per minute): `via` (`egress`/`direct`),
-  `proxy_colo`, `gemini_http_status`, `error_status` (Google's word, e.g. `FAILED_PRECONDITION`, `NOT_FOUND`,
-  `INVALID_ARGUMENT`, `RESOURCE_EXHAUSTED`), `error_message` (≤ 120 chars, keys redacted), `region_blocked`,
+  `proxy_colo`, `upstream_http_status`, `upstream_error_status` (Google's word, e.g. `FAILED_PRECONDITION`, `NOT_FOUND`,
+  `INVALID_ARGUMENT`, `RESOURCE_EXHAUSTED`), `upstream_error_message` (≤ 120 chars, keys redacted), `region_blocked`,
   `model_used`, `finish_reason`, `has_text`, `latency_ms`.
-- `https://caspier-platform.pages.dev/api/health?ai=1` → `config.geminiEgress` (`durable_object` / `signed_endpoint` /
+- `https://caspier-platform.pages.dev/api/health?ai=1` → `config.upstreamEgress` (`durable_object` / `signed_endpoint` /
   `direct`) and the same `ai` probe from the platform.
+- **User-facing text never names the model or provider** (owner rule): only «کاسپیر». Every AI system prompt carries an
+  identity rule and every AI answer passes `brandSafe()`; model names appear only in logs and in `/health/ai`.
 - Failures are also logged (`evt: "gemini_error"`, status + Google status word + redacted reason; never the key or
   the user's text) — visible with `wrangler tail` or the dashboard's real-time logs.
 

@@ -3,7 +3,7 @@
 import test from 'node:test'; import assert from 'node:assert/strict'; import crypto from 'node:crypto';
 import path from 'node:path'; import { fileURLToPath, pathToFileURL } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
-import { geminiFetch, egressMode, egressErrorInfo, egressIsRegion, geminiError, createApp, geminiVoice } from '../worker/worker.mjs';
+import { brandSafe, AI_IDENTITY, geminiFetch, egressMode, egressErrorInfo, egressIsRegion, geminiError, createApp, geminiVoice } from '../worker/worker.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const bot = await import(pathToFileURL(path.resolve(here, '../../../cloudflare_workers/2_bot_worker/index.js')).href + '?platform-egress');
@@ -94,7 +94,7 @@ test('E4 signed endpoint: the platform signature is accepted by the bot; a repla
   const r = await geminiFetch(env, direct, URL_OK, init());
   assert.match(await r.text(), /via-endpoint/);
   assert.equal(sent.length, 1); assert.equal(sent[0].i.headers['x-goog-api-key'], undefined, 'no key sent to the endpoint');
-  assert.match(sent[0].url, /\/internal\/gemini-egress\/v1beta\/models\/gemini-flash-latest:generateContent$/);
+  assert.match(sent[0].url, /\/internal\/upstream\/v1beta\/models\/gemini-flash-latest:generateContent$/);
   const replay = await bot.default.fetch(new Request(sent[0].url, sent[0].i), botEnv, { waitUntil() {} });
   assert.equal(replay.status, 401);
   /* wrong shared secret → refused by the bot → the platform goes direct */
@@ -131,9 +131,9 @@ test('E7 /api/health?ai=1 probes Gemini through the object and returns only diag
   const env = { GEMINI_API_KEY: KEY, GEMINI_EGRESS: fakeNs({ GEMINI_API_KEY: BOT_KEY }) };
   const res = await app.fetch(new Request('https://platform.test/api/health?ai=1'), env, { waitUntil() {} });
   const j = await res.json();
-  assert.equal(j.config.geminiEgress, 'durable_object');
+  assert.equal(j.config.upstreamEgress, 'durable_object');
   assert.equal(j.ai.ok, true); assert.equal(j.ai.via, 'egress'); assert.equal(j.ai.proxy_colo, 'LAX');
-  assert.equal(j.ai.model_used, 'gemini-2.5-flash'); assert.equal(j.ai.gemini_http_status, 200); assert.equal(j.ai.has_text, true);
+  assert.equal(j.ai.model_used, 'gemini-2.5-flash'); assert.equal(j.ai.upstream_http_status, 200); assert.equal(j.ai.has_text, true);
   assert.ok(!JSON.stringify(j).includes(KEY) && !JSON.stringify(j).includes(BOT_KEY));
   const plain = await (await app.fetch(new Request('https://platform.test/api/health'), env, { waitUntil() {} })).json();
   assert.equal(plain.ai, undefined, 'no Gemini call without ?ai=1');
@@ -163,4 +163,14 @@ test('E9 Pages config: the downloaded settings are kept and the GEMINI_EGRESS bi
   assert.equal(r.status, 2, 'no compatibility date → refuse (deploy as before)');
   r = run('not = [valid');
   assert.equal(r.status, 2);
+});
+
+test('E10 owner rule: users only see «کاسپیر» — identity prompt, answer filter, no provider name in Persian error texts', async () => {
+  assert.match(AI_IDENTITY, /کاسپیر/); assert.ok(!/gemini|google|گوگل/i.test(AI_IDENTITY));
+  const out = brandSafe('من Gemini 2.5 Flash هستم، یک مدل از Google DeepMind. جمنای ساخت گوگل است. gemini-flash-latest');
+  assert.ok(!/gemini|google|deepmind|گوگل|جمنای/i.test(out), out); assert.match(out, /کاسپیر/);
+  assert.equal(brandSafe('میتوز تقسیم برابر است.'), 'میتوز تقسیم برابر است.');
+  const src = (await import('node:fs')).readFileSync(path.resolve(here, '../worker/worker.mjs'), 'utf8');
+  const msgs = /const AI_MSG = \{([\s\S]*?)\};/.exec(src)[1];
+  assert.ok(!/gemini|google|گوگل|جمنای/i.test(msgs), 'AI_MSG names no provider');
 });
