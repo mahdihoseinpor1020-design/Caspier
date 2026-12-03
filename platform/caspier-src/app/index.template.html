@@ -2140,6 +2140,14 @@ details.q-why > summary:focus-visible{outline:2px solid var(--accent); outline-o
     <section class="view" data-view="practice" aria-label="تمرین">
       <div class="view-scroll">
         <div class="view-inner">
+          <section class="panel practice-pick" id="practicePick" hidden>
+            <div class="section-label">چی تمرین کنیم؟</div>
+            <div class="pick-row">
+              <label class="pick-field"><span>درس</span><select id="pickSubject" aria-label="درس"></select></label>
+              <label class="pick-field"><span>فصل</span><select id="pickChapter" aria-label="فصل"></select></label>
+            </div>
+            <button class="btn btn-primary btn-block" id="pickStart" data-on-click="startPickedSession()">شروع تمرین</button>
+          </section>
           <section class="panel">
             <div class="section-label">حالت‌های تمرین</div>
             <div class="mode-grid">

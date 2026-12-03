@@ -544,6 +544,11 @@ function goto(name){
   document.body.classList.toggle('mood-focus', focus);
   if(window.Ambient){ Ambient.setView(name); if(!thinkingCount) Ambient.setMood(focus ? 'focus' : 'idle'); }
   if(name === 'progress') loadProgress();
+  if(name === 'practice'){
+    renderPracticePicker();
+    const D = window.CaspierData;
+    if(D && D.mode === 'online' && D.allTopics && !D.allTopics.length && D.reload) D.reload().then(renderPracticePicker).catch(() => {});
+  }
   if(name === 'profile') loadHome().then(renderProfile);
   if(name === 'home') loadHome();
 }
@@ -637,11 +642,46 @@ function showQuestionLoading(caption){
   document.getElementById('options').innerHTML =
     csLoaderHTML('is-md', caption || 'در حال انتخاب بهترین سوال برای تو…');
 }
+/* ---------- practice picker: subject + chapter. The smart default = the student's exam subject (or all of Konkur) and
+   «پیشنهاد کاسپیر» for the chapter (the server picks the weakest / unpracticed one). Online only: it needs the real chapter list. */
+const PICK_SMART = '';
+let SESSION_SUBJECT = null, PICK_SUBJECT_NEXT = null;   /* only the picker scopes a session to one subject */
+function renderPracticePicker(){
+  const box = document.getElementById('practicePick'), subSel = document.getElementById('pickSubject'), chSel = document.getElementById('pickChapter');
+  const D = window.CaspierData;
+  if(!box || !subSel || !chSel || !D || D.mode !== 'online' || !Array.isArray(D.allTopics) || !D.allTopics.length){ if(box) box.hidden = true; return; }
+  const names = D.subjects || {};
+  if(!subSel.options.length){
+    subSel.add(new Option('همه‌ی درس‌ها', ''));
+    Object.keys(names).forEach((k) => subSel.add(new Option(names[k], k)));
+    const goal = D.state && D.state.subject;                                   /* exam goal: a Persian subject name, or Konkur as a whole */
+    const key = Object.keys(names).find((k) => names[k] === goal);
+    subSel.value = key || '';
+    subSel.addEventListener('change', () => fillChapters());
+  }
+  fillChapters();
+  box.hidden = false;
+  function fillChapters(){
+    const keep = chSel.value;
+    while(chSel.options.length) chSel.remove(0);
+    chSel.add(new Option('پیشنهاد کاسپیر (هوشمند)', PICK_SMART));
+    const grades = { 10: 'دهم', 11: 'یازدهم', 12: 'دوازدهم' };
+    D.allTopics.filter((t) => !subSel.value || t.subject === subSel.value)
+      .forEach((t) => chSel.add(new Option(t.title + (grades[t.grade] ? ' · ' + grades[t.grade] : ''), t.title)));
+    chSel.value = [...chSel.options].some((o) => o.value === keep) ? keep : PICK_SMART;
+  }
+}
+function startPickedSession(){
+  const subSel = document.getElementById('pickSubject'), chSel = document.getElementById('pickChapter');
+  PICK_SUBJECT_NEXT = subSel ? subSel.value || null : null;
+  startSmartSession(chSel && chSel.value ? chSel.value : null);
+}
 function startSmartSession(topic, concept){
   window._qIndex = 1;
   window._sessionId = 'ses-' + Date.now().toString(36);
   window._sessionTopic = topic || null;
   window._sessionConcept = concept || null;
+  SESSION_SUBJECT = PICK_SUBJECT_NEXT || null; PICK_SUBJECT_NEXT = null;
   window._sessionStats = { correct: 0, total: 0 };
   window._sessionTopics = {};
   document.getElementById('qModal').classList.add('open');
@@ -650,7 +690,7 @@ function startSmartSession(topic, concept){
 }
 window._qIndex = 1;
 /* live getters so the settings hub can change them mid-session */
-Object.defineProperty(window, 'SESSION_TOTAL', {get(){ return (window.CASPIER_SETTINGS && +window.CASPIER_SETTINGS.sessionLength) || 3; }});
+Object.defineProperty(window, 'SESSION_TOTAL', {get(){ return (window.CASPIER_SETTINGS && +window.CASPIER_SETTINGS.sessionLength) || 5; }});
 
 let QUESTION_LOADING = null;            /* one request at a time: a double tap never starts a second question (or a second generation job) */
 const FRESH_QUESTIONS_CAPTION = 'در حال ساختن سوال‌های تازه…';
@@ -667,6 +707,7 @@ async function loadNextQuestionOnce(onReady){
     const body = { name: USER_NAME };
     if(window._sessionTopic) body.topic = window._sessionTopic;
     if(window._sessionConcept) body.concept = window._sessionConcept;
+    if(!window._sessionTopic && SESSION_SUBJECT) body.subject = SESSION_SUBJECT;
     body.sessionId = window._sessionId || null;
     const { questionId, question, why } = await api('/api/session/question', body);
     window._session = { questionId, question, why: why || null };
@@ -699,7 +740,7 @@ function renderQuestion(q){
      shown to the learner is re-lettered by POSITION, but data-letter keeps the
      ORIGINAL letter so grading against the backend stays correct — mixing
      those two up would mark right answers wrong. */
-  const LETTERS = ['الف', 'ب', 'پ', 'ت', 'ث'];
+  const LETTERS = ['الف', 'ب', 'ج', 'د'];                 /* the Konkur lettering, the same as the server and the bot */
   let opts = q.options.slice();
   if(OPT('shuffleOptions')){
     for(let i = opts.length - 1; i > 0; i--){
@@ -783,9 +824,8 @@ function resetQuestionUI(){
   window._picked = null; window._confidence = null;
 }
 function updateQMeta(){
-  const nums = ['۱','۲','۳','۴','۵','۶','۷','۸'];
   const el = document.getElementById('qNum');
-  if(el) el.textContent = nums[window._qIndex-1] || window._qIndex;
+  if(el) el.textContent = toFa(window._qIndex);
   document.getElementById('qProgFill').style.width = Math.round((window._qIndex/SESSION_TOTAL)*100) + '%';
 }
 function pick(el){

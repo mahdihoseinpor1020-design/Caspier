@@ -311,7 +311,7 @@ body.motion-still .rank-bar i{animation:none;}
       + row('صدا', 'صدای کوتاه برای بازخورد', swHTML('sound'))
     );
     h += group('یادگیری',
-      row('طول جلسه‌ی تمرین', 'تعداد سؤال هر جلسه', segHTML('sessionLength', [[3, fa(3)], [5, fa(5)], [10, fa(10)]]))
+      row('طول جلسه‌ی تمرین', 'تعداد سؤال هر جلسه', segHTML('sessionLength', [[5, fa(5)], [10, fa(10)]]))
       + row('طول آزمون', 'تعداد سؤال آزمون آزمایشی', segHTML('examLength', [[10, fa(10)], [20, fa(20)], [30, fa(30)]]))
       + row('زمان آزمون', 'دقیقه', segHTML('examMinutes', [[10, fa(10)], [20, fa(20)], [40, fa(40)]]))
       + row('هدف روزانه', 'دقیقه در روز', segHTML('dailyGoal', [[15, fa(15)], [30, fa(30)], [45, fa(45)], [60, fa(60)]]))
