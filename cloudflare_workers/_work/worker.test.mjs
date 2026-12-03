@@ -831,7 +831,8 @@ test("Android OTP lifecycle + 4-stage Screening + Invite + Opt-out revokes token
     const scrJson = await strongScr.json();
     assert.equal(scrJson.screening_stage, "ready_for_admin");
     assert.ok(scrJson.total_score >= 65, `Expected natural Persian score >= 65 without URLs, got ${scrJson.total_score}`);
-    assert.match(scrJson.app_url, /^https:\/\/.*Casper-Release\.apk$/);
+    // Android app not ready: no download link is ever advertised
+    assert.ok(!scrJson.app_url, "app_url must be absent while the Android app is not ready");
     await drainWaitTasks();
 
     const optRes = await bot.fetch(
@@ -1093,7 +1094,8 @@ test("Mandatory @CaspierChannel gate & webhook-free dual-worker continuous poll 
     await drainWaitTasks();
 
     assert.equal(kv.get("tg_offset"), "9106");
-    assert.ok(sentMessages.some((m) => m.reply_markup?.inline_keyboard?.[0]?.[0]?.url?.includes("Casper-Release.apk")));
+    assert.ok(sentMessages.some((m) => String(m.text || "").includes("اپلیکیشن هنوز آماده نیست؛ به‌زودی.")));
+    assert.ok(!sentMessages.some((m) => JSON.stringify(m.reply_markup || {}).includes("Casper-Release.apk")));
   } finally {
     await drainWaitTasks();
     globalThis.fetch = prevFetch;
@@ -1611,10 +1613,15 @@ test("Expanded Telegram Bot commands (/medals, /rules, /help, /note, /notes, fre
     await sendCmd("/notes");
     assert.ok(sentMessages.some((m) => String(m.text || "").includes("یادداشت آزمایشی مستقیم از ربات کاسپیر")));
 
-    await sendCmd("سلام، یک پرسش درباره زمان انتشار نسخه جدید دارم.");
+    // Access holders' free text goes to the AI study assistant (no GEMINI key here → clear Persian "AI off" message)…
+    await sendCmd("میتوز و میوز چه فرقی دارند؟");
+    assert.ok(sentMessages.some((m) => String(m.text || "").includes("پاسخ‌گوی هوشمند فعلاً خاموش است")));
+    assert.ok(!relayMessages.some((r) => String(r.body || "").includes("میتوز")));
+    // …and support stays one command away.
+    await sendCmd("/support سلام، یک پرسش درباره زمان انتشار نسخه جدید دارم.");
     await drainWaitTasks();
     assert.ok(relayMessages.some((r) => String(r.body || "").includes("زمان انتشار")));
-    assert.ok(sentMessages.some((m) => String(m.text || "").includes("به تیم مدیریت کاسپیر ارسال شد")));
+    assert.ok(sentMessages.some((m) => String(m.text || "").includes("در رله مستقیم مدیریت ثبت و ارسال شد")));
 
     await sendCmd("/stop");
     assert.ok(

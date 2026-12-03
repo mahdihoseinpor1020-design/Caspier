@@ -35,6 +35,13 @@ jobs:
           CASPER_TEST_EDGE=1 node --test cloudflare_workers/_work/worker.test.mjs
           node --test cloudflare_workers/_work/edge.test.mjs
           node --test cloudflare_workers/_work/stars.test.mjs
+          node --test cloudflare_workers/_work/broadcast.test.mjs
+          node --test cloudflare_workers/_work/pro.test.mjs
+          node --test cloudflare_workers/_work/learn_sync.test.mjs
+          # free plan: keep each Worker far below the 3 MB (gzip) script limit
+          for f in cloudflare_workers/2_bot_worker/index.js cloudflare_workers/3_admin_worker/admin.js; do
+            sz=$(gzip -c "$f" | wc -c); echo "$f gzip=$sz"; test "$sz" -lt 1500000
+          done
           node cloudflare_workers/_work/bench.mjs 60 90
 
       - name: Test & build the learning platform (platform/)

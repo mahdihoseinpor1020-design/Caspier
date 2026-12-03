@@ -301,10 +301,10 @@ details{margin:8px 0}summary{cursor:pointer;color:var(--mu)}
  </div>
 
  <div class="card">
-  <h2>نسخه بومی اندروید (APK · GitHub Releases)</h2>
-  <p class="mu" style="margin:0 0 10px">نشانی مستقیم دانلود نسخه اندروید برای نمایش در چت ربات (/apk) و مینی‌اپ.</p>
-  <div class="row" style="margin-bottom:8px"><input id="ghrepo" class="mono" dir="ltr" placeholder="owner/repo" style="flex:1 1 200px"><button id="ghfill">ساخت لینک GitHub Releases</button></div>
-  <div class="row"><input id="appu" class="mono" dir="ltr" placeholder="https://github.com/OWNER/REPO/releases/download/latest-apk/Casper-Release.apk" style="flex:1 1 240px"><button id="appus" class="p">ذخیره لینک APK</button></div>
+  <h2>اپلیکیشن اندروید <span class="badge needs_evidence">به‌زودی</span></h2>
+  <p class="mu" style="margin:0 0 10px">اپلیکیشن هنوز آماده نیست؛ به‌زودی. دکمه‌ها و دستور دریافت اپ در ربات و مینی‌اپ فعلاً خاموش است و به کاربر پیام «اپلیکیشن هنوز آماده نیست؛ به‌زودی.» نشان داده می‌شود.</p>
+  <div class="row" style="margin-bottom:8px"><input id="ghrepo" class="mono" dir="ltr" placeholder="owner/repo" style="flex:1 1 200px" disabled><button id="ghfill" disabled>به‌زودی</button></div>
+  <div class="row"><input id="appu" class="mono" dir="ltr" placeholder="به‌زودی" style="flex:1 1 240px" disabled><button id="appus" class="p" disabled>به‌زودی</button></div>
  </div>
 
  <div class="card">
@@ -854,14 +854,15 @@ $("#ux").onclick=function(){
 /* ---------- broadcasts ---------- */
 var TPL=[["قالب آماده (اختیاری)",[]],
 ["گشایش مرحله گزینش",["{name} عزیز، سلام","","فرایند بررسی و گزینش دوره جدید کاسپیر فعال است. هر روز حداکثر ۳ پرونده با تمرکز بر هدف، انگیزه و تعهد همکاری پذیرفته می‌شوند. از بخش برنامه وضعیت پرونده خود را دنبال کنید."]],
-["انتشار نسخه بومی اندروید",["{name}، نسخه اندروید کاسپیر به‌روزرسانی شد","","برای دسترسی سریع به فضای اصلی، کارپوشه و پیگیری نتیجه گزینش، نسخه تازه را با دستور /apk دریافت کنید."]],
+["دعوت به تمرین در ربات",["{name} عزیز، سلام","","حالا می‌توانی داخل خود ربات کاسپیر تمرین کنی، آزمون کوتاه بدهی و از دستیار هوشمند سؤال درسی بپرسی. کافی است /start را بزنی و «🎓 تمرین و آزمون» را انتخاب کنی."]],
 ["تکمیل پرونده نیمه‌تمام",["{name}، سلام","","پرونده شما در گام اولیه متوقف مانده است. برای تکمیل پرسش‌نامه سه‌مرحله‌ای، برنامه کاسپیر یا دستور /start را باز کنید."]],
 ["دعوت به تکمیل توضیحات",["{name}، سلام","","برای نهایی‌سازی بررسی پرونده شما، لطفاً هدف و انگیزه خود را با جزئیات دقیق‌تر از داخل برنامه یا ربات ثبت کنید."]]];
 var tp=$("#tpl");TPL.forEach(function(t,i){var o=el("option","",t[0]);o.value=i;tp.appendChild(o)});tp.onchange=function(){var t=TPL[tp.value];if(t&&t[1].length){$("#bt").value=t[1].join(NL);lim()}};
 function lim(){var n=$("#ph").files[0]?1024:4096;$("#cnt").textContent=fa($("#bt").value.length)+" از "+fa(n)+" نویسه"}
 $("#bt").oninput=lim;$("#ph").onchange=function(){lim();var f=this.files[0],i=$("#pv");if(f){i.src=URL.createObjectURL(f);i.hidden=false}else i.hidden=true;cur=null};
 $("#nm").onclick=function(){var t=$("#bt");t.setRangeText("{name}",t.selectionStart,t.selectionEnd,"end");t.focus();lim()};
-function aud(){var a=$("#aud");if(a.childNodes.length)return cnt();["invited","awaiting_contact","verified"].forEach(function(k){var l=el("label","chip"+(k==="verified"?" on":"")),i=el("input");i.type="checkbox";i.value=k;i.checked=k==="verified";i.onchange=function(){l.className="chip"+(i.checked?" on":"");cnt()};l.appendChild(i);l.appendChild(document.createTextNode(L[k]));a.appendChild(l)});$("#ja").onchange=cnt;$("#jb").onchange=cnt;lim();cnt()}
+var AUDL={invited:"دعوت‌شده",awaiting_contact:"منتظر شماره",verified:"احرازشده",access:"دارای دسترسی پلتفرم"};
+function aud(){var a=$("#aud");if(a.childNodes.length)return cnt();["access","verified","awaiting_contact","invited"].forEach(function(k){var l=el("label","chip"+(k==="verified"?" on":"")),i=el("input");i.type="checkbox";i.value=k;i.checked=k==="verified";i.onchange=function(){if(i.checked){$$("#aud input").forEach(function(o){if(o!==i&&((k==="access")!==(o.value==="access"))){o.checked=false;o.parentNode.className="chip"}})}l.className="chip"+(i.checked?" on":"");cnt()};l.appendChild(i);l.appendChild(document.createTextNode(AUDL[k]));a.appendChild(l)});$("#ja").onchange=cnt;$("#jb").onchange=cnt;lim();cnt()}
 function chosen(){return $$("#aud input:checked").map(function(x){return x.value})}
 function cnt(){api("/api/audience?statuses="+chosen().join(",")+"&after="+$("#ja").value+"&before="+$("#jb").value).then(function(d){$("#audn").textContent=d.total?"این پیام برای "+fa(d.total)+" نفر ارسال می‌شود.":"مخاطبی در این گروه یافت نشد."}).catch(function(){})}
 var cur=null;
@@ -890,14 +891,17 @@ $("#snd").onclick=function(){
  }).catch(function(e){m.textContent="";b.disabled=false;fail(e)});
 };
 var driving={};
-function drive(id){if(driving[id])return;driving[id]=true;(function loop(){api("/api/broadcasts/"+id+"/tick",{json:{}}).then(function(r){bl();if(r.done||r.stop){driving[id]=false;return}setTimeout(loop,(r.wait?r.wait*1000:900))}).catch(function(){driving[id]=false})})()}
+var ENG={bot_dispatcher:"صف اولویت‌دار ربات",admin_inline:"ارسال مستقیم پنل"};
+function drive(id){if(driving[id])return;driving[id]=true;var fails=0;(function loop(){api("/api/broadcasts/"+id+"/tick",{json:{}}).then(function(r){fails=0;if(r&&r.engine)lastEng[id]=r.engine;bl();if(r.done||r.stop){driving[id]=false;if(r.done)toast("ارسال همگانی #"+fa(id)+" تمام شد ✓");return}setTimeout(loop,Math.max(1,Math.min(60,r.wait||3))*1000)}).catch(function(e){if(++fails>=4){driving[id]=false;fail(e);return}setTimeout(loop,4000)})})()}
+var lastEng={};
 var BS={draft:"پیش‌نویس",scheduled:"زمان‌بندی‌شده",sending:"در حال ارسال",paused:"متوقف",done:"تمام‌شده",cancelled:"لغوشده"};
 function renderBroadcasts(d){
  if(!d)return;
  var l=$("#bl");l.textContent="";if(!d.rows||!d.rows.length)l.appendChild(el("div","card mu","هنوز پیامی ثبت نشده است."));
  (d.rows||[]).forEach(function(r){
   var c=r.counts||{},tot=0,k;for(k in c)tot+=c[k];var done=(c.sent||0)+(c.failed||0)+(c.blocked||0),x=el("div","bc"),bar=el("div","bar"),i=el("i");i.style.width=(tot?done/tot*100:0)+"%";bar.appendChild(i);
-  var t=el("div","row");t.appendChild(el("b","","#"+r.id+" "+r.body+(r.photo?" [تصویر]":"")));x.appendChild(t);x.appendChild(el("div","mu",(BS[r.status]||r.status)+(tot?" · "+fa(c.sent||0)+" موفق · "+fa(c.blocked||0)+" مسدود · "+fa(c.failed||0)+" خطا · "+fa(tot-done)+" مانده":"")));x.appendChild(bar);
+  var t=el("div","row");t.appendChild(el("b","","#"+r.id+" "+r.body+(r.photo?" [تصویر]":"")));x.appendChild(t);x.appendChild(el("div","mu",(BS[r.status]||r.status)+(tot?" · "+fa(Math.round(done/tot*100))+"٪ · "+fa(c.sent||0)+" موفق · "+fa(c.blocked||0)+" مسدود (ربات را بسته‌اند) · "+fa(c.failed||0)+" خطا · "+fa(tot-done)+" مانده":"")+(r.status==="sending"&&lastEng[r.id]?" · "+(ENG[lastEng[r.id]]||lastEng[r.id]):"")));x.appendChild(bar);
+  if(r.status==="sending"&&!driving[r.id])setTimeout(function(){drive(r.id)},50);
   var a=el("div","ba");function B(txt,fn,cls){var b=el("button",cls||"",txt);b.onclick=fn;a.appendChild(b)}
   if(r.status==="sending"){B("ادامه ارسال",function(){drive(r.id)},"p");B("توقف",function(){api("/api/broadcasts/"+r.id+"/pause",{json:{}}).then(bl)})}
   if(r.status==="paused")B("ادامه",function(){api("/api/broadcasts/"+r.id+"/resume",{json:{}}).then(function(){bl();drive(r.id)})},"p");

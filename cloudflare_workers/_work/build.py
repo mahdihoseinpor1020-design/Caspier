@@ -16,11 +16,17 @@ app = (
 )
 assert "`" not in app and "${" not in app, "backtick or ${ inside app2.html breaks String.raw embedding"
 
+engine = (W / "bc_engine.js").read_text(encoding="utf-8").rstrip("\n") + "\n"
+BC_START = "// ==== BC_ENGINE (generated from _work/bc_engine.js; do not edit here) ===="
+BC_END = "// ==== /BC_ENGINE ===="
+
 bot_src = (W / "bot.src.js").read_text(encoding="utf-8")
+for extra in ("learn_port.js", "bot.pro.js"):
+    bot_src = bot_src.rstrip("\n") + "\n\n" + (W / extra).read_text(encoding="utf-8")
 bot_out_dir = R / "2_bot_worker"
 bot_out_dir.mkdir(parents=True, exist_ok=True)
 (bot_out_dir / "index.js").write_text(
-    bot_src + "\nconst APP_HTML = String.raw`" + app + "`;\n",
+    bot_src + "\n" + BC_START + "\n" + engine + BC_END + "\n" + "\nconst APP_HTML = String.raw`" + app + "`;\n",
     encoding="utf-8",
 )
 (bot_out_dir / "app.html").write_text(app, encoding="utf-8")
@@ -33,6 +39,13 @@ admin_src = admin_path.read_text(encoding="utf-8")
 marker_start = "const HTML = String.raw`"
 a = admin_src.index(marker_start) + len(marker_start)
 b = admin_src.index("</html>", a) + len("</html>")
-admin_path.write_text(admin_src[:a] + ui.rstrip("\n") + admin_src[b:], encoding="utf-8")
+admin_src = admin_src[:a] + ui.rstrip("\n") + admin_src[b:]
+if BC_START in admin_src:
+    s0 = admin_src.index(BC_START)
+    s1 = admin_src.index(BC_END, s0) + len(BC_END)
+    admin_src = admin_src[:s0] + BC_START + "\n" + engine + BC_END + admin_src[s1:]
+else:
+    admin_src = admin_src.rstrip("\n") + "\n\n" + BC_START + "\n" + engine + BC_END + "\n"
+admin_path.write_text(admin_src, encoding="utf-8")
 
 print("built: 2_bot_worker/index.js, 2_bot_worker/app.html, 3_admin_worker/admin.js")
