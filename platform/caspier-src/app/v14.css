@@ -121,3 +121,15 @@ html[data-ui="13"] body .home-hero::before{inset-inline:calc(-1 * var(--gutter))
   --safe-l:max(env(safe-area-inset-left, 0px), var(--tg-safe-l, 0px));
   --safe-r:max(env(safe-area-inset-right, 0px), var(--tg-safe-r, 0px));
 }
+
+/* ---- coach mode chips: the selected one is a solid accent pill with white text (the glass layers used to paint it white on white),
+   on phones the row still scrolls sideways; the first chip starts fully inside the row. ---- */
+html[data-ui] body .coach-shell .coach-chips .chip.active,
+html[data-ui][data-glass="liquid"] body .coach-shell .coach-chips .chip.active{
+  background:var(--accent) !important; background-image:none !important; color:#fff !important; border-color:var(--accent) !important;
+}
+html body .coach-shell .coach-chips:not(.conf-chips){ scroll-snap-type:x proximity; }
+html body .coach-shell .coach-chips:not(.conf-chips) .chip{ scroll-snap-align:start; flex:0 0 auto; }
+/* streak chip before the first study day: a short invitation instead of «۰» */
+html body .streak-chip.is-start b{ font-size:var(--t-caption); white-space:nowrap; }
+html body .ring-label.is-start b{ font-size:var(--t-small); white-space:nowrap; }

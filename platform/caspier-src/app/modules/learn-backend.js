@@ -105,7 +105,8 @@
     [/^\/api\/progress\//, function () { return req('GET', '/api/learn/progress').then(strip); }],
     [/^\/api\/mistakes\//, function () { return req('GET', '/api/learn/mistakes').then(strip); }],
     [/^\/api\/session\/question$/, function (b) {
-      return req('POST', '/api/learn/question', { topic: b && b.topic || undefined, concept: b && b.concept || undefined }).then(strip); }],
+      /* an empty chapter is written + double-checked on the server first (can take ~a minute): wait up to 90 s */
+      return req('POST', '/api/learn/question', { topic: b && b.topic || undefined, concept: b && b.concept || undefined }, 90000).then(strip); }],
     [/^\/api\/session\/answer$/, function (b) {
       return req('POST', '/api/learn/answer', { questionId: b && b.questionId, pickedLetter: b && b.pickedLetter, confidence: b && b.confidence, elapsedMs: b && b.elapsedMs })
         .then(function (r) { adopt(r.state); remember(r.question); delete r.question; return strip(r); }); }],
@@ -124,7 +125,7 @@
     for (var i = 0; i < ROUTES.length; i++) if (ROUTES[i][0].test(clean)) return ROUTES[i][1](body);
     return Promise.reject(new Error('no route for ' + clean));
   }
-  function examStart(n, minutes) { return req('POST', '/api/learn/exam/start', { count: n, minutes: minutes }, 45000).then(strip); }
+  function examStart(n, minutes) { return req('POST', '/api/learn/exam/start', { count: n, minutes: minutes }, 90000).then(strip); }
   function examSubmit(id, answers) {
     return req('POST', '/api/learn/exam/submit', { examId: id, answers: answers }, 30000).then(function (r) {
       adopt(r.state); (r.items || []).forEach(remember); return strip(r);

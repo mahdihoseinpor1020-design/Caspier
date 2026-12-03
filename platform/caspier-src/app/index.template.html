@@ -2021,7 +2021,7 @@ details.q-why > summary:focus-visible{outline:2px solid var(--accent); outline-o
     <div class="topbar-inner">
       <div class="topbar-title" id="topbarTitle">خانه</div>
       <div class="topbar-right">
-        <div class="streak-chip">🔥 <b id="streakNum">۰</b> <span class="streak-word">روز پیاپی</span></div>
+        <div class="streak-chip is-start">🔥 <b id="streakNum">شروع کن</b> <span class="streak-word">روز پیاپی</span></div>
         <button class="avatar-btn" id="avatarBtn" data-on-click="goto('profile')" aria-label="پروفایل">?</button>
       </div>
     </div>
@@ -2107,7 +2107,7 @@ details.q-why > summary:focus-visible{outline:2px solid var(--accent); outline-o
                       <circle class="ring-track" cx="42" cy="42" r="34"/>
                       <circle class="ring-fill" id="ringFill" cx="42" cy="42" r="34"/>
                     </svg>
-                    <div class="ring-label"><b id="ringNum">۰</b><span>روز پیاپی</span></div>
+                    <div class="ring-label is-start"><b id="ringNum">روز اول</b><span>امروز شروع کن</span></div>
                   </div>
                   <div class="goal-body">
                     <div class="goal-head">
@@ -2511,8 +2511,8 @@ details.q-why > summary:focus-visible{outline:2px solid var(--accent); outline-o
     <div class="screen-inner">
       <div class="screen-head">
         <div class="back-btn" data-on-click="closeScreen('examScreen')" aria-label="بازگشت">‹</div>
-        <div class="screen-head-text"><div class="screen-title">شبیه‌سازی آزمون</div><div class="screen-sub" id="examSub">زیست‌شناسی · ۱۰ سوال</div></div>
-        <div class="timer-box" id="timerBox" style="display:none;">⏱ <span id="timerText">۲۰:۰۰</span></div>
+        <div class="screen-head-text"><div class="screen-title">شبیه‌سازی آزمون</div><div class="screen-sub" id="examSub"></div></div>
+        <div class="timer-box" id="timerBox" style="display:none;">⏱ <span id="timerText"></span></div>
       </div>
       <div class="screen-body">
 
@@ -2520,7 +2520,7 @@ details.q-why > summary:focus-visible{outline:2px solid var(--accent); outline-o
           <div class="exam-intro-card">
             <div class="stat-card" style="text-align:center; padding:var(--sp-6); border-radius:var(--r-lg);">
               <div style="font-size:var(--t-h2); font-weight:700; margin-bottom:8px;">آماده‌ای برای شروع؟</div>
-              <div style="font-size:var(--t-small); color:var(--text-dim);">۱۰ سوال · ۲۰ دقیقه · سطح دشواری مثل آزمون واقعی</div>
+              <div style="font-size:var(--t-small); color:var(--text-dim);" id="examIntroMeta">سطح دشواری مثل آزمون واقعی</div>
             </div>
             <div class="readiness-note" style="margin-top:16px;">سوال‌ها از همان بانک تمرین انتخاب می‌شن؛ نتیجه، زمان و تحلیل پایانی از پاسخ‌های واقعی خودت محاسبه می‌شه.</div>
             <button class="btn btn-primary btn-block" style="margin-top:20px;" id="startExamBtn" data-on-click="startExam()">شروع آزمون</button>

@@ -229,7 +229,11 @@ function renderTodayCard(data){
   const streak = (data.streak && data.streak.current) || 0;
   const ringPct = Math.min(1, streak / 7);
   ring.style.strokeDashoffset = String(214 - 214 * ringPct);
-  countUp(document.getElementById('ringNum'), streak);
+  const ringNum = document.getElementById('ringNum'), ringWord = ringNum && ringNum.nextElementSibling;
+  /* no streak yet: an invitation, not a «۰» */
+  if(ringNum && ringNum.parentElement) ringNum.parentElement.classList.toggle('is-start', streak === 0);
+  if(streak > 0){ countUp(ringNum, streak); if(ringWord) ringWord.textContent = 'روز پیاپی'; }
+  else { if(ringNum) ringNum.textContent = 'روز اول'; if(ringWord) ringWord.textContent = 'امروز شروع کن'; }
 
   const target = goalTarget();
   const done = (data.stats && data.stats.studyMinutes) || 0;
@@ -389,7 +393,9 @@ function renderHome(data){
     sub.textContent = 'من اینجام تا کمک کنم بهتر یاد بگیری، سریع‌تر پیشرفت کنی و به هدفت برسی.';
   }
 
-  document.getElementById('streakNum').textContent = toFa(data.streak.current);
+  const cur = (data.streak && data.streak.current) || 0, chip = document.querySelector('.streak-chip');
+  document.getElementById('streakNum').textContent = cur > 0 ? toFa(cur) : 'شروع کن';
+  if(chip){ chip.classList.toggle('is-start', cur === 0); chip.title = cur > 0 ? toFa(cur) + ' روز پیاپی' : 'امروز اولین روزت را بساز'; }
 
   const sideMinutes = document.getElementById('sideMinutes');
   if(sideMinutes){ if(data.stats.studyMinutes) countUp(sideMinutes, data.stats.studyMinutes, ' دقیقه'); else sideMinutes.textContent = '—'; }
@@ -646,8 +652,17 @@ window._qIndex = 1;
 /* live getters so the settings hub can change them mid-session */
 Object.defineProperty(window, 'SESSION_TOTAL', {get(){ return (window.CASPIER_SETTINGS && +window.CASPIER_SETTINGS.sessionLength) || 3; }});
 
+let QUESTION_LOADING = null;            /* one request at a time: a double tap never starts a second question (or a second generation job) */
+const FRESH_QUESTIONS_CAPTION = 'در حال ساختن سوال‌های تازه…';
 async function loadNextQuestion(onReady){
+  if(QUESTION_LOADING) return QUESTION_LOADING;
+  QUESTION_LOADING = loadNextQuestionOnce(onReady).finally(() => { QUESTION_LOADING = null; });
+  return QUESTION_LOADING;
+}
+async function loadNextQuestionOnce(onReady){
   beginThinking();
+  /* a slow answer means the server is writing fresh questions for an empty chapter: say so instead of a frozen spinner */
+  const slow = setTimeout(() => { const cap = document.querySelector('#options .cs-caption'); if(cap) cap.textContent = FRESH_QUESTIONS_CAPTION; }, 4000);
   try{
     const body = { name: USER_NAME };
     if(window._sessionTopic) body.topic = window._sessionTopic;
@@ -666,6 +681,7 @@ async function loadNextQuestion(onReady){
     document.getElementById('options').innerHTML =
       '<div class="readiness-note">سوال آماده نشد. <b style="cursor:pointer;color:var(--accent)" data-on-click="showQuestionLoading();loadNextQuestion()">تلاش دوباره</b></div>';
   } finally {
+    clearTimeout(slow);
     endThinking();
   }
 }
@@ -1471,7 +1487,11 @@ function resetExamScreen(){
   EXAM = null;
   examState('examIntro');
   document.getElementById('timerBox').style.display = 'none';
+  /* everything on the intro comes from the student's own settings (length, minutes) and exam goal (subject) */
+  const minutes = (window.CASPIER_SETTINGS && +window.CASPIER_SETTINGS.examMinutes) || 20;
   document.getElementById('examSub').textContent = (HOME && HOME.subject ? HOME.subject : 'کنکور تجربی') + ' · ' + toFa(EXAM_LEN) + ' سوال';
+  const meta = document.getElementById('examIntroMeta');
+  if(meta) meta.textContent = toFa(EXAM_LEN) + ' سوال · ' + toFa(minutes) + ' دقیقه · سطح دشواری مثل آزمون واقعی';
 }
 
 async function startExam(){
@@ -1481,6 +1501,7 @@ async function startExam(){
   document.getElementById('examLoading').innerHTML =
     csLoaderHTML('is-lg', 'در حال چیدن ' + toFa(EXAM_LEN) + ' سوال متناسب با سطح تو…');
   beginThinking();
+  const slowExam = setTimeout(() => { const cap = document.querySelector('#examLoading .cs-caption'); if(cap && EXAM === null) cap.textContent = FRESH_QUESTIONS_CAPTION; }, 4000);
   try{
     /* the set is weighted by topic weakness («متناسب با سطح تو»). Online: chosen from the server bank, answers stay on the server. */
     const minutes = (window.CASPIER_SETTINGS && +window.CASPIER_SETTINGS.examMinutes) || 20;
@@ -1499,6 +1520,7 @@ async function startExam(){
     examState('examIntro');
     showToast((err && err.userMessage) || 'آزمون ساخته نشد — دوباره امتحان کن', 2800);
   } finally {
+    clearTimeout(slowExam);
     endThinking();
     document.getElementById('examLoading').innerHTML = '';
     if(btn){ btn.disabled = false; btn.textContent = 'شروع آزمون'; }

@@ -263,6 +263,7 @@ function createApp(deps = {}) {
   /* ----- live settings: changed from the admin bot, cached ~15 s per isolate, env var as the fallback ----- */
   const MODES = ['open', 'waitlist', 'closed'];
   let settingsCache = { t: 0, v: null };
+  let healthBankCache = null;                                              /* /api/health learn.bank, one minute */
   async function settings(env, db) {
     const ttl = deps.settingsTtl === undefined ? 15000 : deps.settingsTtl, now = Date.now();
     if (!settingsCache.v || now - settingsCache.t >= ttl) {
@@ -669,6 +670,19 @@ function createApp(deps = {}) {
       return new Response(res.body, { status: res.status, statusText: res.statusText, headers: h });
     }
 
+    /* questions in the bank per subject (+ total), cached a minute per isolate; null when the database does not answer */
+    async function healthBank(env) {
+      if (healthBankCache && Date.now() - healthBankCache.at < 60000) return healthBankCache.v;
+      let v = null;
+      try {
+        const db = makeDb(env); await limit(db, 'health:bank', 60, 30);
+        const counts = (await db.rpc('learn_bank_counts', {})) || {};
+        v = { total: 0 }; for (const k of Object.keys(LEARN_SUBJECTS)) v[k] = 0;
+        for (const [id, n] of Object.entries(counts)) { const t = LEARN_TOPIC_BY_ID.get(id); if (!t) continue; v[t.subject] += n | 0; v.total += n | 0; }
+      } catch (e) { v = null; }
+      healthBankCache = { at: Date.now(), v };
+      return v;
+    }
     if (method === 'GET' && path === '/api/health') {
       const sms = providers[env.SMS_PROVIDER || 'mock']; const ai = pickAi(env, aiProviders);
       const out = {
@@ -683,6 +697,7 @@ function createApp(deps = {}) {
           upstreamEgress: egressMode(env),
         },
       };
+      if (env.SUPABASE_URL && env.SUPABASE_SECRET_KEY) out.config.learn.bank = await healthBank(env);
       if (url.searchParams.get('ai') === '1') out.ai = await geminiProbe(env, fetchImpl, request);
       if (url.searchParams.get('deep') === '1') {
         try { const db = makeDb(env); await limit(db, 'health:' + (await hmacHex(secret(env), 'ip|' + clientIp(request))), 60, 20); await db.rpc('ping', {}); out.database = 'reachable'; }

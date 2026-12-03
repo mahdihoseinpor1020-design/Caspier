@@ -391,23 +391,27 @@ function createLearn({ fetchImpl, log, limit, aiCore, aiFail }) {
     }
     throw new HttpError(409, 'busy', { message: LEARN_MSG.busy });
   }
-  const inFlight = new Set();                                            // one generation per topic per isolate
+  const inFlight = new Map();                                            // topic id → the running generation (one per topic per isolate)
   async function ensurePool(env, db, topic, opts = {}) {
     const c = learnCfg(env);
-    if (!geminiKey(env) || c.genDaily <= 0 || inFlight.has(topic.id)) return { ok: false, skipped: true };
-    try {
-      await limit(db, 'learn:gen:t:' + topic.id, 120, 1);                    // one batch per topic per two minutes, across isolates
-      await limit(db, 'learn:gen:min', 60, c.genRpm);                        // Gemini free tier: a few requests a minute
-      await limit(db, 'learn:gen:day', 86400, c.genDaily);
-      await limit(db, 'ai:all', 86400, cfg(env).aiGlobal);
-    } catch (e) { return { ok: false, skipped: true, reason: 'budget' }; }
-    inFlight.add(topic.id);
-    try {
-      const cands = await db.rpc('learn_bank_candidates', { topic_ids: [topic.id], limit: 40 }).catch(() => []);
-      const avoid = [...new Set((Array.isArray(cands) ? cands : []).map((x) => x.concept))];
-      return await learnGenerateBatch({ env, db, fetchImpl, log, topic, n: c.batch, avoidConcepts: avoid });
-    } catch (e) { log('learn_gen_error', { topic: topic.id, kind: (e && e.name) || 'Error' }); return { ok: false, error: 'exception' }; }
-    finally { inFlight.delete(topic.id); }
+    if (!geminiKey(env) || c.genDaily <= 0) return { ok: false, skipped: true };
+    /* a second request for the same topic never starts a second job: a waiting (sync) caller joins the running one */
+    if (inFlight.has(topic.id)) return opts.sync ? inFlight.get(topic.id).catch(() => ({ ok: false, error: 'exception' })) : { ok: false, skipped: true, reason: 'running' };
+    const job = (async () => {
+      try {
+        await limit(db, 'learn:gen:t:' + topic.id, 120, 1);                  // one batch per topic per two minutes, across isolates
+        await limit(db, 'learn:gen:min', 60, c.genRpm);                      // Gemini free tier: a few requests a minute
+        await limit(db, 'learn:gen:day', 86400, c.genDaily);
+        await limit(db, 'ai:all', 86400, cfg(env).aiGlobal);
+      } catch (e) { return { ok: false, skipped: true, reason: 'budget' }; }
+      try {
+        const cands = await db.rpc('learn_bank_candidates', { topic_ids: [topic.id], limit: 40 }).catch(() => []);
+        const avoid = [...new Set((Array.isArray(cands) ? cands : []).map((x) => x.concept))];
+        return await learnGenerateBatch({ env, db, fetchImpl, log, topic, n: c.batch, avoidConcepts: avoid });
+      } catch (e) { log('learn_gen_error', { topic: topic.id, kind: (e && e.name) || 'Error' }); return { ok: false, error: 'exception' }; }
+    })();
+    inFlight.set(topic.id, job);
+    try { return await job; } finally { inFlight.delete(topic.id); }
   }
   /* fill the emptiest topics (scheduled / traffic top-up) */
   async function topup(env, db, batches = 1, subjects) {

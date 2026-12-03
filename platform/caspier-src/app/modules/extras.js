@@ -173,7 +173,6 @@ body.motion-still .rank-bar i{animation:none;}
   /* --------------------------------------------------------------- DOM */
   var TABS = [
     ['set',   'تنظیمات'],
-    ['diag',  'تشخیص دستگاه'],
     ['gal',   'انیمیشن‌ها'],
     ['fc',    'فلش‌کارت'],
     ['cal',   'تقویم و نشان‌ها'],
@@ -523,7 +522,7 @@ body.motion-still .rank-bar i{animation:none;}
             + '<div class="cs-host" data-beat="' + KSafe.id(n) + '" role="img" aria-label="' + KSafe.esc(f[0]) + '"></div></div>'
             + '<div class="gal-name">' + KSafe.esc(f[0]) + '</div><div class="gal-meta">' + KSafe.esc(f[1]) + '</div></div>';
         }).join('')
-      + '</div><div class="set-note">همه‌ی این‌ها یک حلقه‌ی رندر مشترک دارند و وقتی از دید خارج شوند خودشان متوقف می‌شوند — به همین دلیل شش‌تایی هم فریم‌ریت را پایین نمی‌آورد. عدد زنده‌اش را در تب «تشخیص دستگاه» ببین.</div></div>';
+      + '</div><div class="set-note">همه‌ی این‌ها یک حلقه‌ی رندر مشترک دارند و وقتی از دید خارج شوند خودشان متوقف می‌شوند — به همین دلیل شش‌تایی هم فریم‌ریت را پایین نمی‌آورد.</div></div>';
     if (typeof window.mountCsHosts === 'function') window.mountCsHosts(el('pane-gal'));
   }
 

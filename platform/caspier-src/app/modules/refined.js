@@ -186,7 +186,7 @@
     var live=s.adaptive&&s.adaptive.attempts;
     var liveCount=Array.isArray(live)?live.length:0;
     var avg=m.length?Math.round(m.reduce(function(a,b){return a+b[1];},0)/m.length):0;
-    hero.innerHTML='<div class="atlas-lead"><span class="atlas-eyebrow">اطلس یادگیری</span><h1>پیشرفت، نه فقط درصد.</h1><p>'+ (liveCount?'هر پاسخ، مسیر بعدی را روشن‌تر می‌کند.':'از چند پاسخ خودت شروع کن؛ نقشه با نتیجه‌ی تمرین‌های واقعی‌ات ساخته می‌شود.')+'</p><div class="atlas-evidence">داده‌ی این دستگاه · '+fa(total)+' پاسخ ثبت‌شده</div></div>'+
+    hero.innerHTML='<div class="atlas-lead"><span class="atlas-eyebrow">اطلس یادگیری</span><h1>پیشرفت، نه فقط درصد.</h1><p>'+ (liveCount?'هر پاسخ، مسیر بعدی را روشن‌تر می‌کند.':'از چند پاسخ خودت شروع کن؛ نقشه با نتیجه‌ی تمرین‌های واقعی‌ات ساخته می‌شود.')+'</p><div class="atlas-evidence">'+(total?'از پاسخ‌های واقعی خودت · '+fa(total)+' پاسخ ثبت‌شده':'هنوز پاسخی ثبت نشده')+'</div></div>'+
       '<div class="atlas-arc" style="--arc:'+K.pct(avg)+'"><svg viewBox="0 0 180 180" aria-hidden="true"><circle class="arc-track" cx="90" cy="90" r="74"/><circle class="arc-fill" cx="90" cy="90" r="74" pathLength="100" stroke-dasharray="'+K.pct(avg)+' 100"/></svg><div><strong>'+fa(avg)+'<small>٪</small></strong><span>میانگین تسلط مباحث</span></div></div>';
     D.getElementById('atlasStats').innerHTML='<div><span>دقت کلی</span><strong>'+fa(acc)+'<small>٪</small></strong></div><div><span>زمان ثبت‌شده</span><strong>'+fa(s.studyMinutes||0)+'<small>دقیقه</small></strong></div><div><span>پیوستگی فعلی</span><strong>'+fa(s.streak&&s.streak.current||0)+'<small>روز</small></strong></div>';
     var next=D.getElementById('atlasNext'), topic=m[0]&&m[0][0];

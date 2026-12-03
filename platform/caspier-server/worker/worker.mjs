@@ -2373,23 +2373,27 @@ function createLearn({ fetchImpl, log, limit, aiCore, aiFail }) {
     }
     throw new HttpError(409, 'busy', { message: LEARN_MSG.busy });
   }
-  const inFlight = new Set();                                            // one generation per topic per isolate
+  const inFlight = new Map();                                            // topic id → the running generation (one per topic per isolate)
   async function ensurePool(env, db, topic, opts = {}) {
     const c = learnCfg(env);
-    if (!geminiKey(env) || c.genDaily <= 0 || inFlight.has(topic.id)) return { ok: false, skipped: true };
-    try {
-      await limit(db, 'learn:gen:t:' + topic.id, 120, 1);                    // one batch per topic per two minutes, across isolates
-      await limit(db, 'learn:gen:min', 60, c.genRpm);                        // Gemini free tier: a few requests a minute
-      await limit(db, 'learn:gen:day', 86400, c.genDaily);
-      await limit(db, 'ai:all', 86400, cfg(env).aiGlobal);
-    } catch (e) { return { ok: false, skipped: true, reason: 'budget' }; }
-    inFlight.add(topic.id);
-    try {
-      const cands = await db.rpc('learn_bank_candidates', { topic_ids: [topic.id], limit: 40 }).catch(() => []);
-      const avoid = [...new Set((Array.isArray(cands) ? cands : []).map((x) => x.concept))];
-      return await learnGenerateBatch({ env, db, fetchImpl, log, topic, n: c.batch, avoidConcepts: avoid });
-    } catch (e) { log('learn_gen_error', { topic: topic.id, kind: (e && e.name) || 'Error' }); return { ok: false, error: 'exception' }; }
-    finally { inFlight.delete(topic.id); }
+    if (!geminiKey(env) || c.genDaily <= 0) return { ok: false, skipped: true };
+    /* a second request for the same topic never starts a second job: a waiting (sync) caller joins the running one */
+    if (inFlight.has(topic.id)) return opts.sync ? inFlight.get(topic.id).catch(() => ({ ok: false, error: 'exception' })) : { ok: false, skipped: true, reason: 'running' };
+    const job = (async () => {
+      try {
+        await limit(db, 'learn:gen:t:' + topic.id, 120, 1);                  // one batch per topic per two minutes, across isolates
+        await limit(db, 'learn:gen:min', 60, c.genRpm);                      // Gemini free tier: a few requests a minute
+        await limit(db, 'learn:gen:day', 86400, c.genDaily);
+        await limit(db, 'ai:all', 86400, cfg(env).aiGlobal);
+      } catch (e) { return { ok: false, skipped: true, reason: 'budget' }; }
+      try {
+        const cands = await db.rpc('learn_bank_candidates', { topic_ids: [topic.id], limit: 40 }).catch(() => []);
+        const avoid = [...new Set((Array.isArray(cands) ? cands : []).map((x) => x.concept))];
+        return await learnGenerateBatch({ env, db, fetchImpl, log, topic, n: c.batch, avoidConcepts: avoid });
+      } catch (e) { log('learn_gen_error', { topic: topic.id, kind: (e && e.name) || 'Error' }); return { ok: false, error: 'exception' }; }
+    })();
+    inFlight.set(topic.id, job);
+    try { return await job; } finally { inFlight.delete(topic.id); }
   }
   /* fill the emptiest topics (scheduled / traffic top-up) */
   async function topup(env, db, batches = 1, subjects) {
@@ -2735,6 +2739,7 @@ function createApp(deps = {}) {
   /* ----- live settings: changed from the admin bot, cached ~15 s per isolate, env var as the fallback ----- */
   const MODES = ['open', 'waitlist', 'closed'];
   let settingsCache = { t: 0, v: null };
+  let healthBankCache = null;                                              /* /api/health learn.bank, one minute */
   async function settings(env, db) {
     const ttl = deps.settingsTtl === undefined ? 15000 : deps.settingsTtl, now = Date.now();
     if (!settingsCache.v || now - settingsCache.t >= ttl) {
@@ -3141,6 +3146,19 @@ function createApp(deps = {}) {
       return new Response(res.body, { status: res.status, statusText: res.statusText, headers: h });
     }
 
+    /* questions in the bank per subject (+ total), cached a minute per isolate; null when the database does not answer */
+    async function healthBank(env) {
+      if (healthBankCache && Date.now() - healthBankCache.at < 60000) return healthBankCache.v;
+      let v = null;
+      try {
+        const db = makeDb(env); await limit(db, 'health:bank', 60, 30);
+        const counts = (await db.rpc('learn_bank_counts', {})) || {};
+        v = { total: 0 }; for (const k of Object.keys(LEARN_SUBJECTS)) v[k] = 0;
+        for (const [id, n] of Object.entries(counts)) { const t = LEARN_TOPIC_BY_ID.get(id); if (!t) continue; v[t.subject] += n | 0; v.total += n | 0; }
+      } catch (e) { v = null; }
+      healthBankCache = { at: Date.now(), v };
+      return v;
+    }
     if (method === 'GET' && path === '/api/health') {
       const sms = providers[env.SMS_PROVIDER || 'mock']; const ai = pickAi(env, aiProviders);
       const out = {
@@ -3155,6 +3173,7 @@ function createApp(deps = {}) {
           upstreamEgress: egressMode(env),
         },
       };
+      if (env.SUPABASE_URL && env.SUPABASE_SECRET_KEY) out.config.learn.bank = await healthBank(env);
       if (url.searchParams.get('ai') === '1') out.ai = await geminiProbe(env, fetchImpl, request);
       if (url.searchParams.get('deep') === '1') {
         try { const db = makeDb(env); await limit(db, 'health:' + (await hmacHex(secret(env), 'ip|' + clientIp(request))), 60, 20); await db.rpc('ping', {}); out.database = 'reachable'; }
