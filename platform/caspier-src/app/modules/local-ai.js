@@ -8,7 +8,7 @@
       lookup table: normalise → classify intent → extract entities →
       retrieve from the learner model → compose with slot filling and
       anti-repetition → emit a signal trace. Every number it says comes
-      from DEMO.state / DEMO.bank, never from a template constant.
+      from CaspierData.state / CaspierData.bank, never from a template constant.
 
    2. TURBO (opt-in, may fail). A WebGPU-hosted small language model.
       It is OFF by default, it probes for real hardware support before
@@ -85,11 +85,11 @@
   /* every topic carries its real mastery percentage, so a matched entity is
      immediately usable in the answer without a second lookup */
   function topics() {
-    var m = (window.DEMO && window.DEMO.state && window.DEMO.state.mastery) || {};
+    var m = (window.CaspierData && window.CaspierData.state && window.CaspierData.state.mastery) || {};
     var out = [], k;
     for (k in m) if (Object.prototype.hasOwnProperty.call(m, k)) out.push({ name: k, value: m[k] });
-    if (!out.length && window.DEMO && window.DEMO.topics) {
-      out = window.DEMO.topics.map(function (n) { return { name: n, value: null }; });
+    if (!out.length && window.CaspierData && window.CaspierData.topics) {
+      out = window.CaspierData.topics.map(function (n) { return { name: n, value: null }; });
     }
     return out;
   }
@@ -112,7 +112,7 @@
 
   /* -------------------------------------------------- the learner model */
   function learner() {
-    var st = (window.DEMO && window.DEMO.state) ? window.DEMO.state : {};
+    var st = (window.CaspierData && window.CaspierData.state) ? window.CaspierData.state : {};
 
     /* mastery arrives as a { topicName: percent } map — turn it into a
        sorted array so "weakest first" is a real ranking, not a guess */
@@ -249,7 +249,7 @@
            Context Fabric — the question the student actually just answered —
            instead of answering with generic patterns. */
         var la = (window.ContextFabric && ContextFabric.get('lastAnswer')) || null;
-        var bq = la && window.DEMO && DEMO.bank ? DEMO.bank.filter(function (x) { return x.id === la.bankId; })[0] : null;
+        var bq = la && window.CaspierData && CaspierData.bank ? CaspierData.bank.filter(function (x) { return x.id === la.bankId; })[0] : null;
         if (la && bq) {
           var optText = function (letter) { var o = bq.options.filter(function (x) { return x.letter === letter; })[0]; return o ? o.text : ''; };
           trace.push({ k: 'مرجعِ «این»', v: 'آخرین سؤالِ جواب‌داده‌شده: ' + bq.conceptTag + ' (' + bq.topic + ')' });
@@ -589,9 +589,9 @@
     if (!turbo.ready || !allowed) return Promise.resolve(local);
 
     var L = learner();
-    var st = (window.DEMO && window.DEMO.state) || {};
+    var st = (window.CaspierData && window.CaspierData.state) || {};
     var weakName = nameOf(L.weakest);
-    /* Every number handed to the model comes from DEMO.state, so the model is
+    /* Every number handed to the model comes from CaspierData.state, so the model is
        rephrasing real figures rather than inventing them. */
     var facts = [];
     if (L.accuracy) facts.push('دقت کل: ' + L.accuracy + ' درصد');

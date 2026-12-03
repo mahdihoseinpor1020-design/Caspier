@@ -1,0 +1,68 @@
+name: Learning bank top-up (Gemini, scheduled)
+
+# Every 6 hours, ask the live learning platform to generate + verify a few new Konkur Tajrobi questions for the
+# thinnest chapters (POST /api/learn/topup). The call is signed with HMAC-SHA256(APP_SECRET, "learn-topup|<unix ts>")
+# in x-caspier-learn-sig, with the timestamp in x-caspier-learn-ts (the server rejects anything older than 5 minutes).
+# Free: GitHub Actions cron + the free Gemini tier; the server caps how many batches it runs per call and per 10 minutes.
+# If APP_SECRET is not set (or the platform is not deployed yet) the job only leaves a notice; it never fails the repo.
+
+on:
+  schedule:
+    - cron: "17 */6 * * *"
+  workflow_dispatch:
+    inputs:
+      batches:
+        description: "Batches to generate (1-3)"
+        required: false
+        default: "2"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: learn-topup
+  cancel-in-progress: false
+
+jobs:
+  topup:
+    name: Top up the question bank
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Call /api/learn/topup
+        env:
+          APP_SECRET: ${{ secrets.APP_SECRET }}
+          PLATFORM_URL: ${{ secrets.PLATFORM_URL }}
+          BATCHES: ${{ github.event.inputs.batches || '2' }}
+        run: |
+          if [ -z "$APP_SECRET" ]; then
+            echo "::notice::APP_SECRET is not set in repository secrets: skipping the question-bank top-up."
+            exit 0
+          fi
+          BASE="${PLATFORM_URL:-https://caspier-platform.pages.dev}"
+          BASE="${BASE%/}"
+          case "$BATCHES" in 1|2|3) ;; *) BATCHES=2 ;; esac
+          TS="$(date +%s)"
+          SIG="$(printf 'learn-topup|%s' "$TS" | openssl dgst -sha256 -hmac "$APP_SECRET" -r | cut -d' ' -f1)"
+          CODE="$(curl -sS -o /tmp/topup.json -w '%{http_code}' --max-time 120 \
+            -X POST "$BASE/api/learn/topup" \
+            -H 'content-type: application/json' \
+            -H "x-caspier-learn-ts: $TS" \
+            -H "x-caspier-learn-sig: $SIG" \
+            --data "{\"batches\":$BATCHES}" || echo 000)"
+          echo "HTTP $CODE"
+          # the response holds only chapter titles and counts (no secrets)
+          head -c 2000 /tmp/topup.json 2>/dev/null || true; echo
+          {
+            echo "### Learning bank top-up"
+            echo "- Platform: $BASE"
+            echo "- HTTP status: $CODE"
+          } >> "$GITHUB_STEP_SUMMARY"
+          case "$CODE" in
+            200) ;;
+            401) echo "::warning::Top-up refused (401): APP_SECRET in GitHub differs from the platform's APP_SECRET, or the runner clock is off." ;;
+            429) echo "::notice::Top-up rate-limited (429): the server already ran its quota in this window." ;;
+            503) echo "::notice::Platform not configured yet (503): database or APP_SECRET missing on the platform." ;;
+            *) echo "::warning::Top-up did not complete (HTTP $CODE)." ;;
+          esac
+          exit 0

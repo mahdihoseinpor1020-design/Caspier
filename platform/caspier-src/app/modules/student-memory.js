@@ -31,7 +31,7 @@
     return { v: 1, first: 0, last: 0, sessions: 0, turns: 0, pref: {}, topics: {}, struggles: {}, mood: [], goals: [] };
   }
   function now() { return Date.now(); }
-  function S() { return root.DEMO && root.DEMO.state ? root.DEMO.state : null; }
+  function S() { return root.CaspierData && root.CaspierData.state ? root.CaspierData.state : null; }
   function numerals() { try { return root.Settings && root.Settings.get('numerals') === 'en' ? 'en' : 'fa'; } catch (e) { return 'fa'; } }
   function fa(n) { var s = String(n); return numerals() === 'en' ? s : s.replace(/[0-9]/g, function (d) { return '۰۱۲۳۴۵۶۷۸۹'[+d]; }); }
   function pct(x) { return fa(Math.round(x * 100)) + '٪'; }

@@ -2306,7 +2306,7 @@ details.q-why > summary:focus-visible{outline:2px solid var(--accent); outline-o
             </section>
 
             <div class="profile-hero-wrap">
-              <div class="beta-note">نسخه‌ی بتا ۰.۱ — خانه، تمرین، کاسپیر، آزمایشگاه اشتباهات و پیشرفت روی داده‌ی واقعی‌ات کار می‌کنن. برنامه‌ی مطالعه، شبیه‌سازی آزمون و حالت المپیاد هنوز نمایشی‌اند.</div>
+              <div class="beta-note"><!--@offline-only-->نسخه‌ی بتا ۰.۱ — خانه، تمرین، کاسپیر، آزمایشگاه اشتباهات و پیشرفت روی داده‌ی واقعی‌ات کار می‌کنن. برنامه‌ی مطالعه، شبیه‌سازی آزمون و حالت المپیاد هنوز نمایشی‌اند.<!--@end-offline-only--><!--@online-only نسخه‌ی بتا ۰.۱ — بانک سؤال کنکور تجربی، تصحیح پاسخ‌ها و آزمون‌های زمان‌دار (با نمره‌ی منفی) روی سرور و با داده‌ی واقعی حسابت کار می‌کنن. برنامه‌ی مطالعه و حالت المپیاد هنوز در حال ساخت‌اند.--></div>
             </div>
           </div>
         </div>
@@ -2459,7 +2459,7 @@ details.q-why > summary:focus-visible{outline:2px solid var(--accent); outline-o
 
       <div class="btn-row">
         <button class="btn btn-primary" data-on-click="closeSheet('premiumModal'); premiumBuy();">شروع اشتراک</button>
-        <button class="btn btn-ghost" data-on-click="premiumGhost()">فقط نمایش دمو</button>
+        <!--@offline-only--><button class="btn btn-ghost" data-on-click="premiumGhost()">فقط نمایش دمو</button><!--@end-offline-only-->
       </div>
     </div>
   </div>
@@ -2629,7 +2629,7 @@ var demoStore = window.CaspierStore ? window.CaspierStore.kv : (function(){
     ['logo.js',           'CaspierLogo'],
     ['local-ai.js',       'LocalAI'],
     ['extras.js',         'Tools'],
-    ['demo-backend.js',   'DEMO'],
+    ['demo-backend.js',   'CaspierData'],
     ['options.js',        'CaspierOptions'],
     ['glass.js',          'LiquidGlass'],
     ['caspier-store.js',    'CaspierStore'],

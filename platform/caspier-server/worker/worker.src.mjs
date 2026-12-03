@@ -14,6 +14,9 @@
      GET  /api/panel          PUT /api/panel      the student's panel (what the bot reads and edits)
      POST /api/telegram/webhook                    Telegram -> bot (secret header checked)
      GET  /setup              POST /api/telegram/setup     one-time bot setup page (needs SETUP_TOKEN)
+     GET  /api/learn/state|home|progress|mistakes|exams|exam/{id}   POST /api/learn/question|answer|coach|exam/start|exam/submit|correct-mistake|profile/*
+                                                   the real learning core (parts/57-learn.mjs): session + live access on every call
+     POST /api/learn/topup                         scheduled bank top-up (HMAC of APP_SECRET, no session)
 
    Secrets (Pages -> Settings -> Variables and Secrets), NAMES only here:
      SUPABASE_URL  SUPABASE_SECRET_KEY  APP_SECRET            (required for login / sync / quotas)
@@ -220,6 +223,7 @@ const timeout = (ms) => { const c = new AbortController(); const t = setTimeout(
 //#include parts/47-broadcast.mjs
 //#include parts/50-bot.mjs
 //#include parts/55-caspier.mjs
+//#include parts/57-learn.mjs
 //#include parts/60-setup.mjs
 
 /* =================================================================== the app */
@@ -490,6 +494,19 @@ function createApp(deps = {}) {
   }
 
   const bot = createBot({ fetchImpl, log, sleep, settings, setSetting, aiRun: aiCore });
+  const learn = createLearn({ fetchImpl, log, limit, aiCore, aiFail });
+
+  /* scheduled top-up of the question bank (GitHub Actions cron or any caller that knows APP_SECRET): x-caspier-learn-ts + x-caspier-learn-sig */
+  async function learnTopupRoute(request, env, ctx) {
+    if (!dbConfigured(env)) throw new HttpError(503, 'not_configured');
+    const sec = secret(env), ts = request.headers.get('x-caspier-learn-ts') || '', sig = request.headers.get('x-caspier-learn-sig') || '';
+    if (!/^\d{9,11}$/.test(ts) || Math.abs(Date.now() / 1000 - Number(ts)) > 300 || !safeEqual(sig, await hmacHex(sec, 'learn-topup|' + ts))) throw new HttpError(401, 'unauthorized');
+    const body = await readJson(request, 512).catch(() => ({}));
+    const db = makeDb(env);
+    await limit(db, 'learn:topup', 600, 6);
+    const done = await learn.topup(env, db, int(body.batches, 1, 1, 3));
+    return json(200, { ok: true, batches: done.map((d) => ({ topic: d.topic, before: d.before, inserted: d.inserted || 0, skipped: !!d.skipped, error: d.error || null })) });
+  }
 
   /* ----- sync ----- */
   const depth = (v, d = 0) => (d > 8 ? 99 : v && typeof v === 'object' ? Math.max(0, ...Object.values(v).map((x) => depth(x, d + 1))) + 1 : 0);
@@ -660,6 +677,7 @@ function createApp(deps = {}) {
           ai: { provider: ai ? ai.name : null, configured: !!ai && ai.missing.length === 0 },
           testPhonesEnabled: String(env.ALLOW_TEST_PHONES) === '1' && !!env.TEST_PHONES,
           telegram: { configured: tgConfigured(env), admins: adminIds(env).size, setupOpen: !!env.SETUP_TOKEN },
+          learn: { topics: LEARN_TOPICS.length, generator: !!geminiKey(env) },
         },
       };
       if (url.searchParams.get('deep') === '1') {
@@ -680,6 +698,7 @@ function createApp(deps = {}) {
     /* Telegram calls the webhook without an Origin header, so it is answered before the same-origin rule below. It proves itself with a secret header instead. */
     if (method === 'POST' && path === '/api/telegram/webhook') return telegramWebhook(request, env, url, ctx);
     if (method === 'POST' && path === '/api/telegram/bc-tick') return bcTickRoute(request, env, url, ctx);      /* server-to-server, proves itself with an HMAC header */
+    if (method === 'POST' && path === '/api/learn/topup') return learnTopupRoute(request, env, ctx);            /* server-to-server (cron), HMAC header */
 
     if (method !== 'GET' && method !== 'HEAD') {
       if (!originOk(request, env, url)) throw new HttpError(403, 'bad_origin');
@@ -797,6 +816,15 @@ function createApp(deps = {}) {
       const body = await readJson(request, 24 * 1024);
       return json(200, await aiChat(request, env, db, body));
     }
+    /* ---- the learning core: every route needs a session AND live access (no access => 403 not_approved), mutating ones a CSRF token ---- */
+    if (path.startsWith('/api/learn/')) {
+      const mutating = method !== 'GET' && method !== 'HEAD';
+      const s = await requireAuth(request, env, db, url, mutating); await requireApproved(env, db, s);
+      const ih = await hmacHex(secret(env), 'ip|' + clientIp(request));
+      const out = await learn.route({ method, path, url, request, env, db, s, ctx, readJson, ih });
+      if (out === undefined) throw new HttpError(404, 'not_found');
+      return json(200, out);
+    }
     /* ---- bridged platform: premium (Telegram Stars), medals, voice, admin kill switch. Every route: session + LIVE access. ---- */
     if (method === 'GET' && path === '/api/premium') {
       const s = await requireAuth(request, env, db, url, false); await requireApproved(env, db, s);
@@ -871,7 +899,7 @@ function createApp(deps = {}) {
       /* Cloudflare Pages has no timer, so housekeeping rides on real traffic: about one POST in 400 also clears expired codes, sessions and counters
          (the function is idempotent and cheap). Failure is ignored; the optional pg_cron script in db/ does the same on a schedule. */
       if (ctx && typeof ctx.waitUntil === 'function' && request.method === 'POST' && dbConfigured(env) && randomInt(400) === 0) {
-        try { ctx.waitUntil(makeDb(env).rpc('purge_expired', {}).catch(() => null)); ctx.waitUntil(makeDb(env).rpc('admin_bc_purge', {}).catch(() => null)); } catch (e) { /* housekeeping only */ }
+        try { ctx.waitUntil(makeDb(env).rpc('purge_expired', {}).catch(() => null)); ctx.waitUntil(makeDb(env).rpc('admin_bc_purge', {}).catch(() => null)); ctx.waitUntil(makeDb(env).rpc('learn_purge', {}).catch(() => null)); } catch (e) { /* housekeeping only */ }
       }
       try { return await handle(request, env, ctx); }
       catch (e) {
@@ -885,5 +913,5 @@ function createApp(deps = {}) {
 
 const app = createApp();
 export default { fetch: (request, env, ctx) => app.fetch(request, env, ctx) };
-export { CASPIER_MEDALS, medalView, trialDaysFor, premiumPayload, parsePremiumPayload, invoiceSlug, pcmToWavB64, bridged, legacyStandalone, STARS, geminiVoice, bcParseMessage, bcParseFilterText, bcCleanFilter, bcDescribe, bcRender, bcClassify, bcView, createBroadcaster, createBroadcastConsole, BC_CFG, brainRoute, brainNorm, createApp, normalizePhone, cfg, VERSION, deid, cleanText, deviceLabel, toJalali, fromJalali, jalaliLabel, parseDateFa, daysUntil, tehranToday, validIso,
+export { LEARN_TOPICS, LEARN_SUBJECTS, LEARN_LETTERS, learnNorm, learnStemHash, learnValidate, learnState, learnApply, learnScoreExam, learnSchedule, learnDiagnose, learnHomeView, learnMistakesView, learnBrief, learnSubjectScope, learnPublicQ, learnGenerateBatch, LEARN_GEN_SCHEMA, CASPIER_MEDALS, medalView, trialDaysFor, premiumPayload, parsePremiumPayload, invoiceSlug, pcmToWavB64, bridged, legacyStandalone, STARS, geminiVoice, bcParseMessage, bcParseFilterText, bcCleanFilter, bcDescribe, bcRender, bcClassify, bcView, createBroadcaster, createBroadcastConsole, BC_CFG, brainRoute, brainNorm, createApp, normalizePhone, cfg, VERSION, deid, cleanText, deviceLabel, toJalali, fromJalali, jalaliLabel, parseDateFa, daysUntil, tehranToday, validIso,
   verifyInitData, sanitizePanel, mergePanel, panelBrief, planText, progressText, splitText, tgWebhookSecret, contactToPhone };

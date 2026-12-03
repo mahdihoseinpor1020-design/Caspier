@@ -1,6 +1,6 @@
 
 /* ============================================================================
-   کاسپیر — DEMO BACKEND
+   کاسپیر — DEMO BACKEND  (OFFLINE PREVIEW ONLY — the online build replaces this file with learn-backend.js)
    A self-contained stand-in for the real API so every screen in this build is
    fully playable with no server. It keeps state for the session, evolves it as
    you practise, and answers with a deliberate delay so each wait state shows
@@ -878,7 +878,41 @@
     return { recorded: n };
   }
 
+  /* exams in the offline preview: the same calls the online build makes to the server (exam/start, exam/submit), graded here */
+  const EXAMS = {};
+  let EXAM_SEQ = 0;
+  function examStart(n, minutes) {
+    const set = examSet(n || 10), id = 'demo-exam-' + (++EXAM_SEQ) + '-' + Date.now().toString(36);
+    EXAMS[id] = { qs: set, done: null, startedAt: Date.now() };
+    return Promise.resolve({ examId: id, durationSec: (minutes || 20) * 60, startedAt: new Date().toISOString(),
+      questions: set.map(function (q) { return { id: q.id, bankId: q.id, topic: q.topic, conceptTag: q.conceptTag, difficulty: q.difficulty, form: q.form || null,
+        questionText: q.questionText, options: q.options.map(function (o) { return { letter: o.letter, text: o.text }; }) }; }) });
+  }
+  function examSubmit(id, answers) {
+    const ex = EXAMS[id];
+    if (!ex) { const e = new Error('unknown exam'); e.code = 'EXAM_NOT_FOUND'; return Promise.reject(e); }
+    if (ex.done) return Promise.resolve(Object.assign({ duplicate: true }, ex.done));
+    const items = ex.qs.map(function (q, i) {
+      const pick = (answers && answers[i]) || null, ok = pick === q.correctLetter;
+      return { i: i, bankId: q.id, topic: q.topic, conceptTag: q.conceptTag, picked: pick, correct: ok, correctLetter: q.correctLetter,
+        reasoning: q.reasoning, whyTempting: q.whyTempting || '', mistakeKind: q.mistakeKind || 'conceptual' };
+    });
+    const byTopic = {}, kinds = {}; let correct = 0, blank = 0;
+    items.forEach(function (it) { byTopic[it.topic] = byTopic[it.topic] || { ok: 0, n: 0 }; byTopic[it.topic].n++;
+      if (it.correct) { correct++; byTopic[it.topic].ok++; } else { const k = it.picked ? it.mistakeKind : 'blank'; kinds[k] = (kinds[k] || 0) + 1; if (!it.picked) blank++; } });
+    const ents = Object.entries(byTopic);
+    recordExam(items.map(function (it) { return { bankId: it.bankId, picked: it.picked }; }));
+    ex.done = { examId: id, n: items.length, correct: correct, wrong: items.length - correct, blank: blank, pct: items.length ? Math.round(correct / items.length * 100) : 0,
+      strong: ents.filter(function (e) { return e[1].ok === e[1].n; }).map(function (e) { return e[0]; }),
+      weak: ents.filter(function (e) { return e[1].ok < e[1].n; }).sort(function (a, b) { return a[1].ok / a[1].n - b[1].ok / b[1].n; }).map(function (e) { return e[0]; }),
+      kinds: kinds, items: items, elapsedSec: Math.round((Date.now() - ex.startedAt) / 1000) };
+    return Promise.resolve(ex.done);
+  }
+
   window.DEMO = {
+    mode: 'demo',
+    examStart: examStart,
+    examSubmit: examSubmit,
     trust: TRUST,
     state: S,
     recordExam: recordExam,
@@ -900,5 +934,8 @@
       return Promise.reject(new Error('DEMO: no route for ' + clean));
     }
   };
+  /* the app reads its learner data through window.CaspierData. In this offline preview that is this demo; the online build ships
+     learn-backend.js instead (the server's real data) and never contains this file. */
+  window.CaspierData = window.DEMO;
 })();
 

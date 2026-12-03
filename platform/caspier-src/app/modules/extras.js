@@ -5,7 +5,7 @@
    notes and a topic ranking.
 
    Self-contained: it injects its own CSS and DOM so index.html only has to
-   load it. Everything reads live state from DEMO / Ambient / CaspierMark —
+   load it. Everything reads live state from CaspierData / Ambient / CaspierMark —
    no invented numbers anywhere.
    ===================================================================== */
 (function () {
@@ -532,7 +532,7 @@ body.motion-still .rank-bar i{animation:none;}
      factor, and a grade moves it forward or sends it back to the front. */
   var deck = null, deckIdx = 0;
   function buildDeck() {
-    var bank = (window.DEMO && DEMO.bank) ? DEMO.bank : [];
+    var bank = (window.CaspierData && CaspierData.bank) ? CaspierData.bank : [];
     return bank.map(function (q, i) {
       /* the real bank shape: options are {letter, text} with Persian letters */
       var hit = (q.options || []).filter(function (o) { return o.letter === q.correctLetter; })[0];
@@ -571,7 +571,7 @@ body.motion-still .rank-bar i{animation:none;}
 
   /* ---------------------------------------------------------- calendar */
   function renderCal() {
-    var st = (window.DEMO && DEMO.state) ? DEMO.state : {};
+    var st = (window.CaspierData && CaspierData.state) ? CaspierData.state : {};
     var streak = (st.streak && st.streak.current) || 0, best = (st.streak && st.streak.best) || 0;
     var DAYS = ['ش', 'ی', 'د', 'س', 'چ', 'پ', 'ج'];
     var total = 35, todayIdx = total - 1;

@@ -42,7 +42,7 @@ function mk(opts = {}) {
   const settingsSet = [];
   let w;
   const tasks = { list: () => { const l = w.CaspierStore.load('tasks'); return Array.isArray(l) ? l : []; } };
-  w = load(['security.js', 'caspier-store.js', 'panel-sync.js'], { globals: { CaspierAccount: account, CaspierTasks: tasks, DEMO: demo, Settings: { set: (k, v) => settingsSet.push([k, v]) },
+  w = load(['security.js', 'caspier-store.js', 'panel-sync.js'], { globals: { CaspierAccount: account, CaspierTasks: tasks, CaspierData: demo, Settings: { set: (k, v) => settingsSet.push([k, v]) },
     setInterval: () => 0, setTimeout: (fn, ms) => { timers.push([fn, ms]); return timers.length; }, clearTimeout: () => {}, showToast: (t) => { (w.__toasts = w.__toasts || []).push(t); } } });
   return { w, server, account, demo, settingsSet, timers };
 }

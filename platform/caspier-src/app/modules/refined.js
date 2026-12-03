@@ -26,7 +26,7 @@
       h+='<div class="deck-checklist">'+deck.items.map(function(s,i){return '<label><input type="checkbox" data-deck-check="'+i+'"'+(s.done?' checked':'')+'><span>'+esc(s.text)+'</span></label>';}).join('')+'</div><div class="deck-caption" data-check-status>۰ از '+fa(deck.items.length)+' انجام شده</div>';
       h+='<div class="isl-chips">'+chip('practice','شروع تمرین',true)+chip('close','بستن')+'</div>';
     } else if(v.kind==='recap') {
-      var s=root.DEMO.state, total=s.attempts||0;
+      var s=root.CaspierData.state, total=s.attempts||0;
       h+='<div class="deck-recap"><div><strong>'+fa(total?Math.round(s.correct/total*100):0)+'٪</strong><span>دقت ثبت‌شده</span></div><div><strong>'+fa(total)+'</strong><span>پاسخ</span></div><div><strong>'+fa(s.studyMinutes||0)+'</strong><span>دقیقه</span></div></div><div class="deck-caption">شامل داده‌های اولیه‌ی نمایشی و تمرین‌های ثبت‌شده در این دستگاه.</div><div class="isl-chips">'+chip('progress','باز کردن نقشه',true)+chip('close','بستن')+'</div>';
     } else {
       h+='<div class="deck-route"><span class="route-node">↗</span><div><strong>'+esc(deck.topic||'تمرین تطبیقی')+'</strong><p>یک قدم مشخص، متناسب با پاسخ‌های خودت.</p></div></div><div class="isl-chips">'+chip('practice','شروع همین مبحث',true)+chip('close','بعداً')+'</div>';
@@ -78,7 +78,7 @@
   function open(kind,text){
     if(!titles[kind]) throw new Error('unknown surface');
     stopBreath();
-    var m=root.DEMO && root.DEMO.state.mastery || {};
+    var m=root.CaspierData && root.CaspierData.state.mastery || {};
     var weakest=Object.keys(m).sort(function(a,b){return m[a]-m[b];})[0]||null;
     deck={kind:kind,count:0,seconds:0,paused:false,topic:weakest,
       items:[{text:'یک مفهوم را مرور کن',done:false},{text:'سه سؤال با دقت پاسخ بده',done:false},{text:'اشتباه‌ها را در یک جمله یادداشت کن',done:false}]};
@@ -181,7 +181,7 @@
   function select(key,label,options){return '<label>'+esc(label)+'<select data-pref="'+key+'">'+options.map(function(o){return '<option value="'+o[0]+'"'+(root.Settings.get(key)===o[0]?' selected':'')+'>'+esc(o[1])+'</option>';}).join('')+'</select></label>';}
   function atlas(data){
     var hero=D.getElementById('atlasHero');if(!hero)return;
-    var s=root.DEMO.state,m=Object.entries(data.mastery||{}).sort(function(a,b){return a[1]-b[1];});
+    var s=root.CaspierData.state,m=Object.entries(data.mastery||{}).sort(function(a,b){return a[1]-b[1];});
     var total=s.attempts||0,acc=total?Math.round(s.correct/total*100):0;
     var live=s.adaptive&&s.adaptive.attempts;
     var liveCount=Array.isArray(live)?live.length:0;

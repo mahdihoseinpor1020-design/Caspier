@@ -9,6 +9,11 @@ $P -d postgres -c "drop database if exists ks_all" -c "create database ks_all" >
 $P -d ks_all -c "create role anon nologin" -c "create role authenticated nologin" -c "create role service_role nologin bypassrls" >/dev/null 2>&1 || true
 $P -d ks_all -v ON_ERROR_STOP=1 -f "$PWD/db/ALL.sql" >/dev/null
 $P -d ks_all -v ON_ERROR_STOP=1 -f "$PWD/db/ALL.sql" >/dev/null
+LEARN="$PWD/../../cloudflare_workers/RUN_THIS_LEARNING_IN_SUPABASE.sql"   # the learning core goes on top of the platform file, and must also apply twice
+$P -d ks_all -v ON_ERROR_STOP=1 -f "$LEARN" >/dev/null
+$P -d ks_all -v ON_ERROR_STOP=1 -f "$LEARN" >/dev/null
+S=$($P -d ks_all -At -c "select count(*) from public.learn_questions where source='seed' and validated")
+[ "$S" = "33" ] || { echo "learning seed: expected 33 validated seed questions, got $S"; exit 1; }
 Q="select string_agg(p.oid::regprocedure::text || ':' || coalesce(array_to_string(p.proacl,','),''), E'\n' order by p.oid::regprocedure::text) from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname='public' and p.prokind='f' and p.proname not like 'casper\_%'"   # casper_* = the live bot's own functions (loaded next to the platform in ks_test)
 A=$($P -d ks_all -At -c "$Q"); B=$($P -d ks_test -At -c "$Q" 2>/dev/null || true)
 if [ -n "$B" ] && [ "$A" != "$B" ]; then echo "ALL.sql and the numbered files produce different functions/grants"; diff <(echo "$A") <(echo "$B") | head; exit 1; fi
@@ -16,4 +21,4 @@ N=$($P -d ks_all -At -c "select count(*) from pg_proc p join pg_namespace n on n
 [ "$N" = "0" ] || { echo "anon can execute $N public functions"; exit 1; }
 T=$($P -d ks_all -At -c "select count(*) from pg_tables where schemaname='public' and not rowsecurity")
 [ "$T" = "0" ] || { echo "$T public tables without row level security"; exit 1; }
-echo "ALL.sql OK: applies twice, same functions and grants as the numbered files, anon executes nothing, RLS on every table"
+echo "ALL.sql + RUN_THIS_LEARNING OK: apply twice, same functions and grants as the numbered files, anon executes nothing, RLS on every table"
