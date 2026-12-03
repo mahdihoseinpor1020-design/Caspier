@@ -233,6 +233,7 @@ function updateUserId(update) {
     update?.message?.from?.id ??
     update?.callback_query?.from?.id ??
     update?.pre_checkout_query?.from?.id ??
+    update?.inline_query?.from?.id ??
     update?.edited_message?.from?.id ??
     update?.message?.chat?.id;
   return id === undefined || id === null ? "" : String(id);
@@ -356,7 +357,8 @@ async function dispatcherStats(env) {
 // ---------------------------------------------------------------------------
 let webhookOkUntil = 0;
 // pre_checkout_query is required for Telegram Stars (premium); Telegram must deliver it to this webhook.
-const BOT_ALLOWED_UPDATES = ["message", "callback_query", "pre_checkout_query"];
+// inline_query: only delivered when inline mode is enabled in BotFather (/setinline); harmless otherwise.
+const BOT_ALLOWED_UPDATES = ["message", "callback_query", "pre_checkout_query", "inline_query"];
 const TG_SECRET_RE = /^[A-Za-z0-9_-]{1,256}$/;
 
 async function webhookLocked(env) {
@@ -405,6 +407,7 @@ async function ensureWebhook(env, force = false) {
 async function runScheduledCycleV2(env, ctx) {
   const wh = await ensureWebhook(env).catch((e) => ({ ok: false, reason: e?.message || "wh_error" }));
   await retryPendingStarPayments(env).catch(() => 0); // parked Stars payments (database was down when they arrived)
+  await applyBotProfile(env).catch(() => null); // commands / descriptions, once per BOT_PROFILE_VERSION
   if (wh.ok) {
     await Promise.all([
       kickOutbox(env, null, 30, 3),
@@ -424,7 +427,7 @@ async function runScheduledCycleV2(env, ctx) {
 export class CasperUserActor {
   constructor(state, env) {
     this.state = state;
-    this.env = { ...env, __CASPER_ACTOR__: "1" };
+    this.env = { ...env, __CASPER_ACTOR__: "1", __ACTOR_STORAGE__: state?.storage || null };
     this.chain = Promise.resolve();
   }
 
@@ -542,6 +545,23 @@ export class CasperDispatcher {
     return n;
   }
 
+  // Tiny persisted flags (survive eviction). Degrades to memory where the storage KV API is absent.
+  async flagGet(key) {
+    const st = this.state.storage;
+    if (typeof st.get !== "function") return this.mem?.[key] ?? null;
+    return (await st.get(key)) ?? null;
+  }
+  async flagSet(key, val) {
+    const st = this.state.storage;
+    if (typeof st.put !== "function") {
+      this.mem = this.mem || {};
+      this.mem[key] = val;
+      return;
+    }
+    if (val === null || val === undefined) await st.delete(key);
+    else await st.put(key, val);
+  }
+
   async arm(delayMs) {
     const at = Date.now() + Math.max(0, delayMs);
     const cur = await this.state.storage.getAlarm();
@@ -566,12 +586,19 @@ export class CasperDispatcher {
       await this.arm(0);
       return J({ ok: true });
     }
+    if (url.pathname === "/bc-kick" && request.method === "POST") {
+      this.bcActive = true;
+      await this.flagSet("bcActive", 1);
+      await this.arm(0);
+      return J({ ok: true });
+    }
     if (url.pathname === "/stats") {
       const lanes = this.rows("SELECT prio, COUNT(*) AS n FROM q GROUP BY prio");
       return J({
         ok: true,
         queued: Object.fromEntries(lanes.map((r) => [`p${r.prio}`, Number(r.n)])),
         paused_until: this.pauseUntil ? new Date(this.pauseUntil).toISOString() : null,
+        broadcast: { active: !!this.bcActive, ...(this.bcStats || {}) },
         ...this.stats,
       });
     }
@@ -580,10 +607,49 @@ export class CasperDispatcher {
 
   async alarm() {
     if (this.running) return this.running;
-    this.running = this.drain().finally(() => {
+    this.running = (async () => {
+      const used = Number(await this.drain()) || 0;
+      await this.broadcastSlice(used).catch((e) => {
+        this.stats.last_error = `broadcast: ${String(e?.message || e).slice(0, 160)}`;
+        // back off instead of spinning; an inactive lane is retried by the next kick / self-heal check
+        return this.bcActive ? this.arm(30_000) : null;
+      });
+    })().finally(() => {
       this.running = null;
     });
     return this.running;
+  }
+
+  // P3 lane: one bounded slice of the active broadcast per alarm (shared engine, atomic leases),
+  // after interactive / OTP / notice lanes had their turn. Re-arms itself until the broadcast is done.
+  async broadcastSlice(used) {
+    if (this.bcActive === undefined) this.bcActive = !!(await this.flagGet("bcActive"));
+    const now = Date.now();
+    if (!this.bcActive) {
+      // self-heal at most once a minute (e.g. a broadcast started while this object was asleep)
+      if (now - (this.bcCheckedAt || 0) < 60_000) return;
+    }
+    this.bcCheckedAt = now;
+    const room = 48 - used - 9; // 50 subrequests per invocation on the free plan, minus the engine's fixed calls
+    if (room < 3) return this.arm(1000);
+    const r = await bcxRunBatch(this.env, BOT_BC_IO, { worker: "dsp", maxSends: Math.min(BCX_BATCH, room) });
+    const st = (this.bcStats = this.bcStats || { sent: 0, blocked: 0, failed: 0, retried: 0, last_bid: null, last_at: null });
+    st.sent += r.sent || 0;
+    st.blocked += r.blocked || 0;
+    st.failed += r.failed || 0;
+    st.retried += r.retried || 0;
+    st.last_bid = r.bid ?? st.last_bid;
+    st.last_at = new Date().toISOString();
+    if (r.idle) {
+      this.bcActive = false;
+      await this.flagSet("bcActive", null);
+      return;
+    }
+    if (!this.bcActive) {
+      this.bcActive = true;
+      await this.flagSet("bcActive", 1);
+    }
+    return this.arm(r.done ? 500 : Math.max(250, Number(r.waitMs) || 1000));
   }
 
   async pullSupabase(budget) {
@@ -759,6 +825,7 @@ export class CasperDispatcher {
     } else if (pulledFull) {
       await this.arm(200);
     }
+    return sub;
   }
 }
 
@@ -820,6 +887,8 @@ async function route(request, env, ctx, local = false) {
   if (request.method === "POST" && url.pathname === "/api/workspace/relay") return handleWorkspaceRelaySend(request, env, ctx);
   if (request.method === "POST" && url.pathname === "/api/admin/self-test") return handleAdminSelfTest(request, env);
   if (request.method === "POST" && url.pathname === "/api/poll-now") return handlePollNow(request, env, ctx, url);
+  if (request.method === "POST" && url.pathname === "/api/bc/kick") return handleBcKick(request, env, ctx, url);
+  if (request.method === "POST" && url.pathname === "/api/bot/profile") return handleBotProfileApply(request, env);
 
   const delMatch = url.pathname.match(/^\/api\/workspace\/notes\/(\d+)$/);
   if (request.method === "DELETE" && delMatch) {
@@ -2027,7 +2096,11 @@ async function resolveAccessContext(env, row) {
 
 async function handleUpdate(update, env, ctx = null) {
   if (update.pre_checkout_query) return handlePreCheckout(update.pre_checkout_query, env);
-  if (update.callback_query) return handleCallback(update.callback_query, env, ctx);
+  if (update.inline_query) return handleInlineQuery(update.inline_query, env);
+  if (update.callback_query) {
+    if (String(update.callback_query.data || "").startsWith("x.")) return handleProCallback(update.callback_query, env, ctx);
+    return handleCallback(update.callback_query, env, ctx);
+  }
   const message = update.message;
   if (!message?.chat?.id || !message.from) return;
   if (message.successful_payment) return handleSuccessfulPayment(message, env); // before any gate: a paid update is always recorded
@@ -2044,7 +2117,9 @@ async function handleUpdate(update, env, ctx = null) {
   if (cmd(/^\/stop(?:@\w+)?(?:\s|$)/i)) return handleStop(message, env, text);
   if (cmd(/^\/panel(?:@\w+)?(?:\s|$)/i)) return handlePanel(message, env);
   if (cmd(/^\/selftest(?:@\w+)?(?:\s|$)/i)) return handleBotSelfTest(message, env);
-  if (cmd(/^\/start(?:@\w+)?(?:\s|$)/i)) return handleStart(message, env, ctx);
+  if (cmd(/^\/start(?:@\w+)?(?:\s|$)/i) && !/^\/start(?:@\w+)?\s+(?:practice|exam|menu|progress)$/i.test(text)) {
+    return handleStart(message, env, ctx);
+  }
   // Payments: Telegram requires /paysupport (and terms) to always answer.
   if (cmd(/^\/paysupport(?:@\w+)?(?:\s|$)/i)) return handlePaySupport(message, env);
   if (cmd(/^\/terms(?:@\w+)?(?:\s|$)/i)) return sendMessage(env, message.chat.id, PREMIUM_TERMS_TEXT.replace("{days}", fa(premiumCfg(env).days)));
@@ -2066,6 +2141,32 @@ async function handleUpdate(update, env, ctx = null) {
 
   if (cmd(/^\/apk(?:@\w+)?(?:\s|$)/i) || cmd(/^\/app(?:@\w+)?(?:\s|$)/i)) {
     return sendApkCard(env, message.chat.id);
+  }
+
+  // ---- Pro layer: home menu, practice, exams, progress, AI assistant ----
+  if (cmd(/^\/menu(?:@\w+)?(?:\s|$)/i)) {
+    return proHome(env, message.chat.id, null, userId, name, ctx);
+  }
+  const deep = text.match(/^\/start(?:@\w+)?\s+(practice|exam|menu|progress)$/i);
+  const proCmd = deep ? deep[1].toLowerCase() : (text.match(/^\/(practice|exam|progress|ask)(?:@\w+)?(?:\s|$)/i) || [])[1]?.toLowerCase();
+  if (proCmd) {
+    const a = await proAccess(env, userId);
+    if (!a.ok) {
+      if (deep) return handleStart(message, env, ctx, member);
+      return sendMessage(env, message.chat.id, PRO_NO_ACCESS);
+    }
+    if (proCmd === "menu") return proHome(env, message.chat.id, null, userId, name, ctx);
+    if (proCmd === "practice") return proPracticeMenu(env, message.chat.id, null, userId);
+    if (proCmd === "exam") return proExamMenu(env, message.chat.id, null, userId);
+    if (proCmd === "progress") return proProgress(env, message.chat.id, null, userId);
+    const q = text.replace(/^\/ask(?:@\w+)?\s*/i, "").trim();
+    if (q) return proAiMessage(env, ctx, message, a.row, q);
+    return sendMessage(env, message.chat.id, "🤖 سؤالت را همین‌جا بنویس (یا پیام صوتی بفرست)؛ دستیار هوشمند کاسپیر جواب می‌دهد.");
+  }
+  if (message.voice || message.audio) {
+    const a = await proAccess(env, userId);
+    if (a.ok) return proVoiceMessage(env, ctx, message, a.row);
+    return sendMessage(env, message.chat.id, "🎙 پاسخ به پیام صوتی برای اعضای دارای دسترسی پلتفرم فعال است. وضعیت پرونده: /status");
   }
 
   if (cmd(/^\/channel(?:@\w+)?(?:\s|$)/i)) {
@@ -2145,6 +2246,9 @@ async function handleUpdate(update, env, ctx = null) {
       return handleBotScreeningAnswer(message, env, existing, currentStep, text, ctx);
     }
     if (text && !text.startsWith("/")) {
+      if (access.mainAppUnlocked && !(await consumeSupportMode(env, userId))) {
+        return proAiMessage(env, ctx, message, existing, text);
+      }
       return handleBotSupportRelay(env, message.chat.id, existing, text, ctx, true);
     }
   }
@@ -2183,7 +2287,7 @@ async function handleBotScreeningAnswer(message, env, row, step, text, ctx) {
     return sendMessage(
       env,
       chatId,
-      `✍️ پرونده شما پیش از ورود به مرحله گزینش نهایی نیازمند کمی توضیح روشن‌تر است:\n\n«${evaluated.admin_note || evaluated.ai_summary}»\n\n👈 می‌توانید همین‌جا پاسخ تازه بنویسید، /start بزنید یا مینی‌اپ/اپلیکیشن اندروید را باز کنید.`
+      `✍️ پرونده شما پیش از ورود به مرحله گزینش نهایی نیازمند کمی توضیح روشن‌تر است:\n\n«${evaluated.admin_note || evaluated.ai_summary}»\n\n👈 می‌توانید همین‌جا پاسخ تازه بنویسید، /start بزنید یا مینی‌اپ کاسپیر را باز کنید.`
     );
   }
   return sendHome(
@@ -2195,27 +2299,9 @@ async function handleBotScreeningAnswer(message, env, row, step, text, ctx) {
   );
 }
 
+// The Android app is not ready yet: every "download app" path lands here.
 async function sendApkCard(env, chatId) {
-  const apk = await resolveAppUrl(env);
-  if (!apk) {
-    return sendMessage(
-      env,
-      chatId,
-      "📱 نسخهٔ رسمی اپلیکیشن اندروید کاسپیر به‌زودی منتشر می‌شود؛ به محض آماده شدن همین‌جا خبرتان می‌کنیم."
-    );
-  }
-  return sendMessage(
-    env,
-    chatId,
-    "📱 اپلیکیشن بومی اندروید کاسپیر آمادهٔ نصب است!\n\n" +
-      "✨ در نسخه اندروید علاوه بر گذرنامه گزینش و کلکسیون نشان‌های فلزی سه‌بعدی، پس از پذیرش به فضای کار اصلی و یادداشت‌های اختصاصی دسترسی مستقیم دارید:",
-    {
-      disable_web_page_preview: true,
-      reply_markup: {
-        inline_keyboard: [[{ text: "📲 دریافت اپلیکیشن اندروید (APK)", url: apk }]],
-      },
-    }
-  );
+  return sendMessage(env, chatId, `📱 ${APP_SOON_TEXT}`);
 }
 
 async function sendWelcomeStep(env, chatId, name) {
@@ -2242,7 +2328,7 @@ async function sendRequestContactPrompt(env, chatId, name) {
     env,
     chatId,
     `✅ ${name} عزیز، گام نخست با موفقیت ثبت شد.\n\n` +
-      "🔐 برای تایید اصالت حساب و همگام‌سازی ورود در اپلیکیشن اندروید و مینی‌اپ، شماره همراه متصل به همین اکانت تلگرام را از دکمهٔ پایین بفرستید.\n\n" +
+      "🔐 برای تایید اصالت حساب و همگام‌سازی ورود در مینی‌اپ و پلتفرم کاسپیر، شماره همراه متصل به همین اکانت تلگرام را از دکمهٔ پایین بفرستید.\n\n" +
       "🛡 شماره شما کاملاً محرمانه می‌ماند و هر زمان بخواهید با دستور /stop به‌طور کامل پاک می‌شود:",
     {
       reply_markup: {
@@ -2518,6 +2604,8 @@ async function handleCallback(cb, env, ctx = null) {
   }
 
   if (data === "casper_support") {
+    const pa = await proAccess(env, userId).catch(() => ({ ok: false }));
+    if (pa.ok) await ustore(env, userId).put("mode", { m: "support", until: Date.now() + 10 * 60_000 }).catch(() => {});
     return sendMessage(
       env,
       chatId,
@@ -2649,14 +2737,11 @@ async function handleContact(message, env, ctx = null) {
 }
 
 async function homeRows(env) {
-  const [base, apk] = await Promise.all([publicUrl(env), resolveAppUrl(env)]);
+  const base = await publicUrl(env);
   const site = siteUrl(env);
   const rows = [];
   if (base.startsWith("https://")) {
     rows.push([{ text: "🚀 ورود به برنامه کاسپیر و پرونده من", web_app: { url: `${base}/app` } }]);
-  }
-  if (apk) {
-    rows.push([{ text: "📲 دریافت نسخه اندروید کاسپیر (APK)", url: apk }]);
   }
   if (site) {
     rows.push([{ text: "🌐 وب‌سایت رسمی کاسپیر", web_app: { url: site } }]);
@@ -2686,25 +2771,11 @@ async function fetchMemberSnapshot(env, id, row) {
 }
 
 async function sendHome(env, chatId, row, text, ctx = null) {
-  const [base, rows] = await Promise.all([publicUrl(env), homeRows(env)]);
-  if (base.startsWith("https://") && !menuSyncedUsers.has(String(chatId))) {
-    if (menuSyncedUsers.size > 4000) menuSyncedUsers.clear();
-    menuSyncedUsers.add(String(chatId));
-    const menuJob = telegramCall(env, "setChatMenuButton", {
-      chat_id: chatId,
-      menu_button: { type: "web_app", text: "کاسپیر", web_app: { url: `${base}/app` } },
-    }).catch(() => null);
-    if (ctx?.waitUntil) ctx.waitUntil(menuJob);
-  }
-  const quickRow = [{ text: "📊 وضعیت پرونده", callback_data: "casper_status" }, { text: "🏅 نشان‌های من", callback_data: "casper_medals" }];
-  rows.push(quickRow);
-  const utilRow = [{ text: "📜 قوانین و خط مشی", callback_data: "casper_rules" }, { text: "💬 پیام به پشتیبانی", callback_data: "casper_support" }];
-  rows.push(utilRow);
-  if (!row.invite_at) rows.push([{ text: "🎟 گشودن رمز دعوت اختصاصی", callback_data: "casper_invite" }]);
-  return sendMessage(env, chatId, text, {
-    disable_web_page_preview: true,
-    ...(rows.length ? { reply_markup: { inline_keyboard: rows } } : {}),
-  });
+  const uid = String(row?.telegram_user_id || chatId);
+  const access = row ? await resolveAccessContext(env, row).catch(() => null) : null;
+  await syncMenuButton(env, chatId, access, ctx).catch(() => null);
+  const markup = await proHomeMarkup(env, uid, row, access);
+  return sendMessage(env, chatId, text, { disable_web_page_preview: true, reply_markup: markup });
 }
 
 function stageLabelFa(stage) {
@@ -2769,7 +2840,7 @@ async function sendMedalsCard(env, chatId, row) {
   return sendMessage(
     env,
     chatId,
-    `🏆 کلکسیون نشان‌های فلزی کاسپیر (${fa(unlockedCount)} از ۶ باز شده)\n\n${lines.join("\n")}\n\n✨ نمای سه‌بعدی و جزئیات هر جام داخل مینی‌اپ و اپلیکیشن اندروید در دسترس است.`,
+    `🏆 کلکسیون نشان‌های فلزی کاسپیر (${fa(unlockedCount)} از ۶ باز شده)\n\n${lines.join("\n")}\n\n✨ نمای سه‌بعدی و جزئیات هر جام داخل مینی‌اپ کاسپیر در دسترس است.`,
     { disable_web_page_preview: true, reply_markup: { inline_keyboard: rows } }
   );
 }
@@ -2857,7 +2928,7 @@ async function handleBotNoteCreate(env, chatId, row, rawBody) {
   }
   const noteBody = cleanUserText(rawBody, 2000);
   if (noteBody.length < 3) {
-    return sendMessage(env, chatId, "✍️ متن یادداشت را جلوی دستور بنویسید؛ مثال:\n<code>/note هماهنگی تست نسخه اندروید ساعت ۱۸</code>", { parse_mode: "HTML" });
+    return sendMessage(env, chatId, "✍️ متن یادداشت را جلوی دستور بنویسید؛ مثال:\n<code>/note مرور فصل ۲ زیست ساعت ۱۸</code>", { parse_mode: "HTML" });
   }
   const title = noteBody.split(/\s+/).slice(0, 5).join(" ").slice(0, 64) || "یادداشت سریع";
   const userId = String(row.telegram_user_id);
@@ -2875,7 +2946,7 @@ async function handleBotNoteCreate(env, chatId, row, rawBody) {
     if (list.length > 40) list.length = 40;
     await kvSet(env, `notes:${userId}`, JSON.stringify(list));
   }
-  return sendMessage(env, chatId, `✅ یادداشت «${title}» در کارپوشه کاسپیر ذخیره شد و در مینی‌اپ و اپلیکیشن اندروید هم قابل مشاهده است.`);
+  return sendMessage(env, chatId, `✅ یادداشت «${title}» در کارپوشه کاسپیر ذخیره شد و در مینی‌اپ هم قابل مشاهده است.`);
 }
 
 async function handleBotSupportRelay(env, chatId, row, rawText, ctx = null, fromFreeText = false) {
@@ -2941,31 +3012,25 @@ async function handleBotSupportRelay(env, chatId, row, rawText, ctx = null, from
 
 async function sendHelpGuide(env, chatId, isAdmin = false) {
   const adminLines = isAdmin
-    ? "\n\n🛡 دستورهای ویژه مدیریت:\n• /panel — ورود امن به میز مدیریت\n• /selftest — بازگردانی پرونده ادمین برای تست گزینش"
+    ? "\n\n🛡 دستورهای مدیریت:\n• /panel — ورود امن به میز مدیریت\n• /selftest — تست کامل گزینش با حساب خودم\n• /refund — بازگشت وجه ستاره"
     : "";
+  const uid = String(chatId);
   return sendMessage(
     env,
     chatId,
     "🧭 راهنمای هوشمند ربات کاسپیر\n\n" +
+      "• /menu — منوی اصلی\n" +
       "• /start — ورود، احراز و پیگیری گزینش\n" +
-      "• /status — مشاهده وضعیت لحظه‌ای پرونده و ورود به برنامه\n" +
-      "• /medals — مشاهده کلکسیون ۶ نشان فلزی کاسپیر\n" +
-      "• /invite — دریافت رمز و لینک دعوت اختصاصی\n" +
-      "• /notes و /note — مشاهده و ثبت سریع یادداشت در کارپوشه\n" +
-      "• /rules — مطالعه منشور، قوانین و تعهدنامه حریم خصوصی\n" +
-      "• /apk — دریافت مستقیم اپلیکیشن اندروید\n" +
-      "• /channel — دسترسی سریع به کانال رسمی\n" +
-      "• /support — گفت‌وگوی مستقیم با تیم مدیریت\n" +
-      "• /stop — لغو عضویت و حذف کامل اطلاعات" +
+      "• /status — وضعیت پرونده · /medals — نشان‌ها · /invite — دعوت دوستان\n\n" +
+      "🎓 برای اعضای دارای دسترسی:\n" +
+      "• /practice — تمرین هوشمند · /exam — آزمون کوتاه · /progress — پیشرفت من\n" +
+      "• هر سؤال درسی را همین‌جا بنویس یا پیام صوتی بفرست؛ دستیار هوشمند جواب می‌دهد.\n" +
+      "  می‌توانی کار هم بخواهی: «یه آزمون زیست ۱۰ سؤالی بگیر»، «پیشرفتم رو نشون بده»، «اپ رو باز کن»\n" +
+      "• /platform — پلتفرم یادگیری · /premium — پرمیوم با ستاره تلگرام\n\n" +
+      "• /support — پیام به تیم · /rules — قوانین و حریم خصوصی · /stop — لغو عضویت و حذف اطلاعات\n" +
+      `• 📱 اپلیکیشن اندروید: ${APP_SOON_TEXT}` +
       adminLines,
-    {
-      reply_markup: {
-        inline_keyboard: [
-          [{ text: "📊 وضعیت پرونده", callback_data: "casper_status" }, { text: "🏅 نشان‌های من", callback_data: "casper_medals" }],
-          [{ text: "📜 قوانین و خط مشی", callback_data: "casper_rules" }, { text: "💬 پیام به پشتیبانی", callback_data: "casper_support" }],
-        ],
-      },
-    }
+    { reply_markup: await kb(env, uid, [[{ t: "🏠 منوی اصلی", a: "h" }, { t: "💬 پشتیبانی", a: "sp" }]]) }
   );
 }
 
@@ -4298,21 +4363,7 @@ async function handlePaySupport(message, env) {
 }
 
 async function handlePremiumCommand(message, env) {
-  const id = String(message.from.id);
-  const acc = await premiumAccess(env, id);
-  if (!acc.ok) return sendMessage(env, message.chat.id, PREMIUM_DENY_TEXT);
-  const c = premiumCfg(env);
-  const r = await tgRaw(env, "sendInvoice", {
-    chat_id: message.chat.id,
-    title: `پرمیوم کاسپیر — ${c.days} روز`,
-    description: `دسترسی پرمیوم پلتفرم یادگیری کاسپیر برای ${c.days} روز (روی اشتراک فعلی اضافه می‌شود). شرایط: /terms`,
-    payload: newPremiumPayload(env, id),
-    provider_token: "",
-    currency: "XTR",
-    prices: [{ label: `پرمیوم ${c.days} روزه`, amount: c.price }],
-  });
-  if (!r.ok) return sendMessage(env, message.chat.id, "ساخت صورتحساب انجام نشد. کمی بعد دوباره امتحان کنید.");
-  return r.result;
+  return sendPremiumInvoice(env, message.chat.id, String(message.from.id));
 }
 
 async function handlePlatformCommand(message, env) {
@@ -4555,6 +4606,8 @@ function siteUrl(env) {
 let appUrlCache = null;
 let appUrlCacheAt = 0;
 async function resolveAppUrl(env) {
+  // Android app not ready: never advertise a download link until APP_DOWNLOAD_ENABLED=1.
+  if (String(env.APP_DOWNLOAD_ENABLED || "") !== "1") return null;
   const repoClean = String(env.GITHUB_REPO || "").trim();
   const repoRelease = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repoClean)
     ? `https://github.com/${repoClean}/releases/download/latest-apk/Casper-Release.apk`

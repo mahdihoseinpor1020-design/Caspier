@@ -163,58 +163,58 @@ async function handleRequest(request, env, ctx) {
   }
 
   try {
-    if (method === "GET" && path === "/api/health") return apiHealth(env);
-    if (method === "GET" && path === "/api/stats") return apiStats(env, admin);
-    if (method === "GET" && path === "/api/curation") return apiCurationList(env, url);
-    if (method === "GET" && path === "/api/users") return apiUsers(env, url);
-    if (method === "GET" && path === "/api/export") return apiUsersExport(env, url, admin);
-    if (method === "GET" && path === "/api/audience") return apiAudience(env, url);
-    if (method === "POST" && path === "/api/photo") return apiPhoto(request, env);
-    if (method === "GET" && path === "/api/broadcasts") return apiBroadcastsList(env);
-    if (method === "POST" && path === "/api/broadcasts") return apiBroadcastCreate(request, env, admin);
-    if (method === "GET" && path === "/api/outbox") return apiOutboxList(env);
-    if (method === "POST" && path === "/api/outbox/flush") return apiOutboxFlush(request, env, admin);
-    if (method === "GET" && path === "/api/relay") return apiRelayList(env, url);
-    if (method === "GET" && path === "/api/settings") return apiSettingsGet(env);
-    if (method === "POST" && path === "/api/settings") return apiSettingsSave(request, env, admin);
-    if (method === "POST" && path === "/api/settings/test") return apiSettingsTest(env, ctx);
-    if (method === "POST" && path === "/api/admin/self-test") return apiAdminSelfTest(request, env, admin, ctx);
-    if (method === "POST" && path === "/api/bot/polling") return apiBotPolling(env, admin);
-    if (method === "POST" && path === "/api/bot/webhook") return apiBotWebhook(request, env, admin);
-    if (method === "POST" && path === "/api/bot/menu") return apiBotMenu(env, admin);
-    if (method === "POST" && path === "/api/bot/commands") return apiBotCommands(env, admin);
-    if (method === "POST" && path === "/api/bot/texts") return apiBotTexts(env, admin);
-    if (method === "POST" && path === "/api/bot/test-channel") return apiBotTestChannel(env);
-    if (method === "GET" && path === "/api/audit") return apiAudit(env);
+    if (method === "GET" && path === "/api/health") return await apiHealth(env);
+    if (method === "GET" && path === "/api/stats") return await apiStats(env, admin);
+    if (method === "GET" && path === "/api/curation") return await apiCurationList(env, url);
+    if (method === "GET" && path === "/api/users") return await apiUsers(env, url);
+    if (method === "GET" && path === "/api/export") return await apiUsersExport(env, url, admin);
+    if (method === "GET" && path === "/api/audience") return await apiAudience(env, url);
+    if (method === "POST" && path === "/api/photo") return await apiPhoto(request, env, admin);
+    if (method === "GET" && path === "/api/broadcasts") return await apiBroadcastsList(env);
+    if (method === "POST" && path === "/api/broadcasts") return await apiBroadcastCreate(request, env, admin);
+    if (method === "GET" && path === "/api/outbox") return await apiOutboxList(env);
+    if (method === "POST" && path === "/api/outbox/flush") return await apiOutboxFlush(request, env, admin);
+    if (method === "GET" && path === "/api/relay") return await apiRelayList(env, url);
+    if (method === "GET" && path === "/api/settings") return await apiSettingsGet(env);
+    if (method === "POST" && path === "/api/settings") return await apiSettingsSave(request, env, admin);
+    if (method === "POST" && path === "/api/settings/test") return await apiSettingsTest(env, ctx);
+    if (method === "POST" && path === "/api/admin/self-test") return await apiAdminSelfTest(request, env, admin, ctx);
+    if (method === "POST" && path === "/api/bot/polling") return await apiBotPolling(env, admin);
+    if (method === "POST" && path === "/api/bot/webhook") return await apiBotWebhook(request, env, admin);
+    if (method === "POST" && path === "/api/bot/menu") return await apiBotMenu(env, admin);
+    if (method === "POST" && path === "/api/bot/commands") return await apiBotCommands(env, admin);
+    if (method === "POST" && path === "/api/bot/texts") return await apiBotTexts(env, admin);
+    if (method === "POST" && path === "/api/bot/test-channel") return await apiBotTestChannel(env);
+    if (method === "GET" && path === "/api/audit") return await apiAudit(env);
 
     const curationMatch = path.match(/^\/api\/curation\/([^/]+)\/decide$/);
     if (curationMatch && method === "POST") {
       const targetId = decodeURIComponent(curationMatch[1]);
       if (!/^\d{1,20}$/.test(targetId)) return jsonErr("شناسه کاربر نامعتبر است.", 400);
-      return apiCurationDecide(request, env, targetId, admin, ctx);
+      return await apiCurationDecide(request, env, targetId, admin, ctx);
     }
 
     const relayMatch = path.match(/^\/api\/relay\/([^/]+)\/reply$/);
     if (relayMatch && method === "POST") {
       const targetId = decodeURIComponent(relayMatch[1]);
       if (!/^\d{1,20}$/.test(targetId)) return jsonErr("شناسه کاربر نامعتبر است.", 400);
-      return apiRelayReply(request, env, targetId, admin, ctx);
+      return await apiRelayReply(request, env, targetId, admin, ctx);
     }
 
     const userMatch = path.match(/^\/api\/users\/([^/]+)\/(message|reveal|erase)$/);
     if (userMatch && method === "POST") {
       const targetId = decodeURIComponent(userMatch[1]);
       if (!/^\d{1,20}$/.test(targetId)) return jsonErr("شناسه کاربر نامعتبر است.", 400);
-      if (userMatch[2] === "message") return apiUserMessage(request, env, targetId, admin, ctx);
-      if (userMatch[2] === "reveal") return apiUserReveal(env, targetId, admin);
-      if (userMatch[2] === "erase") return apiUserErase(env, targetId, admin);
+      if (userMatch[2] === "message") return await apiUserMessage(request, env, targetId, admin, ctx);
+      if (userMatch[2] === "reveal") return await apiUserReveal(env, targetId, admin);
+      if (userMatch[2] === "erase") return await apiUserErase(env, targetId, admin);
     }
 
     const bcExportMatch = path.match(/^\/api\/broadcasts\/(\d+)\/export$/);
     if (bcExportMatch && method === "GET") {
       const bid = Number(bcExportMatch[1]);
       if (!Number.isSafeInteger(bid) || bid <= 0) return jsonErr("شناسه پیام نامعتبر است.", 400);
-      return apiBroadcastExport(env, bid);
+      return await apiBroadcastExport(env, bid);
     }
 
     const bcMatch = path.match(/^\/api\/broadcasts\/(\d+)\/(test|start|tick|pause|resume|cancel|retry)$/);
@@ -222,13 +222,13 @@ async function handleRequest(request, env, ctx) {
       const bid = Number(bcMatch[1]);
       if (!Number.isSafeInteger(bid) || bid <= 0) return jsonErr("شناسه پیام نامعتبر است.", 400);
       const action = bcMatch[2];
-      if (action === "test") return apiBroadcastTest(env, bid);
-      if (action === "start") return apiBroadcastStart(request, env, bid, admin);
-      if (action === "tick") return apiBroadcastTick(env, bid);
-      if (action === "pause") return apiBroadcastStatusChange(env, bid, "paused", admin, "broadcast_pause");
-      if (action === "resume") return apiBroadcastStatusChange(env, bid, "sending", admin, "broadcast_resume");
-      if (action === "cancel") return apiBroadcastStatusChange(env, bid, "cancelled", admin, "broadcast_cancel");
-      if (action === "retry") return apiBroadcastRetry(env, bid, admin);
+      if (action === "test") return await apiBroadcastTest(env, bid, admin);
+      if (action === "start") return await apiBroadcastStart(request, env, bid, admin);
+      if (action === "tick") return await apiBroadcastTick(env, bid);
+      if (action === "pause") return await apiBroadcastStatusChange(env, bid, "paused", admin, "broadcast_pause");
+      if (action === "resume") return await apiBroadcastStatusChange(env, bid, "sending", admin, "broadcast_resume");
+      if (action === "cancel") return await apiBroadcastStatusChange(env, bid, "cancelled", admin, "broadcast_cancel");
+      if (action === "retry") return await apiBroadcastRetry(env, bid, admin);
     }
 
     return jsonErr("مسیر پیدا نشد.", 404);
@@ -552,6 +552,25 @@ async function apiHealth(env) {
     name: "جدول‌های صف پیام، کارپوشه و ارتباط دوطرفه",
     ok: tablesOk,
     hint: "اسکریپت کامل RUN_THIS_IN_SUPABASE.sql را در Supabase اجرا کنید تا جدول‌های casper_* ساخته شوند.",
+  });
+
+  // Broadcast pipeline: the live casper_broadcasts may be the legacy table (no html/started_at/updated_at).
+  // The sender tolerates that; this line only tells the admin which shape is live.
+  let bcSchema = "modern";
+  try {
+    await dbRequest(env, "casper_broadcasts?select=id,html,started_at,updated_at&limit=1");
+  } catch (e) {
+    bcSchema = e?.missingColumn ? `legacy (${e.missingColumn})` : "unreachable";
+  }
+  checks.push({
+    name: "ارسال همگانی (صف و موتور ارسال)",
+    ok: bcSchema !== "unreachable",
+    hint:
+      bcSchema === "modern"
+        ? "ارسال همگانی از صف اولویت‌دار ربات (لایه P3) با رعایت محدودیت تلگرام انجام می‌شود."
+        : bcSchema === "unreachable"
+          ? "جدول casper_broadcasts در دسترس نیست؛ RUN_THIS_IN_SUPABASE.sql را اجرا کنید."
+          : "جدول پیام همگانی نسخه قدیمی است و ارسال با سازگاری خودکار انجام می‌شود. (اختیاری) برای ستون‌های کامل، RUN_THIS_BROADCAST_FIX.sql را در Supabase اجرا کنید.",
   });
 
   const kv = await kvGetMany(env, [
@@ -937,7 +956,7 @@ async function apiCurationDecide(request, env, targetId, admin, ctx) {
       "✨ شما انتخاب شدید!\n\n" +
       `${cur.first_name || "همراه گرامی"} عزیز، درود 🌱\n` +
       "از میان پرونده‌های بررسی‌شده، حساب شما برای ورود به گام گزینش کاسپیر برگزیده شد.\n\n" +
-      "🎯 کافیست همین حالا ربات (/start)، مینی‌اپ یا نسخه اندروید کاسپیر را باز کنید و به ۳ پرسش کوتاه و صادقانه درباره هدف، انگیزه و همراهی‌تان پاسخ دهید." +
+      "🎯 کافیست همین حالا ربات (/start)، مینی‌اپ کاسپیر را باز کنید و به ۳ پرسش کوتاه و صادقانه درباره هدف، انگیزه و همراهی‌تان پاسخ دهید." +
       (note ? `\n\n💬 پیام مدیریت:\n${note}` : "");
   } else if (action === "admit") {
     const kv = await kvGetMany(env, ["daily_admission_cap"]).catch(() => ({}));
@@ -964,7 +983,7 @@ async function apiCurationDecide(request, env, targetId, admin, ctx) {
       "🎉 تبریک! شما انتخاب و پذیرفته شدید!\n\n" +
       `${cur.first_name || "عضو گرامی"} عزیز، پاسخ‌های شما با دقت خوانده شد و پرونده‌تان در حلقه منتخب کاسپیر پذیرفته گردید.\n\n` +
       (grantApp
-        ? "🚀 دسترسی شما به فضای اصلی نسخه کاسپیر هم‌اکنون باز است؛ کافیست مینی‌اپ یا اپلیکیشن اندروید را باز کنید."
+        ? "🚀 دسترسی شما به فضای اصلی نسخه کاسپیر هم‌اکنون باز است؛ کافیست مینی‌اپ کاسپیر را باز کنید."
         : "🛡️ پرونده شما تایید نهایی شد و هم‌زمان با گشایش پنجره دسترسی اصلی برایتان فعال می‌شود.") +
       (note ? `\n\n💬 یادداشت تیم گزینش:\n${note}` : "");
   } else if (action === "needs_evidence") {
@@ -979,7 +998,7 @@ async function apiCurationDecide(request, env, targetId, admin, ctx) {
     notifyText =
       `✍️ ${cur.first_name || "همراه گرامی"} عزیز، یک نکته برای تکمیل پرونده شما ثبت شد:\n\n` +
       `«${cleanNote}»\n\n` +
-      "🎯 فرصت ویرایش و ارسال دوباره باز است؛ وارد ربات (/start) یا مینی‌اپ و اپلیکیشن اندروید شوید و پاسخ خود را کامل‌تر بنویسید.";
+      "🎯 فرصت ویرایش و ارسال دوباره باز است؛ وارد ربات (/start) یا مینی‌اپ کاسپیر شوید و پاسخ خود را کامل‌تر بنویسید.";
   } else if (action === "reject") {
     patch = {
       ...patch,
@@ -1080,7 +1099,7 @@ async function apiAdminSelfTest(request, env, admin, ctx) {
     text:
       "🧪 تست زنده با حساب ادمین آغاز شد!\n\n" +
       "پرونده شما به گام اول پرسش‌نامه بازگشت و دسترسی نسخه اصلی موقتاً بسته شد تا کل فرآیند ورودی، پرسش‌نامه ۳ مرحله‌ای و پذیرش را خودتان تجربه و تایید کنید.\n\n" +
-      "👈 اکنون /start یا مینی‌اپ/اپلیکیشن اندروید را باز کنید.",
+      "👈 اکنون /start یا مینی‌اپ کاسپیر را باز کنید.",
   });
   await writeAudit(env, admin.label, "admin_self_test_reset", uid, { reset_policy: resetPolicy });
   return J({ ok: true, delivered_now: delivery.delivered_now, blocked: delivery.blocked });
@@ -1825,16 +1844,22 @@ async function apiUserErase(env, targetId, admin) {
 // Broadcasts & Scheduling Engine
 // ============================================================================
 
+// Audience: "access" = members who hold access to the learning platform (verified + app_access_granted);
+// it is exclusive (the other chips are ignored when it is chosen).
+const BC_AUDIENCE_KEYS = ["invited", "awaiting_contact", "awaiting_otp", "verified", "access"];
 function audienceFilter(statusesRaw, afterRaw, beforeRaw) {
   const list = String(statusesRaw || "")
     .split(",")
     .map((s) => s.trim())
-    .filter((s) => ["invited", "awaiting_contact", "awaiting_otp", "verified"].includes(s));
+    .filter((s) => BC_AUDIENCE_KEYS.includes(s));
   if (!list.length) return null;
-  if (list.includes("awaiting_contact") && !list.includes("awaiting_otp")) {
-    list.push("awaiting_otp");
+  const parts = [];
+  if (list.includes("access")) {
+    parts.push("status=eq.verified", "app_access_granted=is.true");
+  } else {
+    if (list.includes("awaiting_contact") && !list.includes("awaiting_otp")) list.push("awaiting_otp");
+    parts.push(`status=in.(${list.join(",")})`);
   }
-  const parts = [`status=in.(${list.join(",")})`];
   if (afterRaw && /^\d{4}-\d{2}-\d{2}$/.test(afterRaw)) {
     parts.push(`created_at=gte.${encodeURIComponent(afterRaw + "T00:00:00Z")}`);
   }
@@ -1855,8 +1880,15 @@ async function apiAudience(env, url) {
   return J({ total });
 }
 
-async function apiPhoto(request, env) {
-  const adminChat = await kvGet(env, "admin_chat");
+// The admin is signed in with Telegram, so their own chat is the natural default for previews and tests.
+async function adminPreviewChat(env, admin) {
+  const saved = await kvGet(env, "admin_chat").catch(() => null);
+  if (saved && /^-?\d{1,20}$/.test(String(saved).trim())) return String(saved).trim();
+  return admin?.id && /^\d{1,20}$/.test(String(admin.id)) ? String(admin.id) : null;
+}
+
+async function apiPhoto(request, env, admin) {
+  const adminChat = await adminPreviewChat(env, admin);
   if (!adminChat) {
     return jsonErr("ابتدا در بخش «تنظیمات ← حساب تلگرام من» شناسه عددی خود را ذخیره کنید.", 400);
   }
@@ -1892,37 +1924,62 @@ async function apiPhoto(request, env) {
   return J({ ok: true, file_id: fileId });
 }
 
+// Engine I/O for the admin worker.
+const ADMIN_BC_IO = {
+  db: (env, path, options) => dbRequest(env, path, options),
+  count: (env, table, query) => dbCount(env, table, query),
+  tg: (env, method, payload) => telegramRaw(env, method, payload),
+};
+
+function bcRowView(b, counts) {
+  return {
+    id: b.id,
+    body: b.body,
+    status: b.status,
+    photo: b.photo === true || !!b.photo_file_id,
+    counts: counts || b.counts || { pending: 0, sent: 0, blocked: 0, failed: 0 },
+    created_at: b.created_at,
+    scheduled_at: b.scheduled_at || null,
+  };
+}
+
 async function apiBroadcastsList(env) {
   try {
     const summary = await dbRpc(env, "casper_broadcasts_summary", { p_limit: 25 });
     if (Array.isArray(summary)) {
-      return J({ rows: summary });
+      return J({ rows: summary.map((r) => bcRowView(r)) });
     }
   } catch (e) {
     if (!e?.missingRpc && !e?.missingTable && !e?.missingColumn && e?.status !== 404 && e?.status !== 400) {
       console.error("casper_broadcasts_summary rpc fallback:", e?.message || "unknown");
     }
   }
-
   const broadcasts =
-    (await dbRequest(env, "casper_broadcasts?select=*&order=id.desc&limit=25").catch(() => [])) || [];
-  const rows = await mapLimit(broadcasts, 5, async (b) => {
-    const [pending, sent, blocked, failed] = await Promise.all([
-      dbCount(env, "casper_broadcast_targets", `broadcast_id=eq.${b.id}&status=eq.pending`).catch(() => 0),
-      dbCount(env, "casper_broadcast_targets", `broadcast_id=eq.${b.id}&status=eq.sent`).catch(() => 0),
-      dbCount(env, "casper_broadcast_targets", `broadcast_id=eq.${b.id}&status=eq.blocked`).catch(() => 0),
-      dbCount(env, "casper_broadcast_targets", `broadcast_id=eq.${b.id}&status=eq.failed`).catch(() => 0),
-    ]);
-    return {
-      id: b.id,
-      body: b.body,
-      status: b.status,
-      photo: !!b.photo_file_id,
-      counts: { pending, sent, blocked, failed },
-      created_at: b.created_at,
-    };
-  });
+    (await dbRequest(env, "casper_broadcasts?select=id,body,status,photo_file_id,created_at,scheduled_at&order=id.desc&limit=10").catch(() => [])) || [];
+  const rows = await mapLimit(broadcasts, 2, async (b) => bcRowView(b, await bcxCounts(env, ADMIN_BC_IO, b.id)));
   return J({ rows });
+}
+
+// Insert into casper_broadcasts. The live table may be the legacy one (parse_mode instead of html, no
+// started_at/updated_at): unknown columns are dropped and the insert retried, so creating a broadcast never fails on schema drift.
+async function insertBroadcastRow(env, row) {
+  let r = { ...row };
+  for (let i = 0; i < 6; i++) {
+    try {
+      const inserted = await dbRequest(env, "casper_broadcasts", {
+        method: "POST",
+        headers: { Prefer: "return=representation" },
+        body: JSON.stringify(r),
+      });
+      return Array.isArray(inserted) ? inserted[0] : inserted;
+    } catch (e) {
+      const col = e?.missingColumn;
+      if (!col || !(col in r)) throw e;
+      if (col === "html" && r.html) r.parse_mode = "HTML";
+      delete r[col];
+    }
+  }
+  throw new Error("ساخت پیام همگانی در پایگاه داده ناموفق بود.");
 }
 
 async function apiBroadcastCreate(request, env, admin) {
@@ -1939,9 +1996,11 @@ async function apiBroadcastCreate(request, env, admin) {
     if (!btnUrl) return jsonErr("لینک دکمه باید یک نشانی معتبر با https:// باشد.", 400);
   }
   const btnText = d?.button_text ? cleanUserText(d.button_text, 64) : null;
-  const statuses = Array.isArray(d?.statuses)
-    ? d.statuses.filter((s) => ["invited", "awaiting_contact", "verified"].includes(s))
+  if (btnUrl && !btnText) return jsonErr("برای دکمه، متن دکمه را هم بنویسید.", 400);
+  let statuses = Array.isArray(d?.statuses)
+    ? d.statuses.filter((s) => ["invited", "awaiting_contact", "verified", "access"].includes(s))
     : ["verified"];
+  if (statuses.includes("access")) statuses = ["access"];
   if (!statuses.length) return jsonErr("حداقل یک گروه مخاطب را انتخاب کنید.", 400);
 
   const afterRaw = d?.joined_after ? String(d.joined_after).trim() : "";
@@ -1957,95 +2016,60 @@ async function apiBroadcastCreate(request, env, admin) {
     ? new Date(d.scheduled_at).toISOString()
     : null;
 
-  const inserted = await dbRequest(env, "casper_broadcasts", {
-    method: "POST",
-    headers: { Prefer: "return=representation" },
-    body: JSON.stringify({
-      body,
-      photo_file_id: d?.photo_file_id ? String(d.photo_file_id).trim() : null,
-      button_text: btnText,
-      button_url: btnUrl,
-      statuses,
-      joined_after: afterRaw ? `${afterRaw}T00:00:00Z` : null,
-      joined_before: beforeRaw ? `${beforeRaw}T23:59:59Z` : null,
-      html: !!d?.html,
-      translations: typeof d?.translations === "object" && d.translations ? d.translations : {},
-      status: "draft",
-      scheduled_at: scheduledAt,
-      created_by: admin.label,
-    }),
+  const row = await insertBroadcastRow(env, {
+    body,
+    photo_file_id: d?.photo_file_id ? String(d.photo_file_id).trim() : null,
+    button_text: btnUrl ? btnText : null,
+    button_url: btnUrl,
+    statuses,
+    joined_after: afterRaw ? `${afterRaw}T00:00:00Z` : null,
+    joined_before: beforeRaw ? `${beforeRaw}T23:59:59Z` : null,
+    html: !!d?.html,
+    translations: typeof d?.translations === "object" && d.translations ? d.translations : {},
+    status: "draft",
+    scheduled_at: scheduledAt,
+    created_by: admin.label,
   });
-  return J({ ok: true, id: inserted[0].id });
+  if (!row?.id) return jsonErr("ساخت پیام همگانی ناموفق بود.", 502);
+  return J({ ok: true, id: row.id });
 }
 
-async function sendBroadcastOne(env, bc, recipient) {
-  const lang = (recipient.lang || "").toLowerCase();
-  const trBody = bc.translations?.[lang]?.body;
-  const template = trBody || bc.body;
-  const name = recipient.first_name || "عضو گرامی";
-  const text = String(template).replace(/\{name\}/g, bc.html ? escapeHtml(name) : name);
-
-  const extra = {};
-  if (bc.html) extra.parse_mode = "HTML";
-  if (bc.button_text && bc.button_url) {
-    const safeUrl = validHttpsUrl(bc.button_url);
-    if (safeUrl) {
-      extra.reply_markup = { inline_keyboard: [[{ text: bc.button_text, url: safeUrl }]] };
-    }
-  }
-
-  if (bc.photo_file_id) {
-    return telegramRaw(env, "sendPhoto", {
-      chat_id: recipient.telegram_user_id,
-      photo: bc.photo_file_id,
-      caption: text,
-      ...extra,
-    });
-  }
-  return telegramRaw(env, "sendMessage", {
-    chat_id: recipient.telegram_user_id,
-    text,
-    disable_web_page_preview: true,
-    ...extra,
-  });
-}
-
-async function apiBroadcastTest(env, bid) {
-  const adminChat = await kvGet(env, "admin_chat");
+async function apiBroadcastTest(env, bid, admin) {
+  const adminChat = await adminPreviewChat(env, admin);
   if (!adminChat) {
     return jsonErr("ابتدا در بخش «تنظیمات» شناسه تلگرام خود را ذخیره کنید.", 400);
   }
   const bc = (await dbRequest(env, `casper_broadcasts?id=eq.${bid}&select=*`))?.[0];
   if (!bc) return jsonErr("پیام یافت نشد.", 404);
-
-  const r = await sendBroadcastOne(env, bc, {
-    telegram_user_id: adminChat,
-    first_name: "ادمین",
-    lang: "fa",
-  });
-  if (!r.ok) return jsonErr(r.desc || "ارسال آزمایشی ناموفق بود.", 502);
+  const { method, payload } = bcxPayload(bc, { telegram_user_id: adminChat, first_name: "ادمین", lang: "fa" });
+  const r = await telegramRaw(env, method, payload);
+  if (!r.ok) {
+    const hint = r.code === 403 ? " (ابتدا در ربات /start بزنید)" : "";
+    return jsonErr(`${r.desc || "ارسال آزمایشی ناموفق بود."}${hint}`, 502);
+  }
+  await bcxPatchBroadcast(env, ADMIN_BC_IO, bid, { tested_at: new Date().toISOString() }).catch(() => false);
   return J({ ok: true });
 }
 
 async function populateTargetsForBroadcast(env, bc) {
   const rawStatuses = Array.isArray(bc.statuses) ? [...bc.statuses] : [];
-  if (rawStatuses.includes("awaiting_contact") && !rawStatuses.includes("awaiting_otp")) {
-    rawStatuses.push("awaiting_otp");
-  }
-  const cleanStatuses = rawStatuses.filter((s) => ["invited", "awaiting_contact", "awaiting_otp", "verified"].includes(s));
-  if (!cleanStatuses.length) return 0;
-
-  try {
-    const insertedCount = await dbRpc(env, "casper_enqueue_broadcast_targets", {
-      p_broadcast_id: bc.id,
-      p_statuses: cleanStatuses,
-      p_after: bc.joined_after || null,
-      p_before: bc.joined_before || null,
-    });
-    if (typeof insertedCount === "number") return insertedCount;
-  } catch (e) {
-    if (!e?.missingRpc && !e?.missingTable && !e?.missingColumn && e?.status !== 404 && e?.status !== 400) {
-      console.error("casper_enqueue_broadcast_targets rpc fallback:", e?.message || "unknown");
+  const accessOnly = rawStatuses.includes("access");
+  if (!accessOnly) {
+    if (rawStatuses.includes("awaiting_contact") && !rawStatuses.includes("awaiting_otp")) rawStatuses.push("awaiting_otp");
+    const cleanStatuses = rawStatuses.filter((s) => ["invited", "awaiting_contact", "awaiting_otp", "verified"].includes(s));
+    if (!cleanStatuses.length) return 0;
+    try {
+      const insertedCount = await dbRpc(env, "casper_enqueue_broadcast_targets", {
+        p_broadcast_id: bc.id,
+        p_statuses: cleanStatuses,
+        p_after: bc.joined_after || null,
+        p_before: bc.joined_before || null,
+      });
+      if (typeof insertedCount === "number") return insertedCount;
+    } catch (e) {
+      if (!e?.missingRpc && !e?.missingTable && !e?.missingColumn && e?.status !== 404 && e?.status !== 400) {
+        console.error("casper_enqueue_broadcast_targets rpc fallback:", e?.message || "unknown");
+      }
     }
   }
 
@@ -2056,13 +2080,10 @@ async function populateTargetsForBroadcast(env, bc) {
   );
   if (!filter) return 0;
   const recipients =
-    (await dbRequest(
-      env,
-      `casper_members?${filter}&select=telegram_user_id,first_name,lang&limit=10000`
-    )) || [];
-
-  for (let i = 0; i < recipients.length; i += 200) {
-    const chunk = recipients.slice(i, i + 200).map((u) => ({
+    (await dbRequest(env, `casper_members?${filter}&select=telegram_user_id,first_name,lang&limit=10000`)) || [];
+  // 500 per insert keeps a 10 000-person audience at 20 subrequests (free plan: 50 per invocation).
+  for (let i = 0; i < recipients.length; i += 500) {
+    const chunk = recipients.slice(i, i + 500).map((u) => ({
       broadcast_id: bc.id,
       telegram_user_id: String(u.telegram_user_id),
       first_name: u.first_name || null,
@@ -2078,120 +2099,104 @@ async function populateTargetsForBroadcast(env, bc) {
   return recipients.length;
 }
 
+// Ask the bot worker's priority dispatcher (Durable Object, P3 lane) to deliver. It keeps sending in
+// alarm-driven slices without the admin page being open. Returns true when the bot accepted the job.
+async function kickBotBroadcast(env, bid = null) {
+  try {
+    const kv = await getAdminKvConfig(env).catch(() => ({}));
+    const botUrl = String(kv.public_url || env.BOT_PUBLIC_URL || "").trim();
+    if (!botUrl.startsWith("https://") || !env.ADMIN_SESSION_SECRET || env.ADMIN_SESSION_SECRET.length < 32) return false;
+    const token = await signToken(env.ADMIN_SESSION_SECRET, { k: "admin_bc", e: Math.floor(Date.now() / 1000) + 60 });
+    const sig = typeof AbortSignal?.timeout === "function" ? AbortSignal.timeout(4000) : undefined;
+    const r = await fetch(`${botUrl.replace(/\/$/, "")}/api/bc/kick${bid ? `?bid=${Number(bid)}` : ""}`, {
+      method: "POST",
+      headers: { "X-Admin-Sync": token },
+      ...(sig ? { signal: sig } : {}),
+    });
+    const d = await r.json().catch(() => ({}));
+    return !!(r.ok && d && d.ok);
+  } catch {
+    return false;
+  }
+}
+
+// Deliver: the bot dispatcher first; if the bot cannot be reached, one bounded slice right here.
+async function driveBroadcast(env, bid) {
+  const kicked = await kickBotBroadcast(env, bid);
+  if (kicked) return { engine: "bot_dispatcher", slice: null };
+  const slice = await bcxRunBatch(env, ADMIN_BC_IO, { bid, worker: `adm${randomAdminHex(2)}` }).catch((e) => ({
+    error: String(e?.message || "send_error").slice(0, 160),
+  }));
+  return { engine: "admin_inline", slice };
+}
+
+async function broadcastProgress(env, bid) {
+  const bc = (await dbRequest(env, `casper_broadcasts?id=eq.${bid}&select=id,status`))?.[0];
+  if (!bc) return null;
+  const counts = await bcxCounts(env, ADMIN_BC_IO, bid);
+  const total = counts.pending + counts.sent + counts.blocked + counts.failed;
+  return { id: bc.id, status: bc.status, counts, total, done: bc.status === "done" || (bc.status === "sending" && total > 0 && counts.pending === 0) };
+}
+
 async function apiBroadcastStart(request, env, bid, admin) {
   const bc = (await dbRequest(env, `casper_broadcasts?id=eq.${bid}&select=*`))?.[0];
   if (!bc) return jsonErr("پیام یافت نشد.", 404);
-
-  await populateTargetsForBroadcast(env, bc);
+  if (!["draft", "scheduled", "paused"].includes(bc.status)) {
+    return jsonErr("این پیام قبلاً ارسال یا لغو شده است.", 409);
+  }
   const nowMs = Date.now();
   const isFuture = bc.scheduled_at && Date.parse(bc.scheduled_at) > nowMs + 10_000;
-  const nextStatus = isFuture ? "scheduled" : "sending";
-
-  await dbRequest(env, `casper_broadcasts?id=eq.${bid}`, {
-    method: "PATCH",
-    headers: { Prefer: "return=minimal" },
-    body: JSON.stringify({
-      status: nextStatus,
-      started_at: isFuture ? null : new Date().toISOString(),
-      updated_at: new Date().toISOString(),
-    }),
+  const queued = await populateTargetsForBroadcast(env, bc);
+  const nowIso = new Date().toISOString();
+  await bcxPatchBroadcast(env, ADMIN_BC_IO, bid, {
+    status: isFuture ? "scheduled" : "sending",
+    ...(isFuture ? {} : { started_at: nowIso }),
+    updated_at: nowIso,
   });
-  await writeAudit(env, admin.label, isFuture ? "broadcast_schedule" : "broadcast_start", String(bid), {});
-  let tick = null;
-  if (!isFuture) {
-    tick = await processBroadcastTick(env, bid, 30).catch(() => null);
-  }
-  return J({ ok: true, scheduled: !!isFuture, tick });
+  await writeAudit(env, admin.label, isFuture ? "broadcast_schedule" : "broadcast_start", String(bid), { queued });
+  let drive = null;
+  if (!isFuture) drive = await driveBroadcast(env, bid);
+  return J({ ok: true, scheduled: !!isFuture, queued, engine: drive?.engine || null, slice: drive?.slice || null });
 }
 
-async function processBroadcastTick(env, bid, batchSize = 30) {
-  if (Date.now() < globalAdminTgPauseUntil) {
-    return { done: false, stop: false, wait: Math.max(1, Math.ceil((globalAdminTgPauseUntil - Date.now()) / 1000)) };
-  }
-  const bc = (await dbRequest(env, `casper_broadcasts?id=eq.${bid}&select=*`))?.[0];
-  if (!bc) return { done: true, stop: true };
-  if (bc.status !== "sending") return { done: bc.status === "done", stop: true };
-
-  let pending =
-    (await dbRequest(
-      env,
-      `casper_broadcast_targets?broadcast_id=eq.${bid}&status=eq.pending&select=*&order=id.asc&limit=${batchSize}`
-    )) || [];
-
-  if (!pending.length) {
-    const anyTargets = await dbCount(env, "casper_broadcast_targets", `broadcast_id=eq.${bid}`).catch(() => 0);
-    if (anyTargets === 0) {
-      await populateTargetsForBroadcast(env, bc);
-      pending =
-        (await dbRequest(
-          env,
-          `casper_broadcast_targets?broadcast_id=eq.${bid}&status=eq.pending&select=*&order=id.asc&limit=${batchSize}`
-        )) || [];
-    }
-  }
-
-  if (!pending.length) {
-    await dbRequest(env, `casper_broadcasts?id=eq.${bid}`, {
-      method: "PATCH",
-      headers: { Prefer: "return=minimal" },
-      body: JSON.stringify({ status: "done", finished_at: new Date().toISOString(), updated_at: new Date().toISOString() }),
-    });
-    return { done: true, stop: true };
-  }
-
-  let retryAfter = 0;
-  await mapLimit(pending, 8, async (target) => {
-    if (Date.now() < globalAdminTgPauseUntil) return;
-    const r = await sendBroadcastOne(env, bc, target);
-    if (r.ok) {
-      await dbRequest(env, `casper_broadcast_targets?id=eq.${target.id}`, {
-        method: "PATCH",
-        headers: { Prefer: "return=minimal" },
-        body: JSON.stringify({ status: "sent", sent_at: new Date().toISOString(), error: null }),
-      }).catch(() => {});
-    } else if (r.code === 429) {
-      const waitSec = Math.max(2, Math.min(45, Number(r.retry_after || 3)));
-      retryAfter = Math.max(retryAfter, waitSec);
-      globalAdminTgPauseUntil = Math.max(globalAdminTgPauseUntil, Date.now() + waitSec * 1000);
-    } else if (r.code === 403 || /blocked|deactivated|chat not found/i.test(r.desc || "")) {
-      await dbRequest(env, `casper_broadcast_targets?id=eq.${target.id}`, {
-        method: "PATCH",
-        headers: { Prefer: "return=minimal" },
-        body: JSON.stringify({ status: "blocked", error: String(r.desc || "blocked").slice(0, 180) }),
-      }).catch(() => {});
-    } else {
-      await dbRequest(env, `casper_broadcast_targets?id=eq.${target.id}`, {
-        method: "PATCH",
-        headers: { Prefer: "return=minimal" },
-        body: JSON.stringify({ status: "failed", error: String(r.desc || "error").slice(0, 180) }),
-      }).catch(() => {});
-    }
-  });
-
-  const remaining = await dbCount(env, "casper_broadcast_targets", `broadcast_id=eq.${bid}&status=eq.pending`);
-  if (remaining === 0) {
-    await dbRequest(env, `casper_broadcasts?id=eq.${bid}`, {
-      method: "PATCH",
-      headers: { Prefer: "return=minimal" },
-      body: JSON.stringify({ status: "done", finished_at: new Date().toISOString(), updated_at: new Date().toISOString() }),
-    });
-    return { done: true, stop: true };
-  }
-  return { done: false, stop: false, wait: retryAfter || 1 };
-}
-
+// Called by the open admin page every few seconds: progress + make sure delivery keeps running.
 async function apiBroadcastTick(env, bid) {
-  return J(await processBroadcastTick(env, bid, 30));
+  let p = await broadcastProgress(env, bid);
+  if (!p) return J({ done: true, stop: true });
+  if (p.status !== "sending") return J({ ...p, stop: true, wait: 0 });
+  let engine = null;
+  let slice = null;
+  if (p.counts.pending > 0) {
+    const d = await driveBroadcast(env, bid);
+    engine = d.engine;
+    slice = d.slice;
+    if (slice) p = (await broadcastProgress(env, bid)) || p;
+  } else if (p.total > 0) {
+    await bcxPatchBroadcast(env, ADMIN_BC_IO, bid, { status: "done", finished_at: new Date().toISOString(), updated_at: new Date().toISOString() }).catch(() => false);
+    p = { ...p, status: "done", done: true };
+  }
+  const wait = engine === "admin_inline" ? Math.max(1, Math.ceil((slice?.waitMs || 1000) / 1000)) : 3;
+  return J({ ...p, engine, slice, stop: p.status !== "sending", wait });
 }
 
 async function apiBroadcastStatusChange(env, bid, status, admin, auditAction) {
-  await dbRequest(env, `casper_broadcasts?id=eq.${bid}`, {
-    method: "PATCH",
-    headers: { Prefer: "return=minimal" },
-    body: JSON.stringify({ status, updated_at: new Date().toISOString() }),
+  const bc = (await dbRequest(env, `casper_broadcasts?id=eq.${bid}&select=id,status`))?.[0];
+  if (!bc) return jsonErr("پیام یافت نشد.", 404);
+  const allowed = {
+    paused: ["sending"],
+    sending: ["paused"],
+    cancelled: ["draft", "scheduled", "sending", "paused"],
+  }[status] || [];
+  if (!allowed.includes(bc.status)) return jsonErr("این تغییر وضعیت برای این پیام ممکن نیست.", 409);
+  await bcxPatchBroadcast(env, ADMIN_BC_IO, bid, {
+    status,
+    updated_at: new Date().toISOString(),
+    ...(status === "cancelled" ? { finished_at: new Date().toISOString() } : {}),
   });
   await writeAudit(env, admin.label, auditAction, String(bid), {});
-  return J({ ok: true });
+  let engine = null;
+  if (status === "sending") engine = (await driveBroadcast(env, bid)).engine;
+  return J({ ok: true, status, engine });
 }
 
 async function apiBroadcastRetry(env, bid, admin) {
@@ -2200,14 +2205,10 @@ async function apiBroadcastRetry(env, bid, admin) {
     headers: { Prefer: "return=minimal" },
     body: JSON.stringify({ status: "pending", error: null }),
   });
-  await dbRequest(env, `casper_broadcasts?id=eq.${bid}`, {
-    method: "PATCH",
-    headers: { Prefer: "return=minimal" },
-    body: JSON.stringify({ status: "sending", updated_at: new Date().toISOString() }),
-  });
+  await bcxPatchBroadcast(env, ADMIN_BC_IO, bid, { status: "sending", finished_at: null, updated_at: new Date().toISOString() });
   await writeAudit(env, admin.label, "broadcast_retry", String(bid), {});
-  const tick = await processBroadcastTick(env, bid, 30).catch(() => null);
-  return J({ ok: true, tick });
+  const d = await driveBroadcast(env, bid);
+  return J({ ok: true, engine: d.engine, slice: d.slice });
 }
 
 async function apiBroadcastExport(env, bid) {
@@ -2238,31 +2239,32 @@ async function runCron(env, ctx) {
   await kvSet(env, "admin_cron_at", new Date().toISOString());
   const nowIso = new Date().toISOString();
 
-  // 1) Drain guaranteed delivery outbox (priority lane first + normal/bulk)
-  await drainOutbox(env, 30, 3).catch(() => {});
-
-  // 2) Trigger due scheduled broadcasts concurrently
+  // Free plan: one cron invocation may make at most 50 subrequests. Broadcasts go first and stay bounded
+  // (≈30 subrequests worst case); the legacy outbox drain only runs with what is left.
+  // 1) Start due scheduled broadcasts
   const due =
     (await dbRequest(
       env,
-      `casper_broadcasts?status=eq.scheduled&scheduled_at=lte.${encodeURIComponent(nowIso)}&select=*`
-    )) || [];
-  await mapLimit(due, 5, async (b) => {
+      `casper_broadcasts?status=eq.scheduled&scheduled_at=lte.${encodeURIComponent(nowIso)}&select=*&limit=2`
+    ).catch(() => [])) || [];
+  for (const b of due) {
     const existing = await dbCount(env, "casper_broadcast_targets", `broadcast_id=eq.${b.id}`).catch(() => 0);
     if (existing === 0) await populateTargetsForBroadcast(env, b).catch(() => {});
-    await dbRequest(env, `casper_broadcasts?id=eq.${b.id}`, {
-      method: "PATCH",
-      headers: { Prefer: "return=minimal" },
-      body: JSON.stringify({ status: "sending", started_at: nowIso, updated_at: nowIso }),
-    });
-  });
+    await bcxPatchBroadcast(env, ADMIN_BC_IO, b.id, { status: "sending", started_at: nowIso, updated_at: nowIso }).catch(() => false);
+  }
 
-  const active = (await dbRequest(env, "casper_broadcasts?status=eq.sending&select=id&limit=3")) || [];
-  await mapLimit(active, 3, async (b) => {
-    await processBroadcastTick(env, b.id, 30);
-  });
+  // 2) Keep active broadcasts moving even when nobody has the admin page open.
+  const active = (await dbRequest(env, "casper_broadcasts?status=eq.sending&select=id&order=id.asc&limit=1").catch(() => [])) || [];
+  let inline = false;
+  if (active.length) {
+    const d = await driveBroadcast(env, active[0].id).catch(() => null);
+    inline = d?.engine === "admin_inline";
+  }
 
-  // 3) Dual-worker continuous relay: wake Bot Worker mid-minute for webhook-free sync
+  // 3) Legacy outbox safety net (the bot's dispatcher normally drains it first).
+  if (!inline) await drainOutbox(env, 8, 3).catch(() => {});
+
+  // 4) Dual-worker continuous relay: wake Bot Worker mid-minute for webhook-free sync
   if (!env.DISABLE_CRON_RELAY && env.ADMIN_SESSION_SECRET && env.ADMIN_SESSION_SECRET.length >= 24) {
     const kv = await getAdminKvConfig(env).catch(() => ({}));
     const mode = kv.bot_mode || env.BOT_MODE || "poll";
@@ -2464,52 +2466,45 @@ async function apiBotWebhook(request, env, admin) {
   return J({ ok: true });
 }
 
-async function apiBotMenu(env, admin) {
-  const publicUrl = (await kvGet(env, "public_url")) || env.BOT_PUBLIC_URL || "";
-  if (!publicUrl.startsWith("https://")) {
-    return jsonErr("آدرس عمومی ورکر بات هنوز ثبت نشده است؛ یک‌بار آدرس ورکر بات را باز کنید.", 400);
+// The bot worker owns its Telegram profile (commands per scope, descriptions, menu button) so there is
+// one source of truth; these buttons ask it to apply the profile now.
+async function applyBotProfileViaBot(env) {
+  const kv = await getAdminKvConfig(env).catch(() => ({}));
+  const botUrl = String(kv.public_url || env.BOT_PUBLIC_URL || "").trim();
+  if (!botUrl.startsWith("https://")) return { ok: false, error: "آدرس عمومی ورکر ربات هنوز ثبت نشده است؛ یک‌بار آدرس ورکر ربات را باز کنید." };
+  if (!env.ADMIN_SESSION_SECRET || env.ADMIN_SESSION_SECRET.length < 32) return { ok: false, error: "ADMIN_SESSION_SECRET تنظیم نشده است." };
+  const token = await signToken(env.ADMIN_SESSION_SECRET, { k: "admin_bc", e: Math.floor(Date.now() / 1000) + 60 });
+  try {
+    const sig = typeof AbortSignal?.timeout === "function" ? AbortSignal.timeout(15000) : undefined;
+    const r = await fetch(`${botUrl.replace(/\/$/, "")}/api/bot/profile`, { method: "POST", headers: { "X-Admin-Sync": token }, ...(sig ? { signal: sig } : {}) });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok || !d.ok) {
+      const bad = Array.isArray(d.steps) ? d.steps.filter((x) => !x.ok).map((x) => `${x.name}: ${x.desc || "خطا"}`).join("، ") : "";
+      return { ok: false, error: bad || d.error || `ورکر ربات پاسخ نداد (${r.status}).` };
+    }
+    return { ok: true };
+  } catch {
+    return { ok: false, error: "ورکر ربات در دسترس نیست." };
   }
-  await telegramCall(env, "setChatMenuButton", {
-    menu_button: {
-      type: "web_app",
-      text: "کاسپیر",
-      web_app: { url: `${publicUrl.replace(/\/$/, "")}/app` },
-    },
-  });
+}
+
+async function apiBotMenu(env, admin) {
+  const r = await applyBotProfileViaBot(env);
+  if (!r.ok) return jsonErr(r.error, 502);
   await writeAudit(env, admin.label, "bot_set_menu", null, {});
   return J({ ok: true });
 }
 
 async function apiBotCommands(env, admin) {
-  await telegramCall(env, "setMyCommands", {
-    commands: [
-      { command: "start", description: "شروع گزینش و ورود به کاسپیر" },
-      { command: "status", description: "مشاهده پرونده و باز کردن برنامه" },
-      { command: "medals", description: "مشاهده نشان‌های فلزی و پیشرفت" },
-      { command: "invite", description: "دریافت رمز دعوت اختصاصی" },
-      { command: "notes", description: "یادداشت‌های سریع کارپوشه" },
-      { command: "rules", description: "مطالعه قوانین و تعهدنامه کاسپیر" },
-      { command: "apk", description: "دریافت اپلیکیشن اندروید کاسپیر" },
-      { command: "channel", description: "کانال رسمی کاسپیر" },
-      { command: "support", description: "ارسال پیام مستقیم به تیم گزینش" },
-      { command: "help", description: "راهنمای کامل ربات و مراحل" },
-      { command: "stop", description: "لغو عضویت و پاک‌سازی اطلاعات" },
-    ],
-  });
+  const r = await applyBotProfileViaBot(env);
+  if (!r.ok) return jsonErr(r.error, 502);
   await writeAudit(env, admin.label, "bot_set_commands", null, {});
   return J({ ok: true });
 }
 
 async function apiBotTexts(env, admin) {
-  await telegramCall(env, "setMyShortDescription", {
-    short_description: "✨ کاسپیر · درگاه گزینشی، کلکسیون نشان‌های فلزی و نسخه اصلی اندروید",
-  });
-  await telegramCall(env, "setMyDescription", {
-    description:
-      "🌿 به درگاه رسمی گزینش و برنامه کاسپیر خوش آمدید.\n\n" +
-      "🎯 پذیرش هر روز محدود به ۰ تا ۳ نفر بر پایه هدف، انگیزه و تعهد واقعی است.\n" +
-      "📱 مینی‌اپ اختصاصی و نسخه بومی اندروید (/apk) همیشه در دسترس شماست.",
-  });
+  const r = await applyBotProfileViaBot(env);
+  if (!r.ok) return jsonErr(r.error, 502);
   await writeAudit(env, admin.label, "bot_set_texts", null, {});
   return J({ ok: true });
 }
@@ -3307,10 +3302,10 @@ details{margin:8px 0}summary{cursor:pointer;color:var(--mu)}
  </div>
 
  <div class="card">
-  <h2>نسخه بومی اندروید (APK · GitHub Releases)</h2>
-  <p class="mu" style="margin:0 0 10px">نشانی مستقیم دانلود نسخه اندروید برای نمایش در چت ربات (/apk) و مینی‌اپ.</p>
-  <div class="row" style="margin-bottom:8px"><input id="ghrepo" class="mono" dir="ltr" placeholder="owner/repo" style="flex:1 1 200px"><button id="ghfill">ساخت لینک GitHub Releases</button></div>
-  <div class="row"><input id="appu" class="mono" dir="ltr" placeholder="https://github.com/OWNER/REPO/releases/download/latest-apk/Casper-Release.apk" style="flex:1 1 240px"><button id="appus" class="p">ذخیره لینک APK</button></div>
+  <h2>اپلیکیشن اندروید <span class="badge needs_evidence">به‌زودی</span></h2>
+  <p class="mu" style="margin:0 0 10px">اپلیکیشن هنوز آماده نیست؛ به‌زودی. دکمه‌ها و دستور دریافت اپ در ربات و مینی‌اپ فعلاً خاموش است و به کاربر پیام «اپلیکیشن هنوز آماده نیست؛ به‌زودی.» نشان داده می‌شود.</p>
+  <div class="row" style="margin-bottom:8px"><input id="ghrepo" class="mono" dir="ltr" placeholder="owner/repo" style="flex:1 1 200px" disabled><button id="ghfill" disabled>به‌زودی</button></div>
+  <div class="row"><input id="appu" class="mono" dir="ltr" placeholder="به‌زودی" style="flex:1 1 240px" disabled><button id="appus" class="p" disabled>به‌زودی</button></div>
  </div>
 
  <div class="card">
@@ -3860,14 +3855,15 @@ $("#ux").onclick=function(){
 /* ---------- broadcasts ---------- */
 var TPL=[["قالب آماده (اختیاری)",[]],
 ["گشایش مرحله گزینش",["{name} عزیز، سلام","","فرایند بررسی و گزینش دوره جدید کاسپیر فعال است. هر روز حداکثر ۳ پرونده با تمرکز بر هدف، انگیزه و تعهد همکاری پذیرفته می‌شوند. از بخش برنامه وضعیت پرونده خود را دنبال کنید."]],
-["انتشار نسخه بومی اندروید",["{name}، نسخه اندروید کاسپیر به‌روزرسانی شد","","برای دسترسی سریع به فضای اصلی، کارپوشه و پیگیری نتیجه گزینش، نسخه تازه را با دستور /apk دریافت کنید."]],
+["دعوت به تمرین در ربات",["{name} عزیز، سلام","","حالا می‌توانی داخل خود ربات کاسپیر تمرین کنی، آزمون کوتاه بدهی و از دستیار هوشمند سؤال درسی بپرسی. کافی است /start را بزنی و «🎓 تمرین و آزمون» را انتخاب کنی."]],
 ["تکمیل پرونده نیمه‌تمام",["{name}، سلام","","پرونده شما در گام اولیه متوقف مانده است. برای تکمیل پرسش‌نامه سه‌مرحله‌ای، برنامه کاسپیر یا دستور /start را باز کنید."]],
 ["دعوت به تکمیل توضیحات",["{name}، سلام","","برای نهایی‌سازی بررسی پرونده شما، لطفاً هدف و انگیزه خود را با جزئیات دقیق‌تر از داخل برنامه یا ربات ثبت کنید."]]];
 var tp=$("#tpl");TPL.forEach(function(t,i){var o=el("option","",t[0]);o.value=i;tp.appendChild(o)});tp.onchange=function(){var t=TPL[tp.value];if(t&&t[1].length){$("#bt").value=t[1].join(NL);lim()}};
 function lim(){var n=$("#ph").files[0]?1024:4096;$("#cnt").textContent=fa($("#bt").value.length)+" از "+fa(n)+" نویسه"}
 $("#bt").oninput=lim;$("#ph").onchange=function(){lim();var f=this.files[0],i=$("#pv");if(f){i.src=URL.createObjectURL(f);i.hidden=false}else i.hidden=true;cur=null};
 $("#nm").onclick=function(){var t=$("#bt");t.setRangeText("{name}",t.selectionStart,t.selectionEnd,"end");t.focus();lim()};
-function aud(){var a=$("#aud");if(a.childNodes.length)return cnt();["invited","awaiting_contact","verified"].forEach(function(k){var l=el("label","chip"+(k==="verified"?" on":"")),i=el("input");i.type="checkbox";i.value=k;i.checked=k==="verified";i.onchange=function(){l.className="chip"+(i.checked?" on":"");cnt()};l.appendChild(i);l.appendChild(document.createTextNode(L[k]));a.appendChild(l)});$("#ja").onchange=cnt;$("#jb").onchange=cnt;lim();cnt()}
+var AUDL={invited:"دعوت‌شده",awaiting_contact:"منتظر شماره",verified:"احرازشده",access:"دارای دسترسی پلتفرم"};
+function aud(){var a=$("#aud");if(a.childNodes.length)return cnt();["access","verified","awaiting_contact","invited"].forEach(function(k){var l=el("label","chip"+(k==="verified"?" on":"")),i=el("input");i.type="checkbox";i.value=k;i.checked=k==="verified";i.onchange=function(){if(i.checked){$$("#aud input").forEach(function(o){if(o!==i&&((k==="access")!==(o.value==="access"))){o.checked=false;o.parentNode.className="chip"}})}l.className="chip"+(i.checked?" on":"");cnt()};l.appendChild(i);l.appendChild(document.createTextNode(AUDL[k]));a.appendChild(l)});$("#ja").onchange=cnt;$("#jb").onchange=cnt;lim();cnt()}
 function chosen(){return $$("#aud input:checked").map(function(x){return x.value})}
 function cnt(){api("/api/audience?statuses="+chosen().join(",")+"&after="+$("#ja").value+"&before="+$("#jb").value).then(function(d){$("#audn").textContent=d.total?"این پیام برای "+fa(d.total)+" نفر ارسال می‌شود.":"مخاطبی در این گروه یافت نشد."}).catch(function(){})}
 var cur=null;
@@ -3896,14 +3892,17 @@ $("#snd").onclick=function(){
  }).catch(function(e){m.textContent="";b.disabled=false;fail(e)});
 };
 var driving={};
-function drive(id){if(driving[id])return;driving[id]=true;(function loop(){api("/api/broadcasts/"+id+"/tick",{json:{}}).then(function(r){bl();if(r.done||r.stop){driving[id]=false;return}setTimeout(loop,(r.wait?r.wait*1000:900))}).catch(function(){driving[id]=false})})()}
+var ENG={bot_dispatcher:"صف اولویت‌دار ربات",admin_inline:"ارسال مستقیم پنل"};
+function drive(id){if(driving[id])return;driving[id]=true;var fails=0;(function loop(){api("/api/broadcasts/"+id+"/tick",{json:{}}).then(function(r){fails=0;if(r&&r.engine)lastEng[id]=r.engine;bl();if(r.done||r.stop){driving[id]=false;if(r.done)toast("ارسال همگانی #"+fa(id)+" تمام شد ✓");return}setTimeout(loop,Math.max(1,Math.min(60,r.wait||3))*1000)}).catch(function(e){if(++fails>=4){driving[id]=false;fail(e);return}setTimeout(loop,4000)})})()}
+var lastEng={};
 var BS={draft:"پیش‌نویس",scheduled:"زمان‌بندی‌شده",sending:"در حال ارسال",paused:"متوقف",done:"تمام‌شده",cancelled:"لغوشده"};
 function renderBroadcasts(d){
  if(!d)return;
  var l=$("#bl");l.textContent="";if(!d.rows||!d.rows.length)l.appendChild(el("div","card mu","هنوز پیامی ثبت نشده است."));
  (d.rows||[]).forEach(function(r){
   var c=r.counts||{},tot=0,k;for(k in c)tot+=c[k];var done=(c.sent||0)+(c.failed||0)+(c.blocked||0),x=el("div","bc"),bar=el("div","bar"),i=el("i");i.style.width=(tot?done/tot*100:0)+"%";bar.appendChild(i);
-  var t=el("div","row");t.appendChild(el("b","","#"+r.id+" "+r.body+(r.photo?" [تصویر]":"")));x.appendChild(t);x.appendChild(el("div","mu",(BS[r.status]||r.status)+(tot?" · "+fa(c.sent||0)+" موفق · "+fa(c.blocked||0)+" مسدود · "+fa(c.failed||0)+" خطا · "+fa(tot-done)+" مانده":"")));x.appendChild(bar);
+  var t=el("div","row");t.appendChild(el("b","","#"+r.id+" "+r.body+(r.photo?" [تصویر]":"")));x.appendChild(t);x.appendChild(el("div","mu",(BS[r.status]||r.status)+(tot?" · "+fa(Math.round(done/tot*100))+"٪ · "+fa(c.sent||0)+" موفق · "+fa(c.blocked||0)+" مسدود (ربات را بسته‌اند) · "+fa(c.failed||0)+" خطا · "+fa(tot-done)+" مانده":"")+(r.status==="sending"&&lastEng[r.id]?" · "+(ENG[lastEng[r.id]]||lastEng[r.id]):"")));x.appendChild(bar);
+  if(r.status==="sending"&&!driving[r.id])setTimeout(function(){drive(r.id)},50);
   var a=el("div","ba");function B(txt,fn,cls){var b=el("button",cls||"",txt);b.onclick=fn;a.appendChild(b)}
   if(r.status==="sending"){B("ادامه ارسال",function(){drive(r.id)},"p");B("توقف",function(){api("/api/broadcasts/"+r.id+"/pause",{json:{}}).then(bl)})}
   if(r.status==="paused")B("ادامه",function(){api("/api/broadcasts/"+r.id+"/resume",{json:{}}).then(function(){bl();drive(r.id)})},"p");
@@ -4066,3 +4065,288 @@ chips();
 
 
 `;
+
+// ==== BC_ENGINE (generated from _work/bc_engine.js; do not edit here) ====
+// ============================================================================
+// Broadcast delivery engine (shared by the bot worker and the admin worker).
+// GENERATED INTO BOTH BUNDLES by _work/build.py from _work/bc_engine.js — edit it there.
+// ----------------------------------------------------------------------------
+//  • Built for the Workers FREE plan: one batch never makes more than
+//    BCX_BATCH + 9 subrequests (Telegram sends + a fixed handful of Supabase
+//    calls), far under the 50-subrequest cap of a single invocation.
+//  • Claims are atomic without any new SQL: a pending target is "leased" by a
+//    conditional PATCH (status=pending AND lease free/expired), so the bot's
+//    dispatcher and the admin fallback can never send the same row twice.
+//    The lease lives in the existing `error` column ("lease:<until-ms>:<who>:a<n>").
+//  • Telegram rules: ≤ BCX_BATCH messages per slice (≈20/s when slices are
+//    chained every second, below the ~30/s bot limit), 429 retry_after honoured
+//    (the rest of the slice is re-leased until then), 403 / blocked / deactivated
+//    → status "blocked", other permanent errors → "failed", transient errors
+//    (5xx, timeouts) retried up to BCX_MAX_ATTEMPTS times.
+//  • Works on the LIVE schema too: casper_broadcasts may be the legacy table
+//    (no html / started_at / updated_at columns, parse_mode instead of html);
+//    writes drop unknown columns and retry.
+// ============================================================================
+
+const BCX_BATCH = 20;
+const BCX_LEASE_MS = 90_000;
+const BCX_MAX_ATTEMPTS = 4;
+const BCX_WAVE = 6;
+const BCX_FIELDS = "id,telegram_user_id,first_name,lang,error";
+
+function bcxEscape(s) {
+  return String(s ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function bcxLease(untilMs, who, attempts = 0) {
+  return `lease:${String(Math.max(0, Math.floor(untilMs))).padStart(13, "0")}:${String(who || "w").replace(/[^A-Za-z0-9_-]/g, "").slice(0, 24)}:a${attempts}`;
+}
+function bcxLeaseAttempts(err) {
+  const m = /^lease:\d{13}:[A-Za-z0-9_-]*:a(\d{1,2})$/.exec(String(err || ""));
+  return m ? Number(m[1]) : 0;
+}
+// PostgREST filter: lease free (NULL) or expired (lexically smaller than "lease:<now>").
+function bcxFreeFilter(nowMs) {
+  return `or=(error.is.null,error.lt.${encodeURIComponent(`"lease:${String(Math.floor(nowMs)).padStart(13, "0")}"`)})`;
+}
+
+function bcxIsHtml(bc) {
+  return !!(bc && (bc.html === true || String(bc.parse_mode || "").toUpperCase() === "HTML"));
+}
+
+function bcxSafeUrl(raw) {
+  try {
+    const u = new URL(String(raw || "").trim());
+    if (u.protocol !== "https:") return null;
+    return u.href;
+  } catch {
+    return null;
+  }
+}
+
+// One Telegram payload for one recipient (personalised {name}, translation by language, button, photo).
+function bcxPayload(bc, recipient) {
+  const lang = String(recipient?.lang || "").toLowerCase();
+  const tr = bc?.translations && typeof bc.translations === "object" ? bc.translations[lang]?.body : null;
+  const html = bcxIsHtml(bc);
+  const name = recipient?.first_name || "عضو گرامی";
+  const text = String(tr || bc?.body || "").replace(/\{name\}/g, html ? bcxEscape(name) : name);
+  const extra = {};
+  if (html) extra.parse_mode = "HTML";
+  const url = bc?.button_text && bc?.button_url ? bcxSafeUrl(bc.button_url) : null;
+  if (url) extra.reply_markup = { inline_keyboard: [[{ text: String(bc.button_text).slice(0, 64), url }]] };
+  const chat_id = String(recipient?.telegram_user_id ?? "");
+  if (bc?.photo_file_id) {
+    return { method: "sendPhoto", payload: { chat_id, photo: bc.photo_file_id, caption: text.slice(0, 1024), ...extra } };
+  }
+  return { method: "sendMessage", payload: { chat_id, text: text.slice(0, 4096), disable_web_page_preview: true, ...extra } };
+}
+
+function bcxClassify(res) {
+  if (res && res.ok) return "sent";
+  const code = Number(res?.code || 0);
+  const desc = String(res?.desc || "");
+  if (code === 429) return "retry_after";
+  if (code === 403 || /blocked|deactivated|chat not found|user not found|PEER_ID_INVALID|kicked/i.test(desc)) return "blocked";
+  if (code >= 500 || code === 0 || /timeout|timed out|network|fetch/i.test(desc)) return "transient";
+  return "failed";
+}
+
+// PATCH a broadcast row; columns missing on the live (legacy) table are dropped and the write retried.
+async function bcxPatchBroadcast(env, io, bid, body) {
+  let b = { ...body };
+  for (let i = 0; i < 4; i++) {
+    try {
+      await io.db(env, `casper_broadcasts?id=eq.${Number(bid)}`, {
+        method: "PATCH",
+        headers: { Prefer: "return=minimal" },
+        body: JSON.stringify(b),
+      });
+      return true;
+    } catch (e) {
+      const col = e?.missingColumn;
+      if (col && col in b) {
+        delete b[col];
+        if (!Object.keys(b).length) return false;
+        continue;
+      }
+      throw e;
+    }
+  }
+  return false;
+}
+
+async function bcxCounts(env, io, bid) {
+  const q = (s) => io.count(env, "casper_broadcast_targets", `broadcast_id=eq.${Number(bid)}&status=eq.${s}`).catch(() => 0);
+  const [pending, sent, blocked, failed] = await Promise.all([q("pending"), q("sent"), q("blocked"), q("failed")]);
+  return { pending, sent, blocked, failed };
+}
+
+// Deliver one slice of the oldest active broadcast (or of `opts.bid`).
+// io = { db(env, path, options), count(env, table, query), tg(env, method, payload) }
+async function bcxRunBatch(env, io, opts = {}) {
+  const who = opts.worker || "w";
+  const max = Math.max(1, Math.min(BCX_BATCH, Number(opts.maxSends) || BCX_BATCH));
+  const now = Date.now();
+  const out = { idle: false, bid: null, status: null, claimed: 0, sent: 0, blocked: 0, failed: 0, retried: 0, retryAfter: 0, remaining: null, done: false };
+
+  const bcRows = opts.bid
+    ? await io.db(env, `casper_broadcasts?id=eq.${Number(opts.bid)}&select=*`)
+    : await io.db(env, "casper_broadcasts?status=eq.sending&select=*&order=id.asc&limit=1");
+  const bc = Array.isArray(bcRows) ? bcRows[0] : null;
+  if (!bc) return { ...out, idle: true };
+  out.bid = bc.id;
+  out.status = bc.status;
+  if (bc.status !== "sending") return { ...out, idle: true };
+
+  // 1) pick candidates, 2) lease them atomically (only rows still pending + free come back)
+  const cand =
+    (await io.db(
+      env,
+      `casper_broadcast_targets?broadcast_id=eq.${Number(bc.id)}&status=eq.pending&${bcxFreeFilter(now)}&select=id,error&order=id.asc&limit=${max}`
+    )) || [];
+  let claimed = [];
+  if (cand.length) {
+    const ids = cand.map((r) => Number(r.id)).filter(Number.isFinite);
+    claimed =
+      (await io.db(
+        env,
+        `casper_broadcast_targets?id=in.(${ids.join(",")})&status=eq.pending&${bcxFreeFilter(now)}&select=${BCX_FIELDS}`,
+        {
+          method: "PATCH",
+          headers: { Prefer: "return=representation" },
+          body: JSON.stringify({ error: bcxLease(now + BCX_LEASE_MS, who, 0) }),
+        }
+      )) || [];
+    // carry the previous attempt count (transient failures) on each row
+    const prevById = new Map(cand.map((r) => [Number(r.id), r]));
+    claimed = claimed.map((r) => ({ ...r, attempts: bcxLeaseAttempts(prevById.get(Number(r.id))?.error) }));
+  }
+  out.claimed = claimed.length;
+
+  const res = { sent: [], blocked: new Map(), failed: new Map(), later: [], retry: [] };
+  let pauseUntil = 0;
+  for (let i = 0; i < claimed.length; i += BCX_WAVE) {
+    const wave = claimed.slice(i, i + BCX_WAVE);
+    if (pauseUntil) {
+      res.later.push(...wave);
+      continue;
+    }
+    await Promise.all(
+      wave.map(async (t) => {
+        if (pauseUntil) {
+          res.later.push(t);
+          return;
+        }
+        const { method, payload } = bcxPayload(bc, t);
+        let r;
+        try {
+          r = await io.tg(env, method, payload);
+        } catch (e) {
+          r = { ok: false, code: 0, desc: String(e?.message || "network") };
+        }
+        const kind = bcxClassify(r);
+        if (kind === "sent") res.sent.push(t.id);
+        else if (kind === "retry_after") {
+          const wait = Math.max(1, Math.min(120, Number(r.retry_after || 3)));
+          pauseUntil = Math.max(pauseUntil, Date.now() + wait * 1000);
+          out.retryAfter = Math.max(out.retryAfter, wait);
+          res.later.push(t);
+        } else if (kind === "blocked") {
+          const k = String(r.desc || "blocked").slice(0, 180);
+          if (!res.blocked.has(k)) res.blocked.set(k, []);
+          res.blocked.get(k).push(t.id);
+        } else if (kind === "transient" && (t.attempts || 0) + 1 < BCX_MAX_ATTEMPTS) {
+          res.retry.push(t);
+        } else {
+          const k = String(r.desc || `error ${r.code || ""}`).slice(0, 180);
+          if (!res.failed.has(k)) res.failed.set(k, []);
+          res.failed.get(k).push(t.id);
+        }
+      })
+    );
+  }
+
+  const tasks = [];
+  const nowIso = new Date().toISOString();
+  if (res.sent.length) {
+    tasks.push(
+      io.db(env, `casper_broadcast_targets?id=in.(${res.sent.join(",")})`, {
+        method: "PATCH",
+        headers: { Prefer: "return=minimal" },
+        body: JSON.stringify({ status: "sent", sent_at: nowIso, error: null }),
+      })
+    );
+  }
+  for (const [desc, ids] of res.blocked) {
+    tasks.push(
+      io.db(env, `casper_broadcast_targets?id=in.(${ids.join(",")})`, {
+        method: "PATCH",
+        headers: { Prefer: "return=minimal" },
+        body: JSON.stringify({ status: "blocked", error: desc }),
+      })
+    );
+  }
+  for (const [desc, ids] of res.failed) {
+    tasks.push(
+      io.db(env, `casper_broadcast_targets?id=in.(${ids.join(",")})`, {
+        method: "PATCH",
+        headers: { Prefer: "return=minimal" },
+        body: JSON.stringify({ status: "failed", error: desc }),
+      })
+    );
+  }
+  if (res.later.length) {
+    // 429: keep them pending, leased until Telegram allows sending again.
+    const until = Math.max(pauseUntil, Date.now() + 1000);
+    tasks.push(
+      io.db(env, `casper_broadcast_targets?id=in.(${res.later.map((t) => t.id).join(",")})&status=eq.pending`, {
+        method: "PATCH",
+        headers: { Prefer: "return=minimal" },
+        body: JSON.stringify({ error: bcxLease(until, who, 0) }),
+      })
+    );
+  }
+  if (res.retry.length) {
+    const byAttempt = new Map();
+    for (const t of res.retry) {
+      const a = (t.attempts || 0) + 1;
+      if (!byAttempt.has(a)) byAttempt.set(a, []);
+      byAttempt.get(a).push(t.id);
+    }
+    for (const [a, ids] of byAttempt) {
+      tasks.push(
+        io.db(env, `casper_broadcast_targets?id=in.(${ids.join(",")})&status=eq.pending`, {
+          method: "PATCH",
+          headers: { Prefer: "return=minimal" },
+          body: JSON.stringify({ error: bcxLease(Date.now() + 15_000 * a, who, a) }),
+        })
+      );
+    }
+  }
+  const settled = await Promise.allSettled(tasks);
+  if (settled.some((s) => s.status === "rejected")) out.writeError = true;
+
+  out.sent = res.sent.length;
+  out.blocked = [...res.blocked.values()].reduce((n, a) => n + a.length, 0);
+  out.failed = [...res.failed.values()].reduce((n, a) => n + a.length, 0);
+  out.retried = res.later.length + res.retry.length;
+
+  const remaining = await io
+    .count(env, "casper_broadcast_targets", `broadcast_id=eq.${Number(bc.id)}&status=eq.pending`)
+    .catch(() => null);
+  out.remaining = remaining;
+  if (remaining === 0) {
+    await bcxPatchBroadcast(env, io, bc.id, { status: "done", finished_at: nowIso, updated_at: nowIso }).catch(() => false);
+    out.done = true;
+    out.status = "done";
+  }
+  // When to run the next slice: after a 429 wait, soon when work is flowing, later when every row is leased elsewhere.
+  out.waitMs = out.done ? 0 : out.retryAfter ? out.retryAfter * 1000 : out.claimed ? 1000 : 5000;
+  return out;
+}
+// ==== /BC_ENGINE ====
