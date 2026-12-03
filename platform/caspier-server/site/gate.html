@@ -37,6 +37,8 @@ p{color:var(--mute);font-size:15px}
 .btn[disabled]{opacity:.55;cursor:default}
 .msg{font-size:14px;margin-top:12px;min-height:22px}.msg.bad{color:var(--bad)}.msg.ok{color:var(--ok)}
 .small{font-size:13px;margin-top:14px}
+.status-line{display:inline-block;font-size:13px;font-weight:600;padding:6px 12px;border-radius:999px;background:rgba(242,177,58,.16);color:#9a5b00;margin:4px 0 10px}
+.btn[hidden]{display:none !important}
 noscript p{margin-top:14px}
 </style>
 </head>
@@ -119,7 +121,7 @@ noscript p{margin-top:14px}
     stop();
     var rej = kind === 'rejected';
     var parts = [h('h1', null, rej ? 'درخواست تأیید نشد' : 'حساب فعلاً غیرفعال است'),
-      h('p', null, rej ? 'درخواست ثبت‌نام شما تأیید نشد. اگر فکر می‌کنید اشتباهی رخ داده، با پشتیبانی در ربات تلگرام تماس بگیرید.' : 'دسترسی این حساب موقتاً متوقف شده است. برای پیگیری با پشتیبانی تماس بگیرید.')];
+      h('p', null, rej ? 'درخواست ثبت‌نامت تأیید نشد. اگه فکر می‌کنی اشتباهی شده، توی ربات کاسپیر به پشتیبانی پیام بده.' : 'دسترسی این حساب فعلاً متوقف شده. برای پیگیری توی ربات کاسپیر به پشتیبانی پیام بده.')];
     var row = h('div', 'row'); row.appendChild(btn('خروج از حساب', '', logout)); parts.push(row);
     put(parts, false);
   }
@@ -141,10 +143,17 @@ noscript p{margin-top:14px}
     stop(); var gen = S.gen;
     var posEl = h('div', 'pos', pos ? fa(pos) : '…');
     var parts = [h('h1', null, 'هنوز دسترسی نداری'),
-      h('p', null, 'پلتفرم کاسپیر فقط برای اعضایی باز است که در ربات کاسپیر پذیرفته شده‌اند. به‌محض اینکه دسترسی‌ات در ربات فعال شود، همین صفحه خودکار باز می‌شود.')];
-    if (pos) { parts.push(posEl); parts.push(h('p', 'small', 'جایگاه شما در صف')); }
-    var row = h('div', 'row'); row.appendChild(btn('خروج از حساب', '', logout)); parts.push(row);
+      h('p', 'status-line', 'وضعیت: درخواستت در ربات کاسپیر در حال بررسیه'),
+      h('p', null, 'پلتفرم کاسپیر فقط برای کسایی بازه که توی ربات کاسپیر پذیرفته شدن. همین که دسترسی‌ات توی ربات فعال بشه، این صفحه خودش باز می‌شه.')];
+    if (pos) { parts.push(posEl); parts.push(h('p', 'small', 'جایگاهت توی صف')); }
+    var row = h('div', 'row');
+    var back = h('a', 'btn main', 'بازگشت به ربات'); back.hidden = true; back.target = '_blank'; back.rel = 'noopener noreferrer'; row.appendChild(back);
+    row.appendChild(btn('خروج از حساب', '', logout)); parts.push(row);
     put(parts, true);
+    api('/api/config').then(function (r) {             /* the bot's t.me link, from the server's own config (never hard-coded) */
+      if (gen !== S.gen || r.status !== 200 || !r.body.bot) return;
+      back.href = 'https://t.me/' + encodeURIComponent(r.body.bot); back.hidden = false;
+    });
     var delay = 20000, tries = 0;
     function check() {
       if (gen !== S.gen) return;

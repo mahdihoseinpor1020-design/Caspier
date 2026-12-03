@@ -1877,7 +1877,7 @@ setTimeout(function(){ hideBootSplash(true); }, 9000);
   var prog = document.getElementById('engineProg');
   var bar  = prog ? prog.querySelector('i') : null;
   if(!pill || !window.LocalAI || !LocalAI.onStatus) return;
-  var IDLE = 'آماده‌ی کمک به شما هستم';
+  var IDLE = 'آماده‌ام کمکت کنم';
   var told = false;
   LocalAI.onStatus(function(s){
     if(s.ready){
