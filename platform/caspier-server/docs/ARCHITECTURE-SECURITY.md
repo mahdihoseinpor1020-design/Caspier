@@ -116,7 +116,7 @@ Commands: `/start /menu /progress /tasks /plan /goal /exam /chat /account /app /
 ## 11. Known limits (be honest with yourself)
 
 * Real Telegram clients, real Cloudflare and real Supabase were not reachable while this was built; behaviour was checked against self-built fakes of their documented APIs. The first live run is the real test.
-* Telegram and `pages.dev` can be filtered in Iran; a Mini App does not travel through MTProto proxies. A custom domain helps; it is not a guarantee.
+* Telegram and `pages.dev` can be filtered in Iran; a Mini App does not travel through MTProto proxies. The platform is therefore served from `caspier-app.<sub>.workers.dev` (Worker + static assets, `wrangler.app.toml`); a custom domain helps further; neither is a guarantee.
 * No reminders (Pages has no scheduler). The bot only reacts.
 * Number-matching login is as strong as the student's attention; it is not hardware-bound.
 * Native Android / iOS / desktop apps are **not built**. The PWA and the Mini App are the supported surfaces. (A Capacitor/Tauri shell around the same web build is possible later; it needs a machine with the Android SDK / Xcode and store accounts.)

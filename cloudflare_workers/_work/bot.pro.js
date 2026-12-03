@@ -239,7 +239,7 @@ async function syncMenuButton(env, chatId, access, ctx) {
   const base = plat ? "" : await publicUrl(env).catch(() => "");
   const url = plat ? `${plat}/` : base && base.startsWith("https://") ? `${base}/app` : "";
   if (!url) return;
-  const key = `${chatId}:${plat ? "p" : "a"}`;
+  const key = `${chatId}:${url}`; // the URL itself: a moved platform (pages.dev -> workers.dev) re-points every chat's button
   if (menuSyncedUsers.has(key)) return;
   if (menuSyncedUsers.size > 4000) menuSyncedUsers.clear();
   menuSyncedUsers.add(key);

@@ -1,0 +1,27 @@
+# The learning platform as a Cloudflare WORKER with static assets (free plan), served at
+#   https://caspier-app.mahdi-hoseinpor1020.workers.dev
+# pages.dev is filtered in Iran; workers.dev (where the bot's Mini App already lives) is not.
+# It is the SAME build as the Pages site: `node tools/build-site.mjs && node tools/build-app-worker.mjs` (CI does this),
+# then `npx wrangler@4 deploy --config platform/caspier-server/wrangler.app.toml`.
+# Secrets are set with `wrangler secret put NAME --config ...` by the deploy workflow, never written in this file.
+name = "caspier-app"
+main = "dist-worker/worker.js"
+compatibility_date = "2025-01-01"
+# A worker on *.workers.dev cannot fetch another worker on the same workers.dev subdomain through the normal route (error 1042);
+# this flag sends every outbound fetch over the public internet instead, so a call to the bot worker's URL works like it did from Pages.
+compatibility_flags = ["global_fetch_strictly_public"]
+workers_dev = true
+preview_urls = false
+keep_vars = true
+
+[assets]
+directory = "dist-worker/public"
+binding = "ASSETS"
+# Workers' twin of _routes.json (build-app-worker.mjs checks they say the same): everything runs the Worker first — above all
+# /_private/*, the app itself, which only an approved session may receive — except the public static files.
+run_worker_first = ["/*", "!/icons/*", "!/manifest.webmanifest", "!/sw.js", "!/robots.txt"]
+html_handling = "none"
+not_found_handling = "none"
+
+[observability]
+enabled = true

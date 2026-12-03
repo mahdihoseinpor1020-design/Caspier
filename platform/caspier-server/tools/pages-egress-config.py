@@ -33,12 +33,12 @@ def add_binding(section):
     do["bindings"] = lst
 
 
-def build(cfg, project, script="caspier"):
+def build(cfg, project, script="caspier", out_dir="./dist"):
     if not cfg.get("compatibility_date"):
         raise ValueError("no compatibility_date in the downloaded settings")
     BINDING["script_name"] = script
     cfg["name"] = project
-    cfg["pages_build_output_dir"] = "./dist"
+    cfg["pages_build_output_dir"] = out_dir
     cfg.pop("$schema", None)
     add_binding(cfg)
     # an environment that overrides any non-inheritable key must list them all, so it needs the binding too
@@ -50,12 +50,12 @@ def build(cfg, project, script="caspier"):
 
 def main(argv):
     if len(argv) < 3:
-        print("usage: pages-egress-config.py <downloaded wrangler.toml> <pages project> [bot script name]", file=sys.stderr)
+        print("usage: pages-egress-config.py <downloaded wrangler.toml> <pages project> [bot script name] [output dir]", file=sys.stderr)
         return 2
     try:
         with open(argv[1], "rb") as f:
             cfg = tomllib.load(f)
-        out = build(cfg, argv[2], argv[3] if len(argv) > 3 else "caspier")
+        out = build(cfg, argv[2], argv[3] if len(argv) > 3 else "caspier", argv[4] if len(argv) > 4 else "./dist")
     except Exception as e:  # noqa: BLE001 - any doubt means: deploy without a config file
         print(f"pages-egress-config: {type(e).__name__}: {e}", file=sys.stderr)
         return 2

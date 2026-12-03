@@ -174,3 +174,15 @@ test('E10 owner rule: users only see «کاسپیر» — identity prompt, answe
   const msgs = /const AI_MSG = \{([\s\S]*?)\};/.exec(src)[1];
   assert.ok(!/gemini|google|گوگل|جمنای/i.test(msgs), 'AI_MSG names no provider');
 });
+
+test('E11 caspier-app Worker config: the generated egress config is wrangler.app.toml + the GeminiEgress binding (script caspier)', async () => {
+  const { spawnSync } = await import('node:child_process'); const fs = await import('node:fs');
+  const r = spawnSync('node', [path.resolve(here, '../tools/app-egress-config.mjs')], { encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr);
+  const base = fs.readFileSync(path.resolve(here, '../wrangler.app.toml'), 'utf8');
+  const out = fs.readFileSync(path.resolve(here, '../wrangler.app.egress.toml'), 'utf8');
+  assert.ok(out.startsWith(base.trimEnd()), 'everything of wrangler.app.toml is kept');
+  assert.match(out, /\[\[durable_objects\.bindings\]\]\nname = "GEMINI_EGRESS"\nclass_name = "GeminiEgress"\nscript_name = "caspier"\n$/);
+  assert.ok(!/GEMINI_EGRESS/.test(base), 'the committed config has no binding (valid before the bot exports the class)');
+  fs.rmSync(path.resolve(here, '../wrangler.app.egress.toml'));
+});

@@ -1,8 +1,40 @@
 # Caspier learning platform — next to the live bot
 
 **What it is.** `platform/` is the v14 learning platform (`caspier-src` = the app, `caspier-server` = its Cloudflare Pages `_worker.js`).
-It is deployed as a **separate Cloudflare Pages site** (free plan) and opened from the live bot. The live bot
-(`cloudflare_workers/`) stays exactly as it is and keeps the **only Telegram webhook**.
+It is deployed as a **Cloudflare Worker with static assets** named `caspier-app` (free plan) at
+**https://caspier-app.mahdi-hoseinpor1020.workers.dev**, and opened from the live bot. The live bot (`cloudflare_workers/`)
+keeps the **only Telegram webhook**. The old Pages site (https://caspier-platform.pages.dev) is still deployed from the same
+build for now, but nothing links to it any more: `*.pages.dev` is filtered in Iran, `*.workers.dev` (where the bot's Mini App
+already opens) is not.
+
+## Hosting: Worker + static assets (workers.dev)
+- **Same build, two hosts.** `tools/build-site.mjs` makes `dist/` (Pages advanced mode: `_worker.js` + assets);
+  `tools/build-app-worker.mjs` packs that exact build as `dist-worker/worker.js` (= `dist/_worker.js`, byte for byte) +
+  `dist-worker/public/` (= `dist/` minus the Pages-only `_worker.js`, `_routes.json`). Config: `platform/caspier-server/wrangler.app.toml`
+  (`main`, `[assets] directory + binding = "ASSETS"`). The worker code needed no change: it already reads every document through `env.ASSETS`
+  and uses no Pages-only variable (`CF_PAGES`).
+- **Routing = security.** Workers serve an existing asset *before* the Worker unless told otherwise, so `[assets].run_worker_first`
+  is the twin of `_routes.json` (`/*` except `/icons/*`, `/manifest.webmanifest`, `/sw.js`, `/robots.txt`). The build fails if the two
+  ever differ or if `/`, `/_private/*` or `/api/*` could bypass the Worker: the app (`_private/app.dat`) is only ever handed to an
+  approved session. `html_handling` / `not_found_handling` are `"none"` (exact files only). `_headers` keeps working for the static files.
+- **Origin, cookies, service worker:** all host-relative. Writes must come from the page's own origin (`originOk`), so the old pages.dev
+  origin cannot write to the new host; the `__Host-sid` cookie is host-only, so users sign in once on the new host (inside Telegram
+  this is automatic: the Mini App's signed `initData` is checked with the bot token and does not depend on the host). `sw.js` uses
+  `self.location.origin` and scope `/`. No third-party host is loaded on first paint: fonts are embedded (`font-src data:`), scripts are
+  inline with hashes; the only outside `connect-src` is Wikipedia for the on-demand "search the web" answer.
+- `compatibility_flags = ["global_fetch_strictly_public"]`: a Worker on `*.workers.dev` cannot `fetch()` another Worker on the same
+  `workers.dev` subdomain the normal way (error 1042); with this flag outbound fetches go over the public internet, so a call from the
+  platform to the bot Worker's URL keeps working as it did from Pages. (A service/Durable Object binding is the alternative.)
+- **Free plan:** static assets are free and do not count as Worker requests (icons/manifest/sw are served without the Worker);
+  `worker.js` is ~250 KiB (limit 3 MB gzip); no KV/D1/R2/DO bindings.
+- **Deploy (CI, `main` or manual run):** step "Deploy learning platform as a Worker" runs `wrangler deploy --config
+  platform/caspier-server/wrangler.app.toml`, then `wrangler secret put` for exactly the variables the Pages site gets
+  (`SUPABASE_URL`, `SUPABASE_SECRET_KEY`, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_BOT_USERNAME`, `ADMIN_TG_IDS`, `APP_SECRET`, `GEMINI_API_KEY`,
+  `AI_PROVIDER=gemini`, `AI_TTS_MODEL`; unset ones are skipped). It runs **before** the bot step and hands the real URL (read from
+  wrangler's output) to the bot as `PLATFORM_URL`.
+- **Bot links:** the bot's `PLATFORM_URL` is the workers.dev host. A `PLATFORM_URL` GitHub secret is still honoured (e.g. a custom
+  domain later) **unless it names a `*.pages.dev` host**, which is ignored. Same rule in `learn-topup.yml`.
+- **Removing Pages later:** delete the step "Deploy learning platform (Cloudflare Pages, free plan)"; nothing else depends on it.
 
 ## Who can enter
 Only members with access in the live bot — the bot's own rule: `status = 'verified'` and (`app_access_granted`
@@ -35,7 +67,7 @@ Everything is on the server (`worker/parts/57-learn.mjs`, gated `/api/learn/*`, 
   All optional Pages variables; the defaults are safe.
 - **Scheduled top-up:** `.github/workflows/learn-topup.yml` runs every 6 hours (and by hand: Actions → "Learning bank top-up" → Run).
   It calls `POST {PLATFORM_URL}/api/learn/topup` with `x-caspier-learn-ts` + `x-caspier-learn-sig` = HMAC-SHA256(`APP_SECRET`,
-  `learn-topup|<ts>`), using the existing secrets `APP_SECRET` and `PLATFORM_URL` (default https://caspier-platform.pages.dev).
+  `learn-topup|<ts>`), using the existing secrets `APP_SECRET` and `PLATFORM_URL` (default https://caspier-app.mahdi-hoseinpor1020.workers.dev; a pages.dev value is ignored).
   Without `APP_SECRET` it only leaves a notice; it never fails.
 
 ## One-time setup
@@ -43,14 +75,14 @@ Everything is on the server (`worker/parts/57-learn.mjs`, gated `/api/learn/*`, 
    tables + `casper_premium`, `casper_star_payments`, functions `caspier_*`); it only *reads* the bot's tables; safe to run twice;
    it stops with a message if a table with a platform name already exists and is not the platform's.
 2. GitHub → Settings → Secrets → Actions: add `APP_SECRET` (≥ 32 random characters, never rotate), `GEMINI_API_KEY`.
-   Optional: `TELEGRAM_BOT_USERNAME` (default YourCaspierbot), `PLATFORM_URL` (default https://caspier-platform.pages.dev),
+   Optional: `TELEGRAM_BOT_USERNAME` (default YourCaspierbot), `PLATFORM_URL` (default https://caspier-app.mahdi-hoseinpor1020.workers.dev; a pages.dev value is ignored),
    `PLATFORM_PAGES_PROJECT` (default caspier-platform), `AI_TTS_MODEL`.
 3. **Learning core:** Supabase → SQL Editor → paste **`cloudflare_workers/RUN_THIS_LEARNING_IN_SUPABASE.sql`** → Run, **after** step 1.
    Additive only (tables `learn_questions`, `learn_served`, `learn_attempts`, `learn_state`, `learn_exams`, functions `learn_*`,
    RLS on, `anon` gets nothing, + the seed questions); safe to run twice. Until it runs, `/api/learn/*` answers an error and the app
    shows no questions.
-4. Merge to `main` (or run the workflow manually): CI tests everything, builds `platform/caspier-server/dist`, creates the Pages
-   project if needed, sets its secrets, deploys it, and gives the bot worker `PLATFORM_URL`.
+4. Merge to `main` (or run the workflow manually): CI tests everything, builds `platform/caspier-server/dist` + `dist-worker`, deploys the
+   Worker `caspier-app` with its secrets, gives the bot worker `PLATFORM_URL` (the workers.dev host), and still deploys the Pages copy.
 
 ## Gemini through the US (fix for «User location is not supported»)
 Gemini refuses requests that leave Cloudflare from an unsupported country (e.g. Hong Kong), and which colo a request
@@ -61,7 +93,12 @@ adds `GEMINI_API_KEY` itself and only forwards `POST /v1beta/models/<model>:gene
 (≤ 4 MiB) to `generativelanguage.googleapis.com`. Free plan: SQLite-backed class, migration `v3-gemini-egress`.
 
 - **Bot** calls the object directly (binding `GEMINI_EGRESS`).
-- **Platform** (Pages cannot host a Durable Object) binds the same class with `script_name = "caspier"`. The deploy
+- **Platform as Worker `caspier-app`** (workers.dev): deployed with `wrangler.app.egress.toml` = `wrangler.app.toml` + the
+  binding (`tools/app-egress-config.mjs`, generated in CI). The app is deployed before the bot, so on the very first
+  run the binding is refused (class not exported yet) and it deploys without it; the step "Bind the learning platform
+  Worker to the Gemini US egress" (after the bot) redeploys it with the binding. `GEMINI_EGRESS_URL` (bot URL) is also
+  set on it, for the signed-endpoint transport.
+- **Platform on Pages** (Pages cannot host a Durable Object) binds the same class with `script_name = "caspier"`. The deploy
   workflow downloads the Pages project's current settings (`wrangler pages download config`), adds the binding
   (`tools/pages-egress-config.py`) and deploys with that file; if that fails it deploys exactly as before.
   Second transport: the bot's signed endpoint `POST /internal/upstream/<gemini path>` (`GEMINI_EGRESS_URL` =
@@ -82,7 +119,7 @@ adds `GEMINI_API_KEY` itself and only forwards `POST /v1beta/models/<model>:gene
   `proxy_colo`, `upstream_http_status`, `upstream_error_status` (Google's word, e.g. `FAILED_PRECONDITION`, `NOT_FOUND`,
   `INVALID_ARGUMENT`, `RESOURCE_EXHAUSTED`), `upstream_error_message` (≤ 120 chars, keys redacted), `region_blocked`,
   `model_used`, `finish_reason`, `has_text`, `latency_ms`.
-- `https://caspier-platform.pages.dev/api/health?ai=1` → `config.upstreamEgress` (`durable_object` / `signed_endpoint` /
+- `https://caspier-app.<subdomain>.workers.dev/api/health?ai=1` (or the Pages host) → `config.upstreamEgress` (`durable_object` / `signed_endpoint` /
   `direct`) and the same `ai` probe from the platform.
 - **User-facing text never names the model or provider** (owner rule): only «کاسپیر». Every AI system prompt carries an
   identity rule and every AI answer passes `brandSafe()`; model names appear only in logs and in `/health/ai`.
@@ -91,4 +128,7 @@ adds `GEMINI_API_KEY` itself and only forwards `POST /v1beta/models/<model>:gene
 
 ## Tests
 `node --test platform/caspier-src/app/tests/*.test.cjs` · `cd platform/caspier-server && tests/run.sh tests/bridge.test.mjs tests/db.test.mjs tests/worker.test.mjs tests/telegram.test.mjs tests/db-broadcast.test.mjs tests/learn.test.mjs`
-· `node --test platform/caspier-server/tests/learn-unit.test.mjs` (real local PostgreSQL with the live bot schema loaded first) · `node --test cloudflare_workers/_work/stars.test.mjs`. · `node --test platform/caspier-server/tests/egress.test.mjs cloudflare_workers/_work/egress.test.mjs` (Gemini US egress).
+· `node --test platform/caspier-server/tests/app-worker.test.mjs` (the Worker+assets build, routing, links, first-paint hosts)
+· `cd platform/caspier-server && tests/run.sh tests/app-worker-db.test.mjs` (Mini App sign-in on the workers.dev host, real PostgreSQL)
+· `node --test platform/caspier-server/tests/learn-unit.test.mjs` (real local PostgreSQL with the live bot schema loaded first) · `node --test cloudflare_workers/_work/stars.test.mjs`
+· `node --test platform/caspier-server/tests/egress.test.mjs cloudflare_workers/_work/egress.test.mjs` (Gemini US egress).
