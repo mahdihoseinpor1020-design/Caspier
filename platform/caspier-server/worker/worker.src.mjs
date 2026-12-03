@@ -841,7 +841,7 @@ function createApp(deps = {}) {
         trial: { granted: !!(st && st.trial_granted), days: (st && st.trial_days) || null, until: (st && st.trial_until) || null, justGranted: !!(trial && trial.granted) },
         medals: medalView(md && md.medals), medalCount: (md && md.count) || 0,
         price: { stars: k.price, days: k.days, currency: 'XTR' },
-        ai: { chat: !!pick && !pick.missing.length, voice: !!pick && pick.name === 'gemini' && !pick.missing.length, tts: !!(env.AI_TTS_MODEL && geminiKey(env)) },
+        ai: { chat: !!pick && !pick.missing.length, voice: !!pick && pick.name === 'gemini' && !pick.missing.length, tts: !!(ttsModel(env) && geminiKey(env)) },
         limits: { ai: s.premium_active ? cfg(env).aiPremium : cfg(env).aiUser, voice: s.premium_active ? cfg(env).voicePremium : cfg(env).voiceUser },
         isAdmin: isAdminId(env, s.tg_id) });
     }
@@ -861,16 +861,17 @@ function createApp(deps = {}) {
     }
     if (method === 'POST' && path === '/api/ai/voice') {
       const s = await requireAuth(request, env, db, url, true); await requireApproved(env, db, s);
-      const body = await readJson(request, VOICE_MAX_B64 + 1024);
+      const body = await readJson(request, VOICE_MAX_B64_WAV + 8192);
       const mime = String(body.mime || ''), b64 = typeof body.audio === 'string' ? body.audio : '';
-      if (!VOICE_MIME.test(mime) || b64.length < 200 || b64.length > VOICE_MAX_B64 || !/^[A-Za-z0-9+/]+={0,2}$/.test(b64)) throw new HttpError(400, 'bad_audio', { message: AI_MSG.bad_audio });
+      const maxB64 = /^audio\/(x-)?wav$/i.test(mime) ? VOICE_MAX_B64_WAV : VOICE_MAX_B64, live = body.live === true, history = live ? voiceHistory(body.history) : [];
+      if (!VOICE_MIME.test(mime) || b64.length < 200 || b64.length > maxB64 || !/^[A-Za-z0-9+/]+={0,2}$/.test(b64)) throw new HttpError(400, 'bad_audio', { message: AI_MSG.bad_audio });
       const c = cfg(env), st = await settings(env, db), pick = pickAi(env, aiProviders);
       if (!st.ai || !pick || pick.name !== 'gemini' || pick.missing.length) throw new HttpError(503, 'ai_disabled', { message: AI_MSG.ai_disabled });
       try { await limit(db, 'ai:v:' + s.user_id, 86400, s.premium_active ? c.voicePremium : c.voiceUser); }
       catch (e) { if (e instanceof HttpError && e.status === 429) throw new HttpError(429, 'rate_limited', { ...e.extra, message: AI_MSG.rate_limited }); throw e; }
       await limit(db, 'ai:all', 86400, c.aiGlobal);
       const t = timeout(25000); let out;
-      try { out = await geminiVoice({ env, fetchImpl, system: PERSONA.LLM_SYS + '\n\n' + AI_IDENTITY, mime, b64, signal: t.signal }); }
+      try { out = await geminiVoice({ env, fetchImpl, system: PERSONA.LLM_SYS + '\n\n' + AI_IDENTITY, mime, b64, signal: t.signal, history, live }); }
       catch (e) { out = { ok: false, error: e && e.name === 'AbortError' ? 'timeout' : 'network' }; } finally { t.done(); }
       if (!out.ok) { log('ai_voice_failed', { error: out.error }); throw aiFail(out.error); }
       return json(200, { ok: true, transcript: cleanText(out.transcript, 1200), text: cleanText(brandSafe(out.answer), 1800) });
@@ -878,7 +879,7 @@ function createApp(deps = {}) {
     if (method === 'POST' && path === '/api/ai/tts') {
       const s = await requireAuth(request, env, db, url, true); await requireApproved(env, db, s);
       const body = await readJson(request, 4096);
-      if (!env.AI_TTS_MODEL || !geminiKey(env) || !(await settings(env, db)).ai) throw new HttpError(503, 'tts_off', { message: AI_MSG.tts_off });
+      if (!ttsModel(env) || !geminiKey(env) || !(await settings(env, db)).ai) throw new HttpError(503, 'tts_off', { message: AI_MSG.tts_off });
       const text = cleanText(body.text, 900); if (!text) throw new HttpError(400, 'bad_request');
       await limit(db, 'ai:tts:' + s.user_id, 86400, cfg(env).ttsDaily); await limit(db, 'ai:all', 86400, cfg(env).aiGlobal);
       const t = timeout(25000); let out;
@@ -917,6 +918,6 @@ function createApp(deps = {}) {
 
 const app = createApp();
 export default { fetch: (request, env, ctx) => app.fetch(request, env, ctx) };
-export { LEARN_TOPICS, LEARN_SUBJECTS, LEARN_LETTERS, learnNorm, learnStemHash, learnValidate, learnState, learnApply, learnScoreExam, learnSchedule, learnDiagnose, learnHomeView, learnMistakesView, learnBrief, learnSubjectScope, learnPublicQ, learnGenerateBatch, LEARN_GEN_SCHEMA, CASPIER_MEDALS, medalView, trialDaysFor, premiumPayload, parsePremiumPayload, invoiceSlug, pcmToWavB64, bridged, legacyStandalone, STARS, geminiVoice, bcParseMessage, bcParseFilterText, bcCleanFilter, bcDescribe, bcRender, bcClassify, bcView, createBroadcaster, createBroadcastConsole, BC_CFG, brainRoute, brainNorm, createApp, normalizePhone, cfg, VERSION, deid, cleanText, deviceLabel, toJalali, fromJalali, jalaliLabel, parseDateFa, daysUntil, tehranToday, validIso,
+export { LEARN_TOPICS, LEARN_SUBJECTS, LEARN_LETTERS, learnNorm, learnStemHash, learnValidate, learnState, learnApply, learnScoreExam, learnSchedule, learnDiagnose, learnHomeView, learnMistakesView, learnBrief, learnSubjectScope, learnPublicQ, learnGenerateBatch, LEARN_GEN_SCHEMA, CASPIER_MEDALS, medalView, trialDaysFor, premiumPayload, parsePremiumPayload, invoiceSlug, pcmToWavB64, bridged, legacyStandalone, STARS, geminiVoice, geminiTts, voiceHistory, ttsModel, VOICE_LIVE_STYLE, VOICE_MAX_B64, VOICE_MAX_B64_WAV, bcParseMessage, bcParseFilterText, bcCleanFilter, bcDescribe, bcRender, bcClassify, bcView, createBroadcaster, createBroadcastConsole, BC_CFG, brainRoute, brainNorm, createApp, normalizePhone, cfg, VERSION, deid, cleanText, deviceLabel, toJalali, fromJalali, jalaliLabel, parseDateFa, daysUntil, tehranToday, validIso,
   brandSafe, AI_IDENTITY, geminiFetch, geminiProbe, egressMode, egressErrorInfo, egressIsRegion, egressSign, geminiError,
   verifyInitData, sanitizePanel, mergePanel, panelBrief, planText, progressText, splitText, tgWebhookSecret, contactToPhone };
