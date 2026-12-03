@@ -6957,14 +6957,15 @@ function coachDecide(row, now) {
   if (notBefore > now) return out(null, notBefore);
   if (coachInQuiet(clk.h, P.quiet)) return out(null, coachNextSlot(now, P));
 
-  const done = us.doneDay === clk.day;
+  // "done for today" (or a used streak freeze) means no more messages today, whatever the kind
+  if (us.doneDay === clk.day) return out(null, coachNextSlot(now, P, coachAt(coachAddDays(clk.day, 1), 0)));
   const day = clk.h >= P.morning && clk.h <= P.evening + 1;
   let kind = null;
   let milestone = null;
   if (day && facts.inactive !== null && facts.inactive >= 3 && now - coachTs(st.k.comeback) >= 7 * 864e5) kind = "comeback";
   else if (clk.dow === 5 && clk.h >= Math.max(P.morning + 1, P.evening - 2) && st.k.weekly !== coachWeekKey(now) && S.attempts > 0) kind = "weekly";
-  else if (clk.h >= P.evening && st.k.evening !== clk.day && !facts.studiedToday && !done) kind = "evening";
-  else if (clk.h >= P.morning && clk.h < P.morning + 4 && st.k.morning !== clk.day && !done) kind = "morning";
+  else if (clk.h >= P.evening && st.k.evening !== clk.day && !facts.studiedToday) kind = "evening";
+  else if (clk.h >= P.morning && clk.h < P.morning + 4 && st.k.morning !== clk.day) kind = "morning";
   else if (day && (milestone = coachMilestone(S, facts, st))) kind = "milestone";
   if (!kind) return out(null, coachNextSlot(now, P));
 
