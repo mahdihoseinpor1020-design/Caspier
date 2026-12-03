@@ -84,8 +84,51 @@ Everything is on the server (`worker/parts/57-learn.mjs`, gated `/api/learn/*`, 
 4. Merge to `main` (or run the workflow manually): CI tests everything, builds `platform/caspier-server/dist` + `dist-worker`, deploys the
    Worker `caspier-app` with its secrets, gives the bot worker `PLATFORM_URL` (the workers.dev host), and still deploys the Pages copy.
 
+## Gemini through the US (fix for «User location is not supported»)
+Gemini refuses requests that leave Cloudflare from an unsupported country (e.g. Hong Kong), and which colo a request
+leaves from is not under our control. So **every Gemini call** (bot assistant, voice, tool calls, screening, workspace
+analysis; platform chat, voice, TTS, learn generator + verifier, top-up) goes through the bot Worker's Durable Object
+`GeminiEgress`, created with `locationHint: "wnam"` (US West) and pinned by name (`gemini-wnam-v1-0..3`). The object
+adds `GEMINI_API_KEY` itself and only forwards `POST /v1beta/models/<model>:generateContent|streamGenerateContent`
+(≤ 4 MiB) to `generativelanguage.googleapis.com`. Free plan: SQLite-backed class, migration `v3-gemini-egress`.
+
+- **Bot** calls the object directly (binding `GEMINI_EGRESS`).
+- **Platform as Worker `caspier-app`** (workers.dev): deployed with `wrangler.app.egress.toml` = `wrangler.app.toml` + the
+  binding (`tools/app-egress-config.mjs`, generated in CI). The app is deployed before the bot, so on the very first
+  run the binding is refused (class not exported yet) and it deploys without it; the step "Bind the learning platform
+  Worker to the Gemini US egress" (after the bot) redeploys it with the binding. `GEMINI_EGRESS_URL` (bot URL) is also
+  set on it, for the signed-endpoint transport.
+- **Platform on Pages** (Pages cannot host a Durable Object) binds the same class with `script_name = "caspier"`. The deploy
+  workflow downloads the Pages project's current settings (`wrangler pages download config`), adds the binding
+  (`tools/pages-egress-config.py`) and deploys with that file; if that fails it deploys exactly as before.
+  Second transport: the bot's signed endpoint `POST /internal/upstream/<gemini path>` (`GEMINI_EGRESS_URL` =
+  the bot URL from the `CASPER_WORKER_URL` secret; HMAC-SHA256 over ts + single-use nonce + path + body hash, ±120 s,
+  key = HMAC(APP_SECRET, "caspier-gemini-egress-v1"), set on the bot as `GEMINI_EGRESS_SECRET`).
+- **Fallback**: object unreachable / refusing / without a key → the old direct call; a region answer from the object →
+  one direct retry. The Persian error mapping (region / key / quota) is unchanged; daily limits are unchanged.
+- A model that answers 404 (retired alias) is retried with `gemini-2.5-flash`, then `gemini-2.0-flash` (not for TTS).
+- `GEMINI_EGRESS_OFF=1` (bot or platform variable) switches the proxy off.
+- `locationHint` is applied only when an object is first created. If `/health/egress` ever shows a blocked
+  `loc`, change `GEMINI_EGRESS_PREFIX` in `cloudflare_workers/_work/gemini_egress.js` **and** `EGRESS_PREFIX` in
+  `platform/caspier-server/worker/parts/56-egress.mjs` (e.g. `gemini-wnam-v2-`) and redeploy.
+
+**Check after deploy** (no secrets in any answer):
+- `https://<bot>.workers.dev/health/egress` → `objects[].colo/loc` of the 4 objects (expect a US colo such as
+  SJC/LAX/SEA, `loc: "US"`), `ok: true`.
+- `https://<bot>.workers.dev/health/ai` → one tiny real Gemini call (max 3 per minute): `via` (`egress`/`direct`),
+  `proxy_colo`, `upstream_http_status`, `upstream_error_status` (Google's word, e.g. `FAILED_PRECONDITION`, `NOT_FOUND`,
+  `INVALID_ARGUMENT`, `RESOURCE_EXHAUSTED`), `upstream_error_message` (≤ 120 chars, keys redacted), `region_blocked`,
+  `model_used`, `finish_reason`, `has_text`, `latency_ms`.
+- `https://caspier-app.<subdomain>.workers.dev/api/health?ai=1` (or the Pages host) → `config.upstreamEgress` (`durable_object` / `signed_endpoint` /
+  `direct`) and the same `ai` probe from the platform.
+- **User-facing text never names the model or provider** (owner rule): only «کاسپیر». Every AI system prompt carries an
+  identity rule and every AI answer passes `brandSafe()`; model names appear only in logs and in `/health/ai`.
+- Failures are also logged (`evt: "gemini_error"`, status + Google status word + redacted reason; never the key or
+  the user's text) — visible with `wrangler tail` or the dashboard's real-time logs.
+
 ## Tests
 `node --test platform/caspier-src/app/tests/*.test.cjs` · `cd platform/caspier-server && tests/run.sh tests/bridge.test.mjs tests/db.test.mjs tests/worker.test.mjs tests/telegram.test.mjs tests/db-broadcast.test.mjs tests/learn.test.mjs`
 · `node --test platform/caspier-server/tests/app-worker.test.mjs` (the Worker+assets build, routing, links, first-paint hosts)
 · `cd platform/caspier-server && tests/run.sh tests/app-worker-db.test.mjs` (Mini App sign-in on the workers.dev host, real PostgreSQL)
-· `node --test platform/caspier-server/tests/learn-unit.test.mjs` (real local PostgreSQL with the live bot schema loaded first) · `node --test cloudflare_workers/_work/stars.test.mjs`.
+· `node --test platform/caspier-server/tests/learn-unit.test.mjs` (real local PostgreSQL with the live bot schema loaded first) · `node --test cloudflare_workers/_work/stars.test.mjs`
+· `node --test platform/caspier-server/tests/egress.test.mjs cloudflare_workers/_work/egress.test.mjs` (Gemini US egress).

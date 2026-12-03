@@ -38,6 +38,7 @@ jobs:
           node --test cloudflare_workers/_work/broadcast.test.mjs
           node --test cloudflare_workers/_work/pro.test.mjs
           node --test cloudflare_workers/_work/learn_sync.test.mjs
+          node --test cloudflare_workers/_work/egress.test.mjs
           # free plan: keep each Worker far below the 3 MB (gzip) script limit
           for f in cloudflare_workers/2_bot_worker/index.js cloudflare_workers/3_admin_worker/admin.js; do
             sz=$(gzip -c "$f" | wc -c); echo "$f gzip=$sz"; test "$sz" -lt 1500000
@@ -51,7 +52,7 @@ jobs:
           node --test platform/caspier-src/app/tests/*.test.cjs
           (cd platform/caspier-src && node tools/sec-scan.mjs)
           # server: pure tests, then the database tests against a throw-away local PostgreSQL that also holds the live bot schema
-          (cd platform/caspier-server && node tools/build-sql.mjs --check && node --test tests/unit.test.mjs tests/gate.test.mjs tests/brain.test.mjs tests/broadcast.test.mjs tests/learn-unit.test.mjs)
+          (cd platform/caspier-server && node tools/build-sql.mjs --check && node --test tests/unit.test.mjs tests/gate.test.mjs tests/brain.test.mjs tests/broadcast.test.mjs tests/learn-unit.test.mjs tests/egress.test.mjs)
           (cd platform/caspier-server && tests/run.sh tests/bridge.test.mjs tests/db.test.mjs tests/worker.test.mjs tests/telegram.test.mjs tests/db-broadcast.test.mjs tests/learn.test.mjs tests/app-worker-db.test.mjs && bash tests/check-all-sql.sh)
           # the deployable site: dist/ (app served only to sessions with access, gate page, _worker.js)
           node platform/caspier-server/tools/build-site.mjs
@@ -81,14 +82,23 @@ jobs:
           APP_SECRET: ${{ secrets.APP_SECRET }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           AI_TTS_MODEL: ${{ secrets.AI_TTS_MODEL }}
+          BOT_PUBLIC_URL: ${{ secrets.CASPER_WORKER_URL }}
         run: |
           if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; then
             echo "::notice::Cloudflare secrets missing: platform worker built but not deployed."
             exit 0
           fi
           CFG=platform/caspier-server/wrangler.app.toml
-          npx --yes wrangler@4 deploy --config "$CFG" 2>&1 | tee /tmp/app-deploy.log
-          test "${PIPESTATUS[0]}" -eq 0
+          # Gemini US egress: deploy WITH the Durable Object binding to the bot's GeminiEgress when the bot already exports it;
+          # otherwise (first run: the bot is deployed below) deploy as before — the step after the bot re-binds it.
+          node platform/caspier-server/tools/app-egress-config.mjs
+          if npx --yes wrangler@4 deploy --config platform/caspier-server/wrangler.app.egress.toml > /tmp/app-deploy.log 2>&1; then
+            cat /tmp/app-deploy.log; echo "caspier-app: bound to the GeminiEgress Durable Object"
+          else
+            cat /tmp/app-deploy.log; echo "::notice::caspier-app deployed without the GeminiEgress binding for now (bound again after the bot deploy)."
+            npx --yes wrangler@4 deploy --config "$CFG" 2>&1 | tee /tmp/app-deploy.log
+            test "${PIPESTATUS[0]}" -eq 0
+          fi
           # the real address (account's workers.dev subdomain) from wrangler's output; the known one otherwise
           APP_URL="$(grep -oE 'https://caspier-app\.[a-z0-9-]+\.workers\.dev' /tmp/app-deploy.log | head -n1)"
           APP_URL="${APP_URL:-https://caspier-app.mahdi-hoseinpor1020.workers.dev}"
@@ -113,6 +123,8 @@ jobs:
           put_app_secret GEMINI_API_KEY "$GEMINI_API_KEY"
           put_app_secret AI_PROVIDER "gemini"
           put_app_secret AI_TTS_MODEL "$AI_TTS_MODEL"
+          # second transport of the Gemini US egress: the bot's signed endpoint (key derived from APP_SECRET on both sides)
+          put_app_secret GEMINI_EGRESS_URL "${BOT_PUBLIC_URL:-${APP_URL/caspier-app./caspier.}}"
           {
             echo "### Learning platform (Worker)"
             echo "- URL: $APP_URL"
@@ -138,6 +150,7 @@ jobs:
           CUSTOM_APP_URL: ${{ secrets.APP_DOWNLOAD_URL }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           PLATFORM_URL: ${{ secrets.PLATFORM_URL }}
+          APP_SECRET: ${{ secrets.APP_SECRET }}
         run: |
           if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; then
             echo "::notice::CLOUDFLARE_API_TOKEN or CLOUDFLARE_ACCOUNT_ID is not set in Repository Secrets. Worker artifact was built and uploaded for manual deployment."
@@ -174,6 +187,10 @@ jobs:
           put_secret cloudflare_workers/2_bot_worker GITHUB_REPO "$GITHUB_REPOSITORY"
           put_secret cloudflare_workers/2_bot_worker REQUIRED_CHANNEL "@CaspierChannel"
           put_secret cloudflare_workers/2_bot_worker GEMINI_API_KEY "$GEMINI_API_KEY"
+          # Gemini US egress: key of the signed fallback endpoint, DERIVED from APP_SECRET (the bot never gets APP_SECRET itself)
+          if [ -n "$APP_SECRET" ]; then
+            put_secret cloudflare_workers/2_bot_worker GEMINI_EGRESS_SECRET "$(printf '%s' 'caspier-gemini-egress-v1' | openssl dgst -sha256 -hmac "$APP_SECRET" -r | cut -d' ' -f1)"
+          fi
           # The platform lives on workers.dev now (pages.dev is filtered in Iran). A PLATFORM_URL secret that still names pages.dev is ignored.
           APP_URL="${PLATFORM_APP_URL:-https://caspier-app.mahdi-hoseinpor1020.workers.dev}"
           case "$PLATFORM_URL" in
@@ -196,6 +213,19 @@ jobs:
           put_secret cloudflare_workers/3_admin_worker REQUIRED_CHANNEL "@CaspierChannel"
           put_secret cloudflare_workers/3_admin_worker GEMINI_API_KEY "$GEMINI_API_KEY"
 
+      - name: Bind the learning platform Worker to the Gemini US egress
+        # The bot now exports GeminiEgress, so caspier-app can bind it (idempotent; secrets are kept). A failure only warns:
+        # the platform then reaches Gemini through the bot's signed endpoint or directly.
+        if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; then exit 0; fi
+          node platform/caspier-server/tools/app-egress-config.mjs
+          npx --yes wrangler@4 deploy --config platform/caspier-server/wrangler.app.egress.toml \
+            || echo "::warning::caspier-app could not bind GeminiEgress; it keeps the signed-endpoint / direct path."
+
       - name: Deploy learning platform (Cloudflare Pages, free plan)
         # Same rule as the workers: only main (or a manual run) deploys. The platform never sets a Telegram webhook.
         if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
@@ -211,6 +241,7 @@ jobs:
           APP_SECRET: ${{ secrets.APP_SECRET }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           AI_TTS_MODEL: ${{ secrets.AI_TTS_MODEL }}
+          BOT_PUBLIC_URL: ${{ secrets.CASPER_WORKER_URL }}
         run: |
           if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; then
             echo "::notice::Cloudflare secrets missing: platform built but not deployed."
@@ -240,5 +271,21 @@ jobs:
           put_pages_secret GEMINI_API_KEY "$GEMINI_API_KEY"
           put_pages_secret AI_PROVIDER "gemini"
           put_pages_secret AI_TTS_MODEL "$AI_TTS_MODEL"
+          put_pages_secret GEMINI_EGRESS_URL "${BOT_PUBLIC_URL:-${PLATFORM_APP_URL/caspier-app./caspier.}}"
 
-          npx --yes wrangler@4 pages deploy platform/caspier-server/dist --project-name "$PAGES_PROJECT" --branch main --commit-dirty=true
+          # Gemini US egress: bind the bot's GeminiEgress Durable Object (script "caspier") to the platform. The binding needs a
+          # Pages config file, which then becomes the project's source of truth, so it is built from the project's CURRENT
+          # settings (wrangler pages download config) plus the binding. Any doubt -> deploy exactly as before (no file).
+          # (the file is written at the repo root, where this deploy runs, and is never committed)
+          rm -f wrangler.toml wrangler.json
+          if npx --yes wrangler@4 pages download config "$PAGES_PROJECT" >/dev/null 2>&1 && [ -f wrangler.toml ] \
+             && python3 platform/caspier-server/tools/pages-egress-config.py wrangler.toml "$PAGES_PROJECT" caspier ./platform/caspier-server/dist > wrangler.json.tmp; then
+            mv wrangler.json.tmp wrangler.json; rm -f wrangler.toml
+            echo "Pages config: current settings + GEMINI_EGRESS Durable Object binding"
+          else
+            rm -f wrangler.toml wrangler.json.tmp
+            echo "::warning::Could not build the Pages config: the platform reaches Gemini through the signed endpoint or directly."
+          fi
+          npx --yes wrangler@4 pages deploy platform/caspier-server/dist --project-name "$PAGES_PROJECT" --branch main --commit-dirty=true \
+            || { [ -f wrangler.json ] && echo "::warning::Deploy with the Pages config failed; deploying without it." && rm -f wrangler.json \
+                 && npx --yes wrangler@4 pages deploy platform/caspier-server/dist --project-name "$PAGES_PROJECT" --branch main --commit-dirty=true; }
