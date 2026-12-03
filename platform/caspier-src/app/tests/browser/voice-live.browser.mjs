@@ -33,22 +33,22 @@ function micWav(file) {
   fs.writeFileSync(file, b);
 }
 /* a short reply "voice": 0.6 s tone as base64 WAV (what /api/ai/tts returns) */
-function replyWavB64() {
-  const R = 24000, n = Math.round(R * 0.6), b = Buffer.alloc(44 + n * 2);
+function replyWavB64(secs = 0.6) {
+  const R = 24000, n = Math.round(R * secs), b = Buffer.alloc(44 + n * 2);
   b.write('RIFF', 0); b.writeUInt32LE(36 + n * 2, 4); b.write('WAVE', 8); b.write('fmt ', 12); b.writeUInt32LE(16, 16); b.writeUInt16LE(1, 20); b.writeUInt16LE(1, 22);
   b.writeUInt32LE(R, 24); b.writeUInt32LE(R * 2, 28); b.writeUInt16LE(2, 32); b.writeUInt16LE(16, 34); b.write('data', 36); b.writeUInt32LE(n * 2, 40);
   for (let i = 0; i < n; i++) b.writeInt16LE(Math.round(Math.sin(2 * Math.PI * 300 * i / R) * 6000), 44 + i * 2);
   return b.toString('base64');
 }
-const FAKE_ACC = (tts) => `(function(){window.__calls=[];var n=0;window.showToast=function(t){(window.__toasts=window.__toasts||[]).push(t);};
+const FAKE_ACC = (tts, secs) => `(function(){window.__calls=[];var n=0;window.showToast=function(t){(window.__toasts=window.__toasts||[]).push(t);};
 window.CaspierAccount={phase:'user',status:'approved',inMiniApp:true,onChange:function(){},request:function(m,p,b){window.__calls.push({p:p,b:b});
  if(p==='/api/ai/voice'){n++;return new Promise(function(r){setTimeout(function(){r({ok:true,status:200,body:{ok:true,transcript:'جملهٔ '+n,text:'پاسخ '+n}})},150)});}
- if(p==='/api/ai/tts'){return Promise.resolve(${tts ? `{ok:true,status:200,body:{ok:true,mime:'audio/wav',audio:'${replyWavB64()}'}}` : `{ok:false,status:503,body:{error:'tts_off'}}`});}
+ if(p==='/api/ai/tts'){return Promise.resolve(${tts ? `{ok:true,status:200,body:{ok:true,mime:'audio/wav',audio:'${replyWavB64(secs)}'}}` : `{ok:false,status:503,body:{error:'tts_off'}}`});}
  return Promise.resolve({ok:false,status:404,body:{}});}};
 window.__ev=[];window.TelegramWebviewProxy={postEvent:function(n,d){window.__ev.push([n,JSON.parse(d)]);}};})();`;
-function page(tts) {
+function page(tts, secs) {
   const css = fs.readFileSync(path.join(app, 'voice.css'), 'utf8');
-  const scripts = [FAKE_ACC(tts), fs.readFileSync(path.join(app, 'modules/vad.js'), 'utf8'), fs.readFileSync(path.join(app, 'modules/voice-live.js'), 'utf8'),
+  const scripts = [FAKE_ACC(tts, secs), fs.readFileSync(path.join(app, 'modules/vad.js'), 'utf8'), fs.readFileSync(path.join(app, 'modules/voice-live.js'), 'utf8'),
     "document.getElementById('go').addEventListener('click',function(){window.CaspierVoiceLive.open();});"];
   const hashes = scripts.map((s) => crypto.createHash('sha256').update(s, 'utf8').digest('base64'));
   const csp = buildCsp(hashes, { target: 'online' });
@@ -62,7 +62,7 @@ test.before(async () => {
   if (skip) return;
   wavFile = path.join(os.tmpdir(), 'caspier-fake-mic.wav'); micWav(wavFile);
   browser = await chromium.launch({ args: ['--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', '--use-file-for-fake-audio-capture=' + wavFile + '%noloop', '--autoplay-policy=no-user-gesture-required'] });
-  srv = http.createServer((req, res) => { const tts = !req.url.includes('notts'); res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end(page(tts)); });
+  srv = http.createServer((req, res) => { const tts = !req.url.includes('notts'); res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end(page(tts, req.url.includes('long') ? 6 : 0.6)); });
   await new Promise((r) => srv.listen(0, '127.0.0.1', r)); base = 'http://127.0.0.1:' + srv.address().port;
 });
 test.after(async () => { if (browser) await browser.close(); if (srv) srv.close(); });
@@ -126,6 +126,17 @@ test('LV3 microphone refused: clear Persian help + retry, never a crash; reduced
   assert.match(await p.locator('.cvl-err').innerText(), /اجازهٔ استفاده از میکروفون/);
   assert.match(await p.locator('.cvl-err').innerText(), /Telegram/);
   assert.equal(await p.locator('.cvl-err button').first().innerText(), 'تلاش دوباره');
+  assert.deepEqual(errors, []);
+  await ctx.close();
+});
+
+test('LV4 barge-in: the user talks over a long reply → playback stops at once and the new turn is recorded and sent', { skip, timeout: 40000 }, async () => {
+  const { p, errors, ctx } = await openView('?long');
+  await until(p, () => window.CaspierVoiceLive.state === 'speaking', 15000);
+  const t0 = Date.now();
+  await until(p, () => window.CaspierVoiceLive.state !== 'speaking', 9000);
+  assert.ok(Date.now() - t0 < 5000, 'stopped well before the 6 s reply ended (' + (Date.now() - t0) + ' ms)');
+  await until(p, () => window.__calls.filter((c) => c.p === '/api/ai/voice').length >= 2, 10000);
   assert.deepEqual(errors, []);
   await ctx.close();
 });

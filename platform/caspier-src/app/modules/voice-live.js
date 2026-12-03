@@ -234,6 +234,7 @@
     try { S.stream && S.stream.getTracks().forEach(function (t) { t.stop(); }); } catch (e) {}
     try { if (S.proc) S.proc.disconnect(); if (S.src) S.src.disconnect(); } catch (e) {}
     S.stream = null;
+    try { if (S.wake) S.wake.release(); } catch (e) {} S.wake = null;
   }
   function close() {
     if (!S) return; var s = S; teardown(); haptic('medium');
@@ -265,6 +266,7 @@
       }
       s.vad = VADm.create(); s.last = now(); s.tick = root.setInterval(tick, 20);
       setState('listening'); haptic('light');
+      try { if (root.navigator.wakeLock) root.navigator.wakeLock.request('screen').then(function (w) { if (S === s) s.wake = w; else w.release(); }, function () {}); } catch (e) {}   // the screen stays on while we talk
       if (!s.raf && !reduced()) s.raf = root.requestAnimationFrame(frame);
     }, function (e) {
       if (S !== s) return;
