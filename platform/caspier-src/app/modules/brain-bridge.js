@@ -100,7 +100,7 @@ function brainAnswerOne(text){
     if(a.type==='nav'&&a.to){act=a.label||'باز کن';var to=a.to;run=function(){try{navTo(to);islandFlash('success','باز شد',a.label||to)}catch(e){islandFlash('error','باز نشد')}};if(a.auto)setTimeout(run,500)}
     if(a.type==='practice'){act=a.label||'شروع';run=function(){try{a.mode==='mistakes'&&window.openMistakeLab?openMistakeLab():startSmartSession();islandFlash('success',a.mode==='mistakes'?'آزمایشگاه اشتباهات باز شد':'تمرین شروع شد')}catch(e){islandFlash('error','شروع نشد')}}}
   }
-  if(r.kind==='quiz'){act='شروع سوال';var tp=r.topic;r.body=r.body||'یه سوال واقعی از بانک سوال برات میارم.';run=function(){try{startSmartSession(window.DEMO&&DEMO.topics&&DEMO.topics.indexOf(tp)>=0?tp:null);islandFlash('success','تمرین شروع شد',tp||'')}catch(e){islandFlash('error','شروع نشد')}}}
+  if(r.kind==='quiz'){act='شروع سوال';var tp=r.topic;r.body=r.body||'یه سوال واقعی از بانک سوال برات میارم.';run=function(){try{startSmartSession(window.CaspierData&&CaspierData.topics&&CaspierData.topics.indexOf(tp)>=0?tp:null);islandFlash('success','تمرین شروع شد',tp||'')}catch(e){islandFlash('error','شروع نشد')}}}
   if(r.kind==='stats'){var H=window.HOME&&HOME.stats;r.body=H?('دقت کلی: **'+(H.accuracy==null?'—':fa(H.accuracy)+'٪')+'**'):'هنوز آمار کافی نیست. چند سوال بزن.';}
   var cat=(r.cat&&window.CaspierBrain&&Object.prototype.hasOwnProperty.call(CaspierBrain.categories,r.cat))?String(CaspierBrain.categories[r.cat]):'';
   var html='<div class="brain-card brain-reveal">'+(cat?'<div class="brain-cat">'+KSafe.esc(cat)+'</div>':'')+(r.title?'<div class="brain-title">'+KSafe.esc(r.title)+'</div>':'')

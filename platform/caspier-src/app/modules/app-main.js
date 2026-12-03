@@ -42,11 +42,10 @@ let USER_NAME = KSafe.text(demoStore.getItem('coach_user_name'), 60) || 'دان�
 function authHeaders(){
   return { 'X-Demo-Device-Hint': USER_ID, 'X-Demo-Display-Name': encodeURIComponent(USER_NAME) };   /* hints for the demo backend only — NOT credentials */
 }
-/* DEMO BUILD: every request is served by demo-backend.js instead of a server.
-   The signature is unchanged, so the whole app runs exactly as it would live -
-   including the deliberate latency each wait state is designed around. */
+/* Every request goes through window.CaspierData: in the ONLINE build that is learn-backend.js (the server's real, per-account data
+   behind the live access gate); in the offline preview build it is the demo data layer. The signature is the same for both. */
 async function api(path, body){
-  if(window.DEMO) return window.DEMO.call(path, body);
+  if(window.CaspierData) return window.CaspierData.call(path, body);
   const res = await fetch(path, {
     method: 'POST',
     headers: {'Content-Type':'application/json', ...authHeaders()},
@@ -56,7 +55,7 @@ async function api(path, body){
   return res.json();
 }
 async function apiGet(path){
-  if(window.DEMO) return window.DEMO.call(path, null);
+  if(window.CaspierData) return window.CaspierData.call(path, null);
   const res = await fetch(path, { headers: authHeaders() });
   if(!res.ok){ throw new Error((await res.json().catch(()=>({}))).error || 'Request failed'); }
   return res.json();
@@ -642,7 +641,7 @@ async function loadNextQuestion(onReady){
     renderQuestion(question);
     if(onReady) onReady();
   }catch(err){
-    showToast('سوال آماده نشد — دوباره امتحان کن', 2200);
+    showToast((err && err.userMessage) || 'سوال آماده نشد — دوباره امتحان کن', 2600);
     console.error(err);
     document.getElementById('options').innerHTML =
       '<div class="readiness-note">سوال آماده نشد. <b style="cursor:pointer;color:var(--accent)" data-on-click="showQuestionLoading();loadNextQuestion()">تلاش دوباره</b></div>';
@@ -797,7 +796,7 @@ async function submitAnswer(){
     }, { source: 'practice' });
     revealResult(data);
   }catch(err){
-    showToast('ارزیابی پاسخ ممکن نشد', 2000);
+    showToast((err && err.userMessage) || 'ارزیابی پاسخ ممکن نشد', 2400);
     console.error(err);
   } finally {
     conf.innerHTML = confKeep;
@@ -1029,7 +1028,7 @@ function renderAdaptive(ad){
     path.hidden = false;
     path.innerHTML = `<div class="fb-label" style="margin:0">مسیر جبران «${KSafe.esc(P.concept)}»</div><div class="ad-steps">${pathPhases(P)}</div>`
       + `<button type="button" class="action-chip ad-path-cta" id="adPathGo">ادامه‌ی مسیر</button>`;
-    const topic = (window.DEMO && DEMO.bank.find(q => q.conceptTag === P.concept) || {}).topic || null;
+    const topic = (window.CaspierData && CaspierData.bank.find(q => q.conceptTag === P.concept) || {}).topic || null;
     document.getElementById('adPathGo').onclick = () => { startSmartSession(topic, null); };
     const isNew = !window._adLastPath || window._adLastPath !== P.id;
     window._adLastPath = P.id;
@@ -1156,7 +1155,27 @@ async function askCoach(mode, userVisibleMessage, rawMessage){
     const webNote = () => (web && web.note) ? '\n\n' + web.note : '';
     let handled = false;
 
-    if(agentRes){
+    /* ONLINE build: the on-device agent only runs app ACTIONS (timer, dark mode, open a screen, start practice …). Everything else is
+       answered by the server — the mode chips from this student's real data, typed questions by Gemini with a summary of the real
+       progress (weak topics, recent mistakes) and within the daily limits. Errors (quota, region, key) come back as Persian sentences. */
+    if(window.CaspierData && CaspierData.mode === 'online'){
+      if(agentRes){ reply = agentRes.text; engine = 'agent'; actions = timerFollow(agentRes); }
+      else {
+        try{
+          const mm = window.CaspierMemory && CaspierMemory.forModel ? CaspierMemory.forModel() : null;
+          const data = await api('/api/coach', { mode, message: mode === 'ask' ? (text || '') : '', history: (mm && mm.history) || [] });
+          reply = data.reply; actions = data.actions || [];
+          engine = data.source === 'gemini' ? 'online' : 'server';
+          if(data.source === 'gemini') srcBadge = 'از اینترنت · هوش مصنوعی';
+        }catch(err){
+          console.error(err);
+          reply = (err && err.userMessage) || 'الان نمی‌تونم جواب بدم، یه لحظه دیگه دوباره امتحان کن.'; actions = [];
+        }
+      }
+      handled = true;
+    }
+
+    if(!handled && agentRes){
       /* phase 2: action requests («برو به…», «از همین مبحث سؤال بده», «مرور») run
          through the bounded agent and really happen; the trace lists each tool call */
       /* a web_lookup/web_compare that found nothing is not an answer: give the LLM the question before showing «پیدا نکردم» */
@@ -1362,8 +1381,8 @@ function openStudyPlan(){
   openScreen('studyPlanScreen');
   /* phase 2: was a 1.45s fake loader followed by hard-coded HTML. Now built
      from the learner model every time it opens — no wait, nothing invented. */
-  if(!window.LearningEngine || !window.DEMO) return;
-  const P = LearningEngine.buildPlan(DEMO.state, Date.now(), SESSION_TOTAL);
+  if(!window.LearningEngine || !window.CaspierData) return;
+  const P = LearningEngine.buildPlan(CaspierData.state, Date.now(), SESSION_TOTAL);
   /* SECURITY: topic/concept come from the persisted learner model, so they
      travel as escaped data-* values and are read back with getAttribute —
      never spliced into an inline JS string. */
@@ -1377,7 +1396,7 @@ function openStudyPlan(){
   const cd = document.querySelector('#studyPlanScreen [data-pane="countdown"]');
   cd.innerHTML = `<div class="countdown-box"><div class="countdown-num">${P.daysLeft === null ? '—' : toFa(P.daysLeft)}</div><div class="countdown-label">روز تا آزمون ${KSafe.esc(P.subject || '')}</div></div>`
     + `<div class="topic-row"><div class="topic-name">میانگین تسلط</div><div class="topic-bar"><div class="topic-fill" style="width:${KSafe.pct(P.avgMastery)}%; background:var(--accent)"></div></div><div class="topic-pct">${toFa(P.avgMastery ?? '—')}٪</div></div>`
-    + `<div class="readiness-note">میانگین ساده‌ی تسلط مبحث‌هاست، نه پیش‌بینی نمره.${DEMO.state.provenance && DEMO.state.provenance.seeded ? ' بخشی از این عددها از داده‌ی نمونه‌ی اولیه می‌آید.' : ''}</div>`
+    + `<div class="readiness-note">میانگین ساده‌ی تسلط مبحث‌هاست، نه پیش‌بینی نمره.${CaspierData.state.provenance && CaspierData.state.provenance.seeded ? ' بخشی از این عددها از داده‌ی نمونه‌ی اولیه می‌آید.' : ''}</div>`
     + `<div class="section-label">مبحث‌های اولویت‌دار</div>`
     + P.priorities.map(p => `<div class="priority-row"><span>${KSafe.esc(p.topic)}</span><span style="color:var(${p.pct < 65 ? '--bad' : '--warn'})">${toFa(p.pct)}٪</span></div>`).join('');
 }
@@ -1387,7 +1406,7 @@ function setPlanTab(el, key){
   document.querySelectorAll('.plan-pane').forEach(p=>p.classList.toggle('active', p.dataset.pane === key));
 }
 
-/* ---------- exam simulation (demo only — see beta note) ---------- */
+/* ---------- exam simulation: built and scored by CaspierData (the server in the online build) ---------- */
 function tryExamSim(){
   openScreen('examScreen');
   resetExamScreen();
@@ -1443,16 +1462,22 @@ async function startExam(){
     csLoaderHTML('is-lg', 'در حال چیدن ' + toFa(EXAM_LEN) + ' سوال متناسب با سطح تو…');
   beginThinking();
   try{
-    /* phase 1: no artificial 1.5s wait. examSet is now weighted by topic weakness,
-       which is what the loader text («متناسب با سطح تو») promises. */
-    const set = window.DEMO.examSet(EXAM_LEN);
-    EXAM = { qs: set, answers: {}, flags: {}, cur: 0, startedAt: Date.now() };
+    /* the set is weighted by topic weakness («متناسب با سطح تو»). Online: chosen from the server bank, answers stay on the server. */
+    const minutes = (window.CASPIER_SETTINGS && +window.CASPIER_SETTINGS.examMinutes) || 20;
+    const ex = await window.CaspierData.examStart(EXAM_LEN, minutes);
+    const set = ex.questions;
+    EXAM = { id: ex.examId, qs: set, answers: {}, flags: {}, cur: 0, startedAt: Date.now() };
     document.getElementById('exQTotal').textContent = toFa(set.length);
     examState('examLive');
     document.getElementById('timerBox').style.display = 'flex';
     buildExamGrid();
     renderExamQuestion();
     startExamTimer();
+  } catch(err){
+    console.error(err);
+    EXAM = null;
+    examState('examIntro');
+    showToast((err && err.userMessage) || 'آزمون ساخته نشد — دوباره امتحان کن', 2800);
   } finally {
     endThinking();
     document.getElementById('examLoading').innerHTML = '';
@@ -1561,7 +1586,20 @@ async function submitExam(){
   document.getElementById('timerBox').style.display = 'none';
   beginThinking();
   try{
-    /* phase 1: removed an artificial 1.7s wait — scoring is synchronous */
+    /* scored by CaspierData (online: the server — the answer key never reached this page); the result fills in each question */
+    let res;
+    try{
+      res = snapshot.result || await window.CaspierData.examSubmit(snapshot.id, snapshot.qs.map((q, i) => snapshot.answers[i] || null));
+    }catch(err){
+      console.error(err);
+      examState('examLive');
+      document.getElementById('timerBox').style.display = 'flex';
+      showToast((err && err.userMessage) || 'آزمون ثبت نشد — دوباره «ثبت» را بزن', 3000);
+      return;
+    }
+    snapshot.result = res;
+    (res.items || []).forEach((it, i) => { const q = snapshot.qs[i]; if(q){ q.correctLetter = it.correctLetter; q.reasoning = it.reasoning; q.mistakeKind = it.mistakeKind; q.conceptTag = it.conceptTag || q.conceptTag; } });
+    EXAM = null;
     let correct = 0;
     const wrong = [], byTopic = {}, kinds = {};
     snapshot.qs.forEach((q, i) => {
@@ -1576,13 +1614,9 @@ async function submitExam(){
         kinds[k] = (kinds[k] || 0) + 1;
       }
     });
-    const pct = Math.round(correct / snapshot.qs.length * 100);
+    const pct = typeof res.pct === 'number' ? res.pct : Math.round(correct / snapshot.qs.length * 100);
     const flags = Object.values(snapshot.flags).filter(Boolean).length;
-    /* phase 1: an exam now feeds the learner model (previously it changed nothing) */
-    if(window.DEMO && DEMO.recordExam && !snapshot.recorded){
-      snapshot.recorded = true;
-      DEMO.recordExam(snapshot.qs.map((q, i) => ({ bankId: q.id, picked: snapshot.answers[i] || null })));
-    }
+    /* the exam already fed the learner model where it was scored (server / preview backend) */
     if(window.ContextFabric) ContextFabric.set('exam', { lastScorePct: pct, n: snapshot.qs.length, wrong: wrong.length }, { source: 'exam', ttl: 60*60000 });
 
     const topics = Object.entries(byTopic);
@@ -1591,7 +1625,7 @@ async function submitExam(){
 
     document.getElementById('exResScore').textContent = toFa(pct) + '٪';
     document.getElementById('exResScore').style.color = pct < 50 ? 'var(--bad)' : pct < 75 ? 'var(--warn)' : 'var(--good)';
-    const elapsedSec = Math.max(0, Math.round((Date.now() - EXAM.startedAt) / 1000));
+    const elapsedSec = Math.max(0, Math.round((Date.now() - snapshot.startedAt) / 1000));
     document.getElementById('exResTime').textContent = elapsedSec < 60
       ? toFa(elapsedSec) + ' ثانیه'
       : toFa(Math.floor(elapsedSec / 60)) + ':' + toFa(String(elapsedSec % 60).padStart(2, '0'));

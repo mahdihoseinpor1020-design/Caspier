@@ -67,7 +67,7 @@
     return normalize(q).replace(/(?:لطفا|لطفاً|محاسبه کن|محاسبه|حساب کن|حساب|حاصل|چقدر میشه|چند میشه|میشه|چی میشه|برابر است با|جواب|است|کن|=|[؟?])/g,'').trim();
   }
   function localSources(q){
-    var bank=root.DEMO&&root.DEMO.bank||[],n=normalize(q).toLowerCase();
+    var bank=root.CaspierData&&root.CaspierData.bank||[],n=normalize(q).toLowerCase();
     var stop=/^(چی|چیه|چرا|چطور|توضیح|بده|کن|را|رو|از|به|در|با|این|آن|و|یا|یک|من|میشه|است|سوال|سؤال|ساده|پیچیده|خیلی|برای)$/;
     var words=n.split(/[\s،؟?؛:()]+/).filter(function(w){return w.length>2&&!stop.test(w);});
     return bank.map(function(b){
@@ -103,7 +103,7 @@
       catch(e){return {text:e.message,intent:'clarify',actions:[]};}
     }
     if(/(تحلیل جامع|تحلیل دقیق|برنامه دقیق|برنامه شخصی)/.test(q)){
-      var st=root.DEMO.state,m=Object.entries(st.mastery||{}).sort(function(a,b){return a[1]-b[1];}),goal=+root.Settings.get('dailyGoal')||30;
+      var st=root.CaspierData.state,m=Object.entries(st.mastery||{}).sort(function(a,b){return a[1]-b[1];}),goal=+root.Settings.get('dailyGoal')||30;
       var weak=m.slice(0,3),unit=Math.floor(goal/(weak.length||1));
       var live=st.adaptive&&st.adaptive.attempts||[];
       return {text:'برای '+fmt(goal)+' دقیقه، این تقسیم را پیشنهاد می‌کنم:\n'+weak.map(function(t,i){return t[0]+': '+fmt(i===weak.length-1?goal-unit*i:unit)+' دقیقه (تسلط ثبت‌شده '+fmt(t[1])+'٪).';}).join('\n')+

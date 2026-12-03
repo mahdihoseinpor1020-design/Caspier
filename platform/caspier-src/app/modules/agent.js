@@ -171,7 +171,7 @@
   var AD_NEXT = /(چی|چه چیزی|کدوم( مبحث)?) (رو )?تمرین کنم|قدم بعدی|بعد(ش)? چی (کار کنم|بخونم|تمرین کنم)/;
   function pct(x) { return x == null ? '—' : Math.round(x * 100) + '٪'; }
   function adaptivePlan(t) {
-    if (!root.AdaptiveEngine || !root.DEMO || !root.DEMO.adaptiveOn) return null;
+    if (!root.AdaptiveEngine || !root.CaspierData || !root.CaspierData.adaptiveOn) return null;
     if (AD_EXACT.test(t) && /(س(?:ؤا|وا)ل|تمرین|بپرس|بده)/.test(t)) return { goal: 'adaptive:targeted', steps: [
       { tool: 'learning_snapshot', input: {} },
       { tool: 'start_targeted_practice', input: function (r) { var m = r[0].misconceptions[0]; var c = m ? m.concept : (r[0].current && !r[0].current.correct ? r[0].current.concept : null); if (!c) throw new Error('nothing to target'); return { concept: c }; } }
@@ -339,17 +339,17 @@
   register({ name: 'resolve_topic', sync: true, level: 'L1', description: 'which topic the user means',
     input: { type: 'object', required: ['text'], props: { text: { type: 'string', maxLength: 200 } } },
     run: function (inp) {
-      var topics = (root.DEMO && root.DEMO.topics) || [];
+      var topics = (root.CaspierData && root.CaspierData.topics) || [];
       for (var i = 0; i < topics.length; i++) if (inp.text.indexOf(topics[i]) >= 0) return { topic: topics[i], from: 'text' };
       if (THIS_TOPIC.test(inp.text) && root.ContextFabric) { var a = root.ContextFabric.activeTopic(); if (a) return { topic: a.topic, from: 'context' }; }
-      var m = (root.DEMO && root.DEMO.state && root.DEMO.state.mastery) || {};
+      var m = (root.CaspierData && root.CaspierData.state && root.CaspierData.state.mastery) || {};
       var w = Object.keys(m).sort(function (a, b) { return m[a] - m[b]; })[0];
       return w ? { topic: w, from: 'weakest' } : { topic: null, from: 'none' };
     } });
   register({ name: 'create_review_set', sync: true, level: 'L1', description: 'concepts whose spaced review is due',
     input: { type: 'object', props: { max: { type: 'integer', min: 1, max: 20 } } },
     run: function (inp) {
-      var h = (root.DEMO && root.DEMO.state && root.DEMO.state.history) || {}, now = Date.now(), items = [];
+      var h = (root.CaspierData && root.CaspierData.state && root.CaspierData.state.history) || {}, now = Date.now(), items = [];
       for (var c in h) if (h[c].dueAt && h[c].dueAt <= now) items.push({ concept: c, topic: h[c].topic, overdueMin: Math.round((now - h[c].dueAt) / 60000) });
       items.sort(function (a, b) { return b.overdueMin - a.overdueMin; });
       return { items: items.slice(0, inp.max || 5) };
@@ -364,7 +364,7 @@
   register({ name: 'start_practice', sync: true, level: 'L3', description: 'start an adaptive practice session (reversible: user can close it)',
     input: { type: 'object', props: { topic: { type: 'string', maxLength: 60 } } },
     run: function (inp, env) {
-      if (inp.topic && root.DEMO && root.DEMO.topics.indexOf(inp.topic) < 0) throw Object.assign(new Error('unknown topic'), { code: 'INVALID' });
+      if (inp.topic && root.CaspierData && root.CaspierData.topics.indexOf(inp.topic) < 0) throw Object.assign(new Error('unknown topic'), { code: 'INVALID' });
       if (!env.ui || !env.ui.startPractice) throw Object.assign(new Error('no UI adapter'), { code: 'UNAVAILABLE' });
       return env.ui.startPractice(inp.topic || null);
     },
@@ -374,13 +374,13 @@
      reversible action. Inputs are allowlisted against the concept graph. */
   register({ name: 'learning_snapshot', sync: true, level: 'L1', description: 'compact adaptive learner context',
     input: { type: 'object', props: {} },
-    run: function () { return root.DEMO.call('/api/adaptive/context', null); } });
+    run: function () { return root.CaspierData.call('/api/adaptive/context', null); } });
   register({ name: 'explain_decision', sync: true, level: 'L1', description: 'why the last question was selected',
     input: { type: 'object', props: { id: { type: 'string', maxLength: 80 } } },
-    run: function (inp) { return root.DEMO.call('/api/adaptive/decision', inp.id ? { id: inp.id } : {}); } });
+    run: function (inp) { return root.CaspierData.call('/api/adaptive/decision', inp.id ? { id: inp.id } : {}); } });
   register({ name: 'preview_next', sync: true, level: 'L1', description: 'rank candidates without serving one',
     input: { type: 'object', props: {} },
-    run: function () { return root.DEMO.previewNext ? root.DEMO.previewNext() : null; } });
+    run: function () { return root.CaspierData.previewNext ? root.CaspierData.previewNext() : null; } });
   register({ name: 'start_targeted_practice', sync: true, level: 'L3', description: 'practice pinned to one concept (reversible)',
     input: { type: 'object', required: ['concept'], props: { concept: { type: 'string', maxLength: 60 } } },
     run: function (inp, env) {
@@ -526,7 +526,7 @@
   function waitFor(sel,ms,signal){return new Promise(function(res,rej){var D=root.document,t0=Date.now();(function poll(){if(signal&&signal.aborted){rej(abortErr('cancelled'));return;}var el=D.querySelector(sel);
     if(el&&el.getClientRects().length){res(el);return;}if(Date.now()-t0>ms){res(el||null);return;}root.setTimeout(poll,90);})();});}
   function realData(){
-    var D=root.DEMO&&root.DEMO.state||{},attempts=+D.attempts||0,correct=+D.correct||0,m=D.mastery&&typeof D.mastery==='object'?D.mastery:{};
+    var D=root.CaspierData&&root.CaspierData.state||{},attempts=+D.attempts||0,correct=+D.correct||0,m=D.mastery&&typeof D.mastery==='object'?D.mastery:{};
     var mastery=Object.keys(m).filter(function(k){return typeof m[k]==='number';}).map(function(k){return [k,Math.round(m[k])];});
     mastery.sort(function(a,b){return a[1]-b[1];});
     var prov=D.provenance||{},st=D.streak||{};
@@ -688,7 +688,7 @@
   function chartHelp(k){return {topics:'نمودار تسلط: هر مبحث یک نوار دارد؛ هرچه بلندتر، پاسخ‌های درست بیشتری داده‌ای.',trend:'نمودار روند: دقت هر روز تمرین؛ شیب رو به بالا یعنی بهتر شدن.',
     mistakes:'آزمایشگاه اشتباهات: مبحث‌هایی که چند بار غلط زده‌ای و نوع اشتباه (مفهومی، بی‌دقتی…).',calibration:'اطمینان در برابر دقت: اگر وقتی «مطمئنم» می‌زنی دقتت پایین است، یعنی بیش‌اعتمادی.'}[k]||'';}
   register({name:'data_report',level:'L1',description:'report real learner data for a section',input:{type:'object',required:['section'],props:{section:{type:'string',maxLength:16},explain:{type:'string',maxLength:5}}},
-    run:function(inp,env,signal){var Dm=root.DEMO;if(!Dm||!Dm.call)throw new Error('data unavailable');var sec=inp.section,ex=inp.explain==='1'?'\n\n'+chartHelp(sec):'';
+    run:function(inp,env,signal){var Dm=root.CaspierData;if(!Dm||!Dm.call)throw new Error('data unavailable');var sec=inp.section,ex=inp.explain==='1'?'\n\n'+chartHelp(sec):'';
       var empty='هنوز پاسخی از تو ثبت نشده، پس این بخش خالی است (عدد ساختگی نمی‌گذارم). با چند سؤال شروع کن.';
       if(sec==='settings'){var S=root.Settings,o=[];Object.keys(S.defaults).forEach(function(k){if(!BLOCK[k])o.push(k+': '+String(S.get(k)));});return {ok:true,text:'تنظیمات فعلی: '+o.join(' · ')};}
       return Promise.all([Dm.call('/api/home/x'),Dm.call('/api/progress/x'),Dm.call('/api/mistakes/x')]).then(function(r){if(signal&&signal.aborted)throw abortErr('cancelled');var h=r[0],p=r[1],m=r[2],n=h.stats.totalAttempts;

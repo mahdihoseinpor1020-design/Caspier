@@ -12,6 +12,7 @@ html = html.replace('/*@inline-fonts*/', fonts.map(([family,name,weight]) =>
 html = html.replace(/\/\*@inline-css ([\w.-]+)\*\//g, (_, n) => fs.readFileSync(dir + n, 'utf8'));
 html = html.replace(/\/\*@inline ([\w.-]+)\*\//g, (_, name) => {
   if (name === 'ai-config.js' && TARGET === 'online') name = 'ai-config.online.js';        // proxy config: no key, no third-party LLM origin
+  if (name === 'demo-backend.js' && TARGET === 'online') name = 'learn-backend.js';        // real data: the server's learning core (never the demo) online
   const code = fs.readFileSync(dir + 'modules/' + name, 'utf8');
   if (code.includes('</script')) throw new Error(name + ' contains a literal </script');
   return code;
@@ -29,7 +30,17 @@ if (fs.existsSync(vp)) {
   vendorCode = buf.toString(); if (vendorCode.includes('</script')) throw new Error('vendor bundle contains </script'); modelData = true;
 }
 html = html.replace('/*@vendor-webllm*/', () => vendorCode);
+/* build-specific markup: <!--@offline-only-->…<!--@end-offline-only--> stays only in the offline preview (demo wording, the
+   «فقط نمایش دمو» button); <!--@online-only TEXT--> becomes TEXT only online. Runs before the handler allowlist and CSP hashes. */
+html = html.replace(/<!--@offline-only-->([\s\S]*?)<!--@end-offline-only-->/g, (_, inner) => TARGET === 'online' ? '' : inner);
+html = html.replace(/<!--@online-only ([\s\S]*?)-->/g, (_, inner) => TARGET === 'online' ? inner : '');
+if (TARGET === 'online') {
+  /* the data layer online is learn-backend.js: name it so, so nothing in the online page points at the demo */
+  html = html.replace(/data-inlined-from="demo-backend\.js"/g, 'data-inlined-from="learn-backend.js"').replace(/\['demo-backend\.js',(\s*)'CaspierData'\]/g, "['learn-backend.js',$1'CaspierData']");
+}
 if (TARGET === 'online') html = html.replace('data-build="standalone"', 'data-build="online"');
+/* the online page must never carry the demo backend (fake bank, client-side grading) */
+if (TARGET === 'online' && (/window\.DEMO\b|DEMO BACKEND|demo-backend|demoLatency|data-on-click="premiumGhost|فقط نمایش دمو|@offline-only|@online-only/.test(html) || !/LEARN BACKEND/.test(html))) throw new Error('online build: demo code/markup leaked into the page (or the learn backend is missing)');
 /* ---- online-only head: manifest + icons (CSP: manifest-src/img-src 'self' in the online policy) ---- */
 html = html.replace('<!--@online-head-->', () => TARGET !== 'online' ? '' : [
   '<link rel="manifest" href="/manifest.webmanifest">',

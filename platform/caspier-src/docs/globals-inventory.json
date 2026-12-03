@@ -79,6 +79,7 @@
    "ContextFabric"
   ],
   "app/modules/demo-backend.js": [
+   "CaspierData",
    "DEMO"
   ],
   "app/modules/extras.js": [
@@ -133,6 +134,9 @@
   ],
   "app/modules/timer-alarm.js": [
    "CaspierAlarm"
+  ],
+  "app/modules/learn-backend.js": [
+   "CaspierData"
   ]
  }
 }

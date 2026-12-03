@@ -40,7 +40,7 @@
   /* what can be synced: id + text (non-empty, at most 140 characters, as the server requires) + done flag */
   function syncable(raw) { return raw.map(function (x) { return { id: x.id, t: K.text(x.t, 140), d: !!x.d }; }).filter(function (x) { return x.t; }); }
   function localGoal() { try { var v = St.kv.getItem('coach_goal_minutes'); return v === null || v === undefined ? null : clampInt(v, 10, 180); } catch (e) { return null; } }
-  function learner() { try { return root.DEMO && isObj(root.DEMO.state) ? root.DEMO.state : null; } catch (e) { return null; } }
+  function learner() { try { return root.CaspierData && isObj(root.CaspierData.state) ? root.CaspierData.state : null; } catch (e) { return null; } }
   /* The exam date Caspier starts with is a SEED (today + 63 days, with a time of day). A date the student typed comes from a date field and is exactly midnight UTC.
      Only the second kind counts as "set by the student". */
   function localExam() {
@@ -163,8 +163,8 @@
     var pending = null;
     if (p.applyExam) {
       var L = learner();
-      if (root.DEMO && typeof root.DEMO.call === 'function') {
-        pending = root.DEMO.call('/api/profile/exam-goal', { subject: (L && L.subject) || 'مرور عمومی', examDateISO: p.applyExam + 'T00:00:00.000Z' })
+      if (root.CaspierData && typeof root.CaspierData.call === 'function') {
+        pending = root.CaspierData.call('/api/profile/exam-goal', { subject: (L && L.subject) || 'مرور عمومی', examDateISO: p.applyExam + 'T00:00:00.000Z' })
           .then(function () { n++; if (typeof root.loadHome === 'function') { try { return root.loadHome(); } catch (e) { return null; } } return null; })
           .catch(function () { ok = false; });
       } else ok = false;
