@@ -164,6 +164,15 @@ export default {
 
   async scheduled(event, env, ctx) {
     checkIsolateEpoch();
+    if (event && event.cron === COACH_CRON) {
+      // the study coach has its own trigger, so its run gets its own subrequest budget
+      ctx.waitUntil(
+        coachTick(env, ctx).catch((e) => {
+          console.error("coach tick error:", String(e?.message || "coach_unknown").slice(0, 220));
+        })
+      );
+      return;
+    }
     ctx.waitUntil(
       runScheduledCycleV2(env, ctx).catch(async (e) => {
         const msg = String(e?.message || "scheduled_unknown").slice(0, 220);
@@ -2139,7 +2148,7 @@ async function handleUpdate(update, env, ctx = null) {
   if (cmd(/^\/stop(?:@\w+)?(?:\s|$)/i)) return handleStop(message, env, text);
   if (cmd(/^\/panel(?:@\w+)?(?:\s|$)/i)) return handlePanel(message, env);
   if (cmd(/^\/selftest(?:@\w+)?(?:\s|$)/i)) return handleBotSelfTest(message, env);
-  if (cmd(/^\/start(?:@\w+)?(?:\s|$)/i) && !/^\/start(?:@\w+)?\s+(?:practice|exam|menu|progress)$/i.test(text)) {
+  if (cmd(/^\/start(?:@\w+)?(?:\s|$)/i) && !/^\/start(?:@\w+)?\s+(?:practice|exam|menu|progress|coach)$/i.test(text)) {
     // a fresh start re-reads the platform account link and premium from the database (no stale per-user cache survives /start)
     await Promise.all([forgetPlatformUser(env, String(message.from.id)), clearPremiumCache(env, String(message.from.id))]);
     return handleStart(message, env, ctx);
@@ -2171,8 +2180,9 @@ async function handleUpdate(update, env, ctx = null) {
   if (cmd(/^\/menu(?:@\w+)?(?:\s|$)/i)) {
     return proHome(env, message.chat.id, null, userId, name, ctx);
   }
-  const deep = text.match(/^\/start(?:@\w+)?\s+(practice|exam|menu|progress)$/i);
-  const proCmd = deep ? deep[1].toLowerCase() : (text.match(/^\/(practice|exam|progress|ask)(?:@\w+)?(?:\s|$)/i) || [])[1]?.toLowerCase();
+  if (cmd(/^\/coachadmin(?:@\w+)?(?:\s|$)/i)) return coachAdminCommand(env, message.chat.id, userId, text);
+  const deep = text.match(/^\/start(?:@\w+)?\s+(practice|exam|menu|progress|coach)$/i);
+  const proCmd = deep ? deep[1].toLowerCase() : (text.match(/^\/(practice|exam|progress|ask|coach)(?:@\w+)?(?:\s|$)/i) || [])[1]?.toLowerCase();
   if (proCmd) {
     const a = await proAccess(env, userId);
     if (!a.ok) {
@@ -2183,6 +2193,7 @@ async function handleUpdate(update, env, ctx = null) {
     if (proCmd === "practice") return proPracticeMenu(env, message.chat.id, null, userId);
     if (proCmd === "exam") return proExamMenu(env, message.chat.id, null, userId);
     if (proCmd === "progress") return proProgress(env, message.chat.id, null, userId);
+    if (proCmd === "coach") return coachOpen(env, ctx, message.chat.id, null, userId);
     const q = text.replace(/^\/ask(?:@\w+)?\s*/i, "").trim();
     if (q) return proAiMessage(env, ctx, message, a.row, q);
     return sendMessage(env, message.chat.id, "🤖 سؤالت را همین‌جا بنویس (یا پیام صوتی بفرست)؛ دستیار هوشمند کاسپیر جواب می‌دهد.");

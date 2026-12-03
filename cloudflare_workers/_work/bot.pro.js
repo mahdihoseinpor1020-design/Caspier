@@ -231,6 +231,7 @@ async function proHomeMarkup(env, uid, row, access) {
   if (access?.mainAppUnlocked) {
     rows.push([{ t: "🎯 تمرین هوشمند", a: "pr" }, { t: "📝 آزمون کوتاه", a: "ex" }]);
     rows.push([{ t: "📈 پیشرفت من", a: "pg" }, { t: "🤖 دستیار هوشمند", a: "ai" }]);
+    if (coachAllowed(env, uid)) rows.push([{ t: "🧭 مربی من", a: "cs" }]);
     if (plat) rows.push([{ t: "🎓 ورود به پلتفرم یادگیری", web: `${plat}/` }]);
     rows.push([{ t: "⭐ پرمیوم", a: "pm" }, { t: "📊 پرونده من", a: "st" }]);
   } else if (base && base.startsWith("https://")) {
@@ -270,6 +271,14 @@ async function proHome(env, chatId, messageId, uid, name, ctx, lead = "") {
   }
   await syncMenuButton(env, chatId, access, ctx);
   const head = lead || `✨ ${greeting()}، ${name || nameOf({ first_name: row.first_name })}\n\n`;
+  if (access.mainAppUnlocked && !messageId) {
+    // the coach's single invitation, right after the home menu the student asked for
+    const inv = (async () => {
+      await new Promise((r) => setTimeout(r, 0));
+      return coachMaybeInvite(env, chatId, uid, name || row.first_name);
+    })().catch(() => null);
+    if (ctx?.waitUntil) ctx.waitUntil(inv);
+  }
   const body = access.mainAppUnlocked
     ? "🎓 دسترسی پلتفرم یادگیری شما فعال است.\nاز منوی زیر تمرین کن، آزمون بده یا هر سؤال درسی داری همین‌جا بنویس — دستیار هوشمند جواب می‌دهد (پیام صوتی هم قبول است)."
     : `🎯 وضعیت گزینش: ${stageLabelFa(row.screening_stage)}\nاز منوی زیر پرونده و نشان‌هایت را ببین یا با پشتیبانی در ارتباط باش.`;
@@ -294,16 +303,17 @@ async function proPracticeMenu(env, chatId, messageId, uid) {
   );
 }
 
-async function proPracticeStart(env, chatId, messageId, uid, subject = "auto") {
+async function proPracticeStart(env, chatId, messageId, uid, subject = "auto", topicId = null) {
   const pu = await learnGate(env, chatId, messageId, uid);
   if (!pu) return null;
-  const subj = SUBJECT_KEYS.includes(subject) ? subject : "auto";
+  const tp = topicId ? LEARN_TOPIC_BY_ID.get(String(topicId)) || null : null;
+  const subj = tp ? tp.subject : SUBJECT_KEYS.includes(subject) ? subject : "auto";
   try {
     const { S } = await learnLoad(env, pu.user_id);
-    const topics = learnTopicsOf(subj === "auto" ? learnSubjectScope(S.subject) : [subj]);
-    const ranked = learnRankTopics(S, topics);
     const counts = (await lrpc(env, "learn_bank_counts", {})) || {};
-    const order = ranked.filter((x) => (counts[x.t.id] | 0) > 0);
+    let order = tp && (counts[tp.id] | 0) > 0 ? learnRankTopics(S, [tp]) : [];
+    // an optional topic (coach plan, review card); without questions for it, its subject's weakest topic
+    if (!order.length) order = learnRankTopics(S, learnTopicsOf(subj === "auto" ? learnSubjectScope(S.subject) : [subj])).filter((x) => (counts[x.t.id] | 0) > 0);
     if (!order.length) {
       return showView(env, chatId, messageId, PRO_MSG.bank_empty, await kb(env, uid, [[{ t: "🎯 درس دیگر", a: "pr" }, { t: "🏠 منو", a: "h" }]]));
     }
@@ -320,7 +330,8 @@ async function proPracticeStart(env, chatId, messageId, uid, subject = "auto") {
     const store = ustore(env, uid);
     const prev = (await store.get("pq").catch(() => null)) || {};
     const round = { n: (prev.n | 0) % PRACTICE_ROUND, ok: (prev.n | 0) % PRACTICE_ROUND ? prev.ok | 0 : 0 }; // a finished round starts over
-    await store.put("pq", { sid: pick.serve_id, subj, at: Date.now(), ...round }).catch(() => {});
+    const tpOn = !!(tp && order[0].t.id === tp.id);
+    await store.put("pq", { sid: pick.serve_id, subj, tp: tpOn ? tp.id : null, at: Date.now(), ...round }).catch(() => {});
     const text =
       `🎯 تمرین · ${q.topic}\n` +
       `${progressBar(round.n, PRACTICE_ROUND)} ${fa(round.n + 1)}/${fa(PRACTICE_ROUND)}\n` +
@@ -334,7 +345,7 @@ async function proPracticeStart(env, chatId, messageId, uid, subject = "auto") {
       text,
       await kb(env, uid, [
         [0, 1, 2, 3].map((i) => ({ t: LEARN_LETTERS[i], a: "pa", g: `${sid}~${i}` })),
-        [{ t: "⏭ سؤال دیگر", a: "ps", g: subj }, { t: "🏠 منو", a: "h" }],
+        [tpOn ? { t: "⏭ سؤال دیگر", a: "cq", g: tp.id } : { t: "⏭ سؤال دیگر", a: "ps", g: subj }, { t: "🏠 منو", a: "h" }],
       ])
     );
   } catch (e) {
@@ -369,6 +380,7 @@ async function proPracticeAnswer(env, chatId, messageId, uid, arg, cbId) {
   const pstore = ustore(env, uid);
   const pq = (await pstore.get("pq").catch(() => null)) || {};
   const subj = pq.subj || "auto";
+  const pqTopic = pq.tp && LEARN_TOPIC_BY_ID.has(pq.tp) ? pq.tp : null;
   let fresh = false;
   let result;
   if (sv.answered && sv.result) {
@@ -431,7 +443,7 @@ async function proPracticeAnswer(env, chatId, messageId, uid, arg, cbId) {
     messageId,
     text,
     await kb(env, uid, [
-      [{ t: "➡️ سؤال بعدی", a: "ps", g: subj }, { t: "📈 پیشرفت", a: "pg" }],
+      [pqTopic ? { t: "➡️ سؤال بعدی", a: "cq", g: pqTopic } : { t: "➡️ سؤال بعدی", a: "ps", g: subj }, { t: "📈 پیشرفت", a: "pg" }],
       plat ? [{ t: "🎓 ادامه در پلتفرم", web: `${plat}/` }] : [],
       [{ t: "🏠 منوی اصلی", a: "h" }],
     ])
@@ -468,15 +480,22 @@ async function proExamCount(env, chatId, messageId, uid, subj) {
   );
 }
 
-async function proExamStart(env, chatId, messageId, uid, subj, count) {
+async function proExamStart(env, chatId, messageId, uid, subj, count, topicId = null) {
   const pu = await learnGate(env, chatId, messageId, uid);
   if (!pu) return null;
-  const s = SUBJECT_KEYS.includes(subj) ? subj : "all";
+  const tp = topicId ? LEARN_TOPIC_BY_ID.get(String(topicId)) || null : null;
+  const s = tp ? tp.subject : SUBJECT_KEYS.includes(subj) ? subj : "all";
   const n = Math.max(3, Math.min(20, Number(count) || 10));
   try {
     const { S } = await learnLoad(env, pu.user_id);
     const topics = learnTopicsOf(s === "all" ? learnSubjectScope(S.subject) : [s]);
-    const cands = await lrpc(env, "learn_bank_candidates", { topic_ids: topics.map((t) => t.id), limit: 400 });
+    let cands = null;
+    if (tp) {
+      // an optional single topic; too few questions there → the whole subject
+      cands = await lrpc(env, "learn_bank_candidates", { topic_ids: [tp.id], limit: 400 });
+      if (!Array.isArray(cands) || cands.length < Math.min(n, 3)) cands = null;
+    }
+    if (!cands) cands = await lrpc(env, "learn_bank_candidates", { topic_ids: topics.map((t) => t.id), limit: 400 });
     if (!Array.isArray(cands) || cands.length < Math.min(n, 3)) {
       return showView(env, chatId, messageId, PRO_MSG.bank_empty, await kb(env, uid, [[{ t: "📝 درس دیگر", a: "ex" }, { t: "🏠 منو", a: "h" }]]));
     }
@@ -747,18 +766,31 @@ const PRO_TOOLS = [
       properties: {
         subject: { type: "STRING", enum: ["biology", "chemistry", "physics", "math", "all"] },
         count: { type: "INTEGER", description: "number of questions, 3 to 20" },
+        topic_id: { type: "STRING", description: "optional chapter id from the student's data (e.g. b11-1)" },
       },
     },
   },
   {
     name: "start_practice",
     description: "Give the student one adaptive practice question inside the bot.",
-    parameters: { type: "OBJECT", properties: { subject: { type: "STRING", enum: ["biology", "chemistry", "physics", "math", "auto"] } } },
+    parameters: {
+      type: "OBJECT",
+      properties: {
+        subject: { type: "STRING", enum: ["biology", "chemistry", "physics", "math", "auto"] },
+        topic_id: { type: "STRING", description: "optional chapter id from the student's data (e.g. b11-1)" },
+      },
+    },
   },
   { name: "show_progress", description: "Show the student's real learning progress (accuracy, streak, weak topics).", parameters: { type: "OBJECT", properties: {} } },
   { name: "buy_premium", description: "Show the Telegram Stars invoice for Caspier premium (student asked to buy premium).", parameters: { type: "OBJECT", properties: {} } },
   { name: "open_platform", description: "Give the button that opens the Caspier learning platform (Mini App).", parameters: { type: "OBJECT", properties: {} } },
   { name: "show_status", description: "Show the student's Caspier membership/admission status card.", parameters: { type: "OBJECT", properties: {} } },
+  { name: "coach_plan", description: "Show the student's study plan for today (built from their weakest chapters and due reviews).", parameters: { type: "OBJECT", properties: {} } },
+  {
+    name: "coach_settings",
+    description: "Open the Caspier study coach: set up daily plan and reminders, or pause / stop / resume them.",
+    parameters: { type: "OBJECT", properties: {} },
+  },
 ];
 const PRO_TOOL_NAMES = new Set(PRO_TOOLS.map((t) => t.name));
 const PRO_AI_SYS =
@@ -789,10 +821,12 @@ function sanitizeToolCall(fc) {
   if (fc.name === "start_exam") {
     const subject = ["biology", "chemistry", "physics", "math", "all"].includes(a.subject) ? a.subject : "all";
     const count = Math.max(3, Math.min(20, Math.round(Number(a.count) || 10)));
-    return { name: fc.name, args: { subject, count } };
+    const topic = LEARN_TOPIC_BY_ID.has(String(a.topic_id || "")) ? String(a.topic_id) : null;
+    return { name: fc.name, args: { subject, count, ...(topic ? { topic_id: topic } : {}) } };
   }
   if (fc.name === "start_practice") {
-    return { name: fc.name, args: { subject: SUBJECT_KEYS.includes(a.subject) ? a.subject : "auto" } };
+    const topic = LEARN_TOPIC_BY_ID.has(String(a.topic_id || "")) ? String(a.topic_id) : null;
+    return { name: fc.name, args: { subject: SUBJECT_KEYS.includes(a.subject) ? a.subject : "auto", ...(topic ? { topic_id: topic } : {}) } };
   }
   return { name: fc.name, args: {} };
 }
@@ -1003,9 +1037,17 @@ async function proRunAction(env, ctx, chatId, uid, row, call) {
   if (!call) return null;
   switch (call.name) {
     case "start_exam":
-      return proExamStart(env, chatId, null, uid, call.args.subject, call.args.count);
+      return proExamStart(env, chatId, null, uid, call.args.subject, call.args.count, call.args.topic_id || null);
     case "start_practice":
-      return proPracticeStart(env, chatId, null, uid, call.args.subject);
+      return proPracticeStart(env, chatId, null, uid, call.args.subject, call.args.topic_id || null);
+    case "coach_plan":
+      return coachTodayPlan(env, ctx, chatId, null, uid);
+    case "coach_settings":
+      return coachOpen(env, ctx, chatId, null, uid);
+    case "coach_tired":
+      return coachTired(env, ctx, chatId, uid);
+    case "coach_stop":
+      return coachStopFromText(env, ctx, chatId, uid);
     case "show_progress":
       return proProgress(env, chatId, null, uid);
     case "buy_premium":
@@ -1039,7 +1081,7 @@ function cleanAiText(t) {
 async function proAiMessage(env, ctx, message, row, text) {
   const chatId = message.chat.id;
   const uid = String(message.from.id);
-  const intent = detectIntent(text);
+  const intent = detectCoachIntent(text) || detectIntent(text);
   if (intent) {
     const ack = react(env, chatId, message.message_id, "ok"); // 👌 understood — the action runs without spending AI quota
     const out = await proRunAction(env, ctx, chatId, uid, row, intent);
@@ -1179,6 +1221,12 @@ async function handleProCallback(cb, env, ctx) {
   if (!member.ok && !(member.configError && isAdminUser(env, uid))) {
     await answerCallback(env, cb.id);
     return sendChannelGate(env, chatId, nameOf(cb.from), "", member, uid);
+  }
+
+  if (COACH_ACTIONS.has(p.action)) {
+    const a = await proAccess(env, uid);
+    if (!a.ok) return answerCallback(env, cb.id, PRO_NO_ACCESS.slice(0, 190), true);
+    return coachCallback(env, ctx, cb, p, chatId, mid, uid);
   }
 
   if (PRO_LEARN_ACTIONS.has(p.action)) {
@@ -1325,7 +1373,7 @@ async function handleInlineQuery(q, env) {
 // Bot profile: commands per scope, descriptions, default menu button.
 // Applied once per version from the cron watchdog, or on demand from the admin panel.
 // ---------------------------------------------------------------------------
-const BOT_PROFILE_VERSION = "pro-2026-12-03a";
+const BOT_PROFILE_VERSION = "coach-2026-12-03a";
 const BOT_COMMANDS = [
   { command: "start", description: "شروع و منوی اصلی کاسپیر" },
   { command: "menu", description: "منوی اصلی" },
@@ -1333,6 +1381,7 @@ const BOT_COMMANDS = [
   { command: "exam", description: "آزمون کوتاه با تصحیح فوری" },
   { command: "progress", description: "پیشرفت درسی من" },
   { command: "ask", description: "پرسش از دستیار هوشمند" },
+  { command: "coach", description: "مربی من: برنامهٔ روزانه و یادآوری" },
   { command: "platform", description: "ورود به پلتفرم یادگیری" },
   { command: "premium", description: "خرید پرمیوم با ستاره تلگرام" },
   { command: "status", description: "وضعیت پرونده و گزینش" },
@@ -1348,6 +1397,7 @@ const BOT_ADMIN_COMMANDS = [
   { command: "panel", description: "ورود به میز مدیریت" },
   { command: "selftest", description: "تست کامل گزینش با حساب خودم" },
   { command: "refund", description: "بازگشت وجه ستاره (charge_id)" },
+  { command: "coachadmin", description: "آمار و کنترل مربی" },
 ];
 const BOT_SHORT_DESCRIPTION = "کاسپیر · تمرین، آزمون و دستیار هوشمند کنکور تجربی — ورود گزینشی";
 const BOT_DESCRIPTION =
