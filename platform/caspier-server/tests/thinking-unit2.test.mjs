@@ -44,3 +44,11 @@ test('every platform Gemini text call sends thinkingConfig; chat cap ≥ 1024', 
   assert.match(src, /LEARN_GEN_SCHEMA, maxTokens: \d+, temperature: 0\.7, thinkingBudget: 512/, 'question generation: small budget');
   assert.equal((src.match(/LEARN_VERIFY_SCHEMA, maxTokens: \d+, temperature: 0, thinkingBudget: 0/g) || []).length, 2, 'verify: no thinking');
 });
+
+test('live voice defaults: voice 15/day (premium 60), speech 15/day (premium 60); the admin env still overrides', async () => {
+  const { cfg } = await import('../worker/worker.mjs');
+  const c = cfg({});
+  assert.equal(c.voiceUser, 15); assert.equal(c.voicePremium, 60); assert.equal(c.ttsDaily, 15); assert.equal(c.ttsPremium, 60);
+  const o = cfg({ AI_VOICE_DAILY: '3', AI_VOICE_PREMIUM_DAILY: '9', AI_TTS_DAILY: '4', AI_TTS_PREMIUM_DAILY: '8' });
+  assert.deepEqual([o.voiceUser, o.voicePremium, o.ttsDaily, o.ttsPremium], [3, 9, 4, 8]);
+});

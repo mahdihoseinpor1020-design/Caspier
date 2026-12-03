@@ -1942,6 +1942,7 @@ details.q-why > summary:focus-visible{outline:2px solid var(--accent); outline-o
 <style id="v13-ui">/*@inline-css v13.css*/</style>
 <style id="v13-account">/*@inline-css account.css*/</style>
 <style id="v14-ui">/*@inline-css v14.css*/</style>
+<style id="v15-voice">/*@inline-css voice.css*/</style>
 </head>
 <body>
 
@@ -2213,6 +2214,7 @@ details.q-why > summary:focus-visible{outline:2px solid var(--accent); outline-o
           <div class="composer coach-input">
             <input id="coachTextInput" type="text" placeholder="هر چیزی می‌خوای بپرس…" aria-label="پیام به کاسپیر"
               data-on-keydown="if(event.key==='Enter') sendCoachMessage();">
+            <button class="composer-mic" type="button" aria-label="گفت‌وگوی صوتی زنده" data-on-click="voiceLive()"><svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 11a7 7 0 0 1-14 0M12 18v4"/></svg></button>
             <button class="composer-send" type="button" data-on-click="sendCoachMessage()" aria-label="ارسال"><svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M6 11l6-6 6 6"/></svg></button>
           </div>
         </div>
@@ -2740,6 +2742,8 @@ var demoStore = window.CaspierStore ? window.CaspierStore.kv : (function(){
 <script data-inlined-from="welcome13.js">/*@inline welcome13.js*/</script>
 <script data-inlined-from="account.js">/*@inline account.js*/</script>
 <script data-inlined-from="premium.js">/*@inline premium.js*/</script>
+<script data-inlined-from="vad.js">/*@inline vad.js*/</script>
+<script data-inlined-from="voice-live.js">/*@inline voice-live.js*/</script>
 <script data-inlined-from="panel-sync.js">/*@inline panel-sync.js*/</script>
 </body>
 </html>

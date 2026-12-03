@@ -1496,7 +1496,13 @@ function premiumBuy(){
   if(window.CaspierPremium && typeof window.CaspierPremium.buy === 'function') return window.CaspierPremium.buy();
   showToast('خرید پرمیوم فقط در نسخه‌ی آنلاین کاسپیر (داخل ربات تلگرام) فعال است', 2600);
 }
-function voiceAsk(){
+/* live voice mode (voice-live.js, online build): hands-free conversation; the one-shot voice question stays as the fallback */
+function voiceLive(){
+  if(window.CaspierVoiceLive && typeof window.CaspierVoiceLive.open === 'function') return window.CaspierVoiceLive.open();
+  return voiceAsk(true);
+}
+function voiceAsk(noLive){
+  if(!noLive && window.CaspierVoiceLive && typeof window.CaspierVoiceLive.open === 'function') return window.CaspierVoiceLive.open();
   if(window.CaspierVoice && typeof window.CaspierVoice.start === 'function') return window.CaspierVoice.start();
   showToast('ورودی صوتی فقط در نسخه‌ی آنلاین کاسپیر فعال است', 1800);
 }

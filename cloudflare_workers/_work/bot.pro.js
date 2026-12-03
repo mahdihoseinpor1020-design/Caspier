@@ -868,8 +868,8 @@ function aiLimits(env) {
   return {
     user: proInt(env.AI_USER_DAILY, 20, 0, 5000),
     premium: proInt(env.AI_PREMIUM_DAILY, 80, 0, 5000),
-    voiceUser: proInt(env.AI_VOICE_DAILY, 5, 0, 500),
-    voicePremium: proInt(env.AI_VOICE_PREMIUM_DAILY, 20, 0, 500),
+    voiceUser: proInt(env.AI_VOICE_DAILY, 15, 0, 500),
+    voicePremium: proInt(env.AI_VOICE_PREMIUM_DAILY, 60, 0, 500),
     global: proInt(env.AI_GLOBAL_DAILY, 240, 1, 1000000),
   };
 }
