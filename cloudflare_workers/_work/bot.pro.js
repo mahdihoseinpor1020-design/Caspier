@@ -659,8 +659,13 @@ async function geminiErrorCode(r) {
   } catch {
     t = "";
   }
+  // safe diagnostics (HTTP status + Google's status word + redacted reason; no key, no user text)
+  try {
+    const info = geminiErrorInfo(r.status, t);
+    console.log(JSON.stringify({ evt: "gemini_error", where: "bot", ...info, via: r.headers?.get?.("x-caspier-egress") ? "egress" : "direct" }));
+  } catch {}
   if (r.status === 429) return "quota";
-  if (/location is not supported|not available in your country|unsupported_country/i.test(t)) return "region";
+  if (geminiIsRegion(t)) return "region";
   if (r.status === 400 && /API key not valid|API_KEY_INVALID/i.test(t)) return "key";
   if (r.status === 401 || r.status === 403) return "key";
   return `provider_${r.status}`;
@@ -741,21 +746,26 @@ async function geminiChat(env, { system, history, message, tools = true }) {
   let r;
   try {
     const sig = fetchTimeoutSignal(15000);
-    r = await fetch(proGeminiUrl(env, proGeminiModel(env)), {
+    r = await geminiFetch(env, proGeminiUrl(env, proGeminiModel(env)), {
       method: "POST",
       headers: { "content-type": "application/json", "x-goog-api-key": key },
       body: JSON.stringify(body),
       ...(sig ? { signal: sig } : {}),
     });
   } catch (e) {
-    return { ok: false, error: e && e.name === "TimeoutError" ? "timeout" : "network" };
+    const error = e && e.name === "TimeoutError" ? "timeout" : "network";
+    console.log(JSON.stringify({ evt: "gemini_error", where: "bot_chat", error }));
+    return { ok: false, error };
   }
   if (!r.ok) return { ok: false, error: await geminiErrorCode(r) };
   const j = await r.json().catch(() => null);
   const parts = j?.candidates?.[0]?.content?.parts || [];
   const call = parts.find((p) => p && p.functionCall)?.functionCall || null;
   const text = parts.map((p) => (p && typeof p.text === "string" ? p.text : "")).join("").trim();
-  if (!call && !text) return { ok: false, error: "empty" };
+  if (!call && !text) {
+    console.log(JSON.stringify({ evt: "gemini_error", where: "bot_chat", error: "empty", finish: String(j?.candidates?.[0]?.finishReason || j?.promptFeedback?.blockReason || "").slice(0, 40) }));
+    return { ok: false, error: "empty" };
+  }
   return { ok: true, text, call: sanitizeToolCall(call) };
 }
 
@@ -772,14 +782,16 @@ async function geminiVoiceCall(env, { system, mime, b64 }) {
   let r;
   try {
     const sig = fetchTimeoutSignal(25000);
-    r = await fetch(proGeminiUrl(env, proGeminiModel(env)), {
+    r = await geminiFetch(env, proGeminiUrl(env, proGeminiModel(env)), {
       method: "POST",
       headers: { "content-type": "application/json", "x-goog-api-key": key },
       body: JSON.stringify(body),
       ...(sig ? { signal: sig } : {}),
     });
-  } catch {
-    return { ok: false, error: "network" };
+  } catch (e) {
+    const error = e && e.name === "TimeoutError" ? "timeout" : "network";
+    console.log(JSON.stringify({ evt: "gemini_error", where: "bot_voice", error }));
+    return { ok: false, error };
   }
   if (!r.ok) return { ok: false, error: await geminiErrorCode(r) };
   const j = await r.json().catch(() => null);

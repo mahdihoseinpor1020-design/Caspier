@@ -39,3 +39,14 @@ class_name = "CasperDispatcher"
 [[migrations]]
 tag = "v2-edge-runtime"
 new_sqlite_classes = ["CasperUserActor", "CasperDispatcher"]
+
+# Gemini US egress: every Gemini call leaves Cloudflare from a Durable Object pinned to US West
+# (locationHint "wnam"), so Gemini never sees an unsupported region (e.g. Hong Kong). Free plan: SQLite class.
+# The learning platform (Cloudflare Pages) binds the same class with script_name = "caspier".
+[[durable_objects.bindings]]
+name = "GEMINI_EGRESS"
+class_name = "GeminiEgress"
+
+[[migrations]]
+tag = "v3-gemini-egress"
+new_sqlite_classes = ["GeminiEgress"]

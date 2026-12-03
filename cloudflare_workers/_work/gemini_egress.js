@@ -1,0 +1,428 @@
+
+// ============================================================================
+// Gemini US egress (Durable Object pinned to western North America)
+// ----------------------------------------------------------------------------
+// Gemini answers 400 "User location is not supported" when Cloudflare sends the
+// request out of a colo in an unsupported country (for example Hong Kong). A
+// Durable Object created with locationHint "wnam" lives in the US West, and a
+// fetch made from inside it leaves from there. So every Gemini call of the bot
+// (and, through the binding / signed endpoint below, of the learning platform)
+// goes:  caller → GeminiEgress (wnam) → generativelanguage.googleapis.com.
+//
+//  • Free plan: SQLite-backed class (new_sqlite_classes migration), stateless
+//    apart from a tiny nonce table for the signed endpoint.
+//  • The DO attaches GEMINI_API_KEY itself; callers never send a key to it.
+//  • Only POST /v1beta/models/<model>:generateContent|streamGenerateContent is
+//    forwarded, only to generativelanguage.googleapis.com, body ≤ 4 MiB.
+//  • locationHint applies only when an object is first created, so the pool
+//    uses fresh names (gemini-wnam-v1-0..3). Bump the prefix to re-place them.
+//  • If the DO is unreachable / misconfigured the caller falls back to the old
+//    direct call, and the existing error mapping (region/key/quota) still runs.
+// ============================================================================
+const GEMINI_HOST = "generativelanguage.googleapis.com";
+const GEMINI_EGRESS_HINT = "wnam";
+const GEMINI_EGRESS_PREFIX = "gemini-wnam-v1-";
+const GEMINI_EGRESS_POOL = 4;
+const GEMINI_EGRESS_MAX_BODY = 4 * 1024 * 1024;
+const GEMINI_EGRESS_TIMEOUT_MS = 55_000;
+const GEMINI_EGRESS_PATH = /^\/v1beta\/models\/[A-Za-z0-9][A-Za-z0-9._-]{0,79}:(?:generateContent|streamGenerateContent)$/;
+const GEMINI_REGION_RE = /location is not supported|not available in your country|unsupported_country/i;
+const GEMINI_EGRESS_SKEW_S = 120;
+const GEMINI_EGRESS_NONCE_RE = /^[A-Za-z0-9_-]{16,64}$/;
+const GEMINI_EGRESS_SIG_RE = /^[0-9a-f]{64}$/;
+
+function geminiEgressPathOk(pathname) {
+  return GEMINI_EGRESS_PATH.test(String(pathname || ""));
+}
+function geminiEgressQuery(search) {
+  // only ?alt=sse (streaming) survives; anything else (e.g. ?key=) is dropped
+  const q = new URLSearchParams(search || "");
+  return q.get("alt") === "sse" ? "?alt=sse" : "";
+}
+function geminiEgressNames() {
+  return Array.from({ length: GEMINI_EGRESS_POOL }, (_, i) => `${GEMINI_EGRESS_PREFIX}${i}`);
+}
+function geminiEgressPick(seed) {
+  if (seed) {
+    let h = 0;
+    for (const ch of String(seed)) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+    return `${GEMINI_EGRESS_PREFIX}${h % GEMINI_EGRESS_POOL}`;
+  }
+  return `${GEMINI_EGRESS_PREFIX}${Math.floor(Math.random() * GEMINI_EGRESS_POOL)}`;
+}
+function geminiEgressStub(env, name) {
+  const ns = env.GEMINI_EGRESS;
+  return ns.get(ns.idFromName(name), { locationHint: GEMINI_EGRESS_HINT });
+}
+function geminiEgressOn(env) {
+  return !!(env && env.GEMINI_EGRESS && typeof env.GEMINI_EGRESS.get === "function" && String(env.GEMINI_EGRESS_OFF || "") !== "1");
+}
+function geminiEgressFail(status, code) {
+  return new Response(JSON.stringify({ error: { code: status, message: code, status: "EGRESS" } }), {
+    status,
+    headers: { "content-type": "application/json", "x-caspier-egress-error": code },
+  });
+}
+function geminiRaceSignal(p, signal) {
+  if (!signal) return p;
+  return new Promise((resolve, reject) => {
+    const onAbort = () => reject(signal.reason || new DOMException("The operation was aborted.", "AbortError"));
+    if (signal.aborted) return onAbort();
+    signal.addEventListener("abort", onAbort, { once: true });
+    p.then(
+      (v) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(v);
+      },
+      (e) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(e);
+      }
+    );
+  });
+}
+
+const GEMINI_FALLBACK_MODELS = ["gemini-2.5-flash", "gemini-2.0-flash"];
+const geminiModelSwap = new Map(); // requested model → fallback that answered (per isolate)
+const geminiUsedModel = new WeakMap(); // Response → model that produced it
+const GEMINI_URL_RE = /^(https:\/\/generativelanguage\.googleapis\.com\/v1beta\/models\/)([^/:?]+)(:(?:generateContent|streamGenerateContent)(?:\?.*)?)$/;
+
+function geminiIsRegion(text) {
+  const t = String(text || "");
+  return GEMINI_REGION_RE.test(t) || (/FAILED_PRECONDITION/.test(t) && /location|region|country/i.test(t));
+}
+// error.message without anything that looks like a key or token; at most 120 chars
+function geminiRedact(s) {
+  return String(s || "")
+    .replace(/AIza[0-9A-Za-z_-]{8,}/g, "[key]")
+    .replace(/([?&]key=)[^&\s"]+/gi, "$1[key]")
+    .replace(/[A-Za-z0-9_-]{32,}/g, "[redacted]")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 120);
+}
+function geminiErrorInfo(http, text) {
+  let j = null;
+  try {
+    j = JSON.parse(text);
+  } catch {}
+  const e = (j && (Array.isArray(j) ? j[0]?.error : j.error)) || {};
+  return { http, status: String(e.status || "").replace(/[^A-Z_]/g, "").slice(0, 40), message: geminiRedact(e.message || (j ? "" : text)) };
+}
+// safe log line for a failed Gemini answer: status words only, never the key or the user's text
+async function geminiLogFailure(where, res) {
+  try {
+    const info = geminiErrorInfo(res.status, await res.clone().text());
+    console.log(JSON.stringify({ evt: "gemini_error", where, ...info, via: res.headers.get("x-caspier-egress") ? "egress" : "direct", colo: res.headers.get("x-caspier-egress-colo") || "" }));
+  } catch {}
+}
+
+// Drop-in replacement for fetch(url, init) at every Gemini call site of the bot.
+// `init` keeps its x-goog-api-key header: it is used only by the direct fallback.
+// A 404 for the model (alias retired / renamed) retries gemini-2.5-flash, then gemini-2.0-flash.
+async function geminiFetch(env, url, init = {}, direct = (u, i) => fetch(u, i)) {
+  const m = GEMINI_URL_RE.exec(String(url));
+  if (!m) return geminiFetchOnce(env, url, init, direct);
+  const asked = decodeURIComponent(m[2]);
+  const first = geminiModelSwap.get(asked) || asked;
+  const chain = /tts|image|embed|audio/i.test(asked) ? [asked] : [first, ...GEMINI_FALLBACK_MODELS.filter((x) => x !== first)];
+  let res;
+  for (let i = 0; i < chain.length; i++) {
+    res = await geminiFetchOnce(env, m[1] + encodeURIComponent(chain[i]) + m[3], init, direct);
+    geminiUsedModel.set(res, chain[i]);
+    if (res.status !== 404 || i === chain.length - 1) {
+      if (res.ok && chain[i] !== asked) geminiModelSwap.set(asked, chain[i]);
+      return res;
+    }
+    console.log(JSON.stringify({ evt: "gemini_model_404", model: chain[i].slice(0, 60), next: chain[i + 1] }));
+    if (chain[i] === first && first !== asked) geminiModelSwap.delete(asked);
+  }
+  return res;
+}
+
+// One attempt through the egress object (or direct when it is off / refuses / is unreachable).
+async function geminiFetchOnce(env, url, init = {}, direct = (u, i) => fetch(u, i)) {
+  let u;
+  try {
+    u = new URL(String(url));
+  } catch {
+    return direct(url, init);
+  }
+  if (!geminiEgressOn(env) || u.hostname !== GEMINI_HOST || !geminiEgressPathOk(u.pathname)) return direct(url, init);
+  const body = typeof init.body === "string" ? init.body : null;
+  if (body === null || body.length > GEMINI_EGRESS_MAX_BODY) return direct(url, init);
+  let res;
+  try {
+    const stub = geminiEgressStub(env, geminiEgressPick());
+    res = await geminiRaceSignal(
+      stub.fetch(`https://gemini-egress${u.pathname}${geminiEgressQuery(u.search)}`, {
+        method: "POST",
+        headers: { "content-type": "application/json", ...(init.egressProbe ? { "x-caspier-egress-probe": "1" } : {}) },
+        body,
+      }),
+      init.signal
+    );
+  } catch (e) {
+    if (init.signal && init.signal.aborted) throw e;
+    console.warn("gemini egress unreachable; direct fallback:", String(e?.message || e).slice(0, 120));
+    return direct(url, init);
+  }
+  const egressErr = res.headers.get("x-caspier-egress-error");
+  if (egressErr || !res.headers.get("x-caspier-egress")) {
+    console.warn("gemini egress refused (" + (egressErr || "status " + res.status) + "); direct fallback");
+    return direct(url, init);
+  }
+  if (res.status === 400) {
+    // the object itself landed somewhere Gemini refuses: one direct try may leave from a better colo
+    const t = await res.clone().text().catch(() => "");
+    if (geminiIsRegion(t)) {
+      console.warn("gemini egress region-blocked at", res.headers.get("x-caspier-egress-colo") || "?", "; direct retry");
+      try {
+        return await direct(url, init);
+      } catch (e) {
+        if (init.signal && init.signal.aborted) throw e;
+        return res;
+      }
+    }
+  }
+  return res;
+}
+
+// What the object does with one request (pure: testable without workerd).
+async function geminiEgressForward(request, env, fetchImpl = (u, i) => fetch(u, i), colo = "") {
+  if (request.method !== "POST") return geminiEgressFail(405, "egress_method");
+  const u = new URL(request.url);
+  if (!geminiEgressPathOk(u.pathname)) return geminiEgressFail(404, "egress_path");
+  const key = String(env.GEMINI_API_KEY || env.AI_API_KEY || "").trim();
+  if (key.length < 10) return geminiEgressFail(503, "egress_no_key");
+  const len = Number(request.headers.get("content-length") || 0);
+  if (len > GEMINI_EGRESS_MAX_BODY) return geminiEgressFail(413, "egress_too_large");
+  const buf = await request.arrayBuffer();
+  if (buf.byteLength > GEMINI_EGRESS_MAX_BODY) return geminiEgressFail(413, "egress_too_large");
+  let r;
+  try {
+    const sig = fetchTimeoutSignal(GEMINI_EGRESS_TIMEOUT_MS);
+    r = await fetchImpl(`https://${GEMINI_HOST}${u.pathname}${geminiEgressQuery(u.search)}`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-goog-api-key": key },
+      body: buf,
+      ...(sig ? { signal: sig } : {}),
+    });
+  } catch (e) {
+    return geminiEgressFail(502, e && e.name === "TimeoutError" ? "egress_timeout" : "egress_network");
+  }
+  const h = new Headers();
+  h.set("content-type", r.headers.get("content-type") || "application/json");
+  h.set("x-caspier-egress", GEMINI_EGRESS_HINT);
+  if (colo) h.set("x-caspier-egress-colo", colo);
+  return new Response(r.body, { status: r.status, headers: h });
+}
+
+async function geminiEgressTrace(fetchImpl = (u, i) => fetch(u, i)) {
+  try {
+    const sig = fetchTimeoutSignal(5000);
+    const r = await fetchImpl("https://www.cloudflare.com/cdn-cgi/trace", sig ? { signal: sig } : {});
+    const t = await r.text();
+    const get = (k) => (new RegExp(`^${k}=(.*)$`, "m").exec(t) || [])[1] || "";
+    return { colo: get("colo").slice(0, 8), loc: get("loc").slice(0, 4) };
+  } catch {
+    return { colo: "", loc: "" };
+  }
+}
+
+export class GeminiEgress {
+  constructor(state, env) {
+    this.state = state;
+    this.env = env;
+    this.where = null;
+    this.whereAt = 0;
+    this.locating = null;
+    this.sql = null;
+    try {
+      this.sql = state?.storage?.sql || null;
+      if (this.sql) this.sql.exec("CREATE TABLE IF NOT EXISTS nonce (n TEXT PRIMARY KEY, exp INTEGER NOT NULL)");
+    } catch {
+      this.sql = null;
+    }
+    this.seen = 0;
+  }
+
+  async locate() {
+    if (!this.where || Date.now() - this.whereAt > 600_000) {
+      this.where = await geminiEgressTrace();
+      this.whereAt = Date.now();
+    }
+    return this.where;
+  }
+
+  // true = first time this nonce is seen inside its window (replay protection of the signed endpoint)
+  fresh(nonce) {
+    if (!this.sql) return false;
+    const now = Date.now();
+    if (++this.seen % 50 === 1) this.sql.exec("DELETE FROM nonce WHERE exp < ?", now);
+    const hit = [...this.sql.exec("SELECT exp FROM nonce WHERE n = ?", nonce)];
+    if (hit.length && hit[0].exp >= now) return false;
+    this.sql.exec("INSERT OR REPLACE INTO nonce (n, exp) VALUES (?, ?)", nonce, now + 2 * GEMINI_EGRESS_SKEW_S * 1000 + 60_000);
+    return true;
+  }
+
+  async fetch(request) {
+    const u = new URL(request.url);
+    if (u.pathname === "/__egress/health") {
+      const w = await this.locate();
+      return new Response(JSON.stringify({ ok: true, hint: GEMINI_EGRESS_HINT, ...w }), { headers: { "content-type": "application/json" } });
+    }
+    const nonce = request.headers.get("x-caspier-egress-nonce");
+    if (nonce !== null && !(GEMINI_EGRESS_NONCE_RE.test(nonce) && this.fresh(nonce))) {
+      return geminiEgressFail(401, "egress_replay");
+    }
+    if (request.headers.get("x-caspier-egress-probe") === "1") await this.locate();
+    else if (!this.where && !this.locating) this.locating = this.locate().catch(() => null).finally(() => (this.locating = null));
+    const w = this.where || { colo: "" };
+    return geminiEgressForward(request, this.env, undefined, w.colo);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Signed endpoint for callers that cannot bind the Durable Object (fallback
+// transport of the learning platform). POST /internal/gemini-egress/v1beta/models/<m>:generateContent
+//   x-caspier-egress-ts    unix seconds (±120 s)
+//   x-caspier-egress-nonce 16-64 chars [A-Za-z0-9_-], single use
+//   x-caspier-egress-sig   hex HMAC-SHA256(GEMINI_EGRESS_SECRET, "v1\n<ts>\n<nonce>\n<path>\n<hex sha256(body)>")
+// GEMINI_EGRESS_SECRET = hex HMAC-SHA256(APP_SECRET, "caspier-gemini-egress-v1") (derived in the deploy workflow;
+// the bot never holds APP_SECRET). Without that secret the endpoint answers 404.
+// ---------------------------------------------------------------------------
+const GEMINI_EGRESS_ROUTE = "/internal/gemini-egress";
+const geminiHex = (buf) => [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
+async function geminiSha256Hex(data) {
+  return geminiHex(await crypto.subtle.digest("SHA-256", typeof data === "string" ? new TextEncoder().encode(data) : data));
+}
+async function geminiHmacHex(secret, msg) {
+  const k = await crypto.subtle.importKey("raw", new TextEncoder().encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  return geminiHex(await crypto.subtle.sign("HMAC", k, new TextEncoder().encode(msg)));
+}
+function geminiEqual(a, b) {
+  a = String(a || "");
+  b = String(b || "");
+  if (a.length !== b.length) return false;
+  let d = 0;
+  for (let i = 0; i < a.length; i++) d |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return d === 0;
+}
+async function geminiEgressVerify(request, env, nowS = Math.floor(Date.now() / 1000)) {
+  const secret = String(env.GEMINI_EGRESS_SECRET || "");
+  if (secret.length < 32) return { ok: false, status: 404, code: "not_found" };
+  if (request.method !== "POST") return { ok: false, status: 405, code: "method" };
+  const u = new URL(request.url);
+  const path = u.pathname.slice(GEMINI_EGRESS_ROUTE.length);
+  if (!geminiEgressPathOk(path)) return { ok: false, status: 404, code: "egress_path" };
+  const ts = request.headers.get("x-caspier-egress-ts") || "";
+  const nonce = request.headers.get("x-caspier-egress-nonce") || "";
+  const sig = (request.headers.get("x-caspier-egress-sig") || "").toLowerCase();
+  if (!/^\d{9,11}$/.test(ts) || !GEMINI_EGRESS_NONCE_RE.test(nonce) || !GEMINI_EGRESS_SIG_RE.test(sig)) return { ok: false, status: 401, code: "bad_auth" };
+  if (Math.abs(nowS - Number(ts)) > GEMINI_EGRESS_SKEW_S) return { ok: false, status: 401, code: "expired" };
+  if (Number(request.headers.get("content-length") || 0) > GEMINI_EGRESS_MAX_BODY) return { ok: false, status: 413, code: "too_large" };
+  const buf = await request.arrayBuffer();
+  if (buf.byteLength > GEMINI_EGRESS_MAX_BODY) return { ok: false, status: 413, code: "too_large" };
+  const want = await geminiHmacHex(secret, `v1\n${ts}\n${nonce}\n${path}\n${await geminiSha256Hex(buf)}`);
+  if (!geminiEqual(want, sig)) return { ok: false, status: 401, code: "bad_sig" };
+  return { ok: true, path, query: geminiEgressQuery(u.search), nonce, body: buf };
+}
+async function handleGeminiEgressEndpoint(request, env) {
+  if (!env.GEMINI_EGRESS) return J({ error: "not_found" }, 404);
+  const v = await geminiEgressVerify(request, env);
+  if (!v.ok) return J({ error: v.code }, v.status);
+  try {
+    // the nonce decides the object, so a replayed nonce always meets the object that remembers it
+    const stub = geminiEgressStub(env, geminiEgressPick(v.nonce));
+    const r = await stub.fetch(`https://gemini-egress${v.path}${v.query}`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-caspier-egress-nonce": v.nonce },
+      body: v.body,
+    });
+    return new Response(r.body, { status: r.status, headers: r.headers });
+  } catch (e) {
+    console.error("gemini egress endpoint:", String(e?.message || e).slice(0, 120));
+    return geminiEgressFail(502, "egress_unreachable");
+  }
+}
+
+// GET /health/gemini-egress → where each pooled object (and so each Gemini call) leaves from.
+async function handleGeminiEgressHealth(env) {
+  if (!env.GEMINI_EGRESS) return J({ ok: false, configured: false }, 200);
+  const out = await Promise.all(
+    geminiEgressNames().map(async (name) => {
+      try {
+        const r = await geminiEgressStub(env, name).fetch("https://gemini-egress/__egress/health");
+        const j = await r.json();
+        return { name, colo: j.colo || "", loc: j.loc || "" };
+      } catch (e) {
+        return { name, error: String(e?.message || "unreachable").slice(0, 80) };
+      }
+    })
+  );
+  const blocked = new Set(["HK", "CN", "IR", "RU", "KP", "SY", "CU", "BY"]);
+  return J({
+    ok: out.every((o) => o.loc && !blocked.has(o.loc)),
+    configured: true,
+    hint: GEMINI_EGRESS_HINT,
+    key_configured: String(env.GEMINI_API_KEY || env.AI_API_KEY || "").trim().length >= 10,
+    signed_endpoint: String(env.GEMINI_EGRESS_SECRET || "").length >= 32,
+    objects: out,
+  });
+}
+
+// GET /health/ai → one tiny real Gemini call through the same path the bot uses. Returns only diagnostics:
+// path (egress/direct), colo, HTTP status, Google's error.status word, ≤120 chars of error.message (keys redacted),
+// model, latency. Never the key, never user text. At most 3 probes per minute per isolate.
+let geminiProbeHits = [];
+async function handleGeminiProbe(request, env) {
+  const now = Date.now();
+  geminiProbeHits = geminiProbeHits.filter((t) => now - t < 60_000);
+  if (geminiProbeHits.length >= 3) return J({ ok: false, error: "rate_limited" }, 429);
+  geminiProbeHits.push(now);
+  const key = String(env.GEMINI_API_KEY || env.AI_API_KEY || "").trim();
+  const model = env.AI_MODEL || "gemini-flash-latest";
+  const base = { worker_colo: String(request?.cf?.colo || ""), egress: geminiEgressOn(env) ? GEMINI_EGRESS_HINT : "direct", model_configured: model };
+  if (key.length < 10) return J({ ok: false, ...base, error: "no_key" });
+  const t0 = Date.now();
+  let res;
+  try {
+    const sig = fetchTimeoutSignal(20_000);
+    res = await geminiFetch(env, `https://${GEMINI_HOST}/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-goog-api-key": key },
+      body: JSON.stringify({ contents: [{ role: "user", parts: [{ text: "ping" }] }], generationConfig: { maxOutputTokens: 64, temperature: 0 } }),
+      egressProbe: true,
+      ...(sig ? { signal: sig } : {}),
+    });
+  } catch (e) {
+    return J({ ok: false, ...base, error: e && e.name === "TimeoutError" ? "timeout" : "network", latency_ms: Date.now() - t0 });
+  }
+  const text = await res.text().catch(() => "");
+  const info = res.ok ? { status: "", message: "" } : geminiErrorInfo(res.status, text);
+  let finish = "";
+  let hasText = false;
+  if (res.ok) {
+    try {
+      const j = JSON.parse(text);
+      finish = String(j?.candidates?.[0]?.finishReason || j?.promptFeedback?.blockReason || "").slice(0, 40);
+      hasText = (j?.candidates?.[0]?.content?.parts || []).some((p) => p && typeof p.text === "string" && p.text.trim());
+    } catch {}
+  }
+  if (!res.ok) console.log(JSON.stringify({ evt: "gemini_probe", http: res.status, status: info.status, message: info.message }));
+  return J({
+    ok: res.ok,
+    ...base,
+    via: res.headers.get("x-caspier-egress") ? "egress" : "direct",
+    proxy_colo: res.headers.get("x-caspier-egress-colo") || "",
+    gemini_http_status: res.status,
+    error_status: info.status,
+    error_message: info.message,
+    region_blocked: !res.ok && geminiIsRegion(text),
+    finish_reason: finish,
+    has_text: hasText,
+    model_used: geminiUsedModel.get(res) || model,
+    latency_ms: Date.now() - t0,
+  });
+}

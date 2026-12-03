@@ -857,7 +857,11 @@ async function route(request, env, ctx, local = false) {
     }
   }
 
+  if (url.pathname.startsWith(GEMINI_EGRESS_ROUTE + "/")) return handleGeminiEgressEndpoint(request, env);
+
   if (request.method === "GET") {
+    if (url.pathname === "/health/gemini-egress") return handleGeminiEgressHealth(env);
+    if (url.pathname === "/health/ai") return handleGeminiProbe(request, env);
     if (url.pathname === "/app") {
       return new Response(APP_HTML, {
         headers: {
@@ -1444,6 +1448,7 @@ async function handleHealth(env) {
       intake_phase: kv.intake_phase === "screening_open" ? "screening_open" : "verify_only",
       daily_cap: resolveDailyCap(kv.daily_admission_cap),
       gemini_configured: Boolean(env.GEMINI_API_KEY && env.GEMINI_API_KEY.trim().length > 10),
+      gemini_egress: geminiEgressOn(env) ? GEMINI_EGRESS_HINT : "direct",
       public_url: env.PUBLIC_URL || kv.public_url || urlCache || null,
     });
   } catch (e) {
@@ -1915,7 +1920,8 @@ async function evaluateWithGemini(env, row, signalScore) {
   ].join("\n");
 
   const sig = fetchTimeoutSignal(9000);
-  const res = await fetch(
+  const res = await geminiFetch(
+    env,
     "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent",
     {
       method: "POST",
@@ -1933,8 +1939,12 @@ async function evaluateWithGemini(env, row, signalScore) {
       }),
       ...(sig ? { signal: sig } : {}),
     }
-  ).catch(() => null);
+  ).catch((e) => {
+    console.log(JSON.stringify({ evt: "gemini_error", where: "screening", error: e && e.name === "TimeoutError" ? "timeout" : "network" }));
+    return null;
+  });
 
+  if (res && !res.ok) await geminiLogFailure("screening", res);
   if (!res || !res.ok) return null;
   const data = await res.json().catch(() => null);
   const rawTxt = data?.candidates?.[0]?.content?.parts?.[0]?.text || "";
@@ -3938,7 +3948,8 @@ async function handleWorkspaceAnalyze(request, env) {
     const apiKey = String(env.GEMINI_API_KEY || "").trim();
     if (apiKey.length >= 15) {
       const sig = fetchTimeoutSignal(9500);
-      const res = await fetch(
+      const res = await geminiFetch(
+        env,
         "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent",
         {
           method: "POST",
@@ -3960,6 +3971,7 @@ async function handleWorkspaceAnalyze(request, env) {
           ...(sig ? { signal: sig } : {}),
         }
       ).catch(() => null);
+      if (res && !res.ok) await geminiLogFailure("workspace_analyze", res);
       if (res && res.ok) {
         const j = await res.json().catch(() => null);
         const out = j?.candidates?.[0]?.content?.parts?.[0]?.text?.trim();

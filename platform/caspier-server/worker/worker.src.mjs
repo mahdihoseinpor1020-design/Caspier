@@ -135,7 +135,7 @@ const AI = {
     model: (env) => env.AI_MODEL || 'gemini-flash-latest',
     async chat({ env, fetchImpl, system, messages, signal }) {
       const url = 'https://generativelanguage.googleapis.com/v1beta/models/' + encodeURIComponent(AI.gemini.model(env)) + ':generateContent';
-      const r = await fetchImpl(url, {
+      const r = await geminiFetch(env, fetchImpl, url, {
         method: 'POST', signal,
         headers: { 'content-type': 'application/json', 'x-goog-api-key': env.GEMINI_API_KEY || env.AI_API_KEY },
         body: JSON.stringify({
@@ -148,6 +148,7 @@ const AI = {
       const j = await r.json().catch(() => null);
       const t = j && j.candidates && j.candidates[0] && j.candidates[0].content && j.candidates[0].content.parts &&
         j.candidates[0].content.parts.map((x) => x.text || '').join('');
+      if (!t) console.log(JSON.stringify({ evt: 'gemini_error', error: 'empty', finish: String((j && j.candidates && j.candidates[0] && j.candidates[0].finishReason) || (j && j.promptFeedback && j.promptFeedback.blockReason) || '').slice(0, 40) }));
       return t ? { ok: true, text: t } : { ok: false, error: 'empty' };
     },
   },
@@ -223,6 +224,7 @@ const timeout = (ms) => { const c = new AbortController(); const t = setTimeout(
 //#include parts/47-broadcast.mjs
 //#include parts/50-bot.mjs
 //#include parts/55-caspier.mjs
+//#include parts/56-egress.mjs
 //#include parts/57-learn.mjs
 //#include parts/60-setup.mjs
 
@@ -678,8 +680,10 @@ function createApp(deps = {}) {
           testPhonesEnabled: String(env.ALLOW_TEST_PHONES) === '1' && !!env.TEST_PHONES,
           telegram: { configured: tgConfigured(env), admins: adminIds(env).size, setupOpen: !!env.SETUP_TOKEN },
           learn: { topics: LEARN_TOPICS.length, generator: !!geminiKey(env) },
+          geminiEgress: egressMode(env),
         },
       };
+      if (url.searchParams.get('ai') === '1') out.ai = await geminiProbe(env, fetchImpl, request);
       if (url.searchParams.get('deep') === '1') {
         try { const db = makeDb(env); await limit(db, 'health:' + (await hmacHex(secret(env), 'ip|' + clientIp(request))), 60, 20); await db.rpc('ping', {}); out.database = 'reachable'; }
         catch (e) { out.ok = false; out.database = e instanceof HttpError && e.status === 429 ? 'rate_limited' : 'unreachable'; }
@@ -914,4 +918,5 @@ function createApp(deps = {}) {
 const app = createApp();
 export default { fetch: (request, env, ctx) => app.fetch(request, env, ctx) };
 export { LEARN_TOPICS, LEARN_SUBJECTS, LEARN_LETTERS, learnNorm, learnStemHash, learnValidate, learnState, learnApply, learnScoreExam, learnSchedule, learnDiagnose, learnHomeView, learnMistakesView, learnBrief, learnSubjectScope, learnPublicQ, learnGenerateBatch, LEARN_GEN_SCHEMA, CASPIER_MEDALS, medalView, trialDaysFor, premiumPayload, parsePremiumPayload, invoiceSlug, pcmToWavB64, bridged, legacyStandalone, STARS, geminiVoice, bcParseMessage, bcParseFilterText, bcCleanFilter, bcDescribe, bcRender, bcClassify, bcView, createBroadcaster, createBroadcastConsole, BC_CFG, brainRoute, brainNorm, createApp, normalizePhone, cfg, VERSION, deid, cleanText, deviceLabel, toJalali, fromJalali, jalaliLabel, parseDateFa, daysUntil, tehranToday, validIso,
+  geminiFetch, geminiProbe, egressMode, egressErrorInfo, egressIsRegion, egressSign, geminiError,
   verifyInitData, sanitizePanel, mergePanel, panelBrief, planText, progressText, splitText, tgWebhookSecret, contactToPhone };

@@ -112,7 +112,7 @@ async function geminiJson({ env, fetchImpl, model, system, prompt, schema, maxTo
   const body = { systemInstruction: { parts: [{ text: system }] }, contents: [{ role: 'user', parts: [{ text: prompt }] }],
     generationConfig: { responseMimeType: 'application/json', responseSchema: schema, maxOutputTokens: maxTokens, temperature } };
   let r;
-  try { r = await fetchImpl(geminiUrl(env, model), { method: 'POST', signal, headers: { 'content-type': 'application/json', 'x-goog-api-key': geminiKey(env) }, body: JSON.stringify(body) }); }
+  try { r = await geminiFetch(env, fetchImpl, geminiUrl(env, model), { method: 'POST', signal, headers: { 'content-type': 'application/json', 'x-goog-api-key': geminiKey(env) }, body: JSON.stringify(body) }); }
   catch (e) { return { ok: false, error: e && e.name === 'AbortError' ? 'timeout' : 'network' }; }
   if (!r.ok) return { ok: false, error: await geminiError(r) };
   const raw = geminiText(await r.json().catch(() => null));
