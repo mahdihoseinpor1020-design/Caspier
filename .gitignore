@@ -7,3 +7,6 @@ dist
 /platform/caspier-server/dist/
 /platform/caspier-server/dist-worker/
 .wrangler/
+/platform/caspier-server/wrangler.app.egress.toml
+/wrangler.json
+/wrangler.toml

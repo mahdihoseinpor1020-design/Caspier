@@ -228,7 +228,7 @@ test('I2 AI: a behaviour brief and history are attached for the model but are ne
   const msgs = [{ role: 'user', content: 'ژنتیک سخته' }, { role: 'assistant', content: 'بیا ساده‌اش کنیم' }, { role: 'user', content: 'مثال بزن' }];
   const r = await h.call('POST', '/api/ai/chat', { body: { messages: msgs, brief: 'مضطرب؛ ضعیف در ژنتیک. تماس ۰۹۱۲۳۴۵۶۷۸۹' + 'x'.repeat(2000) } });
   assert.equal(r.status, 200); const c = h.aiCalls[0];
-  assert.match(c.system, /پروفایل دانش‌آموز/); assert.ok(!/۰۹۱۲۳۴۵۶۷۸۹/.test(c.system)); assert.ok(c.system.length < 1700, 'brief is capped at 900 chars'); assert.equal(c.messages.length, 3);
+  assert.match(c.system, /پروفایل دانش‌آموز/); assert.ok(!/۰۹۱۲۳۴۵۶۷۸۹/.test(c.system)); assert.ok(c.system.length < 2000, 'brief is capped at 900 chars (+ the Caspier identity rule)'); assert.match(c.system, /دستیار هوشمند کاسپیر/); assert.equal(c.messages.length, 3);
   await ask('مثال بزن'); assert.equal(h.aiCalls.length, 2);
   const again = await h.call('POST', '/api/ai/chat', { body: { messages: msgs, brief: 'x' } }); assert.equal(again.body.cached, false);
 });
@@ -260,7 +260,7 @@ test('I6 AI provider adapters speak the documented wire formats (Gemini + OpenAI
   const fetchMock = async (url, init) => { seen.push({ url: String(url), init }); return String(url).includes('generativelanguage')
     ? new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: 'جواب جمنای' }] } }] })) : new Response(JSON.stringify({ choices: [{ message: { content: 'جواب اوپن‌ای‌آی' } }] })); };
   const g = makeHarness(shim, { AI_PROVIDER: 'gemini', GEMINI_API_KEY: 'G-KEY', AI_MODEL: 'gemini-test' }, { fetch: async (u, i) => (String(u).startsWith(shim.url) ? fetch(u, i) : fetchMock(u, i)) });
-  const r = await g.call('POST', '/api/ai/chat', { body: { messages: [{ role: 'user', content: 'سلام' }] } }); assert.equal(r.body.text, 'جواب جمنای');
+  const r = await g.call('POST', '/api/ai/chat', { body: { messages: [{ role: 'user', content: 'سلام' }] } }); assert.equal(r.body.text, 'جواب کاسپیر', 'provider names never reach the user');
   const gi = seen[0]; assert.match(gi.url, /v1beta\/models\/gemini-test:generateContent$/); assert.equal(gi.init.headers['x-goog-api-key'], 'G-KEY'); assert.ok(!gi.url.includes('G-KEY'));
   const gb = JSON.parse(gi.init.body); assert.equal(gb.contents[0].role, 'user'); assert.match(gb.systemInstruction.parts[0].text, /کاسپیر/);
   const o = makeHarness(shim, { AI_PROVIDER: 'openai', AI_API_KEY: 'O-KEY', AI_BASE_URL: 'https://ai.example/v1/', AI_MODEL: 'm1' }, { fetch: async (u, i) => (String(u).startsWith(shim.url) ? fetch(u, i) : fetchMock(u, i)) });
