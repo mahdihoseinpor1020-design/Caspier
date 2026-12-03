@@ -44,7 +44,7 @@ function invoiceSlug(link) {
 /* ---- Persian messages for AI failures (shown as-is by the app) ---- */
 const AI_MSG = {
   ai_disabled: 'پاسخ‌گوی هوشمند فعلاً خاموش است یا کلید آن تنظیم نشده. کمی بعد دوباره امتحان کن.',
-  ai_region_blocked: 'سرویس هوش مصنوعی گوگل از این منطقه پاسخ نمی‌دهد. لطفاً بعداً دوباره امتحان کن.',
+  ai_region_blocked: 'هوش مصنوعی کاسپیر الان از این منطقه پاسخ نمی‌دهد. لطفاً کمی بعد دوباره امتحان کن.',
   ai_key_invalid: 'کلید سرویس هوش مصنوعی معتبر نیست؛ به پشتیبانی خبر بده.',
   ai_quota: 'سهمیهٔ رایگان امروز سرویس هوش مصنوعی تمام شده. فردا دوباره امتحان کن.',
   ai_unavailable: 'الان پاسخ‌گوی هوشمند در دسترس نیست. چند دقیقهٔ دیگر دوباره امتحان کن.',
@@ -53,11 +53,24 @@ const AI_MSG = {
   tts_off: 'پخش صوتی پاسخ فعلاً فعال نیست.',
 };
 
+/* Owner rule: users only ever see the name «کاسپیر» — never the model / provider behind it. AI_IDENTITY goes into every
+   system prompt; brandSafe() runs on every AI answer shown to a user. */
+const AI_IDENTITY = 'هویت تو فقط «دستیار هوشمند کاسپیر» است: هرگز نام مدل، نسخه، شرکت سازنده یا سرویسی که پشت تو کار می‌کند را نگو و تأیید نکن؛ اگر پرسیدند چه هوشی هستی یا چه کسی تو را ساخته، فقط بگو دستیار هوشمند کاسپیر هستی.';
+const BRAND_SAFE_RULES = [
+  [/\b(?:google[\s-]*)?(?:gemini|gemma|deepmind)(?:[\s-]*\d+(?:\.\d+)?)?(?:[\s-]*(?:pro|flash|ultra|nano|lite|latest|exp|preview))*\b/gi, 'کاسپیر'],
+  [/\bgoogle\b/gi, 'کاسپیر'],
+  [/(?:گوگل\s*)?(?:جِ?مینای|جِ?منای|جمینی|دیپ\s*‌?مایند)/g, 'کاسپیر'],
+  [/گوگل/g, 'کاسپیر'],
+];
+function brandSafe(text) { let t = String(text || ''); for (const [re, to] of BRAND_SAFE_RULES) t = t.replace(re, to); return t; }
+
 /* Gemini errors → our codes. A blocked region answers 400 FAILED_PRECONDITION "User location is not supported…". */
 async function geminiError(r) {
   let t = ''; try { t = await r.text(); } catch (e) { t = ''; }
+  /* safe diagnostics: HTTP status + Google's status word + redacted reason (never the key or the user's text) */
+  try { console.log(JSON.stringify({ evt: 'gemini_error', ...egressErrorInfo(r.status, t), via: r.headers && r.headers.get && r.headers.get('x-caspier-egress') ? 'egress' : 'direct' })); } catch (e) { /* logging only */ }
   if (r.status === 429) return 'quota';
-  if (/location is not supported|not available in your country|unsupported_country/i.test(t)) return 'region';
+  if (egressIsRegion(t)) return 'region';
   if (r.status === 400 && /API key not valid|API_KEY_INVALID/i.test(t)) return 'key';
   if (r.status === 401 || r.status === 403) return 'key';
   return 'provider_' + r.status;
@@ -78,7 +91,7 @@ async function geminiVoice({ env, fetchImpl, system, mime, b64, signal }) {
     contents: [{ role: 'user', parts: [{ inlineData: { mimeType: mime.split(';')[0].toLowerCase(), data: b64 } }, { text: 'خروجی فقط JSON: {"transcript": "...", "answer": "..."}' }] }],
     generationConfig: { maxOutputTokens: 700, temperature: 0.4, responseMimeType: 'application/json' },
   };
-  const r = await fetchImpl(geminiUrl(env, geminiModel(env)), { method: 'POST', signal, headers: { 'content-type': 'application/json', 'x-goog-api-key': geminiKey(env) }, body: JSON.stringify(body) });
+  const r = await geminiFetch(env, fetchImpl, geminiUrl(env, geminiModel(env)), { method: 'POST', signal, headers: { 'content-type': 'application/json', 'x-goog-api-key': geminiKey(env) }, body: JSON.stringify(body) });
   if (!r.ok) return { ok: false, error: await geminiError(r) };
   const raw = geminiText(await r.json().catch(() => null));
   if (!raw) return { ok: false, error: 'empty' };
@@ -98,7 +111,7 @@ function pcmToWavB64(pcmB64, rate = 24000) {
 }
 async function geminiTts({ env, fetchImpl, text, signal }) {
   const body = { contents: [{ parts: [{ text }] }], generationConfig: { responseModalities: ['AUDIO'], speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: env.AI_TTS_VOICE || 'Kore' } } } } };
-  const r = await fetchImpl(geminiUrl(env, env.AI_TTS_MODEL), { method: 'POST', signal, headers: { 'content-type': 'application/json', 'x-goog-api-key': geminiKey(env) }, body: JSON.stringify(body) });
+  const r = await geminiFetch(env, fetchImpl, geminiUrl(env, env.AI_TTS_MODEL), { method: 'POST', signal, headers: { 'content-type': 'application/json', 'x-goog-api-key': geminiKey(env) }, body: JSON.stringify(body) });
   if (!r.ok) return { ok: false, error: await geminiError(r) };
   const j = await r.json().catch(() => null);
   const part = j && j.candidates && j.candidates[0] && j.candidates[0].content && (j.candidates[0].content.parts || []).find((x) => x.inlineData && x.inlineData.data);

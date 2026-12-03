@@ -368,3 +368,59 @@ test("bot profile from the admin panel: commands per scope (no /apk), descriptio
   assert.ok(w.T.calls.some((c) => c.method === "setChatMenuButton" && c.body.menu_button?.type === "commands"));
   assert.ok(w.maxSubrequests() <= SUBREQ_LIMIT);
 });
+
+test("Gemini US egress: chat, tool calls and voice leave through the wnam Durable Object; errors keep their Persian mapping", async () => {
+  const w = await world({ env: { GEMINI_API_KEY: "k".repeat(30) }, egress: true });
+  installLearning(w);
+  w.setGemini((body, J) => J({ candidates: [{ content: { parts: [{ text: "میتوز تقسیم برابر است." }] } }] }));
+  await send(w, msg(UID, "فرق میتوز و میوز چیه؟"));
+  assert.match(lastOut(w).text, /میتوز تقسیم برابر است/);
+  assert.ok(w.env.GEMINI_EGRESS.objs.size >= 1, "the call went through the egress object");
+  assert.ok(w.env.GEMINI_EGRESS.gets.length >= 1 && w.env.GEMINI_EGRESS.gets.every((g) => g.opts?.locationHint === "wnam" && /^gemini-wnam-v1-[0-3]$/.test(g.id)));
+  assert.ok(w.T.geminiHits.every((h) => h.key === "k".repeat(30)), "the object attached the key");
+  w.setGemini(() => new Response(JSON.stringify({ error: { code: 400, status: "FAILED_PRECONDITION", message: "User location is not supported for the API use." } }), { status: 400 }));
+  const before = w.T.geminiHits.length;
+  await send(w, msg(UID, "سؤال منطقه"));
+  assert.match(lastOut(w).text, /از این منطقه پاسخ نمی‌دهد/);
+  assert.equal(w.T.geminiHits.length - before, 2, "region answer from the object → one direct retry");
+});
+
+test("Gemini: a retired model (404) falls back to gemini-2.5-flash automatically", async () => {
+  const w = await world({ env: { GEMINI_API_KEY: "k".repeat(30), AI_MODEL: "gemini-retired-x" }, egress: true });
+  installLearning(w);
+  w.setGemini((body, J, u) =>
+    u.pathname.includes("gemini-retired-x")
+      ? J({ error: { code: 404, status: "NOT_FOUND", message: "models/gemini-retired-x is not found for API version v1beta" } }, 404)
+      : J({ candidates: [{ content: { parts: [{ text: "پاسخ با مدل جایگزین" }] } }] })
+  );
+  await send(w, msg(UID, "یک سؤال درسی"));
+  assert.match(lastOut(w).text, /پاسخ با مدل جایگزین/);
+  assert.ok(w.T.geminiHits.some((h) => h.path.includes("gemini-2.5-flash")));
+});
+
+test("Gemini: an unreachable egress object falls back to the direct call", async () => {
+  const w = await world({ env: { GEMINI_API_KEY: "k".repeat(30) }, egress: true });
+  installLearning(w);
+  w.env.GEMINI_EGRESS.get = () => ({ fetch: async () => { throw new Error("Durable Object reset"); } });
+  w.setGemini((body, J) => J({ candidates: [{ content: { parts: [{ text: "مستقیم جواب دادم" }] } }] }));
+  await send(w, msg(UID, "سؤال مستقیم"));
+  assert.match(lastOut(w).text, /مستقیم جواب دادم/);
+});
+
+test("owner rule: the assistant never names the model/provider — identity in the prompt, answers filtered", async () => {
+  const w = await world({ env: { GEMINI_API_KEY: "k".repeat(30) }, egress: true });
+  installLearning(w);
+  let sys = "";
+  w.setGemini((body, J) => {
+    sys = body.systemInstruction.parts[0].text;
+    return J({ candidates: [{ content: { parts: [{ text: "من Gemini 2.5 Flash هستم و گوگل من را ساخته است." }] } }] });
+  });
+  await send(w, msg(UID, "تو چه هوشی هستی؟"));
+  assert.match(sys, /دستیار هوشمند کاسپیر/);
+  const t = lastOut(w).text;
+  assert.ok(!/gemini|google|گوگل/i.test(t), t);
+  assert.match(t, /کاسپیر/);
+  w.setGemini(() => new Response(JSON.stringify({ error: { status: "FAILED_PRECONDITION", message: "User location is not supported" } }), { status: 400 }));
+  await send(w, msg(UID, "سؤال دیگر"));
+  assert.ok(!/gemini|google|گوگل/i.test(lastOut(w).text));
+});

@@ -215,7 +215,9 @@ export function makeWorld(mods, opts = {}) {
     const objs = new Map();
     return {
       idFromName: (n) => String(n),
-      get(id) {
+      gets: [],
+      get(id, opts) {
+        this.gets.push({ id, opts });
         if (!objs.has(id)) {
           let inst;
           const st = makeState(() => inst, label);
@@ -240,6 +242,7 @@ export function makeWorld(mods, opts = {}) {
     env.USER_ACTOR = ns(mods.bot.CasperUserActor, "actor");
     env.DISPATCHER = ns(mods.bot.CasperDispatcher, "dispatcher");
   }
+  if (opts.egress) env.GEMINI_EGRESS = ns(mods.bot.GeminiEgress, "egress");
 
   const ctx = {
     waitUntil(p) {
@@ -434,7 +437,9 @@ export function makeWorld(mods, opts = {}) {
     if (u.hostname === "mock.supabase.co") return supabase(u, init);
     if (u.hostname === "generativelanguage.googleapis.com") {
       if (!gemini) return J({ error: { message: "not configured" } }, 500);
-      return gemini(JSON.parse(init.body), J);
+      if (init.body instanceof ArrayBuffer || ArrayBuffer.isView(init.body)) init = { ...init, body: new TextDecoder().decode(init.body) };
+      (T.geminiHits = T.geminiHits || []).push({ path: u.pathname, key: new Headers(init.headers || {}).get("x-goog-api-key") || "" });
+      return gemini(JSON.parse(init.body), J, u);
     }
     return new Response(`not mocked: ${urlStr}`, { status: 500 });
   }
