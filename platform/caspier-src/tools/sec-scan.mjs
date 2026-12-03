@@ -53,7 +53,7 @@ for (const f of files) {
   for (const m of code.matchAll(/https?:\/\/[a-z0-9.*-]+(?:\.[a-z]{2,})/gi)) {
     const o = m[0].replace(/\/+$/, '');
     if (o === 'https://api.gapgpt.app' && /modules\/ai-config\.js$/.test(f)) continue;
-    if (TELEGRAM_OK.has(o) && /modules\/(account|premium)\.js$/.test(f)) continue;   /* premium.js: the same Telegram host bridge (events, invoice links) */
+    if (TELEGRAM_OK.has(o) && /modules\/(account|premium|voice-live)\.js$/.test(f)) continue;   /* premium.js / voice-live.js: the same Telegram host bridge (events, invoice links, haptics) */
     if (!ORIGINS_OK.has(o) && !/\.wikipedia\.org$/.test(o)) fail('origin', f + ':' + lineOf(code, m.index), 'unreviewed origin ' + o);
   }
 }

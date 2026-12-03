@@ -140,6 +140,12 @@
   ],
   "app/modules/learn-backend.js": [
    "CaspierData"
+  ],
+  "app/modules/vad.js": [
+   "CaspierVAD"
+  ],
+  "app/modules/voice-live.js": [
+   "CaspierVoiceLive"
   ]
  }
 }
