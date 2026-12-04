@@ -156,7 +156,9 @@ async function getKvConfig(env, force = false) {
 export default {
   async fetch(request, env, ctx) {
     checkIsolateEpoch();
+    infraCount("bot.req");
     const r = await route(request, env, ctx);
+    infraAfter(env, ctx);
     const h = new Headers(r.headers);
     for (const k in SEC) h.set(k, SEC[k]);
     return new Response(r.body, { status: resStatus(r), headers: h });
@@ -173,6 +175,11 @@ export default {
       );
       return;
     }
+    // infrastructure watchdog: every 15 minutes on this same every-minute trigger (no extra cron)
+    if (infraIsWatchdogMinute(event?.scheduledTime)) {
+      ctx.waitUntil(infraRunWatchdog(env).catch((e) => console.error("watchdog error:", String(e?.message || "unknown").slice(0, 160))));
+    }
+    infraAfter(env, ctx);
     ctx.waitUntil(
       runScheduledCycleV2(env, ctx).catch(async (e) => {
         const msg = String(e?.message || "scheduled_unknown").slice(0, 220);
@@ -464,6 +471,7 @@ export class CasperUserActor {
     const url = new URL(request.url);
     const ctx = this.ctx();
 
+    infraAfter(this.env, ctx);
     if (url.pathname === "/actor/update") {
       let update = null;
       try {
@@ -519,6 +527,11 @@ export class CasperDispatcher {
       "CREATE TABLE IF NOT EXISTS q (id INTEGER PRIMARY KEY AUTOINCREMENT, prio INTEGER NOT NULL, chat TEXT NOT NULL, kind TEXT NOT NULL, payload TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, not_before INTEGER NOT NULL DEFAULT 0, dedup TEXT UNIQUE, src_id INTEGER, created INTEGER NOT NULL)"
     );
     this.sql.exec("CREATE INDEX IF NOT EXISTS q_due ON q (prio, not_before, id)");
+    // dead letters: a message that failed DISPATCH_MAX_ATTEMPTS times is kept (newest 500) instead of being dropped,
+    // so it can be inspected and re-queued (POST /requeue-dead) — nothing is silently lost.
+    this.sql.exec(
+      "CREATE TABLE IF NOT EXISTS dead (id INTEGER PRIMARY KEY AUTOINCREMENT, prio INTEGER NOT NULL, chat TEXT NOT NULL, kind TEXT NOT NULL, payload TEXT NOT NULL, last_error TEXT, at INTEGER NOT NULL)"
+    );
     this.pauseUntil = 0;
     this.chatNext = new Map();
     this.running = null;
@@ -595,6 +608,15 @@ export class CasperDispatcher {
       await this.arm(0);
       return J({ ok: true });
     }
+    if (url.pathname === "/requeue-dead" && request.method === "POST") {
+      const dead = this.rows("SELECT * FROM dead ORDER BY id ASC LIMIT 200");
+      for (const d of dead) {
+        this.sql.exec("INSERT INTO q (prio, chat, kind, payload, attempts, not_before, created) VALUES (?, ?, ?, ?, 0, 0, ?)", d.prio, d.chat, d.kind, d.payload, Date.now());
+        this.sql.exec("DELETE FROM dead WHERE id = ?", d.id);
+      }
+      if (dead.length) await this.arm(0);
+      return J({ ok: true, requeued: dead.length });
+    }
     if (url.pathname === "/bc-kick" && request.method === "POST") {
       this.bcActive = true;
       await this.flagSet("bcActive", 1);
@@ -608,6 +630,7 @@ export class CasperDispatcher {
         queued: Object.fromEntries(lanes.map((r) => [`p${r.prio}`, Number(r.n)])),
         paused_until: this.pauseUntil ? new Date(this.pauseUntil).toISOString() : null,
         broadcast: { active: !!this.bcActive, ...(this.bcStats || {}) },
+        dead_letters: Number(this.rows("SELECT COUNT(*) AS n FROM dead")[0]?.n || 0),
         ...this.stats,
       });
     }
@@ -779,6 +802,10 @@ export class CasperDispatcher {
           if (attempts >= DISPATCH_MAX_ATTEMPTS) {
             this.stats.failed++;
             this.sql.exec("DELETE FROM q WHERE id = ?", r.id);
+            if (!r.src_id) {
+              this.sql.exec("INSERT INTO dead (prio, chat, kind, payload, last_error, at) VALUES (?, ?, ?, ?, ?, ?)", r.prio, r.chat, r.kind, r.payload, this.stats.last_error, t);
+              this.sql.exec("DELETE FROM dead WHERE id <= (SELECT MAX(id) - 500 FROM dead)");
+            }
             if (r.src_id) srcPatches.push({ id: r.src_id, status: "failed", attempts, last_error: this.stats.last_error });
             return;
           }
@@ -853,6 +880,10 @@ function escapeHtml(s) {
 async function route(request, env, ctx, local = false) {
   const url = new URL(request.url);
   noteOrigin(env, url.origin, ctx);
+  // per-IP anti-abuse on every public HTTP door (the Telegram webhook and the signed egress endpoint are not counted)
+  if (!local && (url.pathname.startsWith("/api/") || url.pathname.startsWith("/health")) && sgIpLimited(request, env, url.pathname)) {
+    return new Response(JSON.stringify({ error: RETRY }), { status: 429, headers: { "Content-Type": "application/json", "Retry-After": "60" } });
+  }
 
   if (!local && env.USER_ACTOR && isActorApiPath(url.pathname)) {
     const uid = peekRequestUserId(request);
@@ -867,6 +898,7 @@ async function route(request, env, ctx, local = false) {
   }
 
   if (url.pathname.startsWith(GEMINI_EGRESS_ROUTE + "/")) return handleGeminiEgressEndpoint(request, env);
+  if (url.pathname === "/ops/requeue-dead") return infraRequeueDead(request, env); // engineer only (infra.js)
 
   if (request.method === "GET") {
     if (url.pathname === "/health/egress") return handleGeminiEgressHealth(env);
@@ -881,7 +913,7 @@ async function route(request, env, ctx, local = false) {
         },
       });
     }
-    if (url.pathname === "/health") return handleHealth(env);
+    if (url.pathname === "/health") return infraHealth(request, env, handleHealth);
     if (url.pathname === "/api/waitlist") return handleAppState(request, env, ctx);
     if (url.pathname === "/api/workspace/notes") return handleWorkspaceNotesList(request, env);
     if (url.pathname === "/api/workspace/relay") return handleWorkspaceRelayList(request, env);
@@ -962,6 +994,7 @@ async function tgRaw(env, method, payload, timeoutMs = 9500) {
 }
 async function tgRawOnce(env, method, payload, timeoutMs = 9500) {
   payload = rtlSafePayload(method, payload); // rtl_text.js: «/command» inside Persian text keeps its slash in front
+  infraCount("bot.tg");
   if (!env.TELEGRAM_BOT_TOKEN) {
     return { ok: false, code: 500, result: null, desc: "TELEGRAM_BOT_TOKEN missing", retry_after: 0 };
   }
@@ -1944,7 +1977,7 @@ async function evaluateWithGemini(env, row, signalScore) {
   const sig = fetchTimeoutSignal(9000);
   const res = await geminiFetch(
     env,
-    "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent",
+    `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(geminiTextModel(env))}:generateContent`,
     {
       method: "POST",
       headers: {
@@ -2137,6 +2170,11 @@ async function handleUpdate(update, env, ctx = null) {
   const message = update.message;
   if (!message?.chat?.id || !message.from) return;
   if (message.successful_payment) return handleSuccessfulPayment(message, env); // before any gate: a paid update is always recorded
+  if (sgFlood(env, String(message.from.id))) {
+    // anti-spam: past the per-minute budget the update is dropped; the user is told once a minute
+    if (message.chat.type === "private" && sgFloodNoticeDue(String(message.from.id))) await sendMessage(env, message.chat.id, SG_FLOOD_TEXT).catch(() => null);
+    return;
+  }
   const text = (message.text || "").trim();
   const cmd = (re) => re.test(text);
 
@@ -2148,6 +2186,7 @@ async function handleUpdate(update, env, ctx = null) {
   }
 
   if (cmd(/^\/stop(?:@\w+)?(?:\s|$)/i)) return handleStop(message, env, text);
+  if (cmd(/^\/deleteme(?:@\w+)?(?:\s|$)/i)) return handleStop(message, env, text);
   if (cmd(/^\/panel(?:@\w+)?(?:\s|$)/i)) return handlePanel(message, env);
   if (cmd(/^\/selftest(?:@\w+)?(?:\s|$)/i)) return handleBotSelfTest(message, env);
   if (cmd(/^\/start(?:@\w+)?(?:\s|$)/i) && !/^\/start(?:@\w+)?\s+(?:practice|exam|menu|progress|coach)$/i.test(text)) {
@@ -2187,6 +2226,7 @@ async function handleUpdate(update, env, ctx = null) {
     return proHome(env, message.chat.id, null, userId, name, ctx);
   }
   if (cmd(/^\/coachadmin(?:@\w+)?(?:\s|$)/i)) return coachAdminCommand(env, message.chat.id, userId, text);
+  if (cmd(/^\/reports(?:@\w+)?(?:\s|$)/i)) return curbReviewShow(env, message.chat.id, null, userId);
   const deep = text.match(/^\/start(?:@\w+)?\s+(practice|exam|menu|progress|coach)$/i);
   const proCmd = deep ? deep[1].toLowerCase() : (text.match(/^\/(practice|exam|progress|ask|coach)(?:@\w+)?(?:\s|$)/i) || [])[1]?.toLowerCase();
   if (proCmd) {
@@ -3157,6 +3197,7 @@ async function executeAccountErase(env, chatId, userId, messageId = null) {
   await dbRequest(env, `casper_relay_messages?telegram_user_id=eq.${encodeURIComponent(userId)}`, { method: "DELETE" }).catch(() => {});
   await kvSet(env, `notes:${userId}`, "[]").catch(() => {});
   await kvSet(env, `relay:${userId}`, "[]").catch(() => {});
+  await eraseExtendedUserData(env, userId).catch(() => {});
   const doneMsg = "🕊 درخواستت انجام شد.\n\nهمه‌ی اطلاعات پرونده، یادداشت‌ها و شماره‌ت کامل پاک شد و دیگه پیامی برات نمی‌فرستیم. هر وقت آماده بودی با /start برگرد.";
   if (messageId) {
     await editMessage(env, chatId, messageId, doneMsg);
@@ -3977,13 +4018,15 @@ async function handleWorkspaceAnalyze(request, env) {
     const text = String(body?.text || "").trim();
     if (text.length < 8) return J({ error: "برای تحلیل، متن کوتاه‌تری کمتر از ۸ نویسه ننویسید." }, 400);
     if (limited(`analyze:${auth.id}`, 12)) return J({ error: RETRY }, 429);
+    const guarded = aiGuardInput(text, 2500);
+    if (guarded.blocked) return J({ ok: true, mode: "guard", analysis: AI_GUARD_REFUSAL });
 
     const apiKey = String(env.GEMINI_API_KEY || "").trim();
     if (apiKey.length >= 15) {
       const sig = fetchTimeoutSignal(9500);
       const res = await geminiFetch(
         env,
-        "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent",
+        `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(geminiTextModel(env))}:generateContent`,
         {
           method: "POST",
           headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
@@ -3993,8 +4036,10 @@ async function handleWorkspaceAnalyze(request, env) {
                 parts: [
                   {
                     text:
-                      "به عنوان همفکر تحلیلی دقیق و بدون کلیشه در کارپوشه کاسپیر، متن زیر را به فارسی روان و حرفه‌ای در ۳ بند کوتاه ساختاردهی کن: ۱) هسته ایده یا مسئله، ۲) ریسک یا نقطه کور پنهان، ۳) گام عملی بعدی.\n\nمتن کاربر:\n" +
-                      text.slice(0, 2500),
+                      "به عنوان همفکر تحلیلی دقیق و بدون کلیشه در کارپوشه کاسپیر، متن زیر را به فارسی روان و حرفه‌ای در ۳ بند کوتاه ساختاردهی کن: ۱) هسته ایده یا مسئله، ۲) ریسک یا نقطه کور پنهان، ۳) گام عملی بعدی.\n" +
+                      AI_GUARD_SYS +
+                      "\n\nمتن کاربر:\n" +
+                      guarded.text.slice(0, 2500),
                   },
                 ],
               },
@@ -4008,7 +4053,7 @@ async function handleWorkspaceAnalyze(request, env) {
       if (res && res.ok) {
         const j = await res.json().catch(() => null);
         const out = j?.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
-        if (out) return J({ ok: true, mode: "gemini", analysis: brandSafe(out) });
+        if (out) return J({ ok: true, mode: "gemini", analysis: aiGuardOutput(brandSafe(out)) });
       }
     }
 
@@ -4271,6 +4316,9 @@ function newPremiumPayload(env, tgId) {
 
 let platformUrlCache = { v: null, at: 0 };
 async function platformUrl(env) {
+  return infraPlatformUrl(env, await platformUrlPrimary(env)); // + PLATFORM_ALT_URLS: the first reachable host (infra.js)
+}
+async function platformUrlPrimary(env) {
   const fromEnv = validHttpsUrl(env.PLATFORM_URL);
   if (fromEnv) return fromEnv.replace(/\/$/, "");
   if (platformUrlCache.v !== null && Date.now() - platformUrlCache.at < 300_000) return platformUrlCache.v;
@@ -4331,6 +4379,8 @@ async function handleSuccessfulPayment(message, env) {
   const rec = paymentRecord(message, env);
   const chatId = message.chat.id;
   if (!rec.charge_id || rec.currency !== "XTR") return;
+  const mismatch = sgPaymentMismatch(message, parsePremiumPayload(message.successful_payment?.invoice_payload));
+  if (mismatch) return refundMismatchedPayment(env, message, rec, mismatch);
   let out = null;
   try {
     out = await applyStarPayment(env, rec);
@@ -4357,6 +4407,30 @@ async function handleSuccessfulPayment(message, env) {
     chatId,
     `✨ پرمیوم کاسپیر فعال شد${until ? ` — تا ${until}` : ""}.\nمرسی که همراه کاسپیری 💙 پشتیبانی پرداخت: /paysupport`,
     { ...fxExtra(chatId, "party"), ...(base ? { reply_markup: { inline_keyboard: [[{ text: "🎓 ورود به پلتفرم یادگیری", web_app: { url: `${base}/` } }]] } } : {}) }
+  ).catch(() => null);
+}
+
+// A paid update that does not match its invoice (payload, payer or amount) never grants premium: the Stars go back
+// automatically (once per charge id: Telegram may deliver the update again) and the admins are told.
+async function refundMismatchedPayment(env, message, rec, reason) {
+  const chatId = message.chat.id;
+  const onceKey = `stars_mismatch:${rec.charge_id}`;
+  const seen = await kvGet(env, onceKey).catch(() => null);
+  if (seen) return null;
+  await kvSet(env, onceKey, JSON.stringify({ reason, tg_id: rec.tg_id, amount: rec.amount, at: new Date().toISOString() })).catch(() => {});
+  const r = await tgRaw(env, "refundStarPayment", { user_id: Number(rec.tg_id), telegram_payment_charge_id: rec.charge_id });
+  const refunded = !!(r && (r.ok || /CHARGE_ALREADY_REFUNDED/i.test(r.desc || "")));
+  console.log(JSON.stringify({ evt: "stars_mismatch", reason, refunded }));
+  await notifyAdminsStars(
+    env,
+    `⚠️ پرداخت ستارهٔ نامعتبر (${reason}) ${refunded ? "خودکار بازگردانده شد" : "بازگردانده نشد؛ با /refund دستی برگردانید"}.\nکاربر: ${rec.tg_id}\nشناسه: ${rec.charge_id}`
+  ).catch(() => {});
+  return sendMessage(
+    env,
+    chatId,
+    refunded
+      ? "↩️ این پرداخت با صورتحساب کاسپیر جور نبود، برای همین ستاره‌هات کامل برگشت. از داخل کاسپیر دوباره «خرید پرمیوم» رو بزن."
+      : "⚠️ این پرداخت با صورتحساب کاسپیر جور نبود؛ تیم کاسپیر خبردار شد و ستاره‌هات رو برمی‌گردونه. پشتیبانی پرداخت: /paysupport"
   ).catch(() => null);
 }
 
@@ -4808,7 +4882,7 @@ function constantTimeEqual(a, b) {
 }
 
 async function telegramCall(env, method, payload) {
-  const res = await tgRaw(env, method, payload, 9500);
+  const res = await infraTelegramSend(env, method, payload); // 429 / 5xx recovery (infra.js)
   if (!res.ok) throw new Error(res.desc || `Telegram API ${method} failed (${res.code})`);
   return res.result;
 }
@@ -4837,6 +4911,7 @@ function supabaseConfig(env) {
 
 async function dbRequest(env, path, options = {}) {
   const { url, key } = supabaseConfig(env);
+  infraCount("bot.db");
   const writeMethod = options.method && options.method !== "GET" && options.method !== "HEAD";
   if (writeMethod && (path.startsWith(TABLE) || path.startsWith("casper_kv"))) userCacheInvalidate();
   const headers = { apikey: key, "Content-Type": "application/json", ...(options.headers || {}) };
@@ -4876,6 +4951,7 @@ async function dbRequest(env, path, options = {}) {
 
 async function dbRpc(env, fnName, params = {}) {
   const { url, key } = supabaseConfig(env);
+  infraCount("bot.db");
   const headers = { apikey: key, "Content-Type": "application/json" };
   if (!key.startsWith("sb_secret_")) headers.Authorization = `Bearer ${key}`;
   const sig = fetchTimeoutSignal(9000);

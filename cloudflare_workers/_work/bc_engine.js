@@ -21,7 +21,13 @@
 
 const BCX_BATCH = 20;
 const BCX_LEASE_MS = 90_000;
-const BCX_MAX_ATTEMPTS = 4;
+const BCX_MAX_ATTEMPTS = 6; // transient errors: 15 s, 30 s, 1, 2, 4 min (+ jitter) ≈ 8 min of outage survived
+// Exponential backoff for a transient failure (attempt a = 1, 2, …), capped at 10 minutes, ±20 % jitter so a recovered
+// Telegram is not hit by every leased row in the same second.
+function bcxBackoffMs(a, rnd = Math.random()) {
+  const base = Math.min(600_000, 15_000 * Math.pow(2, Math.max(0, a - 1)));
+  return Math.round(base * (0.8 + 0.4 * rnd));
+}
 const BCX_WAVE = 6;
 const BCX_FIELDS = "id,telegram_user_id,first_name,lang,error";
 
@@ -202,10 +208,10 @@ async function bcxRunBatch(env, io, opts = {}) {
     );
   }
 
-  const tasks = [];
+  const tasks = []; // thunks: each write can be run again
   const nowIso = new Date().toISOString();
   if (res.sent.length) {
-    tasks.push(
+    tasks.push(() =>
       io.db(env, `casper_broadcast_targets?id=in.(${res.sent.join(",")})`, {
         method: "PATCH",
         headers: { Prefer: "return=minimal" },
@@ -214,7 +220,7 @@ async function bcxRunBatch(env, io, opts = {}) {
     );
   }
   for (const [desc, ids] of res.blocked) {
-    tasks.push(
+    tasks.push(() =>
       io.db(env, `casper_broadcast_targets?id=in.(${ids.join(",")})`, {
         method: "PATCH",
         headers: { Prefer: "return=minimal" },
@@ -223,7 +229,7 @@ async function bcxRunBatch(env, io, opts = {}) {
     );
   }
   for (const [desc, ids] of res.failed) {
-    tasks.push(
+    tasks.push(() =>
       io.db(env, `casper_broadcast_targets?id=in.(${ids.join(",")})`, {
         method: "PATCH",
         headers: { Prefer: "return=minimal" },
@@ -234,7 +240,7 @@ async function bcxRunBatch(env, io, opts = {}) {
   if (res.later.length) {
     // 429: keep them pending, leased until Telegram allows sending again.
     const until = Math.max(pauseUntil, Date.now() + 1000);
-    tasks.push(
+    tasks.push(() =>
       io.db(env, `casper_broadcast_targets?id=in.(${res.later.map((t) => t.id).join(",")})&status=eq.pending`, {
         method: "PATCH",
         headers: { Prefer: "return=minimal" },
@@ -250,16 +256,25 @@ async function bcxRunBatch(env, io, opts = {}) {
       byAttempt.get(a).push(t.id);
     }
     for (const [a, ids] of byAttempt) {
-      tasks.push(
+      tasks.push(() =>
         io.db(env, `casper_broadcast_targets?id=in.(${ids.join(",")})&status=eq.pending`, {
           method: "PATCH",
           headers: { Prefer: "return=minimal" },
-          body: JSON.stringify({ error: bcxLease(Date.now() + 15_000 * a, who, a) }),
+          body: JSON.stringify({ error: bcxLease(Date.now() + bcxBackoffMs(a), who, a) }),
         })
       );
     }
   }
-  const settled = await Promise.allSettled(tasks);
+  // Every result write is tried twice: a "sent" mark that never lands would let the lease expire and the row be sent again,
+  // a lost "pending" lease would let it be retried too early. Writes are idempotent (same PATCH), so a retry is safe.
+  const settled = await Promise.allSettled(
+    tasks.map((run) =>
+      run().catch(async () => {
+        await new Promise((r) => setTimeout(r, 300));
+        return run();
+      })
+    )
+  );
   if (settled.some((s) => s.status === "rejected")) out.writeError = true;
 
   out.sent = res.sent.length;

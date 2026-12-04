@@ -1,0 +1,97 @@
+name: Daily Supabase backup (encrypted)
+
+# Every day 00:30 UTC (04:00 Tehran) + on demand. Free plan only: one short job, the encrypted file is kept as a workflow
+# artifact of this PRIVATE repository (only collaborators can download it) for BACKUP_RETENTION_DAYS days (default 14),
+# and — when the repository variable BACKUP_TO_RELEASE is "1" — also as an asset of the private draft release "db-backups"
+# (the newest BACKUP_KEEP_RELEASE files are kept, default 7). Restore: ops/backup/README.md.
+#
+# Secrets (Settings → Secrets and variables → Actions). Without them the job only prints a notice and ends green:
+#   BACKUP_PASSPHRASE   required, ≥ 16 random characters (keep a copy OUTSIDE GitHub: without it no backup can be opened)
+#   SUPABASE_DB_URL     preferred: Postgres connection string (Supabase → Connect → "Session pooler", it works over IPv4)
+#   SUPABASE_URL + SUPABASE_SECRET_KEY   used when SUPABASE_DB_URL is absent (JSON export through the REST API)
+# Variables (optional): BACKUP_TABLES, BACKUP_RETENTION_DAYS, BACKUP_TO_RELEASE, BACKUP_KEEP_RELEASE
+
+on:
+  schedule:
+    - cron: "30 0 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write   # only used to attach the file to the private draft release when BACKUP_TO_RELEASE=1
+
+concurrency:
+  group: supabase-backup
+  cancel-in-progress: false
+
+jobs:
+  backup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Check configuration
+        id: cfg
+        env:
+          BACKUP_PASSPHRASE: ${{ secrets.BACKUP_PASSPHRASE }}
+          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY || secrets.SUPABASE_KEY }}
+        run: |
+          if [ "${#BACKUP_PASSPHRASE}" -lt 16 ]; then
+            echo "::notice::Backup skipped: add the BACKUP_PASSPHRASE secret (≥ 16 random characters) to enable the daily encrypted backup."
+            echo "run=0" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          if [ -n "$SUPABASE_DB_URL" ]; then echo "mode=pg" >> "$GITHUB_OUTPUT"
+          elif [ -n "$SUPABASE_URL" ] && [ -n "$SUPABASE_SECRET_KEY" ]; then echo "mode=rest" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::Backup skipped: add SUPABASE_DB_URL (preferred) or SUPABASE_URL + SUPABASE_SECRET_KEY."
+            echo "run=0" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          echo "run=1" >> "$GITHUB_OUTPUT"
+
+      - name: Install pg_dump 17 (matches Supabase Postgres)
+        if: steps.cfg.outputs.run == '1' && steps.cfg.outputs.mode == 'pg'
+        run: |
+          sudo apt-get install -y -q postgresql-common >/dev/null
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y >/dev/null
+          sudo apt-get install -y -q postgresql-client-17 >/dev/null
+          echo "PG_DUMP=/usr/lib/postgresql/17/bin/pg_dump" >> "$GITHUB_ENV"
+
+      - name: Back up and encrypt
+        if: steps.cfg.outputs.run == '1'
+        env:
+          BACKUP_PASSPHRASE: ${{ secrets.BACKUP_PASSPHRASE }}
+          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY || secrets.SUPABASE_KEY }}
+          BACKUP_TABLES: ${{ vars.BACKUP_TABLES }}
+        run: |
+          bash ops/backup/backup.sh backup-out
+          ls -l backup-out
+          {
+            echo "### Database backup"
+            echo "- mode: ${{ steps.cfg.outputs.mode }}"
+            echo "- file: $(basename "$BACKUP_FILE") ($(wc -c < "$BACKUP_FILE") bytes, encrypted)"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Keep as a private artifact
+        if: steps.cfg.outputs.run == '1'
+        uses: actions/upload-artifact@v4
+        with:
+          name: caspier-db-backup-${{ github.run_id }}
+          path: backup-out/
+          retention-days: ${{ vars.BACKUP_RETENTION_DAYS || 14 }}
+          if-no-files-found: error
+
+      - name: Also attach to the private draft release "db-backups" (BACKUP_TO_RELEASE=1)
+        if: steps.cfg.outputs.run == '1' && vars.BACKUP_TO_RELEASE == '1'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          KEEP: ${{ vars.BACKUP_KEEP_RELEASE || 7 }}
+        run: |
+          gh release view db-backups >/dev/null 2>&1 || gh release create db-backups --draft --title "Database backups (encrypted)" --notes "Encrypted daily backups. Restore: ops/backup/README.md"
+          gh release upload db-backups backup-out/* --clobber
+          gh release view db-backups --json assets -q '.assets | sort_by(.createdAt) | reverse | .[].name' | grep '\.enc$' | tail -n +$((KEEP + 1)) | while read -r a; do
+            gh release delete-asset db-backups "$a" -y; gh release delete-asset db-backups "$a.sha256" -y || true
+          done

@@ -161,6 +161,11 @@ details{margin:8px 0}summary{cursor:pointer;color:var(--mu)}
    <input id="ag-token" dir="ltr" class="mono" placeholder="https://.../login?t=... یا توکن">
    <button id="ag-token-btn" style="margin-top:8px;width:100%">ورود با لینک یا توکن</button>
   </div>
+  <div id="ag-totp" hidden style="margin-top:14px;padding-top:12px;border-top:1px solid var(--ln);text-align:right">
+   <label for="ag-totp-code" class="mu" style="display:block;margin-bottom:6px">کد ۶ رقمی برنامهٔ احراز هویت (تأیید دومرحله‌ای):</label>
+   <input id="ag-totp-code" dir="ltr" class="mono" inputmode="numeric" autocomplete="one-time-code" maxlength="8" placeholder="123456">
+   <button id="ag-totp-btn" class="p" style="margin-top:8px;width:100%">تأیید کد</button>
+  </div>
  </div>
 </div>
 
@@ -270,7 +275,7 @@ details{margin:8px 0}summary{cursor:pointer;color:var(--mu)}
   <div class="stat"><b id="s3">–</b><span>احراز در ۱۴ روز اخیر</span></div>
   <div class="stat"><b id="s4">–</b><span>ورودی با دعوت</span></div>
  </div>
- <div class="card"><h2>روند احراز و پذیرش</h2><div id="fun"></div><h3>۱۴ روز گذشته</h3><div class="spark" id="sp"></div></div>
+ <div class="card"><h2>روند احراز و پذیرش</h2><div id="fun"></div><h3>۱۴ روز گذشته</h3><div class="spark" id="sp"></div><p class="mu" id="infra-stats"></p></div>
 
  <div class="card">
   <div class="row" style="justify-content:space-between">
@@ -446,6 +451,31 @@ function loginWithManualToken(raw){
  }).catch(function(e){fail(e);return false});
 }
 
+var totpWait=null;
+function askTotp(){
+ if(totpWait)return totpWait.p;
+ var w={};w.p=new Promise(function(res){w.res=res});totpWait=w;
+ $("#ag-title").textContent="تأیید دومرحله‌ای";
+ $("#ag-msg").textContent="برای ادامه، کد ۶ رقمی برنامهٔ احراز هویت را وارد کنید.";
+ $("#ag-retry").hidden=true;$("#ag-totp").hidden=false;$("#auth-gate").hidden=false;
+ setTimeout(function(){try{$("#ag-totp-code").focus()}catch(e){}},50);
+ return w.p;
+}
+function submitTotp(){
+ var code=($("#ag-totp-code").value||"").trim();
+ if(!code){toast("کد را وارد کنید.",true);return}
+ var b=$("#ag-totp-btn");b.disabled=true;
+ fetch("/api/auth/totp",{method:"POST",headers:authHeaders({"Content-Type":"application/json"}),body:JSON.stringify({code:code})}).then(function(r){
+  return r.json().catch(function(){return{}}).then(function(d){
+   b.disabled=false;
+   if(!r.ok){toast(d.error||"کد درست نیست.",true);return}
+   if(d.session_token)authToken=d.session_token;
+   $("#ag-totp-code").value="";$("#ag-totp").hidden=true;$("#auth-gate").hidden=true;
+   var w=totpWait;totpWait=null;if(w)w.res(true);
+  });
+ }).catch(function(e){b.disabled=false;fail(e)});
+}
+
 var viewCtrls={},admSwrMem={};
 function nextSignal(k){
  try{if(viewCtrls[k])viewCtrls[k].abort()}catch(e){}
@@ -486,6 +516,12 @@ function api(p,o,retried){
    });
   }
   return r.json().catch(function(){return{}}).then(function(j){
+   if(r.status===403&&j.totp_required&&!retried){
+    return askTotp().then(function(ok){
+     if(ok)return api(p,o,true);
+     throw new Error(j.error||"کد تأیید دومرحله‌ای لازم است.");
+    });
+   }
    if(!r.ok)throw new Error(j.error||("خطا "+r.status));
    $("#auth-gate").hidden=true;
    return j;
@@ -952,6 +988,7 @@ function renderStats(d){
  var dl=d.daily||[],sum=0,m=1;dl.forEach(function(x){sum+=x.n;m=Math.max(m,x.n)});$("#s3").textContent=fa(sum);
  var f=$("#fun");f.textContent="";FUN.forEach(function(k){var r=el("div","fun"),bar=el("div","bar"),i=el("i");i.style.width=((b[k]||0)/mx*100)+"%";if(k==="declined")i.style.background="var(--bad)";bar.appendChild(i);r.appendChild(el("span","",L[k]));r.appendChild(bar);r.appendChild(el("b","",fa(b[k])));f.appendChild(r)});
  var s=$("#sp");s.textContent="";dl.forEach(function(x){var i=el("i");i.style.height=(x.n/m*100)+"%";i.title=fd(x.d)+": "+x.n;s.appendChild(i)});
+ var inf=$("#infra-stats");if(inf){var I=d.infra;inf.textContent=I?("خطاهای مرورگر پلتفرم امروز: "+fa(I.client_errors_today||0)+" · ۷ روز: "+fa(I.client_errors_7d||0)+" · انواع: "+fa(I.client_error_kinds||0)+(I.db_mb!=null?" · حجم پایگاه داده: "+fa(I.db_mb)+" مگابایت":"")+(I.requests_today!=null?" · درخواست‌های امروز: "+fa(I.requests_today):"")+(I.ai_today!=null?" · فراخوانی هوش مصنوعی امروز: "+fa(I.ai_today):"")):""}
 }
 function stats(){
  var cached=admSwrRead("stats");
@@ -1028,6 +1065,8 @@ function activeTab(){
  var h=raw.replace(/[^a-z]/g,"")||"curation";
  return $("#v-"+h)?h:"curation";
 }
+$("#ag-totp-btn").onclick=submitTotp;
+$("#ag-totp-code").addEventListener("keydown",function(e){if(e.key==="Enter")submitTotp()});
 $("#ag-retry").onclick=function(){tryTelegramLogin().then(function(ok){if(ok)go(activeTab())})};
 $("#ag-token-btn").onclick=function(){var b=this;b.disabled=true;loginWithManualToken($("#ag-token").value).then(function(ok){b.disabled=false;if(ok)go(activeTab())})};
 addEventListener("hashchange",function(){var h=activeTab();if($("#v-"+h)&&$("#v-"+h).hidden)go(h)});

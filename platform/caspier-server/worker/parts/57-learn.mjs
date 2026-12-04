@@ -126,7 +126,7 @@ const learnCfg = (env) => ({
   poolMin: int(env.LEARN_POOL_MIN, 12, 0, 500),           // below this a topic is refilled on demand
   poolTarget: int(env.LEARN_POOL_TARGET, 30, 1, 2000),    // the scheduled / traffic top-up fills topics up to this
   batch: int(env.LEARN_GEN_BATCH, 5, 1, 10),              // questions asked per Gemini call
-  genDaily: int(env.LEARN_GEN_DAILY, 24, 0, 2000),        // generation calls per day (each = 1 write + 1 check call)
+  genDaily: int(env.LEARN_GEN_DAILY, 48, 0, 2000),        // generation calls per day (each = 1 write + 1 check call); Gemini free tier allows a few hundred
   genRpm: int(env.LEARN_GEN_RPM, 3, 1, 60),               // generation calls per minute (all users together)
   genModel: env.LEARN_GEN_MODEL || geminiModel(env),
   verifyModel: env.LEARN_VERIFY_MODEL || 'gemini-flash-lite-latest',
@@ -377,7 +377,8 @@ const LEARN_MSG = {
 };
 
 /* ------------------------------------------------------------------ the routes */
-function createLearn({ fetchImpl, log, limit, aiCore, aiFail }) {
+function createLearn({ fetchImpl, log, limit, aiCore, aiFail, cur = null }) {
+  const curOn = async (db) => !!(cur && await cur.ready(db));             /* the curriculum SQL is in (else: the Tajrobi flow exactly as before) */
   async function loadState(db, uid) { const r = await db.rpc('learn_state_get', { user_id: uid }); return { version: (r && r.version) | 0, S: learnState(r && r.data) }; }
   /* optimistic write: recompute on a version conflict (two tabs answering at once) */
   async function commit(db, uid, rpcName, build) {
@@ -407,6 +408,8 @@ function createLearn({ fetchImpl, log, limit, aiCore, aiFail }) {
       try {
         const cands = await db.rpc('learn_bank_candidates', { topic_ids: [topic.id], limit: 40 }).catch(() => []);
         const avoid = [...new Set((Array.isArray(cands) ? cands : []).map((x) => x.concept))];
+        /* a chapter of the textbook map: grounded generation with the two-stage check; otherwise the original Tajrobi generator */
+        if (topic._target) return await curGenerateBatch({ env, db, fetchImpl, log, target: topic._target, n: c.batch, avoidConcepts: avoid });
         return await learnGenerateBatch({ env, db, fetchImpl, log, topic, n: c.batch, avoidConcepts: avoid });
       } catch (e) { log('learn_gen_error', { topic: topic.id, kind: (e && e.name) || 'Error' }); return { ok: false, error: 'exception' }; }
     })();
@@ -414,7 +417,15 @@ function createLearn({ fetchImpl, log, limit, aiCore, aiFail }) {
     try { return await job; } finally { inFlight.delete(topic.id); }
   }
   /* fill the emptiest topics (scheduled / traffic top-up) */
-  async function topup(env, db, batches = 1, subjects) {
+  async function topup(env, db, batches = 1, subjects, scope) {
+    if (scope === 'curriculum' && await curOn(db)) {                      /* every core book with a mapped table of contents, emptiest chapter first */
+      const done = [];
+      for (const t of await cur.targets(db, Math.max(0, batches))) {
+        const topic = { id: t.topic_id, subject: t.subject, grade: t.grade, title: t.topic_title, _target: t };
+        done.push({ topic: t.topic_id, lesson: t.lesson && t.lesson.key, before: t.questions | 0, ...(await ensurePool(env, db, topic)) });
+      }
+      return done;
+    }
     const c = learnCfg(env), counts = (await db.rpc('learn_bank_counts', {})) || {};
     const topics = learnTopicsOf(subjects || Object.keys(LEARN_SUBJECTS)).map((t) => ({ t, n: counts[t.id] | 0 }))
       .filter((x) => x.n < c.poolTarget).sort((a, b) => a.n - b.n || Math.random() - 0.5);
@@ -431,10 +442,22 @@ function createLearn({ fetchImpl, log, limit, aiCore, aiFail }) {
     return { topics: learnTopicsOf(sub), forced: false };
   }
 
+  /* {chapterKey | lessonKey} → that chapter of the textbook map as a topic (null when the curriculum SQL is not in yet) */
+  async function curTopic(db, body) {
+    const ck = body && typeof body.chapterKey === 'string' && /^k\d{6}-\d{1,2}$/.test(body.chapterKey) ? body.chapterKey : null;
+    const lk = body && typeof body.lessonKey === 'string' && /^k\d{6}-\d{1,2}-\d{1,2}$/.test(body.lessonKey) ? body.lessonKey : null;
+    if (!ck && !lk) return null;
+    if (!(await curOn(db))) throw new HttpError(503, 'curriculum_not_ready', { message: CUR_MSG.not_ready });
+    const t = await cur.target(db, lk ? { lesson_key: lk } : { chapter_key: ck });
+    if (!t) throw new HttpError(404, 'curriculum_not_found', { message: CUR_MSG.not_found });
+    return { id: t.topic_id, subject: t.subject, grade: t.grade, title: t.topic_title, _target: t };
+  }
+
   async function question(env, db, s, body, ctx) {
     await limit(db, 'learn:q:' + s.user_id, 600, 150);
     const { S } = await loadState(db, s.user_id);
-    const { topics, forced } = scopeTopics(S, body);
+    const ct = await curTopic(db, body);
+    const { topics, forced } = ct ? { topics: [ct], forced: true } : scopeTopics(S, body);
     const ranked = forced ? [{ t: topics[0], m: S.mastery[topics[0].title] }] : learnRankTopics(S, topics);
     const concept = body && typeof body.concept === 'string' ? body.concept.slice(0, 80) : null;
     const counts = (await db.rpc('learn_bank_counts', {})) || {};
@@ -459,7 +482,9 @@ function createLearn({ fetchImpl, log, limit, aiCore, aiFail }) {
     else if (typeof m !== 'number') reasons.push('این مبحث را هنوز تمرین نکرده‌ای');
     if (Object.values(S.misses).some((x) => x && x.topic === q.topic && !x.resolved)) reasons.push('روی همین مبحث اشتباه حل‌نشده داری');
     reasons.push('سختی سؤال با سطح فعلی‌ات جور است');
-    return { questionId: pick.serve_id, why: { engine: 'server', strategyFa: 'انتخاب از بانک سؤال کاسپیر', reasons, targetDifficulty: learnTargetDiff(m) }, question: learnPublicQ(q) };
+    const source = (await curOn(db)) ? await cur.citeForTopic(db, q.topic_id).catch(() => null) : null;
+    return { questionId: pick.serve_id, why: { engine: 'server', strategyFa: 'انتخاب از بانک سؤال کاسپیر', reasons, targetDifficulty: learnTargetDiff(m) },
+      question: { ...learnPublicQ(q), ...(source ? { source } : {}), ...(ct ? { subject: CUR_SUBJECT_FA[ct.subject] || null } : {}) } };
   }
 
   async function answer(env, db, s, body) {
@@ -472,6 +497,7 @@ function createLearn({ fetchImpl, log, limit, aiCore, aiFail }) {
     const q = sv.question, pickedIdx = learnLetterIndex(body.pickedLetter);
     if (pickedIdx === null) throw new HttpError(400, 'bad_answer');
     const correct = pickedIdx === q.correct_index, confRaw = typeof body.confidence === 'string' ? body.confidence : null, conf = LEARN_CONF[confRaw] || 'think';
+    const source = q.cite || ((await curOn(db)) ? await cur.citeForTopic(db, q.topic_id).catch(() => null) : null);   /* «کتاب …، صفحهٔ …» */
     let elapsed = Number(body.elapsedMs); if (!(elapsed > 0 && elapsed < 30 * 60e3)) elapsed = Math.min(30 * 60e3, Math.max(0, Date.now() - Date.parse(sv.served_at)));
     const c = await commit(db, s.user_id, 'learn_answer_commit', (S) => {
       const info = learnApply(S, q, { correct, conf, elapsedMs: elapsed, picked: pickedIdx, mode: 'practice' });
@@ -482,7 +508,8 @@ function createLearn({ fetchImpl, log, limit, aiCore, aiFail }) {
       else if (!correct) insight = 'اشتباه با اطمینان پایین یعنی مفهوم نیم‌بند است، نه غایب. یک مرور کوتاه «' + q.concept + '» احتمالاً کافی است.';
       else insight = 'درست بود و اطمینانت هم متعادل — همین نقطه‌ی سالمِ یادگیری است.';
       const result = { adaptive: null, diagnosis: learnDiagnose(q, correct, conf, info.prior, info.missCount), correct, correctLetter: LEARN_LETTERS[q.correct_index],
-        reasoning: q.explanation, whyTempting: q.why_tempting || '', insight, conceptTag: q.concept, topic: q.topic, mistakeKind: correct ? null : q.mistake_kind, bankId: q.id };
+        reasoning: q.explanation, whyTempting: q.why_tempting || '', insight, conceptTag: q.concept, topic: q.topic, mistakeKind: correct ? null : q.mistake_kind, bankId: q.id,
+        ...(source ? { source } : {}) };
       return { payload: { serve_id: sid, picked: pickedIdx, correct, confidence: confRaw ? confRaw.slice(0, 20) : null, elapsed_ms: Math.round(elapsed), result }, out: result };
     });
     if (c.notFound) throw new HttpError(404, 'question_not_found', { message: LEARN_MSG.question_gone });
@@ -545,21 +572,28 @@ function createLearn({ fetchImpl, log, limit, aiCore, aiFail }) {
     if (msgs.length && msgs[msgs.length - 1].role === 'user') msgs.pop();          // the new message is added below
     msgs.push({ role: 'user', content: msg });
     let out;
-    try { out = await aiCore(env, db, { system: PERSONA.LLM_SYS + LEARN_COACH_SYS, msgs, brief: learnBrief(S, recent), userId: s.user_id, ih, cacheable: false, premium: !!s.premium_active, noGuests: true }); }
+    /* textbook grounding: the official book pages (and licensed passages) that match the question, so the answer can cite «کتاب X، صفحه Y» */
+    const g = (await curOn(db)) ? await cur.grounding(db, msg).catch(() => null) : null;
+    try { out = await aiCore(env, db, { system: PERSONA.LLM_SYS + LEARN_COACH_SYS + (g && g.text ? g.text : ''), msgs, brief: learnBrief(S, recent), userId: s.user_id, ih, cacheable: false, premium: !!s.premium_active, noGuests: true }); }
     catch (e) {
       if (e instanceof HttpError && e.status === 429 && !e.extra.message) throw new HttpError(429, e.code, { ...e.extra, message: AI_MSG.rate_limited });
       throw e;
     }
     const t = cleanText(String(out.text || '').replace(/```[\s\S]*?```/g, '').replace(/\*\*|__/g, '').replace(/^#{1,6}\s*/gm, ''), 1800);
     if (!t) throw aiFail('empty');
-    return { reply: t, actions: ['یه مثال بزن', 'ساده‌تر بگو', 'از همین مبحث سؤال بده'], source: 'gemini' };
+    return { reply: t, actions: ['یه مثال بزن', 'ساده‌تر بگو', 'از همین مبحث سؤال بده'], source: 'gemini', ...(g && g.sources.length ? { sources: g.sources } : {}) };
   }
 
   async function examStart(env, db, s, body, ctx) {
     await limit(db, 'learn:exam:' + s.user_id, 86400, 40);
     const { S } = await loadState(db, s.user_id);
     const count = int(body.count, 10, 3, 40), minutes = int(body.minutes, 20, 1, 180);
-    const { topics } = scopeTopics(S, body);
+    let topics;
+    if (Array.isArray(body.chapterKeys) && body.chapterKeys.length) {         /* an exam on chosen chapters of the textbook map */
+      topics = [];
+      for (const k of body.chapterKeys.slice(0, 12)) { const t = await curTopic(db, { chapterKey: k }); if (t && !topics.some((x) => x.id === t.id)) topics.push(t); }
+      if (!topics.length) throw new HttpError(404, 'curriculum_not_found', { message: CUR_MSG.not_found });
+    } else ({ topics } = scopeTopics(S, body));
     const ids = topics.map((t) => t.id);
     let cands = await db.rpc('learn_bank_candidates', { topic_ids: ids, limit: 400 });
     if (!Array.isArray(cands) || cands.length < Math.min(count, 3)) {
@@ -628,6 +662,56 @@ function createLearn({ fetchImpl, log, limit, aiCore, aiFail }) {
     throw new HttpError(409, 'busy', { message: LEARN_MSG.busy });
   }
 
+  /* ---- curriculum routes (textbook map, search, error reports, admin review queue, final-exam blueprint) ---- */
+  async function curRoute({ method, path, url, request, env, db, s, readJson }) {
+    if (!(await curOn(db))) throw new HttpError(503, 'curriculum_not_ready', { message: CUR_MSG.not_ready });
+    if (method === 'GET' && path === '/api/learn/curriculum') {
+      const stream = url.searchParams.get('stream'), grade = int(url.searchParams.get('grade'), 0, 0, 12);
+      await limit(db, 'learn:cur:' + s.user_id, 600, 120);
+      return { ok: true, streams: CUR_STREAMS, subjects: CUR_SUBJECT_FA,
+        books: await db.rpc('cur_tree', { stream: stream && CUR_STREAMS[stream] ? stream : null, grade: grade >= 10 ? grade : null }),
+        source: { name: 'کتاب‌های درسی رسمی سال تحصیلی ۱۴۰۵-۱۴۰۶', url: 'http://chap.sch.ir' } };
+    }
+    if (method === 'GET' && path === '/api/learn/search') {
+      const q = cleanText(url.searchParams.get('q'), 300);
+      if (!q) throw new HttpError(400, 'validation');
+      await limit(db, 'learn:search:' + s.user_id, 600, 60);
+      const r = await db.rpc('cur_search', { q, limit: int(url.searchParams.get('limit'), 5, 1, 10) });
+      const lessons = (r && Array.isArray(r.lessons) ? r.lessons : []).map((l) => ({ ...l, cite: curCite(l) }));
+      const passages = (r && Array.isArray(r.passages) ? r.passages : []).map((p) => ({ ...p, cite: curCite({ ...p, page_from: p.page, page_to: p.page }) }));
+      return { ok: true, lessons, passages };
+    }
+    if (method === 'GET' && path === '/api/learn/blueprint') {
+      const code = String(url.searchParams.get('book') || '');
+      if (!/^\d{6}$/.test(code)) throw new HttpError(400, 'validation');
+      return { ok: true, book: code, parts: await db.rpc('cur_blueprint_get', { book_code: code }) };
+    }
+    if (method === 'POST' && path === '/api/learn/report') {               /* «گزارش اشتباه» on a question the student has seen */
+      const b = await readJson(request, 2048);
+      const qid = String(b.bankId || b.questionId || '');
+      if (!UUID.test(qid)) throw new HttpError(400, 'validation');
+      const reason = CUR_REPORT_REASONS[b.reason] ? b.reason : 'other';
+      await limit(db, 'learn:report:' + s.user_id, 86400, 30);
+      const r = await db.rpc('learn_report_add', { question_id: qid, user_id: s.user_id, reason, note: cleanText(b.note, 500) || null, via: 'platform' });
+      if (!r || !r.ok) throw new HttpError(r && r.reason === 'not_found' ? 404 : 400, (r && r.reason) || 'bad_request');
+      return { ok: true, duplicate: !!r.duplicate, message: r.duplicate ? CUR_MSG.reported_dup : CUR_MSG.reported, reasons: CUR_REPORT_REASONS };
+    }
+    if (path.startsWith('/api/learn/admin/')) {                            /* the review queue: admins (ADMIN_TG_IDS) only */
+      if (!s.tg_id || !isAdminId(env, s.tg_id)) throw new HttpError(403, 'forbidden', { message: CUR_MSG.forbidden });
+      if (method === 'GET' && path === '/api/learn/admin/reports') return { ok: true, queue: await db.rpc('learn_report_queue', { limit: int(url.searchParams.get('limit'), 10, 1, 50) }), reasons: CUR_REPORT_REASONS };
+      if (method === 'POST' && path === '/api/learn/admin/report-resolve') {
+        const b = await readJson(request, 4096), qid = String(b.questionId || '');
+        if (!UUID.test(qid) || !['retire', 'keep', 'fix'].includes(b.action)) throw new HttpError(400, 'validation');
+        const fix = b.action === 'fix' && learnObj(b.fix) ? { correct_index: Number.isInteger(b.fix.correctIndex) ? b.fix.correctIndex : null, explanation: cleanText(b.fix.explanation, 1200) || null } : undefined;
+        const r = await db.rpc('learn_report_resolve', { question_id: qid, action: b.action, by: 'tg:' + s.tg_id, ...(fix ? { fix } : {}) });
+        if (!r || !r.ok) throw new HttpError(r && r.reason === 'not_found' ? 404 : 400, (r && r.reason) || 'bad_request');
+        log('learn_report_resolved', { action: b.action });
+        return { ok: true, status: r.status };
+      }
+    }
+    return undefined;
+  }
+
   /* router: returns a JSON body, or undefined when the path is not ours. The caller has ALREADY checked session + live access. */
   async function route({ method, path, url, request, env, db, s, ctx, readJson, ih }) {
     if (method === 'GET' && path === '/api/learn/state') { const { S } = await loadState(db, s.user_id); return { ok: true, state: S, topics: learnTopicsOf(learnSubjectScope(S.subject)).map((t) => t.title), allTopics: LEARN_TOPICS.map((t) => ({ id: t.id, subject: t.subject, grade: t.grade, title: t.title })), subjects: LEARN_SUBJECTS }; }
@@ -637,6 +721,10 @@ function createLearn({ fetchImpl, log, limit, aiCore, aiFail }) {
     if (method === 'GET' && path === '/api/learn/exams') return { ok: true, exams: await db.rpc('learn_exam_list', { user_id: s.user_id, limit: int(url.searchParams.get('limit'), 10, 1, 50) }) };
     let m;
     if (method === 'GET' && (m = path.match(/^\/api\/learn\/exam\/([^/]+)$/))) return { ok: true, ...(await examGet(db, s, m[1])) };
+    if (path.startsWith('/api/learn/curriculum') || path === '/api/learn/report' || path.startsWith('/api/learn/admin/') || path === '/api/learn/search' || path === '/api/learn/blueprint') {
+      const r = await curRoute({ method, path, url, request, env, db, s, readJson });
+      if (r !== undefined) return r;
+    }
     if (method !== 'POST') return undefined;
     if (path === '/api/learn/question') return { ok: true, ...(await question(env, db, s, await readJson(request, 2048), ctx)) };
     if (path === '/api/learn/answer') return { ok: true, ...(await answer(env, db, s, await readJson(request, 2048))) };

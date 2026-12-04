@@ -106,6 +106,13 @@ async function handleRequest(request, env, ctx) {
   const path = url.pathname;
   const method = request.method;
 
+  // per-IP anti-abuse: sign-in doors get a tight bucket, the rest of the API a wide one (memory only, per isolate)
+  if (path === "/login" || path.startsWith("/api/auth/")) {
+    if (admIpLimited(request, "auth", 20)) return jsonErr("تلاش‌های ورود زیاد بود؛ یک دقیقه بعد دوباره امتحان کنید.", 429);
+  } else if (path.startsWith("/api/") && admIpLimited(request, "api", 600)) {
+    return jsonErr("درخواست‌ها زیاد بود؛ چند ثانیه بعد دوباره امتحان کنید.", 429);
+  }
+
   if (path === "/login") {
     if (method === "GET") return handleLoginGet(env, url);
     if (method === "POST") return handleLoginPost(request, env, url);
@@ -162,29 +169,33 @@ async function handleRequest(request, env, ctx) {
     }
   }
 
+  // optional second factor: only when ADMIN_TOTP_SECRET is set; a session without it reaches nothing but this door
+  if (method === "POST" && path === "/api/auth/totp") return handleTotpVerify(request, env, admin);
+  if (!admin.mfa) return J({ error: "کد تأیید دومرحله‌ای لازم است.", totp_required: true }, 403);
+
   try {
     if (method === "GET" && path === "/api/health") return await apiHealth(env);
-    if (method === "GET" && path === "/api/stats") return await apiStats(env, admin);
+    if (method === "GET" && path === "/api/stats") return await infraStatsAugment(env, await apiStats(env, admin));
     if (method === "GET" && path === "/api/curation") return await apiCurationList(env, url);
     if (method === "GET" && path === "/api/users") return await apiUsers(env, url);
     if (method === "GET" && path === "/api/export") return await apiUsersExport(env, url, admin);
     if (method === "GET" && path === "/api/audience") return await apiAudience(env, url);
-    if (method === "POST" && path === "/api/photo") return await apiPhoto(request, env, admin);
+    if (method === "POST" && path === "/api/photo") return await admAudited(env, ctx, admin, "photo_upload", null, apiPhoto(request, env, admin));
     if (method === "GET" && path === "/api/broadcasts") return await apiBroadcastsList(env);
-    if (method === "POST" && path === "/api/broadcasts") return await apiBroadcastCreate(request, env, admin);
+    if (method === "POST" && path === "/api/broadcasts") return await admAudited(env, ctx, admin, "broadcast_create", null, apiBroadcastCreate(request, env, admin));
     if (method === "GET" && path === "/api/outbox") return await apiOutboxList(env);
     if (method === "POST" && path === "/api/outbox/flush") return await apiOutboxFlush(request, env, admin);
     if (method === "GET" && path === "/api/relay") return await apiRelayList(env, url);
     if (method === "GET" && path === "/api/settings") return await apiSettingsGet(env);
     if (method === "POST" && path === "/api/settings") return await apiSettingsSave(request, env, admin);
-    if (method === "POST" && path === "/api/settings/test") return await apiSettingsTest(env, ctx);
+    if (method === "POST" && path === "/api/settings/test") return await admAudited(env, ctx, admin, "settings_test", null, apiSettingsTest(env, ctx));
     if (method === "POST" && path === "/api/admin/self-test") return await apiAdminSelfTest(request, env, admin, ctx);
     if (method === "POST" && path === "/api/bot/polling") return await apiBotPolling(env, admin);
     if (method === "POST" && path === "/api/bot/webhook") return await apiBotWebhook(request, env, admin);
     if (method === "POST" && path === "/api/bot/menu") return await apiBotMenu(env, admin);
     if (method === "POST" && path === "/api/bot/commands") return await apiBotCommands(env, admin);
     if (method === "POST" && path === "/api/bot/texts") return await apiBotTexts(env, admin);
-    if (method === "POST" && path === "/api/bot/test-channel") return await apiBotTestChannel(env);
+    if (method === "POST" && path === "/api/bot/test-channel") return await admAudited(env, ctx, admin, "bot_test_channel", null, apiBotTestChannel(env));
     if (method === "GET" && path === "/api/audit") return await apiAudit(env);
 
     const curationMatch = path.match(/^\/api\/curation\/([^/]+)\/decide$/);
@@ -214,7 +225,7 @@ async function handleRequest(request, env, ctx) {
     if (bcExportMatch && method === "GET") {
       const bid = Number(bcExportMatch[1]);
       if (!Number.isSafeInteger(bid) || bid <= 0) return jsonErr("شناسه پیام نامعتبر است.", 400);
-      return await apiBroadcastExport(env, bid);
+      return await admAudited(env, ctx, admin, "broadcast_export", String(bid), apiBroadcastExport(env, bid));
     }
 
     const bcMatch = path.match(/^\/api\/broadcasts\/(\d+)\/(test|start|tick|pause|resume|cancel|retry)$/);
@@ -222,7 +233,7 @@ async function handleRequest(request, env, ctx) {
       const bid = Number(bcMatch[1]);
       if (!Number.isSafeInteger(bid) || bid <= 0) return jsonErr("شناسه پیام نامعتبر است.", 400);
       const action = bcMatch[2];
-      if (action === "test") return await apiBroadcastTest(env, bid, admin);
+      if (action === "test") return await admAudited(env, ctx, admin, "broadcast_test", String(bid), apiBroadcastTest(env, bid, admin));
       if (action === "start") return await apiBroadcastStart(request, env, bid, admin);
       if (action === "tick") return await apiBroadcastTick(env, bid);
       if (action === "pause") return await apiBroadcastStatusChange(env, bid, "paused", admin, "broadcast_pause");
@@ -514,7 +525,7 @@ async function authenticateAdmin(request, env) {
   if (!isAllowedAdminId(env, payload.u)) {
     return null;
   }
-  return { id: String(payload.u), label: `ادمین (${payload.u})`, via };
+  return { id: String(payload.u), label: `ادمین (${payload.u})`, via, mfa: !adminTotpSecret(env) || payload.m === 1, exp: payload.e };
 }
 
 // ============================================================================
@@ -655,6 +666,20 @@ async function apiHealth(env) {
   });
 
   return J({ checks });
+}
+
+// Infrastructure numbers for the stats card (RUN_THIS_INFRA_IN_SUPABASE.sql): today's usage, database size and the
+// platform's client-side errors (deduplicated, no personal data). Before that SQL is run the card simply has no infra block.
+async function infraStatsAugment(env, res) {
+  try {
+    if (!res || res.status !== 200) return res;
+    const body = await res.clone().json();
+    const infra = await dbRpc(env, "infra_admin_stats", { p: {} }).catch(() => null);
+    if (!infra || typeof infra !== "object") return res;
+    return J({ ...body, infra });
+  } catch {
+    return res;
+  }
 }
 
 async function apiStats(env, admin) {
@@ -2997,6 +3022,108 @@ async function verifyToken(secret, token) {
   }
 }
 
+// ============================================================================
+// Security: per-IP limiter, optional TOTP second factor, audit wrapper
+// ============================================================================
+
+const ADM_HITS = new Map();
+function admIpLimited(request, bucket, maxPerMin) {
+  const raw = request.headers.get("CF-Connecting-IP") || "";
+  if (!raw) return false; // unknown client (tests / internal): never limited
+  const ip = raw.includes(":") ? raw.split(":").slice(0, 4).join(":") : raw;
+  const key = `${bucket}:${ip}`;
+  const now = Date.now();
+  const list = (ADM_HITS.get(key) || []).filter((t) => now - t < 60000);
+  list.push(now);
+  ADM_HITS.set(key, list);
+  if (ADM_HITS.size > 20000) ADM_HITS.clear();
+  return list.length > maxPerMin;
+}
+
+// Runs a route, then records the admin action when it succeeded (never blocks or breaks the answer).
+async function admAudited(env, ctx, admin, action, targetId, pending) {
+  const res = await pending;
+  if (res && res.status < 400) {
+    const job = writeAudit(env, admin.label, action, targetId, { via: admin.via || "cookie" }).catch(() => {});
+    if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(job);
+    else await job;
+  }
+  return res;
+}
+
+// RFC 6238 TOTP (SHA-1, 6 digits, 30 s) — enabled only when ADMIN_TOTP_SECRET holds a base32 secret (16+ chars).
+function adminTotpSecret(env) {
+  const s = String((env && env.ADMIN_TOTP_SECRET) || "").replace(/[\s=-]/g, "").toUpperCase();
+  return /^[A-Z2-7]{16,128}$/.test(s) ? s : "";
+}
+function base32ToBytes(s) {
+  const A = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+  let bits = 0, val = 0;
+  const out = [];
+  for (const ch of s) {
+    val = (val << 5) | A.indexOf(ch);
+    bits += 5;
+    if (bits >= 8) {
+      out.push((val >>> (bits - 8)) & 255);
+      bits -= 8;
+    }
+  }
+  return new Uint8Array(out);
+}
+async function totpAt(secretB32, step) {
+  const key = await crypto.subtle.importKey("raw", base32ToBytes(secretB32), { name: "HMAC", hash: "SHA-1" }, false, ["sign"]);
+  const msg = new Uint8Array(8);
+  let x = step;
+  for (let i = 7; i >= 0; i--) {
+    msg[i] = x & 255;
+    x = Math.floor(x / 256);
+  }
+  const h = new Uint8Array(await crypto.subtle.sign("HMAC", key, msg));
+  const o = h[h.length - 1] & 15;
+  const bin = ((h[o] & 127) << 24) | (h[o + 1] << 16) | (h[o + 2] << 8) | h[o + 3];
+  return String(bin % 1000000).padStart(6, "0");
+}
+// → the matched time step, or -1. Accepts the previous / next step for clock drift.
+async function verifyTotpCode(secretB32, code, nowMs = Date.now()) {
+  const c = String(code || "").replace(/[\s-]/g, "").replace(/[۰-۹]/g, (d) => String("۰۱۲۳۴۵۶۷۸۹".indexOf(d)));
+  if (!/^\d{6}$/.test(c)) return -1;
+  const step = Math.floor(nowMs / 30000);
+  for (const s of [step, step - 1, step + 1]) {
+    if (constantTimeEqual(await totpAt(secretB32, s), c)) return s;
+  }
+  return -1;
+}
+async function handleTotpVerify(request, env, admin) {
+  const secretB32 = adminTotpSecret(env);
+  if (!secretB32) return J({ ok: true, totp: false });
+  if (admIpLimited(request, `totp:${admin.id}`, 5)) return jsonErr("تلاش زیاد بود؛ یک دقیقه بعد دوباره کد را بزنید.", 429);
+  const failKey = `adm_totp_fail:${admin.id}`;
+  let fails = [];
+  try {
+    fails = JSON.parse((await kvGet(env, failKey)) || "[]").filter((t) => Date.now() - t < 900_000);
+  } catch {}
+  if (fails.length >= 8) return jsonErr("تلاش‌های ناموفق زیاد بود؛ ۱۵ دقیقه بعد دوباره امتحان کنید.", 429);
+  const parsed = await readJsonBounded(request, 1024);
+  if (!parsed.ok) return jsonErr(parsed.error, parsed.status);
+  const step = await verifyTotpCode(secretB32, parsed.data?.code);
+  const usedKey = `adm_totp_used:${admin.id}:${step}`;
+  if (step < 0 || (await kvGet(env, usedKey).catch(() => null))) {
+    fails.push(Date.now());
+    await kvSet(env, failKey, JSON.stringify(fails)).catch(() => {});
+    await writeAudit(env, admin.label, "admin_totp_fail", admin.id, {}).catch(() => {});
+    return jsonErr("کد تأیید درست نیست یا قبلاً استفاده شده.", 401);
+  }
+  await kvSet(env, usedKey, "1").catch(() => {}); // a code is good for one sign-in only
+  const nowSec = Math.floor(Date.now() / 1000);
+  const exp = Math.min(Number(admin.exp) || nowSec + SESSION_TTL_SEC, nowSec + SESSION_TTL_SEC);
+  const sessionToken = await signToken(env.ADMIN_SESSION_SECRET, { k: "admin_sess", u: admin.id, e: exp, m: 1 });
+  await writeAudit(env, admin.label, "admin_totp_ok", admin.id, {}).catch(() => {});
+  return new Response(JSON.stringify({ ok: true, session_token: sessionToken, expires_in: exp - nowSec }), {
+    status: 200,
+    headers: { "Content-Type": "application/json", "Cache-Control": "no-store", "Set-Cookie": buildAdminCookie(sessionToken, Math.max(60, exp - nowSec)) },
+  });
+}
+
 const UNAUTH_HTML = `<!doctype html><html lang="fa" dir="rtl"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>میز مدیریت کاسپیر</title><style>:root{color-scheme:light dark}body{margin:0;min-height:100vh;display:grid;place-items:center;background:#F5F5F7;color:#1D1D1F;font:15px/1.8 system-ui,-apple-system,Tahoma,sans-serif;padding:24px;text-align:center}.c{max-width:420px;background:#FFFFFF;border:1px solid rgba(0,0,0,.08);border-radius:22px;padding:24px;box-shadow:0 16px 36px -14px rgba(0,0,0,.10)}p{margin:0;color:#6E6E73}code{color:#0071E3;font-weight:700}@media(prefers-color-scheme:dark){body{background:#0A0B0E;color:#F5F5F7}.c{background:#16181D;border-color:rgba(255,255,255,.10)}p{color:#9A9CA6}code{color:#2997FF}}</style><body><div class="c"><h1 style="margin:0 0 8px;font-size:18px">میز مدیریت کاسپیر</h1><p>برای ورود امن، در ربات تلگرام دستور <code>/panel</code> را بفرستید و از دکمه پنل یا لینک امن وارد شوید.</p></div></body></html>`;
 
 const HTML = String.raw`<!doctype html>
@@ -3162,6 +3289,11 @@ details{margin:8px 0}summary{cursor:pointer;color:var(--mu)}
    <input id="ag-token" dir="ltr" class="mono" placeholder="https://.../login?t=... یا توکن">
    <button id="ag-token-btn" style="margin-top:8px;width:100%">ورود با لینک یا توکن</button>
   </div>
+  <div id="ag-totp" hidden style="margin-top:14px;padding-top:12px;border-top:1px solid var(--ln);text-align:right">
+   <label for="ag-totp-code" class="mu" style="display:block;margin-bottom:6px">کد ۶ رقمی برنامهٔ احراز هویت (تأیید دومرحله‌ای):</label>
+   <input id="ag-totp-code" dir="ltr" class="mono" inputmode="numeric" autocomplete="one-time-code" maxlength="8" placeholder="123456">
+   <button id="ag-totp-btn" class="p" style="margin-top:8px;width:100%">تأیید کد</button>
+  </div>
  </div>
 </div>
 
@@ -3271,7 +3403,7 @@ details{margin:8px 0}summary{cursor:pointer;color:var(--mu)}
   <div class="stat"><b id="s3">–</b><span>احراز در ۱۴ روز اخیر</span></div>
   <div class="stat"><b id="s4">–</b><span>ورودی با دعوت</span></div>
  </div>
- <div class="card"><h2>روند احراز و پذیرش</h2><div id="fun"></div><h3>۱۴ روز گذشته</h3><div class="spark" id="sp"></div></div>
+ <div class="card"><h2>روند احراز و پذیرش</h2><div id="fun"></div><h3>۱۴ روز گذشته</h3><div class="spark" id="sp"></div><p class="mu" id="infra-stats"></p></div>
 
  <div class="card">
   <div class="row" style="justify-content:space-between">
@@ -3447,6 +3579,31 @@ function loginWithManualToken(raw){
  }).catch(function(e){fail(e);return false});
 }
 
+var totpWait=null;
+function askTotp(){
+ if(totpWait)return totpWait.p;
+ var w={};w.p=new Promise(function(res){w.res=res});totpWait=w;
+ $("#ag-title").textContent="تأیید دومرحله‌ای";
+ $("#ag-msg").textContent="برای ادامه، کد ۶ رقمی برنامهٔ احراز هویت را وارد کنید.";
+ $("#ag-retry").hidden=true;$("#ag-totp").hidden=false;$("#auth-gate").hidden=false;
+ setTimeout(function(){try{$("#ag-totp-code").focus()}catch(e){}},50);
+ return w.p;
+}
+function submitTotp(){
+ var code=($("#ag-totp-code").value||"").trim();
+ if(!code){toast("کد را وارد کنید.",true);return}
+ var b=$("#ag-totp-btn");b.disabled=true;
+ fetch("/api/auth/totp",{method:"POST",headers:authHeaders({"Content-Type":"application/json"}),body:JSON.stringify({code:code})}).then(function(r){
+  return r.json().catch(function(){return{}}).then(function(d){
+   b.disabled=false;
+   if(!r.ok){toast(d.error||"کد درست نیست.",true);return}
+   if(d.session_token)authToken=d.session_token;
+   $("#ag-totp-code").value="";$("#ag-totp").hidden=true;$("#auth-gate").hidden=true;
+   var w=totpWait;totpWait=null;if(w)w.res(true);
+  });
+ }).catch(function(e){b.disabled=false;fail(e)});
+}
+
 var viewCtrls={},admSwrMem={};
 function nextSignal(k){
  try{if(viewCtrls[k])viewCtrls[k].abort()}catch(e){}
@@ -3487,6 +3644,12 @@ function api(p,o,retried){
    });
   }
   return r.json().catch(function(){return{}}).then(function(j){
+   if(r.status===403&&j.totp_required&&!retried){
+    return askTotp().then(function(ok){
+     if(ok)return api(p,o,true);
+     throw new Error(j.error||"کد تأیید دومرحله‌ای لازم است.");
+    });
+   }
    if(!r.ok)throw new Error(j.error||("خطا "+r.status));
    $("#auth-gate").hidden=true;
    return j;
@@ -3953,6 +4116,7 @@ function renderStats(d){
  var dl=d.daily||[],sum=0,m=1;dl.forEach(function(x){sum+=x.n;m=Math.max(m,x.n)});$("#s3").textContent=fa(sum);
  var f=$("#fun");f.textContent="";FUN.forEach(function(k){var r=el("div","fun"),bar=el("div","bar"),i=el("i");i.style.width=((b[k]||0)/mx*100)+"%";if(k==="declined")i.style.background="var(--bad)";bar.appendChild(i);r.appendChild(el("span","",L[k]));r.appendChild(bar);r.appendChild(el("b","",fa(b[k])));f.appendChild(r)});
  var s=$("#sp");s.textContent="";dl.forEach(function(x){var i=el("i");i.style.height=(x.n/m*100)+"%";i.title=fd(x.d)+": "+x.n;s.appendChild(i)});
+ var inf=$("#infra-stats");if(inf){var I=d.infra;inf.textContent=I?("خطاهای مرورگر پلتفرم امروز: "+fa(I.client_errors_today||0)+" · ۷ روز: "+fa(I.client_errors_7d||0)+" · انواع: "+fa(I.client_error_kinds||0)+(I.db_mb!=null?" · حجم پایگاه داده: "+fa(I.db_mb)+" مگابایت":"")+(I.requests_today!=null?" · درخواست‌های امروز: "+fa(I.requests_today):"")+(I.ai_today!=null?" · فراخوانی هوش مصنوعی امروز: "+fa(I.ai_today):"")):""}
 }
 function stats(){
  var cached=admSwrRead("stats");
@@ -4029,6 +4193,8 @@ function activeTab(){
  var h=raw.replace(/[^a-z]/g,"")||"curation";
  return $("#v-"+h)?h:"curation";
 }
+$("#ag-totp-btn").onclick=submitTotp;
+$("#ag-totp-code").addEventListener("keydown",function(e){if(e.key==="Enter")submitTotp()});
 $("#ag-retry").onclick=function(){tryTelegramLogin().then(function(ok){if(ok)go(activeTab())})};
 $("#ag-token-btn").onclick=function(){var b=this;b.disabled=true;loginWithManualToken($("#ag-token").value).then(function(ok){b.disabled=false;if(ok)go(activeTab())})};
 addEventListener("hashchange",function(){var h=activeTab();if($("#v-"+h)&&$("#v-"+h).hidden)go(h)});
@@ -4090,7 +4256,13 @@ chips();
 
 const BCX_BATCH = 20;
 const BCX_LEASE_MS = 90_000;
-const BCX_MAX_ATTEMPTS = 4;
+const BCX_MAX_ATTEMPTS = 6; // transient errors: 15 s, 30 s, 1, 2, 4 min (+ jitter) ≈ 8 min of outage survived
+// Exponential backoff for a transient failure (attempt a = 1, 2, …), capped at 10 minutes, ±20 % jitter so a recovered
+// Telegram is not hit by every leased row in the same second.
+function bcxBackoffMs(a, rnd = Math.random()) {
+  const base = Math.min(600_000, 15_000 * Math.pow(2, Math.max(0, a - 1)));
+  return Math.round(base * (0.8 + 0.4 * rnd));
+}
 const BCX_WAVE = 6;
 const BCX_FIELDS = "id,telegram_user_id,first_name,lang,error";
 
@@ -4271,10 +4443,10 @@ async function bcxRunBatch(env, io, opts = {}) {
     );
   }
 
-  const tasks = [];
+  const tasks = []; // thunks: each write can be run again
   const nowIso = new Date().toISOString();
   if (res.sent.length) {
-    tasks.push(
+    tasks.push(() =>
       io.db(env, `casper_broadcast_targets?id=in.(${res.sent.join(",")})`, {
         method: "PATCH",
         headers: { Prefer: "return=minimal" },
@@ -4283,7 +4455,7 @@ async function bcxRunBatch(env, io, opts = {}) {
     );
   }
   for (const [desc, ids] of res.blocked) {
-    tasks.push(
+    tasks.push(() =>
       io.db(env, `casper_broadcast_targets?id=in.(${ids.join(",")})`, {
         method: "PATCH",
         headers: { Prefer: "return=minimal" },
@@ -4292,7 +4464,7 @@ async function bcxRunBatch(env, io, opts = {}) {
     );
   }
   for (const [desc, ids] of res.failed) {
-    tasks.push(
+    tasks.push(() =>
       io.db(env, `casper_broadcast_targets?id=in.(${ids.join(",")})`, {
         method: "PATCH",
         headers: { Prefer: "return=minimal" },
@@ -4303,7 +4475,7 @@ async function bcxRunBatch(env, io, opts = {}) {
   if (res.later.length) {
     // 429: keep them pending, leased until Telegram allows sending again.
     const until = Math.max(pauseUntil, Date.now() + 1000);
-    tasks.push(
+    tasks.push(() =>
       io.db(env, `casper_broadcast_targets?id=in.(${res.later.map((t) => t.id).join(",")})&status=eq.pending`, {
         method: "PATCH",
         headers: { Prefer: "return=minimal" },
@@ -4319,16 +4491,25 @@ async function bcxRunBatch(env, io, opts = {}) {
       byAttempt.get(a).push(t.id);
     }
     for (const [a, ids] of byAttempt) {
-      tasks.push(
+      tasks.push(() =>
         io.db(env, `casper_broadcast_targets?id=in.(${ids.join(",")})&status=eq.pending`, {
           method: "PATCH",
           headers: { Prefer: "return=minimal" },
-          body: JSON.stringify({ error: bcxLease(Date.now() + 15_000 * a, who, a) }),
+          body: JSON.stringify({ error: bcxLease(Date.now() + bcxBackoffMs(a), who, a) }),
         })
       );
     }
   }
-  const settled = await Promise.allSettled(tasks);
+  // Every result write is tried twice: a "sent" mark that never lands would let the lease expire and the row be sent again,
+  // a lost "pending" lease would let it be retried too early. Writes are idempotent (same PATCH), so a retry is safe.
+  const settled = await Promise.allSettled(
+    tasks.map((run) =>
+      run().catch(async () => {
+        await new Promise((r) => setTimeout(r, 300));
+        return run();
+      })
+    )
+  );
   if (settled.some((s) => s.status === "rejected")) out.writeError = true;
 
   out.sent = res.sent.length;

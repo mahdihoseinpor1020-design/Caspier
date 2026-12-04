@@ -76,7 +76,7 @@ async function geminiError(r) {
   return 'provider_' + r.status;
 }
 const geminiKey = (env) => env.GEMINI_API_KEY || env.AI_API_KEY || '';
-const geminiModel = (env) => env.AI_MODEL || 'gemini-flash-latest';
+const geminiModel = (env) => textModel(env);
 const geminiUrl = (env, model) => 'https://generativelanguage.googleapis.com/v1beta/models/' + encodeURIComponent(model) + ':generateContent';
 const geminiText = (j) => (j && j.candidates && j.candidates[0] && j.candidates[0].content && Array.isArray(j.candidates[0].content.parts)
   ? j.candidates[0].content.parts.map((x) => x.text || '').join('') : '');

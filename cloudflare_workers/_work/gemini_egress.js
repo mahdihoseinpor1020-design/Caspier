@@ -82,6 +82,10 @@ function geminiRaceSignal(p, signal) {
   });
 }
 
+// The default text model when AI_MODEL is not set: a STABLE model, not the "gemini-flash-latest" alias (often overloaded).
+// AI_MODEL (Cloudflare variable) still overrides it; the fallback chain below is unchanged.
+const GEMINI_DEFAULT_TEXT_MODEL = "gemini-3.6-flash";
+const geminiTextModel = (env) => String((env && env.AI_MODEL) || "").trim() || GEMINI_DEFAULT_TEXT_MODEL;
 // Current text models (Dec 2026; 2.0 is shut down, 2.5-flash is retired). Order: stable flash, fast lite, newest, older lite.
 const GEMINI_FALLBACK_MODELS = ["gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-4-hydrogen", "gemini-3.1-flash-lite"];
 const GEMINI_TTS_FALLBACK = "gemini-3.8-flash-lite-tts";
@@ -203,6 +207,7 @@ async function geminiFetchChain(env, url, init = {}, direct = (u, i) => fetch(u,
 
 // One attempt through the egress object (or direct when it is off / refuses / is unreachable).
 async function geminiFetchOnce(env, url, init = {}, direct = (u, i) => fetch(u, i)) {
+  if (typeof infraCount === "function") infraCount("bot.ai");
   let u;
   try {
     u = new URL(String(url));
@@ -443,7 +448,7 @@ async function handleGeminiProbe(request, env) {
   if (geminiProbeHits.length >= 3) return J({ ok: false, error: "rate_limited" }, 429);
   geminiProbeHits.push(now);
   const key = String(env.GEMINI_API_KEY || env.AI_API_KEY || "").trim();
-  const model = env.AI_MODEL || "gemini-flash-latest";
+  const model = geminiTextModel(env);
   const base = { worker_colo: String(request?.cf?.colo || ""), egress: geminiEgressOn(env) ? GEMINI_EGRESS_HINT : "direct", model_configured: model };
   if (key.length < 10) return J({ ok: false, ...base, error: "no_key" });
   const t0 = Date.now();

@@ -12,6 +12,13 @@ $P -d ks_all -v ON_ERROR_STOP=1 -f "$PWD/db/ALL.sql" >/dev/null
 LEARN="$PWD/../../cloudflare_workers/RUN_THIS_LEARNING_IN_SUPABASE.sql"   # the learning core goes on top of the platform file, and must also apply twice
 $P -d ks_all -v ON_ERROR_STOP=1 -f "$LEARN" >/dev/null
 $P -d ks_all -v ON_ERROR_STOP=1 -f "$LEARN" >/dev/null
+CUR="$PWD/../../cloudflare_workers/RUN_THIS_CURRICULUM_IN_SUPABASE.sql"   # the curriculum goes on top of both, and must also apply twice
+$P -d ks_all -v ON_ERROR_STOP=1 -f "$CUR" >/dev/null
+$P -d ks_all -v ON_ERROR_STOP=1 -f "$CUR" >/dev/null
+CB=$($P -d ks_all -At -c "select count(*) from public.cur_books")
+[ "$CB" = "$(node -e "console.log(require('./data/curriculum/summary.json').books)")" ] || { echo "curriculum seed: wrong book count $CB"; exit 1; }
+CL=$($P -d ks_all -At -c "select count(*) from public.cur_chapters where legacy")
+[ "$CL" = "66" ] || { echo "curriculum seed: expected the 66 Tajrobi topics as legacy chapters, got $CL"; exit 1; }
 S=$($P -d ks_all -At -c "select count(*) from public.learn_questions where source='seed' and validated")
 [ "$S" = "33" ] || { echo "learning seed: expected 33 validated seed questions, got $S"; exit 1; }
 Q="select string_agg(p.oid::regprocedure::text || ':' || coalesce(array_to_string(p.proacl,','),''), E'\n' order by p.oid::regprocedure::text) from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname='public' and p.prokind='f' and p.proname not like 'casper\_%'"   # casper_* = the live bot's own functions (loaded next to the platform in ks_test)
@@ -21,4 +28,4 @@ N=$($P -d ks_all -At -c "select count(*) from pg_proc p join pg_namespace n on n
 [ "$N" = "0" ] || { echo "anon can execute $N public functions"; exit 1; }
 T=$($P -d ks_all -At -c "select count(*) from pg_tables where schemaname='public' and not rowsecurity")
 [ "$T" = "0" ] || { echo "$T public tables without row level security"; exit 1; }
-echo "ALL.sql + RUN_THIS_LEARNING OK: apply twice, same functions and grants as the numbered files, anon executes nothing, RLS on every table"
+echo "ALL.sql + RUN_THIS_LEARNING + RUN_THIS_CURRICULUM OK: apply twice, same functions and grants as the numbered files, anon executes nothing, RLS on every table"
