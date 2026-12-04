@@ -1850,6 +1850,7 @@ async function egressSign(env, path, body, nowS = Math.floor(Date.now() / 1000))
 /* current text models (Dec 2026; 2.0 is shut down, 2.5-flash is retired) */
 const EGRESS_FALLBACK_MODELS = ['gemini-3.6-flash', 'gemini-3.5-flash-lite', 'gemini-4-hydrogen', 'gemini-3.1-flash-lite'];
 const EGRESS_TTS_FALLBACK = 'gemini-3.8-flash-lite-tts';
+const EGRESS_FIRST_TRY_MS = 7000;
 /* statuses that move on to the next model: 404 (model gone) and overload/quota/server errors */
 const EGRESS_NEXT_MODEL_STATUS = new Set([404, 429, 500, 502, 503, 504]);
 const egressModelSwap = new Map();                    /* requested model → fallback that answered (per isolate) */
@@ -1926,7 +1927,10 @@ async function geminiFetchChain(env, fetchImpl, url, init = {}) {
   let res;
   let gone404 = false;
   for (let i = 0; i < chain.length; i++) {
-    res = await egressOnce(env, fetchImpl, m[1] + encodeURIComponent(chain[i]) + m[3], init);
+    const attempt = egressOnce(env, fetchImpl, m[1] + encodeURIComponent(chain[i]) + m[3], init);
+    /* the configured model (often an overloaded alias) may hang: after EGRESS_FIRST_TRY_MS move on to the next model */
+    res = i === 0 && chain.length > 1 ? await Promise.race([attempt, new Promise((r) => setTimeout(() => r(null), EGRESS_FIRST_TRY_MS))]) : await attempt;
+    if (res === null) { attempt.catch(() => {}); console.log(JSON.stringify({ evt: 'gemini_model_slow', model: chain[i].slice(0, 60), next: chain[i + 1] })); continue; }
     try { egressUsedModel.set(res, chain[i]); } catch (e) { /* non-object mock */ }
     if (!EGRESS_NEXT_MODEL_STATUS.has(res.status) || i === chain.length - 1) { if (res.ok && chain[i] !== asked && gone404) egressModelSwap.set(asked, chain[i]); return res; }
     if (res.status === 404) gone404 = true;

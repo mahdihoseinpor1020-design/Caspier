@@ -7903,6 +7903,7 @@ function geminiRaceSignal(p, signal) {
 // Current text models (Dec 2026; 2.0 is shut down, 2.5-flash is retired). Order: stable flash, fast lite, newest, older lite.
 const GEMINI_FALLBACK_MODELS = ["gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-4-hydrogen", "gemini-3.1-flash-lite"];
 const GEMINI_TTS_FALLBACK = "gemini-3.8-flash-lite-tts";
+const GEMINI_FIRST_TRY_MS = 7000;
 // Statuses that move on to the next model: 404 (model gone) and overload/quota/server errors.
 const GEMINI_NEXT_MODEL_STATUS = new Set([404, 429, 500, 502, 503, 504]);
 const geminiModelSwap = new Map(); // requested model → fallback that answered (per isolate)
@@ -7998,7 +7999,14 @@ async function geminiFetchChain(env, url, init = {}, direct = (u, i) => fetch(u,
   let res;
   let gone404 = false;
   for (let i = 0; i < chain.length; i++) {
-    res = await geminiFetchOnce(env, m[1] + encodeURIComponent(chain[i]) + m[3], init, direct);
+    const attempt = geminiFetchOnce(env, m[1] + encodeURIComponent(chain[i]) + m[3], init, direct);
+    // the configured model (often an overloaded alias) may hang: after GEMINI_FIRST_TRY_MS move on to the next model
+    res = i === 0 && chain.length > 1 ? await Promise.race([attempt, new Promise((r) => setTimeout(() => r(null), GEMINI_FIRST_TRY_MS))]) : await attempt;
+    if (res === null) {
+      attempt.catch(() => {});
+      console.log(JSON.stringify({ evt: "gemini_model_slow", model: chain[i].slice(0, 60), next: chain[i + 1] }));
+      continue;
+    }
     geminiUsedModel.set(res, chain[i]);
     if (!GEMINI_NEXT_MODEL_STATUS.has(res.status) || i === chain.length - 1) {
       if (res.ok && chain[i] !== asked && gone404) geminiModelSwap.set(asked, chain[i]);
