@@ -23,7 +23,7 @@ const PRO_MSG = {
   platform_off: "🎓 اتصال حساب به پلتفرم یادگیری هنوز آماده نیست؛ کمی بعد دوباره امتحان کن.",
   gone: "این سؤال منقضی شده یا مال این حساب نیست؛ سؤال بعدی را بیاور.",
   busy: "سرور لحظه‌ای شلوغ بود؛ دوباره امتحان کن.",
-  expired_btn: "این دکمه دیگر معتبر نیست؛ /menu را بزنید.",
+  expired_btn: "این دکمه دیگه معتبر نیست؛ /menu رو بزن.",
 };
 const AI_MSG = {
   ai_disabled: "پاسخ‌گوی هوشمند فعلاً خاموش است یا کلید آن تنظیم نشده. کمی بعد دوباره امتحان کن.",
@@ -267,7 +267,7 @@ async function syncMenuButton(env, chatId, access, ctx) {
 async function proHome(env, chatId, messageId, uid, name, ctx, lead = "") {
   const { row, access } = await proAccess(env, uid);
   if (!row || row.status !== "verified") {
-    return showView(env, chatId, messageId, "🌱 برای شروع مسیر در کاسپیر، /start را بزنید.", null);
+    return showView(env, chatId, messageId, "🌱 برای شروع مسیرت تو کاسپیر، /start رو بزن.", null);
   }
   await syncMenuButton(env, chatId, access, ctx);
   const head = lead || `✨ ${greeting()}، ${name || nameOf({ first_name: row.first_name })}\n\n`;
@@ -280,7 +280,7 @@ async function proHome(env, chatId, messageId, uid, name, ctx, lead = "") {
     if (ctx?.waitUntil) ctx.waitUntil(inv);
   }
   const body = access.mainAppUnlocked
-    ? "🎓 دسترسی پلتفرم یادگیری شما فعال است.\nاز منوی زیر تمرین کن، آزمون بده یا هر سؤال درسی داری همین‌جا بنویس — دستیار هوشمند جواب می‌دهد (پیام صوتی هم قبول است)."
+    ? "🎓 دسترسی پلتفرم یادگیری‌ت فعاله.\nاز منوی زیر تمرین کن، آزمون بده یا هر سؤال درسی داری همین‌جا بنویس — دستیار هوشمند جواب می‌ده (پیام صوتی هم قبوله)."
     : `🎯 وضعیت گزینش: ${stageLabelFa(row.screening_stage)}\nاز منوی زیر پرونده و نشان‌هایت را ببین یا با پشتیبانی در ارتباط باش.`;
   return showView(env, chatId, messageId, head + body, await proHomeMarkup(env, uid, row, access));
 }
@@ -1192,14 +1192,14 @@ async function sendPremiumInvoice(env, chatId, uid) {
   const c = premiumCfg(env);
   const r = await tgRaw(env, "sendInvoice", {
     chat_id: chatId,
-    title: `پرمیوم کاسپیر — ${c.days} روز`,
-    description: `دسترسی پرمیوم پلتفرم یادگیری کاسپیر برای ${c.days} روز (روی اشتراک فعلی اضافه می‌شود). شرایط: /terms`,
+    title: `پرمیوم کاسپیر — ${fa(c.days)} روز`,
+    description: `دسترسی پرمیوم پلتفرم یادگیری کاسپیر برای ${fa(c.days)} روز (روی اشتراک فعلیت اضافه می‌شه). شرایط: /terms`,
     payload: newPremiumPayload(env, uid),
     provider_token: "",
     currency: "XTR",
-    prices: [{ label: `پرمیوم ${c.days} روزه`, amount: c.price }],
+    prices: [{ label: `پرمیوم ${fa(c.days)} روزه`, amount: c.price }],
   });
-  if (!r.ok) return sendMessage(env, chatId, "ساخت صورتحساب انجام نشد. کمی بعد دوباره امتحان کنید.");
+  if (!r.ok) return sendMessage(env, chatId, "ساخت صورتحساب انجام نشد. یه کم بعد دوباره امتحان کن.");
   return r.result;
 }
 
@@ -1278,7 +1278,7 @@ async function handleProCallback(cb, env, ctx) {
       return proHome(env, chatId, mid, uid, nameOf(cb.from), ctx);
     case "st": {
       const u = await dbGetUser(env, uid);
-      return u?.status === "verified" ? sendStatusCard(env, chatId, u, ctx) : sendMessage(env, chatId, "🌱 ابتدا با دستور /start حساب خود را ثبت کنید.");
+      return u?.status === "verified" ? sendStatusCard(env, chatId, u, ctx) : sendMessage(env, chatId, "🌱 اول با /start حسابت رو ثبت کن.");
     }
     case "md": {
       const u = await dbGetUser(env, uid);
@@ -1373,7 +1373,7 @@ async function handleInlineQuery(q, env) {
 // Bot profile: commands per scope, descriptions, default menu button.
 // Applied once per version from the cron watchdog, or on demand from the admin panel.
 // ---------------------------------------------------------------------------
-const BOT_PROFILE_VERSION = "coach-2026-12-03a";
+const BOT_PROFILE_VERSION = "coach-2026-12-03a-fb";
 const BOT_COMMANDS = [
   { command: "start", description: "شروع و منوی اصلی کاسپیر" },
   { command: "menu", description: "منوی اصلی" },
@@ -1388,6 +1388,7 @@ const BOT_COMMANDS = [
   { command: "medals", description: "نشان‌های من" },
   { command: "invite", description: "دعوت دوستان" },
   { command: "support", description: "پیام به پشتیبانی" },
+  { command: "feedback", description: "نظر و پیشنهادت رو بفرست" },
   { command: "help", description: "راهنمای ربات" },
   { command: "paysupport", description: "پشتیبانی پرداخت" },
   { command: "terms", description: "شرایط خرید" },
@@ -1398,12 +1399,13 @@ const BOT_ADMIN_COMMANDS = [
   { command: "selftest", description: "تست کامل گزینش با حساب خودم" },
   { command: "refund", description: "بازگشت وجه ستاره (charge_id)" },
   { command: "coachadmin", description: "آمار و کنترل مربی" },
+  { command: "feedbacks", description: "۱۰ بازخورد آخر کاربران" },
 ];
 const BOT_SHORT_DESCRIPTION = "کاسپیر · تمرین، آزمون و دستیار هوشمند کنکور تجربی — ورود گزینشی";
 const BOT_DESCRIPTION =
-  "🌿 به کاسپیر خوش آمدید.\n\n" +
-  "🎯 پذیرش گزینشی و محدود است. پس از پذیرش، داخل همین ربات تمرین می‌کنید، آزمون کوتاه می‌دهید و از دستیار هوشمند درسی (متنی و صوتی) کمک می‌گیرید؛ پیشرفت شما با پلتفرم یادگیری کاسپیر یکی است.\n\n" +
-  "برای شروع /start را بزنید.";
+  "🌿 به کاسپیر خوش اومدی.\n\n" +
+  "🎯 پذیرش گزینشی و محدوده. بعد از پذیرش، همین‌جا تو ربات تمرین می‌کنی، آزمون کوتاه می‌دی و از دستیار هوشمند درسی (متنی و صوتی) کمک می‌گیری؛ پیشرفتت با پلتفرم یادگیری کاسپیر یکیه.\n\n" +
+  "برای شروع /start رو بزن.";
 
 async function applyBotProfile(env, force = false) {
   if (!env.TELEGRAM_BOT_TOKEN) return { ok: false, reason: "no_token" };

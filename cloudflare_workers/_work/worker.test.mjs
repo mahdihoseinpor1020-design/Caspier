@@ -1621,7 +1621,7 @@ test("Expanded Telegram Bot commands (/medals, /rules, /help, /note, /notes, fre
     await sendCmd("/support سلام، یک پرسش درباره زمان انتشار نسخه جدید دارم.");
     await drainWaitTasks();
     assert.ok(relayMessages.some((r) => String(r.body || "").includes("زمان انتشار")));
-    assert.ok(sentMessages.some((m) => String(m.text || "").includes("در رله مستقیم مدیریت ثبت و ارسال شد")));
+    assert.ok(sentMessages.some((m) => String(m.text || "").includes("پیامت برای تیم کاسپیر ثبت شد")));
 
     await sendCmd("/stop");
     assert.ok(

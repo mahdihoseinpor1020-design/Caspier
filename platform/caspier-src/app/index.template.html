@@ -1162,8 +1162,9 @@ html[data-density="roomy"]  { --sp-mul:1.26; --lh-body:1.85; }
 html[data-radius="soft"]  { --r-mul:.62; }
 html[data-radius="square"]{ --r-mul:.16; }
 
-html[data-font="system"]{ --font-body:system-ui; }
-html[data-font="serif"] { --font-body:'Vazir Serif', 'Noto Naskh Arabic', Georgia; }
+html[data-font="system"]{ --font-body:system-ui, 'Vazirmatn'; }
+/* serif = the bundled Persian reading face (the fonts named here before were never shipped: Latin Georgia + system Arabic mixed) */
+html[data-font="serif"] { --font-body:'CaspierReading', 'Vazirmatn'; }
 
 html[data-lh="tight"]{ --lh-body:1.55; }
 html[data-lh="loose"]{ --lh-body:2.0; }
@@ -2177,10 +2178,9 @@ details.q-why > summary:focus-visible{outline:2px solid var(--accent); outline-o
                 <div class="mode-text"><div class="mode-title">حالت المپیاد</div><div class="mode-desc">استدلال عمیق و مسائل چندمرحله‌ای</div></div>
                 <div class="lock-badge">پرمیوم</div>
               </div>
-              <div class="mode-card" data-on-click="openPremium('exam')">
+              <div class="mode-card" id="examSimCard" data-on-click="tryExamSim()">
                 <div class="mode-icon"><svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 3"/></svg></div>
                 <div class="mode-text"><div class="mode-title">شبیه‌سازی آزمون</div><div class="mode-desc">محیط زمان‌دار و واقعی</div></div>
-                <div class="lock-badge">پرمیوم</div>
               </div>
             </div>
           </section>

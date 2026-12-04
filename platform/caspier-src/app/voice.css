@@ -3,7 +3,7 @@ html.cvl-open, html.cvl-open body{overflow:hidden;}
 .cvl{position:fixed; inset:0; z-index:2147483000; display:flex; flex-direction:column; align-items:center; gap:12px;
   padding:max(14px,env(safe-area-inset-top)) 18px max(18px,env(safe-area-inset-bottom));
   background:radial-gradient(120% 80% at 50% 30%, #18213a 0%, #0b0f1c 60%, #06080f 100%); color:#eef2ff;
-  font-family:Vazirmatn, system-ui, sans-serif; direction:rtl; text-align:center;}
+  font-family:var(--font-body, 'Vazirmatn'), system-ui, sans-serif; direction:rtl; text-align:center;}
 .cvl-top{width:100%; max-width:560px; display:flex; justify-content:space-between; align-items:center; font-size:15px; opacity:.9;}
 .cvl-brand{letter-spacing:.02em;}
 .cvl-clock{font-variant-numeric:tabular-nums; opacity:.75;}
