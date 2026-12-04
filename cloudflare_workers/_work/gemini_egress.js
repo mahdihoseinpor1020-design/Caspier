@@ -82,7 +82,9 @@ function geminiRaceSignal(p, signal) {
   });
 }
 
-const GEMINI_FALLBACK_MODELS = ["gemini-2.5-flash", "gemini-2.0-flash"];
+const GEMINI_FALLBACK_MODELS = ["gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash"];
+// Statuses that move on to the next model: 404 (model gone) and overload/quota/server errors.
+const GEMINI_NEXT_MODEL_STATUS = new Set([404, 429, 500, 502, 503, 504]);
 const geminiModelSwap = new Map(); // requested model → fallback that answered (per isolate)
 const geminiUsedModel = new WeakMap(); // Response → model that produced it
 const GEMINI_URL_RE = /^(https:\/\/generativelanguage\.googleapis\.com\/v1beta\/models\/)([^/:?]+)(:(?:generateContent|streamGenerateContent)(?:\?.*)?)$/;
@@ -174,14 +176,16 @@ async function geminiFetchChain(env, url, init = {}, direct = (u, i) => fetch(u,
   const first = geminiModelSwap.get(asked) || asked;
   const chain = /tts|image|embed|audio/i.test(asked) ? [asked] : [first, ...GEMINI_FALLBACK_MODELS.filter((x) => x !== first)];
   let res;
+  let gone404 = false;
   for (let i = 0; i < chain.length; i++) {
     res = await geminiFetchOnce(env, m[1] + encodeURIComponent(chain[i]) + m[3], init, direct);
     geminiUsedModel.set(res, chain[i]);
-    if (res.status !== 404 || i === chain.length - 1) {
-      if (res.ok && chain[i] !== asked) geminiModelSwap.set(asked, chain[i]);
+    if (!GEMINI_NEXT_MODEL_STATUS.has(res.status) || i === chain.length - 1) {
+      if (res.ok && chain[i] !== asked && gone404) geminiModelSwap.set(asked, chain[i]);
       return res;
     }
-    console.log(JSON.stringify({ evt: "gemini_model_404", model: chain[i].slice(0, 60), next: chain[i + 1] }));
+    if (res.status === 404) gone404 = true;
+    console.log(JSON.stringify({ evt: res.status === 404 ? "gemini_model_404" : "gemini_model_busy", http: res.status, model: chain[i].slice(0, 60), next: chain[i + 1] }));
     if (chain[i] === first && first !== asked) geminiModelSwap.delete(asked);
   }
   return res;

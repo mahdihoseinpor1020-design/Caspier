@@ -1847,7 +1847,9 @@ async function egressSign(env, path, body, nowS = Math.floor(Date.now() / 1000))
   return { 'x-caspier-egress-ts': ts, 'x-caspier-egress-nonce': nonce, 'x-caspier-egress-sig': sig };
 }
 
-const EGRESS_FALLBACK_MODELS = ['gemini-2.5-flash', 'gemini-2.0-flash'];
+const EGRESS_FALLBACK_MODELS = ['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.0-flash'];
+/* statuses that move on to the next model: 404 (model gone) and overload/quota/server errors */
+const EGRESS_NEXT_MODEL_STATUS = new Set([404, 429, 500, 502, 503, 504]);
 const egressModelSwap = new Map();                    /* requested model → fallback that answered (per isolate) */
 const egressUsedModel = new WeakMap();                /* Response → model that produced it */
 const EGRESS_URL = /^(https:\/\/generativelanguage\.googleapis\.com\/v1beta\/models\/)([^/:?]+)(:(?:generateContent|streamGenerateContent)(?:\?.*)?)$/;
@@ -1920,11 +1922,13 @@ async function geminiFetchChain(env, fetchImpl, url, init = {}) {
   const first = egressModelSwap.get(asked) || asked;
   const chain = /tts|image|embed|audio/i.test(asked) ? [asked] : [first].concat(EGRESS_FALLBACK_MODELS.filter((x) => x !== first));
   let res;
+  let gone404 = false;
   for (let i = 0; i < chain.length; i++) {
     res = await egressOnce(env, fetchImpl, m[1] + encodeURIComponent(chain[i]) + m[3], init);
     try { egressUsedModel.set(res, chain[i]); } catch (e) { /* non-object mock */ }
-    if (res.status !== 404 || i === chain.length - 1) { if (res.ok && chain[i] !== asked) egressModelSwap.set(asked, chain[i]); return res; }
-    console.log(JSON.stringify({ evt: 'gemini_model_404', model: chain[i].slice(0, 60), next: chain[i + 1] }));
+    if (!EGRESS_NEXT_MODEL_STATUS.has(res.status) || i === chain.length - 1) { if (res.ok && chain[i] !== asked && gone404) egressModelSwap.set(asked, chain[i]); return res; }
+    if (res.status === 404) gone404 = true;
+    console.log(JSON.stringify({ evt: res.status === 404 ? 'gemini_model_404' : 'gemini_model_busy', http: res.status, model: chain[i].slice(0, 60), next: chain[i + 1] }));
     if (chain[i] === first && first !== asked) egressModelSwap.delete(asked);
   }
   return res;

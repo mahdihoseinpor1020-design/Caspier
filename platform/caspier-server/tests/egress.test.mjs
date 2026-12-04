@@ -107,13 +107,25 @@ test('E5 model 404 → gemini-2.5-flash, then gemini-2.0-flash; TTS models are n
   const ns = fakeNs({ GEMINI_API_KEY: BOT_KEY }); googleSeen = [];
   const r = await geminiFetch({ GEMINI_EGRESS: ns }, directMock(), URL_OK.replace('gemini-flash-latest', 'gemini-old-alias'), init());
   assert.equal(r.status, 200); assert.match(await r.text(), /2\.0/);
-  assert.deepEqual(googleSeen.map((g) => g.url.split('/models/')[1].split(':')[0]), ['gemini-old-alias', 'gemini-2.5-flash', 'gemini-2.0-flash']);
+  assert.deepEqual(googleSeen.map((g) => g.url.split('/models/')[1].split(':')[0]), ['gemini-old-alias', 'gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.0-flash']);
   googleSeen = [];
   await geminiFetch({ GEMINI_EGRESS: ns }, directMock(), URL_OK.replace('gemini-flash-latest', 'gemini-old-alias'), init());
   assert.equal(googleSeen.length, 1, 'the working fallback is remembered');
   google = () => Response.json({ error: { code: 404, status: 'NOT_FOUND', message: 'nf' } }, { status: 404 }); googleSeen = [];
   const t = await geminiFetch({ GEMINI_EGRESS: ns }, directMock(), URL_OK.replace('gemini-flash-latest', 'gemini-2.5-flash-preview-tts'), init());
   assert.equal(t.status, 404); assert.equal(googleSeen.length, 1);
+  google = () => okJson('from-egress');
+});
+
+test('E5b overloaded model (503/429) moves on to the next model and is not remembered', async () => {
+  google = (u) => (u.pathname.includes('gemini-flash-latest') ? Response.json({ error: { code: 503, status: 'UNAVAILABLE', message: 'high demand' } }, { status: 503 }) : okJson('ok-fallback'));
+  const ns = fakeNs({ GEMINI_API_KEY: BOT_KEY }); googleSeen = [];
+  const r = await geminiFetch({ GEMINI_EGRESS: ns }, directMock(), URL_OK, init());
+  assert.equal(r.status, 200); assert.match(await r.text(), /ok-fallback/);
+  assert.deepEqual(googleSeen.map((g) => g.url.split('/models/')[1].split(':')[0]), ['gemini-flash-latest', 'gemini-2.5-flash']);
+  google = () => okJson('back'); googleSeen = [];
+  await geminiFetch({ GEMINI_EGRESS: ns }, directMock(), URL_OK, init());
+  assert.equal(googleSeen[0].url.split('/models/')[1].split(':')[0], 'gemini-flash-latest', 'busy is temporary: the configured model is tried first again');
   google = () => okJson('from-egress');
 });
 
