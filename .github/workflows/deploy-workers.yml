@@ -179,6 +179,7 @@ jobs:
           SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY || secrets.SUPABASE_KEY }}
           WEBHOOK_SECRET: ${{ secrets.WEBHOOK_SECRET }}
           ADMIN_SESSION_SECRET: ${{ secrets.ADMIN_SESSION_SECRET }}
+          ADMIN_TOTP_SECRET: ${{ secrets.ADMIN_TOTP_SECRET }}
           APP_SESSION_SECRET: ${{ secrets.APP_SESSION_SECRET }}
           CASPER_OTP_PEPPER: ${{ secrets.CASPER_OTP_PEPPER }}
           ADMIN_TELEGRAM_IDS: ${{ secrets.ADMIN_TELEGRAM_IDS }}
@@ -255,6 +256,8 @@ jobs:
           put_secret cloudflare_workers/3_admin_worker GITHUB_REPO "$GITHUB_REPOSITORY"
           put_secret cloudflare_workers/3_admin_worker REQUIRED_CHANNEL "@CaspierChannel"
           put_secret cloudflare_workers/3_admin_worker GEMINI_API_KEY "$GEMINI_API_KEY"
+          # optional admin second factor (TOTP, base32); only set when the repository secret exists
+          put_secret cloudflare_workers/3_admin_worker ADMIN_TOTP_SECRET "$ADMIN_TOTP_SECRET"
 
       - name: Bind the learning platform Worker to the Gemini US egress
         id: bind

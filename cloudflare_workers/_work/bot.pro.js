@@ -907,7 +907,7 @@ async function geminiVoiceCall(env, { system, mime, b64 }) {
   } catch {
     o = { transcript: "", answer: raw };
   }
-  return { ok: true, transcript: String(o?.transcript || "").slice(0, 1200), answer: brandSafe(String(o?.answer || "")).slice(0, 1800) };
+  return { ok: true, transcript: aiGuardOutput(String(o?.transcript || "").slice(0, 1200)), answer: aiGuardOutput(brandSafe(String(o?.answer || "")).slice(0, 1800), system) };
 }
 
 // ---------------------------------------------------------------------------
@@ -1131,14 +1131,22 @@ async function proAiMessage(env, ctx, message, row, text) {
   }
   const store = ustore(env, uid);
   const history = ((await store.get("chat").catch(() => null)) || []).slice(-6);
-  const msg = cleanUserText(text, 1500);
+  const inGuard = aiGuardInput(cleanUserText(text, AI_GUARD_MAX));
+  if (inGuard.blocked || !inGuard.text) {
+    // asked for keys / the hidden instructions (or nothing left after the guard): fixed answer, no model call
+    await Promise.all([typing.stop(), seen]);
+    return sendMessage(env, chatId, AI_GUARD_REFUSAL);
+  }
+  const msg = inGuard.text;
+  const sysText = PRO_AI_SYS + "\n\n" + AI_GUARD_SYS + (brief ? `\n\nخلاصه‌ی داده‌ی واقعی دانش‌آموز:\n${brief}` : "");
   const out = await geminiChat(env, {
-    system: PRO_AI_SYS + (brief ? `\n\nخلاصه‌ی داده‌ی واقعی دانش‌آموز:\n${brief}` : ""),
+    system: sysText,
     history: aiqK ? [] : history, // a cacheable answer must not depend on this chat's earlier turns
     message: msg,
   });
   await Promise.all([typing.stop(), seen]);
   if (!out.ok) return sendMessage(env, chatId, `⚠️ ${aiErrorText(out.error)}`);
+  if (out.text) out.text = aiGuardOutput(out.text, sysText);
   if (out.call) {
     await store.put("chat", [...history, { role: "user", content: msg }].slice(-6)).catch(() => {});
     if (out.text) await sendMessage(env, chatId, cleanAiText(out.text)).catch(() => null);
@@ -1197,7 +1205,7 @@ async function proVoiceMessage(env, ctx, message, row) {
     return sendMessage(env, chatId, `⚠️ ${AI_MSG.bad_audio}`);
   }
   const mime = String(v.mime_type || "audio/ogg").split(";")[0].toLowerCase();
-  const out = await geminiVoiceCall(env, { system: PRO_AI_SYS, mime: /^audio\//.test(mime) ? mime : "audio/ogg", b64: bytesToB64(buf) });
+  const out = await geminiVoiceCall(env, { system: PRO_AI_SYS + "\n\n" + AI_GUARD_SYS, mime: /^audio\//.test(mime) ? mime : "audio/ogg", b64: bytesToB64(buf) });
   await done();
   if (!out.ok) return sendMessage(env, chatId, `⚠️ ${aiErrorText(out.error)}`);
   await sendMessage(env, chatId, `🎙 «${out.transcript || "…"}»\n\n${cleanAiText(out.answer) || AI_MSG.ai_unavailable}`);
@@ -1415,6 +1423,7 @@ const BOT_COMMANDS = [
   { command: "paysupport", description: "پشتیبانی پرداخت" },
   { command: "terms", description: "شرایط خرید" },
   { command: "stop", description: "لغو عضویت و حذف اطلاعات" },
+  { command: "deleteme", description: "حذف کامل حساب و داده‌های من" },
 ];
 const BOT_ADMIN_COMMANDS = [
   { command: "panel", description: "ورود به میز مدیریت" },

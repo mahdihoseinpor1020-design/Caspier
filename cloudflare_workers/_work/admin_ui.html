@@ -161,6 +161,11 @@ details{margin:8px 0}summary{cursor:pointer;color:var(--mu)}
    <input id="ag-token" dir="ltr" class="mono" placeholder="https://.../login?t=... یا توکن">
    <button id="ag-token-btn" style="margin-top:8px;width:100%">ورود با لینک یا توکن</button>
   </div>
+  <div id="ag-totp" hidden style="margin-top:14px;padding-top:12px;border-top:1px solid var(--ln);text-align:right">
+   <label for="ag-totp-code" class="mu" style="display:block;margin-bottom:6px">کد ۶ رقمی برنامهٔ احراز هویت (تأیید دومرحله‌ای):</label>
+   <input id="ag-totp-code" dir="ltr" class="mono" inputmode="numeric" autocomplete="one-time-code" maxlength="8" placeholder="123456">
+   <button id="ag-totp-btn" class="p" style="margin-top:8px;width:100%">تأیید کد</button>
+  </div>
  </div>
 </div>
 
@@ -446,6 +451,31 @@ function loginWithManualToken(raw){
  }).catch(function(e){fail(e);return false});
 }
 
+var totpWait=null;
+function askTotp(){
+ if(totpWait)return totpWait.p;
+ var w={};w.p=new Promise(function(res){w.res=res});totpWait=w;
+ $("#ag-title").textContent="تأیید دومرحله‌ای";
+ $("#ag-msg").textContent="برای ادامه، کد ۶ رقمی برنامهٔ احراز هویت را وارد کنید.";
+ $("#ag-retry").hidden=true;$("#ag-totp").hidden=false;$("#auth-gate").hidden=false;
+ setTimeout(function(){try{$("#ag-totp-code").focus()}catch(e){}},50);
+ return w.p;
+}
+function submitTotp(){
+ var code=($("#ag-totp-code").value||"").trim();
+ if(!code){toast("کد را وارد کنید.",true);return}
+ var b=$("#ag-totp-btn");b.disabled=true;
+ fetch("/api/auth/totp",{method:"POST",headers:authHeaders({"Content-Type":"application/json"}),body:JSON.stringify({code:code})}).then(function(r){
+  return r.json().catch(function(){return{}}).then(function(d){
+   b.disabled=false;
+   if(!r.ok){toast(d.error||"کد درست نیست.",true);return}
+   if(d.session_token)authToken=d.session_token;
+   $("#ag-totp-code").value="";$("#ag-totp").hidden=true;$("#auth-gate").hidden=true;
+   var w=totpWait;totpWait=null;if(w)w.res(true);
+  });
+ }).catch(function(e){b.disabled=false;fail(e)});
+}
+
 var viewCtrls={},admSwrMem={};
 function nextSignal(k){
  try{if(viewCtrls[k])viewCtrls[k].abort()}catch(e){}
@@ -486,6 +516,12 @@ function api(p,o,retried){
    });
   }
   return r.json().catch(function(){return{}}).then(function(j){
+   if(r.status===403&&j.totp_required&&!retried){
+    return askTotp().then(function(ok){
+     if(ok)return api(p,o,true);
+     throw new Error(j.error||"کد تأیید دومرحله‌ای لازم است.");
+    });
+   }
    if(!r.ok)throw new Error(j.error||("خطا "+r.status));
    $("#auth-gate").hidden=true;
    return j;
@@ -1029,6 +1065,8 @@ function activeTab(){
  var h=raw.replace(/[^a-z]/g,"")||"curation";
  return $("#v-"+h)?h:"curation";
 }
+$("#ag-totp-btn").onclick=submitTotp;
+$("#ag-totp-code").addEventListener("keydown",function(e){if(e.key==="Enter")submitTotp()});
 $("#ag-retry").onclick=function(){tryTelegramLogin().then(function(ok){if(ok)go(activeTab())})};
 $("#ag-token-btn").onclick=function(){var b=this;b.disabled=true;loginWithManualToken($("#ag-token").value).then(function(ok){b.disabled=false;if(ok)go(activeTab())})};
 addEventListener("hashchange",function(){var h=activeTab();if($("#v-"+h)&&$("#v-"+h).hidden)go(h)});
