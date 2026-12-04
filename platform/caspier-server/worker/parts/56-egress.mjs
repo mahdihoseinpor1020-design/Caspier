@@ -50,6 +50,9 @@ async function egressSign(env, path, body, nowS = Math.floor(Date.now() / 1000))
 }
 
 /* current text models (Dec 2026; 2.0 is shut down, 2.5-flash is retired) */
+/* the default text model when AI_MODEL is not set: a STABLE model (the gemini-flash-latest alias is often overloaded); AI_MODEL overrides */
+const DEFAULT_TEXT_MODEL = 'gemini-3.6-flash';
+const textModel = (env) => String((env && env.AI_MODEL) || '').trim() || DEFAULT_TEXT_MODEL;
 const EGRESS_FALLBACK_MODELS = ['gemini-3.6-flash', 'gemini-3.5-flash-lite', 'gemini-4-hydrogen', 'gemini-3.1-flash-lite'];
 const EGRESS_TTS_FALLBACK = 'gemini-3.8-flash-lite-tts';
 const EGRESS_FIRST_TRY_MS = 7000;
@@ -143,6 +146,7 @@ async function geminiFetchChain(env, fetchImpl, url, init = {}) {
 }
 
 async function egressOnce(env, fetchImpl, url, init = {}) {
+  infraCountP('app.ai');                                                               /* usage meter (parts/59-infra.mjs) */
   const direct = () => fetchImpl(url, init);
   let u; try { u = new URL(String(url)); } catch (e) { return direct(); }
   const mode = egressMode(env);

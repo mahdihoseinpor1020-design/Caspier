@@ -746,7 +746,7 @@ async function geminiErrorCode(r) {
   return `provider_${r.status}`;
 }
 const proGeminiKey = (env) => String(env.GEMINI_API_KEY || env.AI_API_KEY || "").trim();
-const proGeminiModel = (env) => env.AI_MODEL || "gemini-flash-latest";
+const proGeminiModel = (env) => geminiTextModel(env);
 const proGeminiUrl = (env, model) => `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
 function aiErrorText(code) {
   if (code === "quota") return AI_MSG.ai_quota;
@@ -908,7 +908,7 @@ async function geminiVoiceCall(env, { system, mime, b64 }) {
   } catch {
     o = { transcript: "", answer: raw };
   }
-  return { ok: true, transcript: String(o?.transcript || "").slice(0, 1200), answer: brandSafe(String(o?.answer || "")).slice(0, 1800) };
+  return { ok: true, transcript: aiGuardOutput(String(o?.transcript || "").slice(0, 1200)), answer: aiGuardOutput(brandSafe(String(o?.answer || "")).slice(0, 1800), system) };
 }
 
 // ---------------------------------------------------------------------------
@@ -1091,6 +1091,25 @@ async function proAiMessage(env, ctx, message, row, text) {
   }
   if (limited(`ai:${uid}`, 8)) return sendMessage(env, chatId, "⏳ کمی آهسته‌تر؛ چند ثانیه بعد دوباره بپرس.");
 
+  // Shared answer cache (infra.js): a general study question already answered (same subject/grade) costs no allowance.
+  const aiqN = aiqEligible(text);
+  const aiqK = aiqN ? await aiqKey(aiqN) : null;
+  const store0 = ustore(env, uid);
+  if (aiqK && (await platformSettings(env)).ai_enabled !== false) {
+    const cached = await aiqGet(infraBotIo(env), aiqK);
+    if (cached) {
+      const answer = cleanAiText(brandSafe(cached));
+      const history0 = ((await store0.get("chat").catch(() => null)) || []).slice(-6);
+      await store0.put("chat", [...history0, { role: "user", content: cleanUserText(text, 1500) }, { role: "assistant", content: answer.slice(0, 900) }].slice(-6)).catch(() => {});
+      return sendMessage(env, chatId, answer, {
+        reply_markup: await kb(env, uid, [[{ t: "🎯 یک سؤال از همین مبحث", a: "ps", g: "auto" }, { t: "🏠 منو", a: "h" }]]),
+      });
+    }
+  }
+  // quota guard (infra.js): close to the free daily limits the assistant pauses with a friendly note; practice keeps working
+  const guard = await infraGuard(env).catch(() => null);
+  if (guard && guard.degrade.ai) return sendMessage(env, chatId, `⚠️ ${INFRA_MSG.ai_busy}`);
+
   const seen = react(env, chatId, message.message_id, "seen"); // 👀 question received
   const typing = chatAction(env, chatId, "typing"); // "typing…" kept alive while the model thinks, stopped before the reply
   const pu = await platformUser(env, uid);
@@ -1101,7 +1120,8 @@ async function proAiMessage(env, ctx, message, row, text) {
     return sendMessage(env, chatId, `⚠️ ${aiErrorText(qErr)}`, qErr === "rate_limited" ? { reply_markup: await kb(env, uid, [[{ t: "⭐ پرمیوم (سهمیه بیشتر)", a: "pm" }]]) } : {});
   }
   let brief = "";
-  if (platformUid) {
+  if (platformUid && !aiqK) {
+    // a general (cacheable) question is answered WITHOUT the student's data, so the cached answer holds nothing personal
     try {
       const [{ S }, recent] = await Promise.all([
         learnLoad(env, platformUid),
@@ -1112,20 +1132,29 @@ async function proAiMessage(env, ctx, message, row, text) {
   }
   const store = ustore(env, uid);
   const history = ((await store.get("chat").catch(() => null)) || []).slice(-6);
-  const msg = cleanUserText(text, 1500);
+  const inGuard = aiGuardInput(cleanUserText(text, AI_GUARD_MAX));
+  if (inGuard.blocked || !inGuard.text) {
+    // asked for keys / the hidden instructions (or nothing left after the guard): fixed answer, no model call
+    await Promise.all([typing.stop(), seen]);
+    return sendMessage(env, chatId, AI_GUARD_REFUSAL);
+  }
+  const msg = inGuard.text;
+  const sysText = PRO_AI_SYS + "\n\n" + AI_GUARD_SYS + (brief ? `\n\nخلاصه‌ی داده‌ی واقعی دانش‌آموز:\n${brief}` : "");
   const out = await geminiChat(env, {
-    system: PRO_AI_SYS + (brief ? `\n\nخلاصه‌ی داده‌ی واقعی دانش‌آموز:\n${brief}` : ""),
-    history,
+    system: sysText,
+    history: aiqK ? [] : history, // a cacheable answer must not depend on this chat's earlier turns
     message: msg,
   });
   await Promise.all([typing.stop(), seen]);
   if (!out.ok) return sendMessage(env, chatId, `⚠️ ${aiErrorText(out.error)}`);
+  if (out.text) out.text = aiGuardOutput(out.text, sysText);
   if (out.call) {
     await store.put("chat", [...history, { role: "user", content: msg }].slice(-6)).catch(() => {});
     if (out.text) await sendMessage(env, chatId, cleanAiText(out.text)).catch(() => null);
     return proRunAction(env, ctx, chatId, uid, row, out.call);
   }
   const answer = cleanAiText(out.text);
+  if (aiqK && answer) await aiqPut(infraBotIo(env), aiqK, answer, guard);
   await store.put("chat", [...history, { role: "user", content: msg }, { role: "assistant", content: answer.slice(0, 900) }].slice(-6)).catch(() => {});
   return sendMessage(env, chatId, answer || AI_MSG.ai_unavailable, {
     reply_markup: await kb(env, uid, [[{ t: "🎯 یک سؤال از همین مبحث", a: "ps", g: "auto" }, { t: "🏠 منو", a: "h" }]]),
@@ -1146,6 +1175,8 @@ async function proVoiceMessage(env, ctx, message, row) {
   if (!v?.file_id) return null;
   if (Number(v.duration || 0) > 60 || Number(v.file_size || 0) > 600 * 1024) return sendMessage(env, chatId, `⚠️ ${AI_MSG.bad_audio}`);
   if (limited(`aiv:${uid}`, 4)) return sendMessage(env, chatId, "⏳ کمی آهسته‌تر؛ چند ثانیه بعد دوباره بفرست.");
+  const guardV = await infraGuard(env).catch(() => null);
+  if (guardV && guardV.degrade.ai) return sendMessage(env, chatId, `⚠️ ${INFRA_MSG.ai_busy}`);
   const seen = react(env, chatId, message.message_id, "seen"); // 👀 voice received
   const typing = chatAction(env, chatId, "record_voice"); // listening to the voice note…
   const done = () => Promise.all([typing.stop(), seen]);
@@ -1175,7 +1206,7 @@ async function proVoiceMessage(env, ctx, message, row) {
     return sendMessage(env, chatId, `⚠️ ${AI_MSG.bad_audio}`);
   }
   const mime = String(v.mime_type || "audio/ogg").split(";")[0].toLowerCase();
-  const out = await geminiVoiceCall(env, { system: PRO_AI_SYS, mime: /^audio\//.test(mime) ? mime : "audio/ogg", b64: bytesToB64(buf) });
+  const out = await geminiVoiceCall(env, { system: PRO_AI_SYS + "\n\n" + AI_GUARD_SYS, mime: /^audio\//.test(mime) ? mime : "audio/ogg", b64: bytesToB64(buf) });
   await done();
   if (!out.ok) return sendMessage(env, chatId, `⚠️ ${aiErrorText(out.error)}`);
   await sendMessage(env, chatId, `🎙 «${out.transcript || "…"}»\n\n${cleanAiText(out.answer) || AI_MSG.ai_unavailable}`);
@@ -1400,6 +1431,7 @@ const BOT_COMMANDS = [
   { command: "paysupport", description: "پشتیبانی پرداخت" },
   { command: "terms", description: "شرایط خرید" },
   { command: "stop", description: "لغو عضویت و حذف اطلاعات" },
+  { command: "deleteme", description: "حذف کامل حساب و داده‌های من" },
 ];
 const BOT_ADMIN_COMMANDS = [
   { command: "panel", description: "ورود به میز مدیریت" },

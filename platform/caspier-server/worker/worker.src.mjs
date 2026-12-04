@@ -134,7 +134,7 @@ const AI = {
   /* Google Gemini (generateContent). Free-tier availability and model names change: verify in Google AI Studio. */
   gemini: {
     missing: (env) => (env.GEMINI_API_KEY || env.AI_API_KEY ? [] : ['GEMINI_API_KEY']),
-    model: (env) => env.AI_MODEL || 'gemini-flash-latest',
+    model: (env) => textModel(env),
     async chat({ env, fetchImpl, system, messages, signal }) {
       const url = 'https://generativelanguage.googleapis.com/v1beta/models/' + encodeURIComponent(AI.gemini.model(env)) + ':generateContent';
       const r = await geminiFetch(env, fetchImpl, url, {
@@ -240,13 +240,16 @@ const timeout = (ms) => { const c = new AbortController(); const t = setTimeout(
 //#include parts/56-egress.mjs
 //#include parts/57-learn.mjs
 //#include parts/57-curriculum.mjs
+//#include parts/59-infra.mjs
 //#include parts/60-setup.mjs
+//#include parts/61-guard.mjs
+//#include parts/62-privacy.mjs
 
 /* =================================================================== the app */
 function createApp(deps = {}) {
   const fetchImpl = deps.fetch || ((...a) => fetch(...a));
   const providers = { ...SMS, ...(deps.sms || {}) };
-  const aiProviders = { ...AI, ...(deps.ai || {}) };
+  const aiProviders = guardProviders({ ...AI, ...(deps.ai || {}) });   /* every text AI call passes the prompt-injection guard (parts/61-guard.mjs) */
   const log = deps.log || ((evt, f) => { try { console.log(JSON.stringify({ evt, ...f })); } catch (e) { /* ignore */ } });
 
   const sleep = deps.sleep || ((ms) => new Promise((r) => setTimeout(r, ms)));
@@ -295,6 +298,7 @@ function createApp(deps = {}) {
     if (!/^https:\/\/|^http:\/\/(127\.0\.0\.1|localhost)/.test(base) || !key) throw new HttpError(503, 'not_configured');
     return {
       async rpc(name, p) {
+        infraCountP('app.db');
         const t = timeout(8000);
         try {
           const headers = { 'content-type': 'application/json', apikey: key };
@@ -447,18 +451,22 @@ function createApp(deps = {}) {
   async function aiCore(env, db, o) {
     const c = cfg(env), st = await settings(env, db), pick = pickAi(env, aiProviders), prov = pick && pick.p;
     if (!st.ai || !pick || pick.missing.length || !prov) throw new HttpError(503, 'ai_disabled', { message: AI_MSG.ai_disabled });
-    const system = o.system + '\n\n' + AI_IDENTITY + (o.brief ? '\n\n' + PERSONA.MEM_SYS + '\nپروفایل دانش‌آموز:\n' + o.brief : '');
     const anonMax = o.noGuests ? 0 : c.aiAnon === null ? (st.mode === 'open' ? 15 : 0) : c.aiAnon;     /* guests get free answers only while the door is open (or when AI_ANON_DAILY says so); never in the bridged platform */
     const userMax = aiLimitsFor(env, st, !!o.premium).ai;
     if (!o.userId && anonMax <= 0) throw new HttpError(401, 'login_required');
 
-    const model = prov.model ? prov.model(env) : '';
-    const cacheable = !!o.cacheable && o.msgs.length === 1 && !o.brief;
-    const ckey = cacheable ? await sha256Hex('ai|' + pick.name + '|' + model + '|' + o.msgs[0].content.toLowerCase().replace(/\s+/g, ' ')) : '';
+    /* shared answer cache (parts/59-infra.mjs, same key as the bot): a GENERAL single-turn study question — nothing personal in it —
+       is answered without the student's profile, cached per subject/grade, and a cache hit spends no allowance. */
+    const aiqN = o.cacheable && o.msgs.length === 1 ? aiqEligibleP(o.msgs[0].content) : null;
+    const cacheable = !!aiqN;
+    const ckey = cacheable ? await aiqKeyP(aiqN, { subject: o.subject, grade: o.grade }) : '';
     if (cacheable) {
-      const hit = await db.rpc('ai_cache_get', { key: ckey, ttl_seconds: 86400 }).catch(() => null);
+      const hit = await db.rpc('ai_cache_get', { key: ckey, ttl_seconds: 7 * 86400 }).catch(() => null);
       if (hit && hit.answer) return { ok: true, text: brandSafe(hit.answer), provider: pick.name, cached: true };
     }
+    /* quota guard: close to the free daily limits the assistant pauses with a friendly note (nothing else is affected) */
+    const guard = dbConfigured(env) ? infraQuotaP(await infraUsageP(infraIoP(env, fetchImpl)).catch(() => null), infraLimitsP(env), infraMeterP.pending) : null;
+    if (guard && guard.degrade.ai) throw new HttpError(503, 'ai_busy', { message: INFRA_FA.ai_busy });
     if (o.userId) {
       if (userMax <= 0) throw new HttpError(429, 'rate_limited', { retryAfter: tehranDayWindow('ai:u:' + o.userId, 86400, nowMs()).retryAfter });   /* 0 = no AI today (the bot reads it the same way) */
       await limit(db, 'ai:u:' + o.userId, 86400, userMax);
@@ -470,6 +478,7 @@ function createApp(deps = {}) {
     }
     await limit(db, 'ai:all', 86400, c.aiGlobal);
 
+    const system = o.system + '\n\n' + AI_IDENTITY + (o.brief && !cacheable ? '\n\n' + PERSONA.MEM_SYS + '\nپروفایل دانش‌آموز:\n' + o.brief : '');
     const t = timeout(15000);
     let out;
     try { out = await prov.chat({ env, fetchImpl, system, messages: o.msgs, signal: t.signal }); }
@@ -479,9 +488,9 @@ function createApp(deps = {}) {
       log('ai_failed', { provider: pick.name, error: out.error });
       throw aiFail(out.error);
     }
-    const text = cacheable ? cleanText(brandSafe(out.text), 1800) : brandSafe(out.text).slice(0, 3000);
+    const text = cacheable ? cleanText(brandSafe(out.text), 1800) : brandSafe(out.text).trim().slice(0, 3000);
     if (!text) throw new HttpError(502, 'ai_unavailable');
-    if (cacheable) await db.rpc('ai_cache_put', { key: ckey, answer: text, provider: pick.name }).catch(() => null);
+    if (cacheable && !(guard && guard.degrade.writes)) await db.rpc('ai_cache_put', { key: ckey, answer: text, provider: 'caspier' }).catch(() => null);
     return { ok: true, text, provider: pick.name, cached: false };
   }
 
@@ -668,6 +677,13 @@ function createApp(deps = {}) {
     const url = new URL(request.url);
     const path = url.pathname.replace(/\/+$/, '') || '/';
     const method = request.method;
+    /* per-IP anti-abuse on the public API (memory only). Telegram and the signed server-to-server calls are not counted. */
+    if (path.startsWith('/api/') && !path.startsWith('/api/telegram/') && path !== '/api/learn/topup'
+      && (path.startsWith('/api/auth/') || path.startsWith('/api/ai/')
+        ? guardIpLimited(request, 'auth', Number(env.IP_AUTH_RATE_PER_MIN) > 0 ? Number(env.IP_AUTH_RATE_PER_MIN) : 120)
+        : guardIpLimited(request, 'api', Number(env.IP_RATE_PER_MIN) > 0 ? Number(env.IP_RATE_PER_MIN) : 600))) {
+      throw new HttpError(429, 'rate_limited', { retryAfter: 60, message: 'درخواست‌ها زیاد بود؛ یه دقیقه صبر کن و دوباره امتحان کن.' });
+    }
 
     /* Bridged platform: the live bot owns the ONLY webhook and the sign-up. These doors of the standalone product stay shut. */
     if (bridged(env) && (path === '/setup' || path === '/api/telegram/webhook' || path === '/api/telegram/bc-tick' || path === '/api/telegram/setup'
@@ -682,6 +698,7 @@ function createApp(deps = {}) {
          rejected, suspended — and anyone when the database is unreachable) gets the tiny gate page and nothing else of the product. ---- */
       let dp; try { dp = decodeURIComponent(path).replace(/[\\/]{2,}/g, '/'); } catch (e) { throw new HttpError(400, 'bad_request'); }   /* decoded + slashes collapsed: the static layer may do the same, so we judge the path the way it would */
       if (/(^|\/)_private(\/|$)/i.test(dp)) throw new HttpError(404, 'not_found');
+      if ((dp === '/privacy' || dp === '/terms') && (method === 'GET' || method === 'HEAD')) return privacyResponse(method);
       if (dp === '/index.html' || dp === '/app' || dp === '/app.html') return new Response(null, { status: 308, headers: { location: '/' + url.search, 'cache-control': 'no-store', ...SEC } });
       if (dp === '/') {
         if (method !== 'GET' && method !== 'HEAD') throw new HttpError(405, 'method_not_allowed');
@@ -723,6 +740,10 @@ function createApp(deps = {}) {
       };
       if (env.SUPABASE_URL && env.SUPABASE_SECRET_KEY) out.config.learn.bank = await healthBank(env);
       if (url.searchParams.get('ai') === '1') out.ai = await geminiProbe(env, fetchImpl, request);
+      if (infraEngineerOkP(request, env)) {                       /* engineer only: today's usage, quotas, what is paused */
+        const u = dbConfigured(env) ? await infraUsageP(infraIoP(env, fetchImpl)).catch(() => null) : null;
+        out.infra = { day: infraDayP(), defaultTextModel: textModel(env), quota: infraQuotaP(u, infraLimitsP(env), infraMeterP.pending), isolatePending: infraMeterP.pending, usageSource: u ? u.source : null, clientErrorsToday: u ? u.client_errors_today ?? null : null };
+      }
       if (url.searchParams.get('deep') === '1') {
         try { const db = makeDb(env); await limit(db, 'health:' + (await hmacHex(secret(env), 'ip|' + clientIp(request))), 60, 20); await db.rpc('ping', {}); out.database = 'reachable'; }
         catch (e) { out.ok = false; out.database = e instanceof HttpError && e.status === 429 ? 'rate_limited' : 'unreachable'; }
@@ -746,6 +767,7 @@ function createApp(deps = {}) {
     if (method !== 'GET' && method !== 'HEAD') {
       if (!originOk(request, env, url)) throw new HttpError(403, 'bad_origin');
     }
+    if (method === 'POST' && path === '/api/client-error') return clientErrorRoute(request, env);
     const db = (path === '/api/ai/chat' && !dbConfigured(env)) ? makeMemDb() : makeDb(env);
 
     if (method === 'POST' && path === '/api/telegram/setup') return telegramSetup(request, env, db, url);
@@ -929,10 +951,10 @@ function createApp(deps = {}) {
       catch (e) { if (e instanceof HttpError && e.status === 429) throw new HttpError(429, 'rate_limited', { ...e.extra, message: AI_MSG.rate_limited }); throw e; }
       await limit(db, 'ai:all', 86400, c.aiGlobal);
       const t = timeout(25000); let out;
-      try { out = await geminiVoice({ env, fetchImpl, system: PERSONA.LLM_SYS + '\n\n' + AI_IDENTITY, mime, b64, signal: t.signal, history, live }); }
+      try { out = await geminiVoice({ env, fetchImpl, system: PERSONA.LLM_SYS + '\n\n' + AI_IDENTITY + '\n\n' + AI_GUARD_SYS, mime, b64, signal: t.signal, history, live }); }
       catch (e) { out = { ok: false, error: e && e.name === 'AbortError' ? 'timeout' : 'network' }; } finally { t.done(); }
       if (!out.ok) { log('ai_voice_failed', { error: out.error }); throw aiFail(out.error); }
-      return json(200, { ok: true, transcript: cleanText(out.transcript, 1200), text: cleanText(brandSafe(out.answer), 1800) });
+      return json(200, { ok: true, transcript: aiGuardOutput(cleanText(out.transcript, 1200)), text: aiGuardOutput(cleanText(brandSafe(out.answer), 1800)) });
     }
     if (method === 'POST' && path === '/api/ai/tts') {
       const s = await requireAuth(request, env, db, url, true); await requireApproved(env, db, s);
@@ -957,8 +979,31 @@ function createApp(deps = {}) {
     throw new HttpError(404, 'not_found');
   }
 
+  /* POST /api/client-error — an uncaught error in the platform page (deduplicated in the page, scrubbed here). Same-origin only (checked
+     above), no session needed, rate limited per network, one log line per kind every 10 minutes, counted for the admin stats. */
+  async function clientErrorRoute(request, env) {
+    const body = await readJson(request, 4096);
+    const e = infraClientErrorP(body);
+    const fp = (await sha256Hex('cerr|' + e.kind + '|' + e.message + '|' + e.source + '|' + e.line)).slice(0, 32);
+    const now = nowMs();
+    if (!dbConfigured(env)) return json(202, { ok: true });
+    const db = makeDb(env);
+    const ih = await hmacHex(secret(env), 'ip|' + clientIp(request));
+    await limit(db, 'cerr:ip:' + ih, 3600, 30);
+    if (!infraErrSeenP.has(fp) || now - infraErrSeenP.get(fp) > 600000) {
+      if (infraErrSeenP.size > 500) infraErrSeenP.clear();
+      infraErrSeenP.set(fp, now);
+      log('client_error', { fp: fp.slice(0, 12), kind: e.kind, message: e.message, source: e.source, line: e.line, build: e.build });
+    }
+    try { await db.rpc('infra_client_error_add', { fp, kind: e.kind, message: e.message, source: e.source, line: e.line, col: e.col, build: e.build, day: infraDayP(now) }); }
+    catch (err) { await db.rpc('rate_hit', { key: 'cerr:all:d' + infraDayP(now), window_seconds: TEHRAN_DAY_WIN, limit: 1000000000 }).catch(() => null); }   /* SQL not run yet: still counted */
+    return json(202, { ok: true });
+  }
+
   return {
     async fetch(request, env, ctx) {
+      infraCountP('app.req');
+      if (ctx && typeof ctx.waitUntil === 'function' && dbConfigured(env) && infraFlushDueP()) { try { ctx.waitUntil(infraFlushP(infraIoP(env, fetchImpl)).catch(() => null)); } catch (e) { /* metering only */ } }
       /* Cloudflare Pages has no timer, so housekeeping rides on real traffic: about one POST in 400 also clears expired codes, sessions and counters
          (the function is idempotent and cheap). Failure is ignored; the optional pg_cron script in db/ does the same on a schedule. */
       if (ctx && typeof ctx.waitUntil === 'function' && request.method === 'POST' && dbConfigured(env) && randomInt(400) === 0) {
@@ -977,6 +1022,6 @@ function createApp(deps = {}) {
 const app = createApp();
 export default { fetch: (request, env, ctx) => app.fetch(request, env, ctx) };
 export { tehranDayWindow, TEHRAN_DAY_WIN, LEARN_TOPICS, LEARN_SUBJECTS, LEARN_LETTERS, learnNorm, learnStemHash, learnValidate, learnState, learnApply, learnScoreExam, learnSchedule, learnDiagnose, learnHomeView, learnMistakesView, learnBrief, learnSubjectScope, learnPublicQ, learnGenerateBatch, LEARN_GEN_SCHEMA, CASPIER_MEDALS, medalView, trialDaysFor, premiumPayload, parsePremiumPayload, invoiceSlug, pcmToWavB64, bridged, legacyStandalone, STARS, geminiVoice, geminiTts, voiceHistory, ttsModel, VOICE_LIVE_STYLE, VOICE_MAX_B64, VOICE_MAX_B64_WAV, bcParseMessage, bcParseFilterText, bcCleanFilter, bcDescribe, bcRender, bcClassify, bcView, createBroadcaster, createBroadcastConsole, BC_CFG, brainRoute, brainNorm, createApp, normalizePhone, cfg, VERSION, deid, cleanText, deviceLabel, toJalali, fromJalali, jalaliLabel, parseDateFa, daysUntil, tehranToday, validIso,
-  brandSafe, AI_IDENTITY, geminiFetch, geminiProbe, egressMode, egressErrorInfo, egressIsRegion, egressSign, geminiError,
+  brandSafe, AI_IDENTITY, DEFAULT_TEXT_MODEL, textModel, aiqNormP, aiqEligibleP, aiqKeyP, aiqScopeP, infraScrubP, infraClientErrorP, infraQuotaP, infraLimitsP, infraFlushP, infraCountP, INFRA_FA, geminiFetch, geminiProbe, egressMode, egressErrorInfo, egressIsRegion, egressSign, geminiError,
   verifyInitData, sanitizePanel, mergePanel, panelBrief, planText, progressText, splitText, tgWebhookSecret, contactToPhone };
 export { curNorm, curCite, curTargetCite, curGroundingText, curGenerateBatch, curContext, createCurriculum, CUR_SUBJECT_FA, CUR_REPORT_REASONS, CUR_VERIFY_SCHEMA };
