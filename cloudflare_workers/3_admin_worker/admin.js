@@ -164,7 +164,7 @@ async function handleRequest(request, env, ctx) {
 
   try {
     if (method === "GET" && path === "/api/health") return await apiHealth(env);
-    if (method === "GET" && path === "/api/stats") return await apiStats(env, admin);
+    if (method === "GET" && path === "/api/stats") return await infraStatsAugment(env, await apiStats(env, admin));
     if (method === "GET" && path === "/api/curation") return await apiCurationList(env, url);
     if (method === "GET" && path === "/api/users") return await apiUsers(env, url);
     if (method === "GET" && path === "/api/export") return await apiUsersExport(env, url, admin);
@@ -655,6 +655,20 @@ async function apiHealth(env) {
   });
 
   return J({ checks });
+}
+
+// Infrastructure numbers for the stats card (RUN_THIS_INFRA_IN_SUPABASE.sql): today's usage, database size and the
+// platform's client-side errors (deduplicated, no personal data). Before that SQL is run the card simply has no infra block.
+async function infraStatsAugment(env, res) {
+  try {
+    if (!res || res.status !== 200) return res;
+    const body = await res.clone().json();
+    const infra = await dbRpc(env, "infra_admin_stats", { p: {} }).catch(() => null);
+    if (!infra || typeof infra !== "object") return res;
+    return J({ ...body, infra });
+  } catch {
+    return res;
+  }
 }
 
 async function apiStats(env, admin) {
@@ -3271,7 +3285,7 @@ details{margin:8px 0}summary{cursor:pointer;color:var(--mu)}
   <div class="stat"><b id="s3">–</b><span>احراز در ۱۴ روز اخیر</span></div>
   <div class="stat"><b id="s4">–</b><span>ورودی با دعوت</span></div>
  </div>
- <div class="card"><h2>روند احراز و پذیرش</h2><div id="fun"></div><h3>۱۴ روز گذشته</h3><div class="spark" id="sp"></div></div>
+ <div class="card"><h2>روند احراز و پذیرش</h2><div id="fun"></div><h3>۱۴ روز گذشته</h3><div class="spark" id="sp"></div><p class="mu" id="infra-stats"></p></div>
 
  <div class="card">
   <div class="row" style="justify-content:space-between">
@@ -3953,6 +3967,7 @@ function renderStats(d){
  var dl=d.daily||[],sum=0,m=1;dl.forEach(function(x){sum+=x.n;m=Math.max(m,x.n)});$("#s3").textContent=fa(sum);
  var f=$("#fun");f.textContent="";FUN.forEach(function(k){var r=el("div","fun"),bar=el("div","bar"),i=el("i");i.style.width=((b[k]||0)/mx*100)+"%";if(k==="declined")i.style.background="var(--bad)";bar.appendChild(i);r.appendChild(el("span","",L[k]));r.appendChild(bar);r.appendChild(el("b","",fa(b[k])));f.appendChild(r)});
  var s=$("#sp");s.textContent="";dl.forEach(function(x){var i=el("i");i.style.height=(x.n/m*100)+"%";i.title=fd(x.d)+": "+x.n;s.appendChild(i)});
+ var inf=$("#infra-stats");if(inf){var I=d.infra;inf.textContent=I?("خطاهای مرورگر پلتفرم امروز: "+fa(I.client_errors_today||0)+" · ۷ روز: "+fa(I.client_errors_7d||0)+" · انواع: "+fa(I.client_error_kinds||0)+(I.db_mb!=null?" · حجم پایگاه داده: "+fa(I.db_mb)+" مگابایت":"")+(I.requests_today!=null?" · درخواست‌های امروز: "+fa(I.requests_today):"")+(I.ai_today!=null?" · فراخوانی هوش مصنوعی امروز: "+fa(I.ai_today):"")):""}
 }
 function stats(){
  var cached=admSwrRead("stats");
@@ -4090,7 +4105,13 @@ chips();
 
 const BCX_BATCH = 20;
 const BCX_LEASE_MS = 90_000;
-const BCX_MAX_ATTEMPTS = 4;
+const BCX_MAX_ATTEMPTS = 6; // transient errors: 15 s, 30 s, 1, 2, 4 min (+ jitter) ≈ 8 min of outage survived
+// Exponential backoff for a transient failure (attempt a = 1, 2, …), capped at 10 minutes, ±20 % jitter so a recovered
+// Telegram is not hit by every leased row in the same second.
+function bcxBackoffMs(a, rnd = Math.random()) {
+  const base = Math.min(600_000, 15_000 * Math.pow(2, Math.max(0, a - 1)));
+  return Math.round(base * (0.8 + 0.4 * rnd));
+}
 const BCX_WAVE = 6;
 const BCX_FIELDS = "id,telegram_user_id,first_name,lang,error";
 
@@ -4271,10 +4292,10 @@ async function bcxRunBatch(env, io, opts = {}) {
     );
   }
 
-  const tasks = [];
+  const tasks = []; // thunks: each write can be run again
   const nowIso = new Date().toISOString();
   if (res.sent.length) {
-    tasks.push(
+    tasks.push(() =>
       io.db(env, `casper_broadcast_targets?id=in.(${res.sent.join(",")})`, {
         method: "PATCH",
         headers: { Prefer: "return=minimal" },
@@ -4283,7 +4304,7 @@ async function bcxRunBatch(env, io, opts = {}) {
     );
   }
   for (const [desc, ids] of res.blocked) {
-    tasks.push(
+    tasks.push(() =>
       io.db(env, `casper_broadcast_targets?id=in.(${ids.join(",")})`, {
         method: "PATCH",
         headers: { Prefer: "return=minimal" },
@@ -4292,7 +4313,7 @@ async function bcxRunBatch(env, io, opts = {}) {
     );
   }
   for (const [desc, ids] of res.failed) {
-    tasks.push(
+    tasks.push(() =>
       io.db(env, `casper_broadcast_targets?id=in.(${ids.join(",")})`, {
         method: "PATCH",
         headers: { Prefer: "return=minimal" },
@@ -4303,7 +4324,7 @@ async function bcxRunBatch(env, io, opts = {}) {
   if (res.later.length) {
     // 429: keep them pending, leased until Telegram allows sending again.
     const until = Math.max(pauseUntil, Date.now() + 1000);
-    tasks.push(
+    tasks.push(() =>
       io.db(env, `casper_broadcast_targets?id=in.(${res.later.map((t) => t.id).join(",")})&status=eq.pending`, {
         method: "PATCH",
         headers: { Prefer: "return=minimal" },
@@ -4319,16 +4340,25 @@ async function bcxRunBatch(env, io, opts = {}) {
       byAttempt.get(a).push(t.id);
     }
     for (const [a, ids] of byAttempt) {
-      tasks.push(
+      tasks.push(() =>
         io.db(env, `casper_broadcast_targets?id=in.(${ids.join(",")})&status=eq.pending`, {
           method: "PATCH",
           headers: { Prefer: "return=minimal" },
-          body: JSON.stringify({ error: bcxLease(Date.now() + 15_000 * a, who, a) }),
+          body: JSON.stringify({ error: bcxLease(Date.now() + bcxBackoffMs(a), who, a) }),
         })
       );
     }
   }
-  const settled = await Promise.allSettled(tasks);
+  // Every result write is tried twice: a "sent" mark that never lands would let the lease expire and the row be sent again,
+  // a lost "pending" lease would let it be retried too early. Writes are idempotent (same PATCH), so a retry is safe.
+  const settled = await Promise.allSettled(
+    tasks.map((run) =>
+      run().catch(async () => {
+        await new Promise((r) => setTimeout(r, 300));
+        return run();
+      })
+    )
+  );
   if (settled.some((s) => s.status === "rejected")) out.writeError = true;
 
   out.sent = res.sent.length;

@@ -43,6 +43,7 @@ jobs:
           node --test cloudflare_workers/_work/sync.test.mjs
           node --test cloudflare_workers/_work/chatfx.test.mjs
           node --test cloudflare_workers/_work/coach.test.mjs
+          node --test cloudflare_workers/_work/infra.test.mjs
           # free plan: keep each Worker far below the 3 MB (gzip) script limit
           for f in cloudflare_workers/2_bot_worker/index.js cloudflare_workers/3_admin_worker/admin.js; do
             sz=$(gzip -c "$f" | wc -c); echo "$f gzip=$sz"; test "$sz" -lt 1500000
@@ -57,9 +58,13 @@ jobs:
           (cd platform/caspier-src && node tools/sec-scan.mjs)
           # server: pure tests, then the database tests against a throw-away local PostgreSQL that also holds the live bot schema
           (cd platform/caspier-server && node tools/build-sql.mjs --check && node --test tests/unit.test.mjs tests/gate.test.mjs tests/brain.test.mjs tests/broadcast.test.mjs tests/learn-unit.test.mjs tests/egress.test.mjs tests/voice-live.test.mjs tests/sync-unit2.test.mjs tests/thinking-unit2.test.mjs tests/brand-unit2.test.mjs)
-          (cd platform/caspier-server && tests/run.sh tests/bridge.test.mjs tests/db.test.mjs tests/worker.test.mjs tests/telegram.test.mjs tests/db-broadcast.test.mjs tests/learn.test.mjs tests/app-worker-db.test.mjs tests/sync.test.mjs && bash tests/check-all-sql.sh)
+          (cd platform/caspier-server && tests/run.sh tests/bridge.test.mjs tests/db.test.mjs tests/worker.test.mjs tests/telegram.test.mjs tests/db-broadcast.test.mjs tests/learn.test.mjs tests/app-worker-db.test.mjs tests/sync.test.mjs tests/infra.test.mjs && bash tests/check-all-sql.sh)
           # the study coach SQL on top of live + platform + learning, applied twice, behaviour + grants
           bash cloudflare_workers/_work/coach_sql_check.sh
+          # the infrastructure SQL (usage meter, client errors, admin stats): applied twice, behaviour + grants
+          bash cloudflare_workers/_work/infra_sql_check.sh
+          # backup → restore round trip (pg_dump + REST modes), encryption, refusal of a wrong passphrase / tampered file
+          bash ops/backup/selftest.sh
           # the deployable site: dist/ (app served only to sessions with access, gate page, _worker.js)
           node platform/caspier-server/tools/build-site.mjs
           # the same build packed as a Worker with static assets (workers.dev host, reachable from Iran): dist-worker/ + routing proof
@@ -73,7 +78,31 @@ jobs:
           path: cloudflare_workers/
           retention-days: 30
 
+      - name: Record the live versions (automatic rollback target)
+        # wrangler rollback without an id would only undo the LAST version — and every "secret put" below makes a new one.
+        # So the version that was live BEFORE this deploy is written down here and is what a failed smoke test returns to.
+        id: prev
+        if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; then exit 0; fi
+          for w in caspier-app caspier caspier-admin; do
+            v=$(npx --yes wrangler@4 deployments status --name "$w" --json 2>/dev/null | python3 -c 'import json,sys
+          try:
+              d = json.load(sys.stdin); d = d[0] if isinstance(d, list) else d
+              vs = sorted(d.get("versions") or [], key=lambda x: -float(x.get("percentage") or 0))
+              print(vs[0].get("version_id") or vs[0].get("id") or "" if vs else "")
+          except Exception:
+              print("")' || true)
+            key="PREV_$(echo "$w" | tr 'a-z-' 'A-Z_')"
+            echo "$key=$v" >> "$GITHUB_ENV"
+            echo "$w live version before deploy: ${v:-unknown}"
+          done
+
       - name: Deploy learning platform as a Worker (workers.dev, free plan)
+        id: deploy_app
         # *.pages.dev is filtered in Iran; *.workers.dev is not. The SAME build (dist/_worker.js + static assets) runs as the Worker
         # "caspier-app" (platform/caspier-server/wrangler.app.toml). Deployed BEFORE the bot, so the bot's links never point at nothing.
         if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
@@ -89,6 +118,7 @@ jobs:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           AI_TTS_MODEL: ${{ secrets.AI_TTS_MODEL }}
           BOT_PUBLIC_URL: ${{ secrets.CASPER_WORKER_URL }}
+          ENGINEER_TOKEN: ${{ secrets.ENGINEER_TOKEN }}
         run: |
           if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; then
             echo "::notice::Cloudflare secrets missing: platform worker built but not deployed."
@@ -129,6 +159,7 @@ jobs:
           put_app_secret GEMINI_API_KEY "$GEMINI_API_KEY"
           put_app_secret AI_PROVIDER "gemini"
           put_app_secret AI_TTS_MODEL "$AI_TTS_MODEL"
+          put_app_secret ENGINEER_TOKEN "$ENGINEER_TOKEN"   # optional: engineer-only details on /api/health
           # second transport of the Gemini US egress: the bot's signed endpoint (key derived from APP_SECRET on both sides)
           put_app_secret GEMINI_EGRESS_URL "${BOT_PUBLIC_URL:-${APP_URL/caspier-app./caspier.}}"
           {
@@ -137,6 +168,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Deploy Bot & Admin Workers to Cloudflare
+        id: deploy_bot
         # Only production branch (or a manual run) deploys; other branches just build + test.
         if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
         env:
@@ -157,6 +189,8 @@ jobs:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           PLATFORM_URL: ${{ secrets.PLATFORM_URL }}
           APP_SECRET: ${{ secrets.APP_SECRET }}
+          ENGINEER_TOKEN: ${{ secrets.ENGINEER_TOKEN }}
+          PLATFORM_ALT_URLS: ${{ secrets.PLATFORM_ALT_URLS }}
         run: |
           if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; then
             echo "::notice::CLOUDFLARE_API_TOKEN or CLOUDFLARE_ACCOUNT_ID is not set in Repository Secrets. Worker artifact was built and uploaded for manual deployment."
@@ -203,6 +237,9 @@ jobs:
             ""|*.pages.dev*) PLATFORM_URL="$APP_URL" ;;
           esac
           put_secret cloudflare_workers/2_bot_worker PLATFORM_URL "$PLATFORM_URL"
+          # optional infrastructure settings (infra.js): engineer-only /health details, alternate platform hosts (filtering)
+          put_secret cloudflare_workers/2_bot_worker ENGINEER_TOKEN "$ENGINEER_TOKEN"
+          put_secret cloudflare_workers/2_bot_worker PLATFORM_ALT_URLS "$PLATFORM_ALT_URLS"
 
           echo "Deploying Admin Panel Worker..."
           npx --yes wrangler@4 deploy --cwd cloudflare_workers/3_admin_worker
@@ -220,6 +257,7 @@ jobs:
           put_secret cloudflare_workers/3_admin_worker GEMINI_API_KEY "$GEMINI_API_KEY"
 
       - name: Bind the learning platform Worker to the Gemini US egress
+        id: bind
         # The bot now exports GeminiEgress, so caspier-app can bind it (idempotent; secrets are kept). A failure only warns:
         # the platform then reaches Gemini through the bot's signed endpoint or directly.
         if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
@@ -231,6 +269,47 @@ jobs:
           node platform/caspier-server/tools/app-egress-config.mjs
           npx --yes wrangler@4 deploy --config platform/caspier-server/wrangler.app.egress.toml \
             || echo "::warning::caspier-app could not bind GeminiEgress; it keeps the signed-endpoint / direct path."
+
+      - name: Smoke tests against the live endpoints
+        # read-only: bot /health (+ egress, Mini App), platform /api/health + gate page, admin panel — retried for propagation
+        id: smoke
+        if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          ADMIN_URL: ${{ secrets.ADMIN_URL }}
+          BOT_URL: ${{ secrets.CASPER_WORKER_URL }}
+        run: |
+          if [ -z "$CLOUDFLARE_API_TOKEN" ]; then echo "nothing was deployed"; exit 0; fi
+          export APP_URL="${PLATFORM_APP_URL:-}"
+          bash ops/smoke.sh
+
+      - name: Roll back to the versions that were live before this deploy
+        # runs when a smoke test or a Worker deploy step failed; Pages (legacy host) is not rolled back
+        if: failure() && steps.prev.outcome == 'success' && (steps.smoke.outcome == 'failure' || steps.deploy_app.outcome == 'failure' || steps.deploy_bot.outcome == 'failure' || steps.bind.outcome == 'failure')
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          ADMIN_URL: ${{ secrets.ADMIN_URL }}
+          BOT_URL: ${{ secrets.CASPER_WORKER_URL }}
+        run: |
+          ok=1
+          for pair in "caspier-app:$PREV_CASPIER_APP" "caspier:$PREV_CASPIER" "caspier-admin:$PREV_CASPIER_ADMIN"; do
+            w="${pair%%:*}"; v="${pair#*:}"
+            if [ -z "$v" ]; then echo "::warning::$w: no recorded version (first deploy?) — not rolled back"; continue; fi
+            if npx --yes wrangler@4 rollback "$v" --name "$w" -m "auto rollback: smoke test failed (${GITHUB_SHA::7})" -y; then
+              echo "$w rolled back to $v"
+            else
+              echo "::error::$w could not be rolled back to $v (a Durable Object migration in between blocks rollbacks) — roll back by hand in the Cloudflare dashboard"; ok=0
+            fi
+          done
+          export APP_URL="${PLATFORM_APP_URL:-}"
+          SMOKE_TRIES=4 bash ops/smoke.sh && echo "the previous versions are healthy again" || echo "::error::still unhealthy after the rollback"
+          {
+            echo "### ⚠️ Deploy rolled back"
+            echo "Smoke tests (or a deploy step) failed; caspier-app, caspier and caspier-admin were returned to the versions live before ${GITHUB_SHA::7}."
+          } >> "$GITHUB_STEP_SUMMARY"
+          [ "$ok" = 1 ]
+          exit 1
 
       - name: Deploy learning platform (Cloudflare Pages, free plan)
         # Same rule as the workers: only main (or a manual run) deploys. The platform never sets a Telegram webhook.
