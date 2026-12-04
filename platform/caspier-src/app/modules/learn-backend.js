@@ -18,6 +18,7 @@
   var S = fresh();          // the SAME object for the whole session: modules may keep a reference to it
   var BANK = [];            // questions this account has already answered (with their explanation), newest last
   var TOPICS = [];          // chapter titles in the student's scope
+  var ALL_TOPICS = [], SUBJECTS = {};   // every chapter {subject, grade, title} + subject key → Persian name (the practice picker)
   var TRUST = Object.freeze({ mode: 'server', authoritativeGrading: true, authoritativeAttempts: true, authoritativeIdentity: true });
 
   function adopt(st) {
@@ -105,7 +106,8 @@
     [/^\/api\/progress\//, function () { return req('GET', '/api/learn/progress').then(strip); }],
     [/^\/api\/mistakes\//, function () { return req('GET', '/api/learn/mistakes').then(strip); }],
     [/^\/api\/session\/question$/, function (b) {
-      return req('POST', '/api/learn/question', { topic: b && b.topic || undefined, concept: b && b.concept || undefined }).then(strip); }],
+      /* an empty chapter is written + double-checked on the server first (can take ~a minute): wait up to 90 s */
+      return req('POST', '/api/learn/question', { topic: b && b.topic || undefined, concept: b && b.concept || undefined, subject: b && b.subject || undefined }, 90000).then(strip); }],
     [/^\/api\/session\/answer$/, function (b) {
       return req('POST', '/api/learn/answer', { questionId: b && b.questionId, pickedLetter: b && b.pickedLetter, confidence: b && b.confidence, elapsedMs: b && b.elapsedMs })
         .then(function (r) { adopt(r.state); remember(r.question); delete r.question; return strip(r); }); }],
@@ -124,7 +126,7 @@
     for (var i = 0; i < ROUTES.length; i++) if (ROUTES[i][0].test(clean)) return ROUTES[i][1](body);
     return Promise.reject(new Error('no route for ' + clean));
   }
-  function examStart(n, minutes) { return req('POST', '/api/learn/exam/start', { count: n, minutes: minutes }, 45000).then(strip); }
+  function examStart(n, minutes) { return req('POST', '/api/learn/exam/start', { count: n, minutes: minutes }, 90000).then(strip); }
   function examSubmit(id, answers) {
     return req('POST', '/api/learn/exam/submit', { examId: id, answers: answers }, 30000).then(function (r) {
       adopt(r.state); (r.items || []).forEach(remember); return strip(r);
@@ -133,12 +135,14 @@
   function load() {
     return req('GET', '/api/learn/state').then(function (r) {
       adopt(r.state); TOPICS.length = 0; (r.topics || []).forEach(function (t) { if (typeof t === 'string') TOPICS.push(t); });
+      ALL_TOPICS.length = 0; (Array.isArray(r.allTopics) ? r.allTopics : []).forEach(function (t) { if (t && typeof t.title === 'string' && typeof t.subject === 'string') ALL_TOPICS.push({ subject: t.subject, grade: t.grade | 0, title: t.title }); });
+      if (r.subjects && typeof r.subjects === 'object') Object.keys(r.subjects).forEach(function (k) { if (typeof r.subjects[k] === 'string') SUBJECTS[k] = r.subjects[k]; });
       return S;
     });
   }
 
   root.CaspierData = Object.freeze({
-    mode: 'online', trust: TRUST, state: S, bank: BANK, topics: TOPICS, adaptiveOn: false,
+    mode: 'online', trust: TRUST, state: S, bank: BANK, topics: TOPICS, allTopics: ALL_TOPICS, subjects: SUBJECTS, adaptiveOn: false,
     call: call, examStart: examStart, examSubmit: examSubmit, reload: load,
     previewNext: function () { return null; }, letters: LETTERS
   });

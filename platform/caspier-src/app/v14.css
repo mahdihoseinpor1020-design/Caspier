@@ -106,3 +106,36 @@ html body:is(#masteryMap,body):is(#calibrationCard,body) .opt.incorrect .opt-let
 /* confidence picker: four chips in a 2×2 grid instead of a half-hidden scroller (434px of chips in 364px) */
 html body:is(#masteryMap,body):is(#calibrationCard,body) .coach-chips.conf-chips{display:grid !important;grid-template-columns:1fr 1fr;gap:8px;overflow:visible !important;}
 html body:is(#masteryMap,body):is(#calibrationCard,body) .conf-chips .chip{justify-content:center;text-align:center;}
+
+/* v15 — phone fit. Nothing may pan sideways: on phones (and inside the Telegram Mini App, whose WebView ignores
+   overflow-x on body alone) a decorative glow wider than the screen made every view scroll left/right. The views
+   clip horizontally; real horizontal lists (.coach-chips, .tools-tabs) keep their own scroller. */
+html,body{max-width:100%; overflow-x:hidden; overflow-x:clip; overscroll-behavior:none;}
+.view-scroll,.screen-body,#coachMessages{overflow-x:hidden; overscroll-behavior-x:none;}
+.view-inner,.screen-inner{min-width:0; max-width:100%;}
+html[data-ui="13"] body .home-hero::before{inset-inline:calc(-1 * var(--gutter));}
+/* Telegram Mini App safe areas (set by account.js from Telegram's own events; 0 elsewhere) */
+:root{
+  --safe-t:max(env(safe-area-inset-top, 0px), calc(var(--tg-safe-t, 0px) + var(--tg-content-t, 0px)));
+  --safe-b:max(env(safe-area-inset-bottom, 0px), calc(var(--tg-safe-b, 0px) + var(--tg-content-b, 0px)));
+  --safe-l:max(env(safe-area-inset-left, 0px), var(--tg-safe-l, 0px));
+  --safe-r:max(env(safe-area-inset-right, 0px), var(--tg-safe-r, 0px));
+}
+
+/* ---- coach mode chips: the selected one is a solid accent pill with white text (the glass layers used to paint it white on white),
+   on phones the row still scrolls sideways; the first chip starts fully inside the row. ---- */
+html[data-ui] body .coach-shell .coach-chips .chip.active,
+html[data-ui][data-glass="liquid"] body .coach-shell .coach-chips .chip.active{
+  background:var(--accent) !important; background-image:none !important; color:#fff !important; border-color:var(--accent) !important;
+}
+html body .coach-shell .coach-chips:not(.conf-chips){ scroll-snap-type:x proximity; }
+html body .coach-shell .coach-chips:not(.conf-chips) .chip{ scroll-snap-align:start; flex:0 0 auto; }
+/* streak chip before the first study day: a short invitation instead of «۰» */
+html body .streak-chip.is-start b{ font-size:var(--t-caption); white-space:nowrap; }
+html body .ring-label.is-start b{ font-size:var(--t-small); white-space:nowrap; }
+/* practice picker: subject + chapter, the smart choice preselected */
+html body .practice-pick .pick-row{ display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-bottom:12px; }
+@media (max-width:420px){ html body .practice-pick .pick-row{ grid-template-columns:1fr; } }
+html body .practice-pick .pick-field{ display:flex; flex-direction:column; gap:6px; min-width:0; font-size:var(--t-caption); color:var(--text-dim); }
+html body .practice-pick select{ width:100%; min-width:0; min-height:44px; padding:0 12px; border-radius:var(--u-radius-sm, 12px); border:1px solid var(--border);
+  background:var(--surface); color:var(--text); font:inherit; font-size:var(--t-small); }

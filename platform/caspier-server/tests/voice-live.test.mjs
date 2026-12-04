@@ -23,7 +23,8 @@ test('VL1 live turn: style line appended to the system prompt, history before th
   assert.deepEqual(b.systemInstruction.parts.map((p) => p.text.slice(0, 3)), ['SYS', VOICE_LIVE_STYLE.slice(0, 3)]);
   assert.deepEqual(b.contents.map((c) => c.role), ['user', 'model', 'user']);
   assert.equal(b.contents[2].parts[0].inlineData.mimeType, 'audio/webm');
-  assert.deepEqual(Object.keys(b.generationConfig).sort(), ['maxOutputTokens', 'responseMimeType', 'temperature']);
+  assert.deepEqual(Object.keys(b.generationConfig).sort(), ['maxOutputTokens', 'responseMimeType', 'temperature', 'thinkingConfig']);
+  assert.deepEqual(b.generationConfig.thinkingConfig, { thinkingBudget: 0 }, 'no thinking tokens eating the spoken answer');
 });
 
 test('VL2 one-shot (not live): the request is exactly as before', async () => {

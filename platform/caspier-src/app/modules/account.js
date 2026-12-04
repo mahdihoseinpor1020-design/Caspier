@@ -37,6 +37,16 @@
   if (IN_TG) {
     tgEvent('web_app_ready'); tgEvent('web_app_expand');
     tgEvent('web_app_setup_swipe_behavior', { allow_vertical_swipe: false });   // scrolling a long page must never fold the Mini App away
+    D.documentElement.setAttribute('data-tg', '1');
+    /* Telegram's safe areas (device notch / its own header in full screen) arrive as events; they become CSS variables the layout adds to env(). */
+    var setInsets = function (prefix, d) {
+      if (!d || typeof d !== 'object') return;
+      ['top', 'bottom', 'left', 'right'].forEach(function (k) {
+        var v = Number(d[k]); if (!(v >= 0 && v < 400)) v = 0;
+        D.documentElement.style.setProperty('--tg-' + prefix + '-' + k.charAt(0), v + 'px');
+      });
+    };
+    tgEvent('web_app_request_safe_area'); tgEvent('web_app_request_content_safe_area');
     /* Telegram paints its own header / bottom strip; give them Caspier's background so the app looks like one piece, in both themes (Caspier follows the system, not Telegram). */
     var chromeT = 0;
     var paintChrome = function () {
@@ -115,6 +125,8 @@
       try {
         if (type === 'back_button_pressed') { if (root.Tools && root.Tools.close) root.Tools.close(); }
         else if (type === 'theme_changed') setScheme(schemeOf(data && data.theme_params && data.theme_params.bg_color));
+        else if (type === 'safe_area_changed') setInsets('safe', data);
+        else if (type === 'content_safe_area_changed') setInsets('content', data);
       } catch (e) {}
     };
     var tgRoot = root.Telegram = root.Telegram || {};

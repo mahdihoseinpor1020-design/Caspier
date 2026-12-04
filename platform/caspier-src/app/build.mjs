@@ -41,6 +41,9 @@ if (TARGET === 'online') {
 if (TARGET === 'online') html = html.replace('data-build="standalone"', 'data-build="online"');
 /* the online page must never carry the demo backend (fake bank, client-side grading) */
 if (TARGET === 'online' && (/window\.DEMO\b|DEMO BACKEND|demo-backend|demoLatency|data-on-click="premiumGhost|فقط نمایش دمو|@offline-only|@online-only/.test(html) || !/LEARN BACKEND/.test(html))) throw new Error('online build: demo code/markup leaked into the page (or the learn backend is missing)');
+/* the online page never shows demo wording or fixed placeholder numbers (they would read as the student's own data) */
+const DEMO_WORDING = /دمو|داده‌ی این دستگاه|تشخیص دستگاه|درباره‌ی دمو|۱۰ سوال · ۲۰ دقیقه|زیست‌شناسی · ۱۰ سوال/;
+if (TARGET === 'online' && DEMO_WORDING.test(html)) throw new Error('online build: demo wording leaked into the page: ' + html.match(DEMO_WORDING)[0]);
 /* ---- online-only head: manifest + icons (CSP: manifest-src/img-src 'self' in the online policy) ---- */
 html = html.replace('<!--@online-head-->', () => TARGET !== 'online' ? '' : [
   '<link rel="manifest" href="/manifest.webmanifest">',

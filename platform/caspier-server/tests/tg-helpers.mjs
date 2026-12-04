@@ -9,12 +9,24 @@ export const TG_ENV = { TELEGRAM_BOT_TOKEN: TOKEN, TELEGRAM_BOT_USERNAME: BOT, A
 
 /* Wraps the real fetch: calls to api.telegram.org are answered here and recorded, everything else (the database shim) goes through. */
 export function makeFakeTelegram(realFetch = fetch) {
-  const calls = []; let mid = 1000; const failures = []; let dbDown = false;
-  const hooks = { dbDown: (v) => { dbDown = v; } };
+  const calls = []; let mid = 1000; const failures = []; let dbDown = false; let rate = null;
+  /* rateWindow(true): the bot's fixed-window flood counter (rate_hit, keys 'tg:…') is answered here from ONE window that never rolls
+     over, so a test can never straddle a minute boundary of the database clock (the T14 flake). rateWindow(false) → the real database. */
+  const hooks = { dbDown: (v) => { dbDown = v; }, rateWindow: (on) => { rate = on ? new Map() : null; } };
   async function fetchImpl(url, init) {
     const u = String(url);
     const m = u.match(/^https:\/\/api\.telegram\.org\/bot([^/]+)\/(\w+)$/);
-    if (!m) { if (dbDown && /\/rest\/v1\/rpc\/tg_update_seen/.test(u)) throw new TypeError('db down'); return realFetch(url, init); }
+    if (!m) {
+      if (dbDown && /\/rest\/v1\/rpc\/tg_update_seen/.test(u)) throw new TypeError('db down');
+      if (rate && /\/rest\/v1\/rpc\/rate_hit$/.test(u)) {
+        const p = (JSON.parse((init && init.body) || '{}').p) || {};
+        if (String(p.key || '').startsWith('tg:')) {
+          const n = (rate.get(p.key) || 0) + 1; rate.set(p.key, n);
+          return new Response(JSON.stringify({ allowed: n <= p.limit, count: n, limit: p.limit, retry_after: p.window_seconds }), { headers: { 'content-type': 'application/json' } });
+        }
+      }
+      return realFetch(url, init);
+    }
     if (m[1] !== TOKEN) return new Response(JSON.stringify({ ok: false, error_code: 401, description: 'Unauthorized' }), { status: 401 });
     const payload = init && init.body ? JSON.parse(init.body) : {};
     calls.push({ method: m[2], ...payload });

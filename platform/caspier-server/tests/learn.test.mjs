@@ -233,3 +233,20 @@ test('LR12 the database: RLS on every learning table, anon/authenticated can exe
   assert.equal(await psql(`select count(*) from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'public' and p.proname like 'learn\\_%' and (has_function_privilege('anon', p.oid, 'execute') or has_function_privilege('authenticated', p.oid, 'execute'))`), '0');
   await assert.rejects(psql('select count(*) from public.learn_questions', { user: 'anon' }));
 });
+
+test('LR13 two learners asking for the same empty chapter at once share ONE generation job; /api/health shows the bank per subject', async () => {
+  const { LEARN_TOPICS } = await import('../worker/worker.mjs');
+  const have = new Set((await psql(`select string_agg(distinct topic_id, ',') from public.learn_questions`)).split(','));
+  const t = LEARN_TOPICS.find((x) => !have.has(x.id));
+  assert.ok(t, 'an empty chapter');
+  const a = await signIn(A), e = await signIn(E);
+  const before = google.length;
+  const [q1, q2] = await Promise.all([post(a, '/api/learn/question', { topic: t.title }), post(e, '/api/learn/question', { topic: t.title })]);
+  assert.equal(q1.status, 200, q1.text); assert.equal(q2.status, 200, q2.text);
+  assert.equal(google.length - before, 2, 'one write call + one check call for both learners');
+  const hl = await h.call('GET', '/api/health');
+  const bank = hl.body.config.learn.bank;
+  assert.ok(bank && typeof bank.total === 'number' && bank.total >= 33);
+  for (const s of ['biology', 'chemistry', 'physics', 'math']) assert.equal(typeof bank[s], 'number', s);
+  assert.equal(bank.biology + bank.chemistry + bank.physics + bank.math, bank.total);
+});

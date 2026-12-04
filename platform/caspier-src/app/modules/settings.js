@@ -21,7 +21,7 @@
     sound: false,
     timerAlarm: true,
     haptics: true,
-    sessionLength: 3,
+    sessionLength: 5,         /* practice sessions are 5 or 10 questions */
     examLength: 10,
     examMinutes: 20,
     askConfidence: true,
@@ -56,7 +56,7 @@
     autoAdvance: true,      /* move to the next question automatically */
     revealDelay: 0,         /* ms before the answer may be revealed (0 = off) */
     shuffleOptions: true,   /* randomise multiple-choice order each time */
-    showTimer: true,        /* per-question timer in practice */
+    showTimer: false,       /* per-question timer in practice: off by default (calm practice), one switch in settings */
     hintsFirst: false,      /* offer a hint before the full answer */
     spacedRepetition: true, /* SM-2-shaped review scheduling in flashcards */
     pomodoro: false,        /* 25/5 study rhythm with a visible ring */
@@ -120,6 +120,7 @@
       if (typeof value !== 'number' || !isFinite(value)) return undefined;
       var ranges = { dailyGoal:[10,180],sessionLength:[1,30],examLength:[1,50],examMinutes:[1,180],
         pomodoroWork:[1,180],pomodoroBreak:[1,60],ambientIntensity:[0,1.4],letterSpace:[-.02,.06],soundVolume:[0,1] };
+      if (key === 'sessionLength') return value >= 8 ? 10 : 5;            /* only 5- or 10-question sessions (older saved 3 → 5) */
       var r = ranges[key] || [-100000,100000];
       return Math.max(r[0],Math.min(r[1],value));
     }

@@ -1955,7 +1955,8 @@ async function evaluateWithGemini(env, row, signalScore) {
         generationConfig: {
           responseMimeType: "application/json",
           temperature: 0.2,
-          maxOutputTokens: 350,
+          maxOutputTokens: 1024,
+          thinkingConfig: { thinkingBudget: 0 },
         },
       }),
       ...(sig ? { signal: sig } : {}),
@@ -3992,7 +3993,7 @@ async function handleWorkspaceAnalyze(request, env) {
                 ],
               },
             ],
-            generationConfig: { temperature: 0.35, maxOutputTokens: 500 },
+            generationConfig: { temperature: 0.35, maxOutputTokens: 1024, thinkingConfig: { thinkingBudget: 0 } },
           }),
           ...(sig ? { signal: sig } : {}),
         }

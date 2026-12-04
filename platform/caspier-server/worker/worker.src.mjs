@@ -70,8 +70,8 @@ function cfg(env) {
     idle: int(env.SESSION_IDLE_DAYS, 14, 1, 60) * 86400, abs: int(env.SESSION_ABS_DAYS, 60, 1, 365) * 86400,
     aiAnon: env.AI_ANON_DAILY === undefined || env.AI_ANON_DAILY === '' ? null : int(env.AI_ANON_DAILY, 0, 0, 1000), aiUser: int(env.AI_USER_DAILY, 20, 0, 5000), aiGlobal: int(env.AI_GLOBAL_DAILY, 240, 1, 1000000),
     /* free-tier friendly defaults (Gemini free tier is a few hundred requests a day per project); premium gets more */
-    aiPremium: int(env.AI_PREMIUM_DAILY, 80, 0, 5000), voiceUser: int(env.AI_VOICE_DAILY, 5, 0, 500), voicePremium: int(env.AI_VOICE_PREMIUM_DAILY, 20, 0, 500),
-    ttsDaily: int(env.AI_TTS_DAILY, 10, 0, 500),
+    aiPremium: int(env.AI_PREMIUM_DAILY, 80, 0, 5000), voiceUser: int(env.AI_VOICE_DAILY, 15, 0, 500), voicePremium: int(env.AI_VOICE_PREMIUM_DAILY, 60, 0, 500),   /* live voice needs room for a real conversation */
+    ttsDaily: int(env.AI_TTS_DAILY, 15, 0, 500), ttsPremium: int(env.AI_TTS_PREMIUM_DAILY, 60, 0, 500),
   };
 }
 
@@ -141,7 +141,7 @@ const AI = {
         body: JSON.stringify({
           systemInstruction: { parts: [{ text: system }] },
           contents: messages.map((m) => ({ role: m.role === 'assistant' ? 'model' : 'user', parts: [{ text: m.content }] })),
-          generationConfig: { maxOutputTokens: 500, temperature: 0.4 },
+          generationConfig: { maxOutputTokens: 1024, temperature: 0.4, thinkingConfig: { thinkingBudget: 0 } },   /* thinking would eat the cap → empty replies */
         }),
       });
       if (!r.ok) return { ok: false, error: await geminiError(r) };       /* quota | region | key | provider_<status> */
@@ -274,6 +274,7 @@ function createApp(deps = {}) {
   /* ----- live settings: changed from the admin bot, cached ~15 s per isolate, env var as the fallback ----- */
   const MODES = ['open', 'waitlist', 'closed'];
   let settingsCache = { t: 0, v: null };
+  let healthBankCache = null;                                              /* /api/health learn.bank, one minute */
   async function settings(env, db) {
     const ttl = deps.settingsTtl === undefined ? 15000 : deps.settingsTtl, now = Date.now();
     if (!settingsCache.v || now - settingsCache.t >= ttl) {
@@ -690,6 +691,19 @@ function createApp(deps = {}) {
       return new Response(res.body, { status: res.status, statusText: res.statusText, headers: h });
     }
 
+    /* questions in the bank per subject (+ total), cached a minute per isolate; null when the database does not answer */
+    async function healthBank(env) {
+      if (healthBankCache && Date.now() - healthBankCache.at < 60000) return healthBankCache.v;
+      let v = null;
+      try {
+        const db = makeDb(env); await limit(db, 'health:bank', 60, 30);
+        const counts = (await db.rpc('learn_bank_counts', {})) || {};
+        v = { total: 0 }; for (const k of Object.keys(LEARN_SUBJECTS)) v[k] = 0;
+        for (const [id, n] of Object.entries(counts)) { const t = LEARN_TOPIC_BY_ID.get(id); if (!t) continue; v[t.subject] += n | 0; v.total += n | 0; }
+      } catch (e) { v = null; }
+      healthBankCache = { at: Date.now(), v };
+      return v;
+    }
     if (method === 'GET' && path === '/api/health') {
       const sms = providers[env.SMS_PROVIDER || 'mock']; const ai = pickAi(env, aiProviders);
       const out = {
@@ -704,6 +718,7 @@ function createApp(deps = {}) {
           upstreamEgress: egressMode(env),
         },
       };
+      if (env.SUPABASE_URL && env.SUPABASE_SECRET_KEY) out.config.learn.bank = await healthBank(env);
       if (url.searchParams.get('ai') === '1') out.ai = await geminiProbe(env, fetchImpl, request);
       if (url.searchParams.get('deep') === '1') {
         try { const db = makeDb(env); await limit(db, 'health:' + (await hmacHex(secret(env), 'ip|' + clientIp(request))), 60, 20); await db.rpc('ping', {}); out.database = 'reachable'; }
@@ -921,7 +936,7 @@ function createApp(deps = {}) {
       const body = await readJson(request, 4096);
       if (!ttsModel(env) || !geminiKey(env) || !(await settings(env, db)).ai) throw new HttpError(503, 'tts_off', { message: AI_MSG.tts_off });
       const text = cleanText(body.text, 900); if (!text) throw new HttpError(400, 'bad_request');
-      await limit(db, 'ai:tts:' + s.user_id, 86400, cfg(env).ttsDaily); await limit(db, 'ai:all', 86400, cfg(env).aiGlobal);
+      await limit(db, 'ai:tts:' + s.user_id, 86400, s.premium_active ? cfg(env).ttsPremium : cfg(env).ttsDaily); await limit(db, 'ai:all', 86400, cfg(env).aiGlobal);
       const t = timeout(25000); let out;
       try { out = await geminiTts({ env, fetchImpl, text, signal: t.signal }); } catch (e) { out = { ok: false, error: 'network' }; } finally { t.done(); }
       if (!out.ok) { log('ai_tts_failed', { error: out.error }); throw aiFail(out.error); }

@@ -229,7 +229,11 @@ function renderTodayCard(data){
   const streak = (data.streak && data.streak.current) || 0;
   const ringPct = Math.min(1, streak / 7);
   ring.style.strokeDashoffset = String(214 - 214 * ringPct);
-  countUp(document.getElementById('ringNum'), streak);
+  const ringNum = document.getElementById('ringNum'), ringWord = ringNum && ringNum.nextElementSibling;
+  /* no streak yet: an invitation, not a «۰» */
+  if(ringNum && ringNum.parentElement) ringNum.parentElement.classList.toggle('is-start', streak === 0);
+  if(streak > 0){ countUp(ringNum, streak); if(ringWord) ringWord.textContent = 'روز پیاپی'; }
+  else { if(ringNum) ringNum.textContent = 'روز اول'; if(ringWord) ringWord.textContent = 'امروز شروع کن'; }
 
   const target = goalTarget();
   const done = (data.stats && data.stats.studyMinutes) || 0;
@@ -332,6 +336,7 @@ function finishOnboarding(){
   if(nameInput) USER_NAME = KSafe.text(nameInput.value, 40) || USER_NAME;
   demoStore.setItem('coach_user_name', USER_NAME);
   demoStore.setItem('coach_onboarded', '1');
+  if(nameInput && KSafe.text(nameInput.value, 40) && window.CaspierData && CaspierData.mode === 'online') api('/api/profile/name', { name: USER_NAME }).catch(() => {});
   document.getElementById('onboarding').classList.remove('open');
   loadHome().then(renderProfile);
 }
@@ -346,11 +351,30 @@ function replayOnboarding(){ showOnboarding(); }
 let HOME = null;
 const TOPBAR_TITLES = { home:'خانه', practice:'تمرین', coach:'کاسپیر', progress:'پیشرفت', profile:'پروفایل' };
 
+/* the Telegram first name from the Mini App launch data (the server verified the same initData at sign-in); '' outside Telegram */
+function tgFirstName(){
+  try{
+    const w = window.Telegram && window.Telegram.WebApp;
+    const u = w && w.initDataUnsafe && w.initDataUnsafe.user;
+    return KSafe.text(u && u.first_name, 40) || '';
+  }catch(e){ return ''; }
+}
 async function loadHome(){
   try{
     const data = await apiGet(`/api/home/me?name=${encodeURIComponent(USER_NAME)}`);
     HOME = data;
-    if(USER_NAME){ data.name = USER_NAME; } else { USER_NAME = KSafe.text(data.name, 40) || USER_NAME; }
+    if(window.CaspierData && CaspierData.mode === 'online'){
+      /* ONE name for the account (the bot greets with the same): the server's wins; a first visit takes the Telegram first name
+         (or the name typed in onboarding) and stores it on the server once. */
+      const server = KSafe.text(data.name, 40);
+      if(server){ USER_NAME = server; demoStore.setItem('coach_user_name', USER_NAME); }
+      else {
+        const pick = (USER_NAME && USER_NAME !== 'دانش‌آموز') ? USER_NAME : tgFirstName();
+        if(pick){ USER_NAME = pick; demoStore.setItem('coach_user_name', USER_NAME); api('/api/profile/name', { name: pick }).catch(() => {}); }
+      }
+      data.name = USER_NAME;
+    }
+    else if(USER_NAME){ data.name = USER_NAME; } else { USER_NAME = KSafe.text(data.name, 40) || USER_NAME; }
     renderHome(data);
   }catch(err){ console.error(err); }
 }
@@ -369,7 +393,9 @@ function renderHome(data){
     sub.textContent = 'من اینجام تا کمک کنم بهتر یاد بگیری، سریع‌تر پیشرفت کنی و به هدفت برسی.';
   }
 
-  document.getElementById('streakNum').textContent = toFa(data.streak.current);
+  const cur = (data.streak && data.streak.current) || 0, chip = document.querySelector('.streak-chip');
+  document.getElementById('streakNum').textContent = cur > 0 ? toFa(cur) : 'شروع کن';
+  if(chip){ chip.classList.toggle('is-start', cur === 0); chip.title = cur > 0 ? toFa(cur) + ' روز پیاپی' : 'امروز اولین روزت را بساز'; }
 
   const sideMinutes = document.getElementById('sideMinutes');
   if(sideMinutes){ if(data.stats.studyMinutes) countUp(sideMinutes, data.stats.studyMinutes, ' دقیقه'); else sideMinutes.textContent = '—'; }
@@ -518,6 +544,11 @@ function goto(name){
   document.body.classList.toggle('mood-focus', focus);
   if(window.Ambient){ Ambient.setView(name); if(!thinkingCount) Ambient.setMood(focus ? 'focus' : 'idle'); }
   if(name === 'progress') loadProgress();
+  if(name === 'practice'){
+    renderPracticePicker();
+    const D = window.CaspierData;
+    if(D && D.mode === 'online' && D.allTopics && !D.allTopics.length && D.reload) D.reload().then(renderPracticePicker).catch(() => {});
+  }
   if(name === 'profile') loadHome().then(renderProfile);
   if(name === 'home') loadHome();
 }
@@ -611,11 +642,46 @@ function showQuestionLoading(caption){
   document.getElementById('options').innerHTML =
     csLoaderHTML('is-md', caption || 'در حال انتخاب بهترین سوال برای تو…');
 }
+/* ---------- practice picker: subject + chapter. The smart default = the student's exam subject (or all of Konkur) and
+   «پیشنهاد کاسپیر» for the chapter (the server picks the weakest / unpracticed one). Online only: it needs the real chapter list. */
+const PICK_SMART = '';
+let SESSION_SUBJECT = null, PICK_SUBJECT_NEXT = null;   /* only the picker scopes a session to one subject */
+function renderPracticePicker(){
+  const box = document.getElementById('practicePick'), subSel = document.getElementById('pickSubject'), chSel = document.getElementById('pickChapter');
+  const D = window.CaspierData;
+  if(!box || !subSel || !chSel || !D || D.mode !== 'online' || !Array.isArray(D.allTopics) || !D.allTopics.length){ if(box) box.hidden = true; return; }
+  const names = D.subjects || {};
+  if(!subSel.options.length){
+    subSel.add(new Option('همه‌ی درس‌ها', ''));
+    Object.keys(names).forEach((k) => subSel.add(new Option(names[k], k)));
+    const goal = D.state && D.state.subject;                                   /* exam goal: a Persian subject name, or Konkur as a whole */
+    const key = Object.keys(names).find((k) => names[k] === goal);
+    subSel.value = key || '';
+    subSel.addEventListener('change', () => fillChapters());
+  }
+  fillChapters();
+  box.hidden = false;
+  function fillChapters(){
+    const keep = chSel.value;
+    while(chSel.options.length) chSel.remove(0);
+    chSel.add(new Option('پیشنهاد کاسپیر (هوشمند)', PICK_SMART));
+    const grades = { 10: 'دهم', 11: 'یازدهم', 12: 'دوازدهم' };
+    D.allTopics.filter((t) => !subSel.value || t.subject === subSel.value)
+      .forEach((t) => chSel.add(new Option(t.title + (grades[t.grade] ? ' · ' + grades[t.grade] : ''), t.title)));
+    chSel.value = [...chSel.options].some((o) => o.value === keep) ? keep : PICK_SMART;
+  }
+}
+function startPickedSession(){
+  const subSel = document.getElementById('pickSubject'), chSel = document.getElementById('pickChapter');
+  PICK_SUBJECT_NEXT = subSel ? subSel.value || null : null;
+  startSmartSession(chSel && chSel.value ? chSel.value : null);
+}
 function startSmartSession(topic, concept){
   window._qIndex = 1;
   window._sessionId = 'ses-' + Date.now().toString(36);
   window._sessionTopic = topic || null;
   window._sessionConcept = concept || null;
+  SESSION_SUBJECT = PICK_SUBJECT_NEXT || null; PICK_SUBJECT_NEXT = null;
   window._sessionStats = { correct: 0, total: 0 };
   window._sessionTopics = {};
   document.getElementById('qModal').classList.add('open');
@@ -624,14 +690,24 @@ function startSmartSession(topic, concept){
 }
 window._qIndex = 1;
 /* live getters so the settings hub can change them mid-session */
-Object.defineProperty(window, 'SESSION_TOTAL', {get(){ return (window.CASPIER_SETTINGS && +window.CASPIER_SETTINGS.sessionLength) || 3; }});
+Object.defineProperty(window, 'SESSION_TOTAL', {get(){ return (window.CASPIER_SETTINGS && +window.CASPIER_SETTINGS.sessionLength) || 5; }});
 
+let QUESTION_LOADING = null;            /* one request at a time: a double tap never starts a second question (or a second generation job) */
+const FRESH_QUESTIONS_CAPTION = 'در حال ساختن سوال‌های تازه…';
 async function loadNextQuestion(onReady){
+  if(QUESTION_LOADING) return QUESTION_LOADING;
+  QUESTION_LOADING = loadNextQuestionOnce(onReady).finally(() => { QUESTION_LOADING = null; });
+  return QUESTION_LOADING;
+}
+async function loadNextQuestionOnce(onReady){
   beginThinking();
+  /* a slow answer means the server is writing fresh questions for an empty chapter: say so instead of a frozen spinner */
+  const slow = setTimeout(() => { const cap = document.querySelector('#options .cs-caption'); if(cap) cap.textContent = FRESH_QUESTIONS_CAPTION; }, 4000);
   try{
     const body = { name: USER_NAME };
     if(window._sessionTopic) body.topic = window._sessionTopic;
     if(window._sessionConcept) body.concept = window._sessionConcept;
+    if(!window._sessionTopic && SESSION_SUBJECT) body.subject = SESSION_SUBJECT;
     body.sessionId = window._sessionId || null;
     const { questionId, question, why } = await api('/api/session/question', body);
     window._session = { questionId, question, why: why || null };
@@ -646,6 +722,7 @@ async function loadNextQuestion(onReady){
     document.getElementById('options').innerHTML =
       '<div class="readiness-note">سوال آماده نشد. <b style="cursor:pointer;color:var(--accent)" data-on-click="showQuestionLoading();loadNextQuestion()">تلاش دوباره</b></div>';
   } finally {
+    clearTimeout(slow);
     endThinking();
   }
 }
@@ -663,7 +740,7 @@ function renderQuestion(q){
      shown to the learner is re-lettered by POSITION, but data-letter keeps the
      ORIGINAL letter so grading against the backend stays correct — mixing
      those two up would mark right answers wrong. */
-  const LETTERS = ['الف', 'ب', 'پ', 'ت', 'ث'];
+  const LETTERS = ['الف', 'ب', 'ج', 'د'];                 /* the Konkur lettering, the same as the server and the bot */
   let opts = q.options.slice();
   if(OPT('shuffleOptions')){
     for(let i = opts.length - 1; i > 0; i--){
@@ -747,9 +824,8 @@ function resetQuestionUI(){
   window._picked = null; window._confidence = null;
 }
 function updateQMeta(){
-  const nums = ['۱','۲','۳','۴','۵','۶','۷','۸'];
   const el = document.getElementById('qNum');
-  if(el) el.textContent = nums[window._qIndex-1] || window._qIndex;
+  if(el) el.textContent = toFa(window._qIndex);
   document.getElementById('qProgFill').style.width = Math.round((window._qIndex/SESSION_TOTAL)*100) + '%';
 }
 function pick(el){
@@ -1457,7 +1533,11 @@ function resetExamScreen(){
   EXAM = null;
   examState('examIntro');
   document.getElementById('timerBox').style.display = 'none';
-  document.getElementById('examSub').textContent = (HOME ? HOME.subject : 'زیست‌شناسی') + ' · ' + toFa(EXAM_LEN) + ' سوال';
+  /* everything on the intro comes from the student's own settings (length, minutes) and exam goal (subject) */
+  const minutes = (window.CASPIER_SETTINGS && +window.CASPIER_SETTINGS.examMinutes) || 20;
+  document.getElementById('examSub').textContent = (HOME && HOME.subject ? HOME.subject : 'کنکور تجربی') + ' · ' + toFa(EXAM_LEN) + ' سوال';
+  const meta = document.getElementById('examIntroMeta');
+  if(meta) meta.textContent = toFa(EXAM_LEN) + ' سوال · ' + toFa(minutes) + ' دقیقه · سطح دشواری مثل آزمون واقعی';
 }
 
 async function startExam(){
@@ -1467,6 +1547,7 @@ async function startExam(){
   document.getElementById('examLoading').innerHTML =
     csLoaderHTML('is-lg', 'در حال چیدن ' + toFa(EXAM_LEN) + ' سوال متناسب با سطح تو…');
   beginThinking();
+  const slowExam = setTimeout(() => { const cap = document.querySelector('#examLoading .cs-caption'); if(cap && EXAM === null) cap.textContent = FRESH_QUESTIONS_CAPTION; }, 4000);
   try{
     /* the set is weighted by topic weakness («متناسب با سطح تو»). Online: chosen from the server bank, answers stay on the server. */
     const minutes = (window.CASPIER_SETTINGS && +window.CASPIER_SETTINGS.examMinutes) || 20;
@@ -1485,6 +1566,7 @@ async function startExam(){
     examState('examIntro');
     showToast((err && err.userMessage) || 'آزمون ساخته نشد — دوباره امتحان کن', 2800);
   } finally {
+    clearTimeout(slowExam);
     endThinking();
     document.getElementById('examLoading').innerHTML = '';
     if(btn){ btn.disabled = false; btn.textContent = 'شروع آزمون'; }
@@ -1801,7 +1883,7 @@ setTimeout(function(){ hideBootSplash(true); }, 9000);
   var prog = document.getElementById('engineProg');
   var bar  = prog ? prog.querySelector('i') : null;
   if(!pill || !window.LocalAI || !LocalAI.onStatus) return;
-  var IDLE = 'آماده‌ی کمک به شما هستم';
+  var IDLE = 'آماده‌ام کمکت کنم';
   var told = false;
   LocalAI.onStatus(function(s){
     if(s.ready){

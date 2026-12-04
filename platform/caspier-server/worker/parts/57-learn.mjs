@@ -108,9 +108,11 @@ const LEARN_GEN_SYS = 'تو طراح باتجربه‌ی سؤال‌های چه�
 const LEARN_VERIFY_SYS = 'تو یک داور دقیق سؤال‌های کنکور تجربی هستی. هر سؤال را خودت حل کن و شماره‌ی گزینه‌ی درست (۰ تا ۳، از اول فهرست) را بده. '
   + 'اگر سؤال مبهم است یا بیش از یک گزینه درست است یا هیچ گزینه‌ای درست نیست، sure را false بگذار.';
 
-async function geminiJson({ env, fetchImpl, model, system, prompt, schema, maxTokens = 4096, temperature = 0.6, signal }) {
+/* thinkingBudget: 0 for verification (a blind solve with a JSON answer), a small budget for writing questions — thinking
+   tokens come out of maxOutputTokens, so the caps below leave room for both */
+async function geminiJson({ env, fetchImpl, model, system, prompt, schema, maxTokens = 4096, temperature = 0.6, thinkingBudget = 0, signal }) {
   const body = { systemInstruction: { parts: [{ text: system }] }, contents: [{ role: 'user', parts: [{ text: prompt }] }],
-    generationConfig: { responseMimeType: 'application/json', responseSchema: schema, maxOutputTokens: maxTokens, temperature } };
+    generationConfig: { responseMimeType: 'application/json', responseSchema: schema, maxOutputTokens: maxTokens, temperature, thinkingConfig: { thinkingBudget } } };
   let r;
   try { r = await geminiFetch(env, fetchImpl, geminiUrl(env, model), { method: 'POST', signal, headers: { 'content-type': 'application/json', 'x-goog-api-key': geminiKey(env) }, body: JSON.stringify(body) }); }
   catch (e) { return { ok: false, error: e && e.name === 'AbortError' ? 'timeout' : 'network' }; }
@@ -143,7 +145,7 @@ async function learnGenerateBatch({ env, db, fetchImpl, log, topic, n, avoidConc
     + ' خروجی فقط JSON مطابق طرح.';
   const t = timeout(28000);
   let gen;
-  try { gen = await geminiJson({ env, fetchImpl, model: c.genModel, system: LEARN_GEN_SYS, prompt, schema: LEARN_GEN_SCHEMA, maxTokens: 6000, temperature: 0.7, signal: t.signal }); }
+  try { gen = await geminiJson({ env, fetchImpl, model: c.genModel, system: LEARN_GEN_SYS, prompt, schema: LEARN_GEN_SCHEMA, maxTokens: 8192, temperature: 0.7, thinkingBudget: 512, signal: t.signal }); }
   finally { t.done(); }
   if (!gen.ok) { log('learn_gen_failed', { topic: topic.id, error: gen.error }); return { ok: false, error: gen.error, inserted: 0 }; }
   const items = Array.isArray(gen.data && gen.data.questions) ? gen.data.questions.slice(0, 10) : [];
@@ -162,9 +164,9 @@ async function learnGenerateBatch({ env, db, fetchImpl, log, topic, n, avoidConc
   const vt = timeout(25000);
   let ver;
   try {
-    ver = await geminiJson({ env, fetchImpl, model: c.verifyModel, system: LEARN_VERIFY_SYS, prompt: vprompt, schema: LEARN_VERIFY_SCHEMA, maxTokens: 800, temperature: 0, signal: vt.signal });
+    ver = await geminiJson({ env, fetchImpl, model: c.verifyModel, system: LEARN_VERIFY_SYS, prompt: vprompt, schema: LEARN_VERIFY_SCHEMA, maxTokens: 1536, temperature: 0, thinkingBudget: 0, signal: vt.signal });
     if (!ver.ok && /^provider_404$/.test(ver.error) && c.verifyModel !== c.genModel) {        // the cheap model name is not available: check with the main model instead
-      ver = await geminiJson({ env, fetchImpl, model: c.genModel, system: LEARN_VERIFY_SYS, prompt: vprompt, schema: LEARN_VERIFY_SCHEMA, maxTokens: 800, temperature: 0, signal: vt.signal });
+      ver = await geminiJson({ env, fetchImpl, model: c.genModel, system: LEARN_VERIFY_SYS, prompt: vprompt, schema: LEARN_VERIFY_SCHEMA, maxTokens: 1536, temperature: 0, thinkingBudget: 0, signal: vt.signal });
     }
   } finally { vt.done(); }
   if (!ver.ok) { log('learn_verify_failed', { topic: topic.id, error: ver.error }); return { ok: false, error: ver.error, inserted: 0, generated: items.length }; }
@@ -389,23 +391,27 @@ function createLearn({ fetchImpl, log, limit, aiCore, aiFail }) {
     }
     throw new HttpError(409, 'busy', { message: LEARN_MSG.busy });
   }
-  const inFlight = new Set();                                            // one generation per topic per isolate
+  const inFlight = new Map();                                            // topic id → the running generation (one per topic per isolate)
   async function ensurePool(env, db, topic, opts = {}) {
     const c = learnCfg(env);
-    if (!geminiKey(env) || c.genDaily <= 0 || inFlight.has(topic.id)) return { ok: false, skipped: true };
-    try {
-      await limit(db, 'learn:gen:t:' + topic.id, 120, 1);                    // one batch per topic per two minutes, across isolates
-      await limit(db, 'learn:gen:min', 60, c.genRpm);                        // Gemini free tier: a few requests a minute
-      await limit(db, 'learn:gen:day', 86400, c.genDaily);
-      await limit(db, 'ai:all', 86400, cfg(env).aiGlobal);
-    } catch (e) { return { ok: false, skipped: true, reason: 'budget' }; }
-    inFlight.add(topic.id);
-    try {
-      const cands = await db.rpc('learn_bank_candidates', { topic_ids: [topic.id], limit: 40 }).catch(() => []);
-      const avoid = [...new Set((Array.isArray(cands) ? cands : []).map((x) => x.concept))];
-      return await learnGenerateBatch({ env, db, fetchImpl, log, topic, n: c.batch, avoidConcepts: avoid });
-    } catch (e) { log('learn_gen_error', { topic: topic.id, kind: (e && e.name) || 'Error' }); return { ok: false, error: 'exception' }; }
-    finally { inFlight.delete(topic.id); }
+    if (!geminiKey(env) || c.genDaily <= 0) return { ok: false, skipped: true };
+    /* a second request for the same topic never starts a second job: a waiting (sync) caller joins the running one */
+    if (inFlight.has(topic.id)) return opts.sync ? inFlight.get(topic.id).catch(() => ({ ok: false, error: 'exception' })) : { ok: false, skipped: true, reason: 'running' };
+    const job = (async () => {
+      try {
+        await limit(db, 'learn:gen:t:' + topic.id, 120, 1);                  // one batch per topic per two minutes, across isolates
+        await limit(db, 'learn:gen:min', 60, c.genRpm);                      // Gemini free tier: a few requests a minute
+        await limit(db, 'learn:gen:day', 86400, c.genDaily);
+        await limit(db, 'ai:all', 86400, cfg(env).aiGlobal);
+      } catch (e) { return { ok: false, skipped: true, reason: 'budget' }; }
+      try {
+        const cands = await db.rpc('learn_bank_candidates', { topic_ids: [topic.id], limit: 40 }).catch(() => []);
+        const avoid = [...new Set((Array.isArray(cands) ? cands : []).map((x) => x.concept))];
+        return await learnGenerateBatch({ env, db, fetchImpl, log, topic, n: c.batch, avoidConcepts: avoid });
+      } catch (e) { log('learn_gen_error', { topic: topic.id, kind: (e && e.name) || 'Error' }); return { ok: false, error: 'exception' }; }
+    })();
+    inFlight.set(topic.id, job);
+    try { return await job; } finally { inFlight.delete(topic.id); }
   }
   /* fill the emptiest topics (scheduled / traffic top-up) */
   async function topup(env, db, batches = 1, subjects) {

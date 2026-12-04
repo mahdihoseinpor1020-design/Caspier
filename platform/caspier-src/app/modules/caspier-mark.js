@@ -161,7 +161,8 @@
     for (k in BASE) TS[k] = BASE[k];
     X.ch = T.ch = MOODS.idle.c[0]; X.cs = T.cs = MOODS.idle.c[1]; X.cl = T.cl = MOODS.idle.c[2];
     setMood(cfg.mood); X.eyeA = T.eyeA; for (k in BASE) { X[k] = T[k]; V[k] = 0; } X.ch = T.ch; X.cs = T.cs; X.cl = T.cl;
-    if (cfg.wake) { setMood('sleep'); for (k in BASE) { X[k] = T[k]; V[k] = 0; } intro = 1; }
+    /* the wake-up needs motion: a still instance (lite / reduced motion / static quality) starts awake, never as a closed eye on a black tile */
+    if (cfg.wake && !reduced && !inst.staticMode && effQuality() !== 'static') { setMood('sleep'); for (k in BASE) { X[k] = T[k]; V[k] = 0; } intro = 1; }
 
     /* ---- behaviour per frame (what each mood does with its body) ---- */
     function idleEv(t) {
