@@ -238,12 +238,14 @@ const timeout = (ms) => { const c = new AbortController(); const t = setTimeout(
 //#include parts/56-egress.mjs
 //#include parts/57-learn.mjs
 //#include parts/60-setup.mjs
+//#include parts/61-guard.mjs
+//#include parts/62-privacy.mjs
 
 /* =================================================================== the app */
 function createApp(deps = {}) {
   const fetchImpl = deps.fetch || ((...a) => fetch(...a));
   const providers = { ...SMS, ...(deps.sms || {}) };
-  const aiProviders = { ...AI, ...(deps.ai || {}) };
+  const aiProviders = guardProviders({ ...AI, ...(deps.ai || {}) });   /* every text AI call passes the prompt-injection guard (parts/61-guard.mjs) */
   const log = deps.log || ((evt, f) => { try { console.log(JSON.stringify({ evt, ...f })); } catch (e) { /* ignore */ } });
 
   const sleep = deps.sleep || ((ms) => new Promise((r) => setTimeout(r, ms)));
@@ -665,6 +667,13 @@ function createApp(deps = {}) {
     const url = new URL(request.url);
     const path = url.pathname.replace(/\/+$/, '') || '/';
     const method = request.method;
+    /* per-IP anti-abuse on the public API (memory only). Telegram and the signed server-to-server calls are not counted. */
+    if (path.startsWith('/api/') && !path.startsWith('/api/telegram/') && path !== '/api/learn/topup'
+      && (path.startsWith('/api/auth/') || path.startsWith('/api/ai/')
+        ? guardIpLimited(request, 'auth', Number(env.IP_AUTH_RATE_PER_MIN) > 0 ? Number(env.IP_AUTH_RATE_PER_MIN) : 120)
+        : guardIpLimited(request, 'api', Number(env.IP_RATE_PER_MIN) > 0 ? Number(env.IP_RATE_PER_MIN) : 600))) {
+      throw new HttpError(429, 'rate_limited', { retryAfter: 60, message: 'درخواست‌ها زیاد بود؛ یه دقیقه صبر کن و دوباره امتحان کن.' });
+    }
 
     /* Bridged platform: the live bot owns the ONLY webhook and the sign-up. These doors of the standalone product stay shut. */
     if (bridged(env) && (path === '/setup' || path === '/api/telegram/webhook' || path === '/api/telegram/bc-tick' || path === '/api/telegram/setup'
@@ -679,6 +688,7 @@ function createApp(deps = {}) {
          rejected, suspended — and anyone when the database is unreachable) gets the tiny gate page and nothing else of the product. ---- */
       let dp; try { dp = decodeURIComponent(path).replace(/[\\/]{2,}/g, '/'); } catch (e) { throw new HttpError(400, 'bad_request'); }   /* decoded + slashes collapsed: the static layer may do the same, so we judge the path the way it would */
       if (/(^|\/)_private(\/|$)/i.test(dp)) throw new HttpError(404, 'not_found');
+      if ((dp === '/privacy' || dp === '/terms') && (method === 'GET' || method === 'HEAD')) return privacyResponse(method);
       if (dp === '/index.html' || dp === '/app' || dp === '/app.html') return new Response(null, { status: 308, headers: { location: '/' + url.search, 'cache-control': 'no-store', ...SEC } });
       if (dp === '/') {
         if (method !== 'GET' && method !== 'HEAD') throw new HttpError(405, 'method_not_allowed');
@@ -926,10 +936,10 @@ function createApp(deps = {}) {
       catch (e) { if (e instanceof HttpError && e.status === 429) throw new HttpError(429, 'rate_limited', { ...e.extra, message: AI_MSG.rate_limited }); throw e; }
       await limit(db, 'ai:all', 86400, c.aiGlobal);
       const t = timeout(25000); let out;
-      try { out = await geminiVoice({ env, fetchImpl, system: PERSONA.LLM_SYS + '\n\n' + AI_IDENTITY, mime, b64, signal: t.signal, history, live }); }
+      try { out = await geminiVoice({ env, fetchImpl, system: PERSONA.LLM_SYS + '\n\n' + AI_IDENTITY + '\n\n' + AI_GUARD_SYS, mime, b64, signal: t.signal, history, live }); }
       catch (e) { out = { ok: false, error: e && e.name === 'AbortError' ? 'timeout' : 'network' }; } finally { t.done(); }
       if (!out.ok) { log('ai_voice_failed', { error: out.error }); throw aiFail(out.error); }
-      return json(200, { ok: true, transcript: cleanText(out.transcript, 1200), text: cleanText(brandSafe(out.answer), 1800) });
+      return json(200, { ok: true, transcript: aiGuardOutput(cleanText(out.transcript, 1200)), text: aiGuardOutput(cleanText(brandSafe(out.answer), 1800)) });
     }
     if (method === 'POST' && path === '/api/ai/tts') {
       const s = await requireAuth(request, env, db, url, true); await requireApproved(env, db, s);

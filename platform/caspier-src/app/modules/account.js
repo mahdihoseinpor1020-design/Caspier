@@ -232,8 +232,9 @@
   function openBot(start) {
     var u = botLink(start); if (!u) return;
     if (openTgLink(u)) return;
-    try { var w = root.open(u, '_blank', 'noopener,noreferrer'); if (!w) root.location.href = u; } catch (e) { root.location.href = u; }
+    openPage(u);
   }
+  function openPage(u) { try { var w = root.open(u, '_blank', 'noopener,noreferrer'); if (!w) root.location.href = u; } catch (e) { root.location.href = u; } }
   function channels() { return (S.cfg && S.cfg.channels) || { telegram: false, sms: true }; }
   var lastStatus = '';
   var listeners = [];
@@ -681,7 +682,7 @@
     render: function (body, p, token) {
       var err = errBox(), btn, word = 'حذف';
       var input = el('input', { class: 'onboarding-name-input cs-confirm-i', type: 'text', autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false', 'aria-label': 'برای تأیید «حذف» را بنویس', placeholder: 'حذف' });
-      body.appendChild(el('p', { class: 'cs-lead', text: 'با حذف حساب، شماره‌ی ذخیره‌شده، نشست‌ها و نسخه‌ی ابریِ پیشرفتت از سرور پاک می‌شود. این کار برگشت ندارد.' }));
+      body.appendChild(el('p', { class: 'cs-lead', text: 'با حذف حساب، شماره‌ی ذخیره‌شده، نشست‌ها، نسخه‌ی ابری و پیشرفت درسیت از سرور پاک می‌شود. این کار برگشت ندارد. برای پاک کردن پرونده‌ات در ربات هم، آنجا /deleteme را بزن.' }));
       body.appendChild(note('اطلاعاتی که روی همین دستگاه داری دست‌نخورده می‌ماند و کاسپیر مثل قبل کار می‌کند.', 'quiet'));
       body.appendChild(el('label', { class: 'cs-label', for: input.id = 'csDel', text: 'برای تأیید، کلمه‌ی «حذف» را بنویس' }));
       body.appendChild(input); body.appendChild(err);
@@ -777,7 +778,8 @@
         if (!(S.cfg && S.cfg.bridge) && (ch.sms || ch.telegram)) list.appendChild(row('تغییر شماره‌ی موبایل', ch.sms ? 'کد تأیید به شماره‌ی تازه می‌آید' : 'در ربات تلگرام انجام می‌شود', function () { openSheet('login', { change: true }); }));
       }
       list.appendChild(row('خروج از این دستگاه', '', function () { logout(); }));
-      list.appendChild(row('حذف حساب', 'حساب و نسخه‌ی ابری پاک می‌شود', function () { openSheet('remove'); }, 'cs-danger'));
+      list.appendChild(row('حریم خصوصی و قوانین', 'چه چیزی نگه می‌داریم و چطور پاکش کنی', function () { openPage('/privacy'); }));
+      list.appendChild(row('حذف حساب', 'حساب، نسخه‌ی ابری و پیشرفت درسی پاک می‌شود', function () { openSheet('remove'); }, 'cs-danger'));
     } else if (phase === 'tgunlinked') {
       c.setAttribute('data-state', 'tgunlinked');
       head.appendChild(el('p', { text: 'تلگرامت هنوز به حساب کاسپیر وصل نیست. یک بار ربات را باز کن و شماره‌ی موبایلت را بفرست؛ بعدش همه‌چیز خودکار است.' }));

@@ -853,6 +853,10 @@ function escapeHtml(s) {
 async function route(request, env, ctx, local = false) {
   const url = new URL(request.url);
   noteOrigin(env, url.origin, ctx);
+  // per-IP anti-abuse on every public HTTP door (the Telegram webhook and the signed egress endpoint are not counted)
+  if (!local && (url.pathname.startsWith("/api/") || url.pathname.startsWith("/health")) && sgIpLimited(request, env, url.pathname)) {
+    return new Response(JSON.stringify({ error: RETRY }), { status: 429, headers: { "Content-Type": "application/json", "Retry-After": "60" } });
+  }
 
   if (!local && env.USER_ACTOR && isActorApiPath(url.pathname)) {
     const uid = peekRequestUserId(request);
@@ -2136,6 +2140,11 @@ async function handleUpdate(update, env, ctx = null) {
   const message = update.message;
   if (!message?.chat?.id || !message.from) return;
   if (message.successful_payment) return handleSuccessfulPayment(message, env); // before any gate: a paid update is always recorded
+  if (sgFlood(env, String(message.from.id))) {
+    // anti-spam: past the per-minute budget the update is dropped; the user is told once a minute
+    if (message.chat.type === "private" && sgFloodNoticeDue(String(message.from.id))) await sendMessage(env, message.chat.id, SG_FLOOD_TEXT).catch(() => null);
+    return;
+  }
   const text = (message.text || "").trim();
   const cmd = (re) => re.test(text);
 
@@ -2147,6 +2156,7 @@ async function handleUpdate(update, env, ctx = null) {
   }
 
   if (cmd(/^\/stop(?:@\w+)?(?:\s|$)/i)) return handleStop(message, env, text);
+  if (cmd(/^\/deleteme(?:@\w+)?(?:\s|$)/i)) return handleStop(message, env, text);
   if (cmd(/^\/panel(?:@\w+)?(?:\s|$)/i)) return handlePanel(message, env);
   if (cmd(/^\/selftest(?:@\w+)?(?:\s|$)/i)) return handleBotSelfTest(message, env);
   if (cmd(/^\/start(?:@\w+)?(?:\s|$)/i) && !/^\/start(?:@\w+)?\s+(?:practice|exam|menu|progress|coach)$/i.test(text)) {
@@ -3151,6 +3161,7 @@ async function executeAccountErase(env, chatId, userId, messageId = null) {
   await dbRequest(env, `casper_relay_messages?telegram_user_id=eq.${encodeURIComponent(userId)}`, { method: "DELETE" }).catch(() => {});
   await kvSet(env, `notes:${userId}`, "[]").catch(() => {});
   await kvSet(env, `relay:${userId}`, "[]").catch(() => {});
+  await eraseExtendedUserData(env, userId).catch(() => {});
   const doneMsg = "🕊 درخواست شما با احترام انجام شد.\n\nتمام اطلاعات پرونده، یادداشت‌ها و شماره شما به‌طور کامل پاک شد و دیگر پیامی برایتان ارسال نمی‌شود. هر زمان آماده بودید با /start برگردید.";
   if (messageId) {
     await editMessage(env, chatId, messageId, doneMsg);
@@ -3971,6 +3982,8 @@ async function handleWorkspaceAnalyze(request, env) {
     const text = String(body?.text || "").trim();
     if (text.length < 8) return J({ error: "برای تحلیل، متن کوتاه‌تری کمتر از ۸ نویسه ننویسید." }, 400);
     if (limited(`analyze:${auth.id}`, 12)) return J({ error: RETRY }, 429);
+    const guarded = aiGuardInput(text, 2500);
+    if (guarded.blocked) return J({ ok: true, mode: "guard", analysis: AI_GUARD_REFUSAL });
 
     const apiKey = String(env.GEMINI_API_KEY || "").trim();
     if (apiKey.length >= 15) {
@@ -3987,8 +4000,10 @@ async function handleWorkspaceAnalyze(request, env) {
                 parts: [
                   {
                     text:
-                      "به عنوان همفکر تحلیلی دقیق و بدون کلیشه در کارپوشه کاسپیر، متن زیر را به فارسی روان و حرفه‌ای در ۳ بند کوتاه ساختاردهی کن: ۱) هسته ایده یا مسئله، ۲) ریسک یا نقطه کور پنهان، ۳) گام عملی بعدی.\n\nمتن کاربر:\n" +
-                      text.slice(0, 2500),
+                      "به عنوان همفکر تحلیلی دقیق و بدون کلیشه در کارپوشه کاسپیر، متن زیر را به فارسی روان و حرفه‌ای در ۳ بند کوتاه ساختاردهی کن: ۱) هسته ایده یا مسئله، ۲) ریسک یا نقطه کور پنهان، ۳) گام عملی بعدی.\n" +
+                      AI_GUARD_SYS +
+                      "\n\nمتن کاربر:\n" +
+                      guarded.text.slice(0, 2500),
                   },
                 ],
               },
@@ -4002,7 +4017,7 @@ async function handleWorkspaceAnalyze(request, env) {
       if (res && res.ok) {
         const j = await res.json().catch(() => null);
         const out = j?.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
-        if (out) return J({ ok: true, mode: "gemini", analysis: brandSafe(out) });
+        if (out) return J({ ok: true, mode: "gemini", analysis: aiGuardOutput(brandSafe(out)) });
       }
     }
 
@@ -4325,6 +4340,8 @@ async function handleSuccessfulPayment(message, env) {
   const rec = paymentRecord(message, env);
   const chatId = message.chat.id;
   if (!rec.charge_id || rec.currency !== "XTR") return;
+  const mismatch = sgPaymentMismatch(message, parsePremiumPayload(message.successful_payment?.invoice_payload));
+  if (mismatch) return refundMismatchedPayment(env, message, rec, mismatch);
   let out = null;
   try {
     out = await applyStarPayment(env, rec);
@@ -4351,6 +4368,30 @@ async function handleSuccessfulPayment(message, env) {
     chatId,
     `✨ پرمیوم کاسپیر فعال شد${until ? ` — تا ${until}` : ""}.\nسپاس از همراهی شما. پشتیبانی پرداخت: /paysupport`,
     { ...fxExtra(chatId, "party"), ...(base ? { reply_markup: { inline_keyboard: [[{ text: "🎓 ورود به پلتفرم یادگیری", web_app: { url: `${base}/` } }]] } } : {}) }
+  ).catch(() => null);
+}
+
+// A paid update that does not match its invoice (payload, payer or amount) never grants premium: the Stars go back
+// automatically (once per charge id: Telegram may deliver the update again) and the admins are told.
+async function refundMismatchedPayment(env, message, rec, reason) {
+  const chatId = message.chat.id;
+  const onceKey = `stars_mismatch:${rec.charge_id}`;
+  const seen = await kvGet(env, onceKey).catch(() => null);
+  if (seen) return null;
+  await kvSet(env, onceKey, JSON.stringify({ reason, tg_id: rec.tg_id, amount: rec.amount, at: new Date().toISOString() })).catch(() => {});
+  const r = await tgRaw(env, "refundStarPayment", { user_id: Number(rec.tg_id), telegram_payment_charge_id: rec.charge_id });
+  const refunded = !!(r && (r.ok || /CHARGE_ALREADY_REFUNDED/i.test(r.desc || "")));
+  console.log(JSON.stringify({ evt: "stars_mismatch", reason, refunded }));
+  await notifyAdminsStars(
+    env,
+    `⚠️ پرداخت ستارهٔ نامعتبر (${reason}) ${refunded ? "خودکار بازگردانده شد" : "بازگردانده نشد؛ با /refund دستی برگردانید"}.\nکاربر: ${rec.tg_id}\nشناسه: ${rec.charge_id}`
+  ).catch(() => {});
+  return sendMessage(
+    env,
+    chatId,
+    refunded
+      ? "↩️ این پرداخت با صورتحساب کاسپیر جور نبود، برای همین ستاره‌هات کامل برگشت. از داخل کاسپیر دوباره «خرید پرمیوم» رو بزن."
+      : "⚠️ این پرداخت با صورتحساب کاسپیر جور نبود؛ تیم کاسپیر خبردار شد و ستاره‌هات رو برمی‌گردونه. پشتیبانی پرداخت: /paysupport"
   ).catch(() => null);
 }
 
