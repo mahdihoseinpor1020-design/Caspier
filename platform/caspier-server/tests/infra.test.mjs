@@ -13,7 +13,12 @@ test.before(async () => {
   await setupRoles(); shim = await startShim();
   await psql(fs.readFileSync(path.join(ROOT, 'cloudflare_workers/RUN_THIS_INFRA_IN_SUPABASE.sql'), 'utf8'));
 });
-test.after(async () => { await shim.close(); });
+test.after(async () => {
+  await shim.close();
+  /* leave ks_test exactly as tests/run.sh built it (check-all-sql.sh compares its functions with db/ALL.sql) */
+  await psql(`drop function if exists public.infra_usage_add(jsonb), public.infra_usage_get(jsonb), public.infra_client_error_add(jsonb), public.infra_admin_stats(jsonb), public.infra_purge(jsonb);
+    drop table if exists public.infra_usage, public.infra_client_errors, public.infra_client_error_days;`);
+});
 test.beforeEach(async () => { await resetDb(); await psql('truncate public.infra_usage, public.infra_client_errors, public.infra_client_error_days;'); h = makeHarness(shim, { ENGINEER_TOKEN: 'e'.repeat(32) }); });
 
 /* the bot's infra.js, loaded on its own: the cache key MUST be the same on both sides (one shared ai_cache) */
