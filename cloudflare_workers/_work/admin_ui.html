@@ -275,7 +275,7 @@ details{margin:8px 0}summary{cursor:pointer;color:var(--mu)}
   <div class="stat"><b id="s3">–</b><span>احراز در ۱۴ روز اخیر</span></div>
   <div class="stat"><b id="s4">–</b><span>ورودی با دعوت</span></div>
  </div>
- <div class="card"><h2>روند احراز و پذیرش</h2><div id="fun"></div><h3>۱۴ روز گذشته</h3><div class="spark" id="sp"></div></div>
+ <div class="card"><h2>روند احراز و پذیرش</h2><div id="fun"></div><h3>۱۴ روز گذشته</h3><div class="spark" id="sp"></div><p class="mu" id="infra-stats"></p></div>
 
  <div class="card">
   <div class="row" style="justify-content:space-between">
@@ -988,6 +988,7 @@ function renderStats(d){
  var dl=d.daily||[],sum=0,m=1;dl.forEach(function(x){sum+=x.n;m=Math.max(m,x.n)});$("#s3").textContent=fa(sum);
  var f=$("#fun");f.textContent="";FUN.forEach(function(k){var r=el("div","fun"),bar=el("div","bar"),i=el("i");i.style.width=((b[k]||0)/mx*100)+"%";if(k==="declined")i.style.background="var(--bad)";bar.appendChild(i);r.appendChild(el("span","",L[k]));r.appendChild(bar);r.appendChild(el("b","",fa(b[k])));f.appendChild(r)});
  var s=$("#sp");s.textContent="";dl.forEach(function(x){var i=el("i");i.style.height=(x.n/m*100)+"%";i.title=fd(x.d)+": "+x.n;s.appendChild(i)});
+ var inf=$("#infra-stats");if(inf){var I=d.infra;inf.textContent=I?("خطاهای مرورگر پلتفرم امروز: "+fa(I.client_errors_today||0)+" · ۷ روز: "+fa(I.client_errors_7d||0)+" · انواع: "+fa(I.client_error_kinds||0)+(I.db_mb!=null?" · حجم پایگاه داده: "+fa(I.db_mb)+" مگابایت":"")+(I.requests_today!=null?" · درخواست‌های امروز: "+fa(I.requests_today):"")+(I.ai_today!=null?" · فراخوانی هوش مصنوعی امروز: "+fa(I.ai_today):"")):""}
 }
 function stats(){
  var cached=admSwrRead("stats");

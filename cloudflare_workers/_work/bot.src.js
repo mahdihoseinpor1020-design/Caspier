@@ -156,7 +156,9 @@ async function getKvConfig(env, force = false) {
 export default {
   async fetch(request, env, ctx) {
     checkIsolateEpoch();
+    infraCount("bot.req");
     const r = await route(request, env, ctx);
+    infraAfter(env, ctx);
     const h = new Headers(r.headers);
     for (const k in SEC) h.set(k, SEC[k]);
     return new Response(r.body, { status: resStatus(r), headers: h });
@@ -173,6 +175,11 @@ export default {
       );
       return;
     }
+    // infrastructure watchdog: every 15 minutes on this same every-minute trigger (no extra cron)
+    if (infraIsWatchdogMinute(event?.scheduledTime)) {
+      ctx.waitUntil(infraRunWatchdog(env).catch((e) => console.error("watchdog error:", String(e?.message || "unknown").slice(0, 160))));
+    }
+    infraAfter(env, ctx);
     ctx.waitUntil(
       runScheduledCycleV2(env, ctx).catch(async (e) => {
         const msg = String(e?.message || "scheduled_unknown").slice(0, 220);
@@ -464,6 +471,7 @@ export class CasperUserActor {
     const url = new URL(request.url);
     const ctx = this.ctx();
 
+    infraAfter(this.env, ctx);
     if (url.pathname === "/actor/update") {
       let update = null;
       try {
@@ -519,6 +527,11 @@ export class CasperDispatcher {
       "CREATE TABLE IF NOT EXISTS q (id INTEGER PRIMARY KEY AUTOINCREMENT, prio INTEGER NOT NULL, chat TEXT NOT NULL, kind TEXT NOT NULL, payload TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, not_before INTEGER NOT NULL DEFAULT 0, dedup TEXT UNIQUE, src_id INTEGER, created INTEGER NOT NULL)"
     );
     this.sql.exec("CREATE INDEX IF NOT EXISTS q_due ON q (prio, not_before, id)");
+    // dead letters: a message that failed DISPATCH_MAX_ATTEMPTS times is kept (newest 500) instead of being dropped,
+    // so it can be inspected and re-queued (POST /requeue-dead) — nothing is silently lost.
+    this.sql.exec(
+      "CREATE TABLE IF NOT EXISTS dead (id INTEGER PRIMARY KEY AUTOINCREMENT, prio INTEGER NOT NULL, chat TEXT NOT NULL, kind TEXT NOT NULL, payload TEXT NOT NULL, last_error TEXT, at INTEGER NOT NULL)"
+    );
     this.pauseUntil = 0;
     this.chatNext = new Map();
     this.running = null;
@@ -595,6 +608,15 @@ export class CasperDispatcher {
       await this.arm(0);
       return J({ ok: true });
     }
+    if (url.pathname === "/requeue-dead" && request.method === "POST") {
+      const dead = this.rows("SELECT * FROM dead ORDER BY id ASC LIMIT 200");
+      for (const d of dead) {
+        this.sql.exec("INSERT INTO q (prio, chat, kind, payload, attempts, not_before, created) VALUES (?, ?, ?, ?, 0, 0, ?)", d.prio, d.chat, d.kind, d.payload, Date.now());
+        this.sql.exec("DELETE FROM dead WHERE id = ?", d.id);
+      }
+      if (dead.length) await this.arm(0);
+      return J({ ok: true, requeued: dead.length });
+    }
     if (url.pathname === "/bc-kick" && request.method === "POST") {
       this.bcActive = true;
       await this.flagSet("bcActive", 1);
@@ -608,6 +630,7 @@ export class CasperDispatcher {
         queued: Object.fromEntries(lanes.map((r) => [`p${r.prio}`, Number(r.n)])),
         paused_until: this.pauseUntil ? new Date(this.pauseUntil).toISOString() : null,
         broadcast: { active: !!this.bcActive, ...(this.bcStats || {}) },
+        dead_letters: Number(this.rows("SELECT COUNT(*) AS n FROM dead")[0]?.n || 0),
         ...this.stats,
       });
     }
@@ -779,6 +802,10 @@ export class CasperDispatcher {
           if (attempts >= DISPATCH_MAX_ATTEMPTS) {
             this.stats.failed++;
             this.sql.exec("DELETE FROM q WHERE id = ?", r.id);
+            if (!r.src_id) {
+              this.sql.exec("INSERT INTO dead (prio, chat, kind, payload, last_error, at) VALUES (?, ?, ?, ?, ?, ?)", r.prio, r.chat, r.kind, r.payload, this.stats.last_error, t);
+              this.sql.exec("DELETE FROM dead WHERE id <= (SELECT MAX(id) - 500 FROM dead)");
+            }
             if (r.src_id) srcPatches.push({ id: r.src_id, status: "failed", attempts, last_error: this.stats.last_error });
             return;
           }
@@ -871,6 +898,7 @@ async function route(request, env, ctx, local = false) {
   }
 
   if (url.pathname.startsWith(GEMINI_EGRESS_ROUTE + "/")) return handleGeminiEgressEndpoint(request, env);
+  if (url.pathname === "/ops/requeue-dead") return infraRequeueDead(request, env); // engineer only (infra.js)
 
   if (request.method === "GET") {
     if (url.pathname === "/health/egress") return handleGeminiEgressHealth(env);
@@ -885,7 +913,7 @@ async function route(request, env, ctx, local = false) {
         },
       });
     }
-    if (url.pathname === "/health") return handleHealth(env);
+    if (url.pathname === "/health") return infraHealth(request, env, handleHealth);
     if (url.pathname === "/api/waitlist") return handleAppState(request, env, ctx);
     if (url.pathname === "/api/workspace/notes") return handleWorkspaceNotesList(request, env);
     if (url.pathname === "/api/workspace/relay") return handleWorkspaceRelayList(request, env);
@@ -965,6 +993,7 @@ async function tgRaw(env, method, payload, timeoutMs = 9500) {
   return tgRawOnce(env, method, payload, timeoutMs);
 }
 async function tgRawOnce(env, method, payload, timeoutMs = 9500) {
+  infraCount("bot.tg");
   if (!env.TELEGRAM_BOT_TOKEN) {
     return { ok: false, code: 500, result: null, desc: "TELEGRAM_BOT_TOKEN missing", retry_after: 0 };
   }
@@ -1947,7 +1976,7 @@ async function evaluateWithGemini(env, row, signalScore) {
   const sig = fetchTimeoutSignal(9000);
   const res = await geminiFetch(
     env,
-    "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent",
+    `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(geminiTextModel(env))}:generateContent`,
     {
       method: "POST",
       headers: {
@@ -3990,7 +4019,7 @@ async function handleWorkspaceAnalyze(request, env) {
       const sig = fetchTimeoutSignal(9500);
       const res = await geminiFetch(
         env,
-        "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent",
+        `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(geminiTextModel(env))}:generateContent`,
         {
           method: "POST",
           headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
@@ -4280,6 +4309,9 @@ function newPremiumPayload(env, tgId) {
 
 let platformUrlCache = { v: null, at: 0 };
 async function platformUrl(env) {
+  return infraPlatformUrl(env, await platformUrlPrimary(env)); // + PLATFORM_ALT_URLS: the first reachable host (infra.js)
+}
+async function platformUrlPrimary(env) {
   const fromEnv = validHttpsUrl(env.PLATFORM_URL);
   if (fromEnv) return fromEnv.replace(/\/$/, "");
   if (platformUrlCache.v !== null && Date.now() - platformUrlCache.at < 300_000) return platformUrlCache.v;
@@ -4842,7 +4874,7 @@ function constantTimeEqual(a, b) {
 }
 
 async function telegramCall(env, method, payload) {
-  const res = await tgRaw(env, method, payload, 9500);
+  const res = await infraTelegramSend(env, method, payload); // 429 / 5xx recovery (infra.js)
   if (!res.ok) throw new Error(res.desc || `Telegram API ${method} failed (${res.code})`);
   return res.result;
 }
@@ -4871,6 +4903,7 @@ function supabaseConfig(env) {
 
 async function dbRequest(env, path, options = {}) {
   const { url, key } = supabaseConfig(env);
+  infraCount("bot.db");
   const writeMethod = options.method && options.method !== "GET" && options.method !== "HEAD";
   if (writeMethod && (path.startsWith(TABLE) || path.startsWith("casper_kv"))) userCacheInvalidate();
   const headers = { apikey: key, "Content-Type": "application/json", ...(options.headers || {}) };
@@ -4910,6 +4943,7 @@ async function dbRequest(env, path, options = {}) {
 
 async function dbRpc(env, fnName, params = {}) {
   const { url, key } = supabaseConfig(env);
+  infraCount("bot.db");
   const headers = { apikey: key, "Content-Type": "application/json" };
   if (!key.startsWith("sb_secret_")) headers.Authorization = `Bearer ${key}`;
   const sig = fetchTimeoutSignal(9000);

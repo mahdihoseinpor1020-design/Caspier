@@ -170,7 +170,8 @@ test("/health/ai probe: egress path, colo, model 404 fallback, redaction, rate l
     u.pathname.includes("gemini-flash-latest")
       ? Response.json({ error: { code: 404, status: "NOT_FOUND", message: `models/gemini-flash-latest is not found; key=${KEY}` } }, { status: 404 })
       : Response.json({ candidates: [{ content: { parts: [{ text: "pong" }] }, finishReason: "STOP" }] });
-  const env = { GEMINI_API_KEY: KEY };
+  // AI_MODEL still overrides the default (here: a retired alias → the chain answers with the stable model)
+  const env = { GEMINI_API_KEY: KEY, AI_MODEL: "gemini-flash-latest" };
   env.GEMINI_EGRESS = fakeNs(env);
   const r = await bot.default.fetch(new Request("https://bot.test/health/ai"), env, ctx);
   const j = await r.json();
@@ -183,6 +184,14 @@ test("/health/ai probe: egress path, colo, model 404 fallback, redaction, rate l
   assert.equal(j.has_text, true);
   assert.ok(typeof j.latency_ms === "number");
   assert.ok(!JSON.stringify(j).includes(KEY));
+  // without AI_MODEL the default is the stable model (not the overloaded alias), asked first
+  reset();
+  const env0 = { GEMINI_API_KEY: KEY };
+  env0.GEMINI_EGRESS = fakeNs(env0);
+  const j0 = await (await bot.default.fetch(new Request("https://bot.test/health/ai"), env0, ctx)).json();
+  assert.equal(j0.model_configured, "gemini-3.6-flash");
+  assert.equal(j0.model_used, "gemini-3.6-flash");
+  assert.match(calls.find((c) => c.url.includes("generativelanguage")).url, /\/models\/gemini-3\.6-flash:generateContent/);
   // a failing call reports Google's status word and a redacted reason
   gemini = () => Response.json({ error: { code: 400, status: "INVALID_ARGUMENT", message: `API key not valid. key ${KEY} please pass a valid API key.` } }, { status: 400 });
   const env2 = { GEMINI_API_KEY: KEY, AI_MODEL: "gemini-2.5-flash" };
