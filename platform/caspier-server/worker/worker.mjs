@@ -1847,7 +1847,9 @@ async function egressSign(env, path, body, nowS = Math.floor(Date.now() / 1000))
   return { 'x-caspier-egress-ts': ts, 'x-caspier-egress-nonce': nonce, 'x-caspier-egress-sig': sig };
 }
 
-const EGRESS_FALLBACK_MODELS = ['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.0-flash'];
+/* current text models (Dec 2026; 2.0 is shut down, 2.5-flash is retired) */
+const EGRESS_FALLBACK_MODELS = ['gemini-3.6-flash', 'gemini-3.5-flash-lite', 'gemini-4-hydrogen', 'gemini-3.1-flash-lite'];
+const EGRESS_TTS_FALLBACK = 'gemini-3.8-flash-lite-tts';
 /* statuses that move on to the next model: 404 (model gone) and overload/quota/server errors */
 const EGRESS_NEXT_MODEL_STATUS = new Set([404, 429, 500, 502, 503, 504]);
 const egressModelSwap = new Map();                    /* requested model → fallback that answered (per isolate) */
@@ -1920,7 +1922,7 @@ async function geminiFetchChain(env, fetchImpl, url, init = {}) {
   if (!m) return egressOnce(env, fetchImpl, url, init);
   const asked = decodeURIComponent(m[2]);
   const first = egressModelSwap.get(asked) || asked;
-  const chain = /tts|image|embed|audio/i.test(asked) ? [asked] : [first].concat(EGRESS_FALLBACK_MODELS.filter((x) => x !== first));
+  const chain = /tts/i.test(asked) ? [...new Set([first, EGRESS_TTS_FALLBACK])] : /image|embed|audio/i.test(asked) ? [asked] : [first].concat(EGRESS_FALLBACK_MODELS.filter((x) => x !== first));
   let res;
   let gone404 = false;
   for (let i = 0; i < chain.length; i++) {

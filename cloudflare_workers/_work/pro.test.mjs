@@ -391,7 +391,7 @@ test("Gemini US egress: chat, tool calls and voice leave through the wnam Durabl
   assert.equal(w.T.geminiHits.length - before, 2, "region answer from the object → one direct retry");
 });
 
-test("Gemini: a retired model (404) falls back to gemini-2.5-flash automatically", async () => {
+test("Gemini: a retired model (404) falls back to gemini-3.6-flash automatically", async () => {
   const w = await world({ env: { GEMINI_API_KEY: "k".repeat(30), AI_MODEL: "gemini-retired-x" }, egress: true });
   installLearning(w);
   w.setGemini((body, J, u) =>
@@ -401,7 +401,7 @@ test("Gemini: a retired model (404) falls back to gemini-2.5-flash automatically
   );
   await send(w, msg(UID, "یک سؤال درسی"));
   assert.match(lastOut(w).text, /پاسخ با مدل جایگزین/);
-  assert.ok(w.T.geminiHits.some((h) => h.path.includes("gemini-2.5-flash")));
+  assert.ok(w.T.geminiHits.some((h) => h.path.includes("gemini-3.6-flash")));
 });
 
 test("Gemini: an unreachable egress object falls back to the direct call", async () => {

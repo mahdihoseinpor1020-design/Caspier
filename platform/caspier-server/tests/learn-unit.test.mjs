@@ -87,7 +87,7 @@ test('L5 generator: a failed check call inserts nothing; a Gemini error is repor
     if (body.generationConfig.responseSchema.properties.questions) return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: JSON.stringify({ questions: [good()] }) }] } }] }));
     return new Response('{"error":{"status":"RESOURCE_EXHAUSTED"}}', { status: 429 }); };
   const r = await learnGenerateBatch({ env: { GEMINI_API_KEY: 'k' }, db, fetchImpl: fetch, log: () => {}, topic: T, n: 1 });
-  assert.equal(r.ok, false); assert.equal(r.error, 'quota'); assert.equal(db.ins.length, 0); assert.equal(n, 5, "429 on the check call walks the model chain (configured + 3 fallbacks)");
+  assert.equal(r.ok, false); assert.equal(r.error, 'quota'); assert.equal(db.ins.length, 0); assert.equal(n, 6, "429 on the check call walks the model chain (configured + 4 fallbacks)");
   const r2 = await learnGenerateBatch({ env: { GEMINI_API_KEY: 'k' }, db, fetchImpl: async () => new Response('User location is not supported for the API use.', { status: 400 }), log: () => {}, topic: T, n: 1 });
   assert.equal(r2.ok, false); assert.equal(r2.error, 'region');
   const r3 = await learnGenerateBatch({ env: {}, db, fetchImpl: fetch, log: () => {}, topic: T, n: 1 });

@@ -178,7 +178,7 @@ test("/health/ai probe: egress path, colo, model 404 fallback, redaction, rate l
   assert.equal(j.via, "egress");
   assert.equal(j.proxy_colo, "SJC");
   assert.equal(j.model_configured, "gemini-flash-latest");
-  assert.equal(j.model_used, "gemini-2.5-flash");
+  assert.equal(j.model_used, "gemini-3.6-flash");
   assert.equal(j.upstream_http_status, 200);
   assert.equal(j.has_text, true);
   assert.ok(typeof j.latency_ms === "number");
