@@ -4,9 +4,8 @@ name: QA
 # phone-sized Playwright e2e suite of the learning platform. Never deploys, never reads secrets.
 
 on:
-  pull_request:
+  # every push (any branch): a pull request with a merge conflict gets no pull_request runs, a push always does
   push:
-    branches: [main]
   workflow_dispatch:
 
 concurrency:
@@ -48,6 +47,9 @@ jobs:
 
       - name: Brand scan (only «کاسپیر» reaches users)
         run: node platform/caspier-server/tools/brand-scan.mjs
+
+      - name: AI eval question set (offline self-test)
+        run: node tools/eval/run-eval.mjs --self-test
 
   e2e:
     name: Site build · Playwright e2e (390x844 RTL)
