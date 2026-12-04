@@ -933,8 +933,8 @@ function createApp(deps = {}) {
       await limit(db, 'stars:inv:' + s.tg_id, 600, 10);
       const k = STARS(env);
       const r = await tgCall(env, fetchImpl, sleep, 'createInvoiceLink', {
-        title: 'پرمیوم کاسپیر — ' + k.days + ' روز', description: 'دسترسی پرمیوم پلتفرم یادگیری کاسپیر برای ' + k.days + ' روز (روی اشتراک فعلی اضافه می‌شود). پشتیبانی پرداخت: /paysupport',
-        payload: premiumPayload(s.tg_id, k.days, k.price), provider_token: '', currency: 'XTR', prices: [{ label: 'پرمیوم ' + k.days + ' روزه', amount: k.price }] });
+        title: 'پرمیوم کاسپیر — ' + learnFa(k.days) + ' روز', description: 'دسترسی پرمیوم پلتفرم یادگیری کاسپیر برای ' + learnFa(k.days) + ' روز (روی اشتراک فعلیت اضافه می‌شه). پشتیبانی پرداخت: /paysupport',
+        payload: premiumPayload(s.tg_id, k.days, k.price), provider_token: '', currency: 'XTR', prices: [{ label: 'پرمیوم ' + learnFa(k.days) + ' روزه', amount: k.price }] });
       if (!r.ok || typeof r.result !== 'string') { log('stars_invoice_failed', { code: r.code }); throw new HttpError(502, 'invoice_failed', { message: 'ساخت صورتحساب انجام نشد. کمی بعد دوباره امتحان کن.' }); }
       await audit(db, 'stars_invoice', { uid8: String(s.user_id).slice(0, 8) });
       return json(200, { ok: true, link: r.result, slug: invoiceSlug(r.result), stars: k.price, days: k.days });

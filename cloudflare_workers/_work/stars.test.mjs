@@ -124,7 +124,7 @@ test("S5 successful_payment: recorded once by charge id (duplicate delivery → 
 
 test("S6 successful_payment while the database is down: parked in casper_kv, user told, cron retries and activates", async () => {
   S.dbDown = true; await hook(paid(HOLDER, "charge_C")); S.dbDown = false;
-  assert.ok(S.kv.has("stars_pending:charge_C")); assert.match(textsTo(HOLDER).pop(), /فعال‌سازی پرمیوم چند دقیقه/);
+  assert.ok(S.kv.has("stars_pending:charge_C")); assert.match(textsTo(HOLDER).pop(), /فعال شدن پرمیوم چند دقیقه/);
   const tasks = []; await bot.scheduled({}, env, { waitUntil: (p) => tasks.push(p) }); await Promise.allSettled(tasks);
   assert.ok(!S.kv.has("stars_pending:charge_C")); assert.ok(S.payments.has("charge_C"));
 });

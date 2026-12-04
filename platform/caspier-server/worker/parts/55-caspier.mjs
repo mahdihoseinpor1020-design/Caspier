@@ -13,12 +13,12 @@ const bridged = (env) => !legacyStandalone(env);
 
 /* Exactly the live bot's MEDALS (cloudflare_workers/_work/bot.src.js) — ids, titles and hints. The unlock rule lives in SQL (caspier_member_medals). */
 const CASPIER_MEDALS = Object.freeze([
-  { id: 'member', title: 'عضو کاسپیر', icon: '🎖', hint: 'هویت و عضویت اولیه خود را در کاسپیر ثبت کنید' },
-  { id: 'pioneer', title: 'پیشگام نخستین', icon: '🚀', hint: 'جزو ۱۰۰ پرونده نخست ثبت‌شده در کاسپیر باشید' },
-  { id: 'explorer', title: 'کاشف', icon: '🧭', hint: 'رمز دعوت اختصاصی خود را بگشایید' },
-  { id: 'companion', title: 'هم‌مسیر', icon: '🤝', hint: 'نخستین همراه را با پیوند اختصاصی معرفی کنید' },
-  { id: 'bright', title: 'شاخص', icon: '💎', hint: '۵ عضو تاییدشده را از مسیر خود بیاورید' },
-  { id: 'star', title: 'ستاره', icon: '⭐', hint: '۱۰ عضو تاییدشده را به جمع کاسپیر معرفی کنید' },
+  { id: 'member', title: 'عضو کاسپیر', icon: '🎖', hint: 'عضویتت رو تو کاسپیر ثبت کن' },
+  { id: 'pioneer', title: 'پیش‌گام نخستین', icon: '🚀', hint: 'جزو ۱۰۰ نفر اولی باش که تو کاسپیر ثبت‌نام می‌کنن' },
+  { id: 'explorer', title: 'کاشف', icon: '🧭', hint: 'رمز دعوت اختصاصی‌ت رو باز کن' },
+  { id: 'companion', title: 'هم‌مسیر', icon: '🤝', hint: 'اولین دوستت رو با لینک اختصاصی‌ت بیار' },
+  { id: 'bright', title: 'شاخص', icon: '💎', hint: '۵ نفر از دوستات رو بیار که عضویتشون تأیید بشه' },
+  { id: 'star', title: 'ستاره', icon: '⭐', hint: '۱۰ نفر از دوستات رو بیار که عضویتشون تأیید بشه' },
 ]);
 function medalView(sqlMedals) {
   const got = new Map((Array.isArray(sqlMedals) ? sqlMedals : []).map((m) => [String(m && m.id), !!(m && m.unlocked)]));

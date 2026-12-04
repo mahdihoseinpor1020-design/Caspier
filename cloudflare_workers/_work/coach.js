@@ -899,13 +899,13 @@ async function coachAdminCommand(env, chatId, uid, text) {
   if (blk) {
     const x = await coachRpc(env, "coach_admin_block", { tg_id: blk[2], blocked: blk[1].toLowerCase() === "block" });
     if (x.missing) return sendMessage(env, chatId, "🧭 جدول‌های مربی هنوز نصب نشده‌اند؛ فایل RUN_THIS_COACH_IN_SUPABASE.sql را در Supabase اجرا کنید.");
-    if (!x.ok || !x.r?.ok) return sendMessage(env, chatId, "انجام نشد؛ دوباره امتحان کنید.");
+    if (!x.ok || !x.r?.ok) return sendMessage(env, chatId, "انجام نشد؛ دوباره امتحان کن.");
     return sendMessage(env, chatId, `${x.r.blocked ? "🔕 پیام‌های مربی برای" : "🔔 مربی دوباره مجاز شد برای"} ${blk[2]}`);
   }
   const days = coachInt((m.match(/^stats\s+(\d{1,2})$/i) || [])[1], 1, 60, 7);
   const x = await coachRpc(env, "coach_admin_stats", { days });
   if (x.missing) return sendMessage(env, chatId, "🧭 جدول‌های مربی هنوز نصب نشده‌اند؛ فایل RUN_THIS_COACH_IN_SUPABASE.sql را در Supabase اجرا کنید.");
-  if (!x.ok || !x.r) return sendMessage(env, chatId, "آمار در دسترس نیست؛ دوباره امتحان کنید.");
+  if (!x.ok || !x.r) return sendMessage(env, chatId, "آمار در دسترس نیست؛ دوباره امتحان کن.");
   const s = x.r;
   const by = s.by_key || {};
   const sends = Object.entries(by).filter(([k]) => k.startsWith("send:")).map(([k, n]) => `${k.slice(5)} ${fa(n)}`).join(" · ") || "—";

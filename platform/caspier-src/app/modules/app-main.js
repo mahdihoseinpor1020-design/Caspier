@@ -1553,13 +1553,15 @@ async function startExam(){
     const minutes = (window.CASPIER_SETTINGS && +window.CASPIER_SETTINGS.examMinutes) || 20;
     const ex = await window.CaspierData.examStart(EXAM_LEN, minutes);
     const set = ex.questions;
-    EXAM = { id: ex.examId, qs: set, answers: {}, flags: {}, cur: 0, startedAt: Date.now() };
+    /* the clock is the SERVER's: its duration (clamped there), counted from when this page got the exam, on the wall clock */
+    const durSec = (+ex.durationSec > 0 ? +ex.durationSec : minutes * 60);
+    EXAM = { id: ex.examId, qs: set, answers: {}, flags: {}, cur: 0, startedAt: Date.now(), endsAt: Date.now() + durSec * 1000 };
     document.getElementById('exQTotal').textContent = toFa(set.length);
     examState('examLive');
     document.getElementById('timerBox').style.display = 'flex';
     buildExamGrid();
     renderExamQuestion();
-    startExamTimer();
+    startExamTimer(true);
   } catch(err){
     console.error(err);
     EXAM = null;
@@ -1620,17 +1622,26 @@ function exStep(dir){
   EXAM.cur = n;
   renderExamQuestion();
 }
-let examSeconds = 20*60, examTimerId;
-function startExamTimer(){
-  examSeconds = ((window.CASPIER_SETTINGS && +window.CASPIER_SETTINGS.examMinutes) || 20) * 60;
+/* exam clock: WALL-CLOCK based (Date.now() against EXAM.endsAt), so a throttled / backgrounded Telegram webview never loses or
+   gains time, a second start can never stack a second interval (the old counter-- ran twice as fast after a double start),
+   and a failed submit restarts it instead of leaving a frozen clock. Time up → one automatic submit. */
+let examSeconds = 20*60, examTimerId = 0, examAutoSubmitted = false;
+function examLeft(){ return EXAM && EXAM.endsAt ? Math.max(0, Math.ceil((EXAM.endsAt - Date.now()) / 1000)) : 0; }
+function examTick(){
+  if(!EXAM){ stopExamTimer(); return; }
+  examSeconds = examLeft();
   updateTimerText();
-  examTimerId = setInterval(()=>{
-    examSeconds--;
-    updateTimerText();
-    if(examSeconds<=0){ clearInterval(examTimerId); submitExam(); }
-  },1000);
+  if(examSeconds <= 0 && !examAutoSubmitted){ examAutoSubmitted = true; stopExamTimer(); submitExam(); }
 }
-function stopExamTimer(){ clearInterval(examTimerId); }
+function startExamTimer(fresh){
+  stopExamTimer();
+  if(EXAM && !EXAM.endsAt) EXAM.endsAt = Date.now() + ((window.CASPIER_SETTINGS && +window.CASPIER_SETTINGS.examMinutes) || 20) * 60000;
+  if(fresh) examAutoSubmitted = false;        /* one automatic submit per exam: a failed one is retried by the student, never in a loop */
+  examTick();
+  if(EXAM && examSeconds > 0) examTimerId = setInterval(examTick, 500);
+}
+function stopExamTimer(){ clearInterval(examTimerId); examTimerId = 0; }
+document.addEventListener('visibilitychange', () => { if(!document.hidden && examTimerId) examTick(); });
 function updateTimerText(){
   const m = Math.floor(examSeconds/60), s = examSeconds%60;
   const txt = String(m).padStart(2,'0')+':'+String(s).padStart(2,'0');
@@ -1682,7 +1693,8 @@ async function submitExam(){
       console.error(err);
       examState('examLive');
       document.getElementById('timerBox').style.display = 'flex';
-      showToast((err && err.userMessage) || 'آزمون ثبت نشد — دوباره «ثبت» را بزن', 3000);
+      if(EXAM === snapshot) startExamTimer();      /* keep the clock running (time up: it stays at ۰۰:۰۰ and «ثبت» sends again) */
+      showToast((err && err.userMessage) || 'آزمون ثبت نشد — دوباره «ثبت» رو بزن', 3000);
       return;
     }
     snapshot.result = res;

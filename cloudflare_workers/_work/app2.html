@@ -637,37 +637,37 @@ var MD = {
     name: "عضو کاسپیر", code: "سری یکم", shape: "disc", rim: PLAT, plate: GRAPH, emb: [0.95, 0.97, 1.0],
     inlays: [{ P: circ(0.68, 0, 0), c: COBALT, met: 0.78 }, { P: circ(0.54, 0, 0), c: GRAPH, met: 0.12 }],
     emblem: [0.36, 0, 0],
-    story: "هویت شما در برنامه کاسپیر ثبت شد و این نشان اولیه به نام شما ضرب شده است."
+    story: "هویتت تو کاسپیر ثبت شد و این نشان اولیه به اسم تو ضرب شده."
   },
   pioneer: {
     name: "پیش‌گام", code: "نخستین صد نفر", shape: "hex", rim: [0.84, 0.87, 0.92], plate: [0.08, 0.10, 0.14], emb: PLAT,
     inlays: [{ P: circ(0.64, 0, 0), c: TITAN, met: 0.76 }, { P: circ(0.50, 0, 0), c: GRAPH, met: 0.1 }],
     emblem: [0.34, 0, 0],
-    story: "شما جزو ۱۰۰ پرونده نخست ثبت‌شده در کاسپیر هستید؛ نشانی ماندگار برای آغازگران."
+    story: "تو جزو ۱۰۰ نفر اولی هستی که تو کاسپیر ثبت‌نام کردن؛ یه نشان ماندگار برای آغازگرها."
   },
   explorer: {
     name: "کاشف", code: "کلید دعوت", shape: "banner", rim: [0.76, 0.80, 0.86], plate: [0.09, 0.10, 0.13], emb: [0.96, 0.98, 1.0],
     inlays: [{ P: circ(0.50, 0, 0.10), c: COBALT, met: 0.82 }, { P: circ(0.38, 0, 0.10), c: GRAPH, met: 0.1 }],
     emblem: [0.34, 0, -0.06],
-    story: "رمز دعوت اختصاصی خود را گشودید و دسترسی دعوت از همراهان فعال شد."
+    story: "رمز دعوت اختصاصی‌ت رو باز کردی و دعوت از دوستات فعال شد."
   },
   companion: {
     name: "هم‌مسیر", code: "همراه یکم", shape: "banner", rim: [0.80, 0.83, 0.88], plate: [0.09, 0.10, 0.12], emb: PLAT,
     inlays: [{ P: circ(0.50, 0, 0.10), c: [0.82, 0.24, 0.22], met: 0.68 }, { P: circ(0.38, 0, 0.10), c: GRAPH, met: 0.1 }],
     emblem: [0.34, 0, -0.06],
-    story: "نخستین همراه با پیوند شما وارد مسیر گزینش شد و اعتبار حلقه شما شکل گرفت."
+    story: "اولین دوستت با لینک تو وارد مسیر گزینش شد و حلقه‌ت شکل گرفت."
   },
   bright: {
     name: "شاخص", code: "رده پنجم", shape: "hex", rim: TITAN, plate: [0.07, 0.11, 0.09], emb: PLAT,
     inlays: [{ P: polyStar(0.68, 0.38), c: [0.22, 0.68, 0.42], met: 0.72 }],
     emblem: [0.30, 0, 0],
-    story: "پنج عضو تاییدشده با دعوت شما وارد شبکه شدند و اعتبار پرونده شما تثبیت شد."
+    story: "پنج نفر با دعوت تو تأیید شدن و اعتبار پرونده‌ت محکم شد."
   },
   star: {
     name: "ستاره", code: "نشان دهم", shape: "star", rim: COBALT, plate: [0.08, 0.10, 0.15], emb: [0.96, 0.98, 1.0],
     inlays: [{ P: polyStar(0.66, 0.36), c: PLAT, met: 0.86 }],
     emblem: [0.30, 0, 0],
-    story: "ده عضو تاییدشده از مسیر شما پیوستند؛ عالی‌ترین نشان فلزی برنامه کاسپیر."
+    story: "ده نفر با دعوت تو تأیید شدن؛ بالاترین نشان فلزی کاسپیر مال توئه."
   }
 };
 var MORDER = ["member", "pioneer", "explorer", "companion", "bright", "star"], MG = null, MB = {};
@@ -843,7 +843,7 @@ function medalsCard(d) {
   mh.appendChild(E("h3", "", "کلکسیون نشان‌های فلزی"));
   mh.appendChild(E("span", "pill cobalt", fa(got) + " از " + fa(MORDER.length)));
   mc.appendChild(mh);
-  mc.appendChild(E("p", "", got === 1 ? "نخستین نشان به نام شما ضرب شد؛ پنج نشان دیگر در مسیر شماست." : "برای بررسی سه‌بعدی، هر نشان را لمس کنید و بچرخانید."));
+  mc.appendChild(E("p", "", got === 1 ? "اولین نشان به اسمت ضرب شد؛ پنج نشان دیگه تو راهه." : "هر نشان رو لمس کن و بچرخون تا سه‌بعدی ببینیش."));
   var grid = E("div", "mgrid"), by = {}; (d.medals || []).forEach(function (m) { by[m.id] = m; });
   MORDER.forEach(function (id, idx) {
     var m = by[id] || { unlocked: false, hint: "" }, t = E("button", "mt" + (m.unlocked ? "" : " lock")), cv = E("canvas");
@@ -908,13 +908,13 @@ function relayCard(d) {
   function renderMsgs(list) {
     box.textContent = "";
     if (!list || !list.length) {
-      box.appendChild(E("small", "", "هنوز پیامی ثبت نشده است. اگر سوال یا مستندی دارید همین‌جا بفرستید."));
+      box.appendChild(E("small", "", "هنوز پیامی نیست. اگه سؤالی داری همین‌جا بفرست."));
       return;
     }
     list.forEach(function (m) {
       var b = E("div", "chat-b " + (m.sender_role === "admin" ? "admin" : "member"));
       b.appendChild(document.createTextNode(m.body));
-      b.appendChild(E("small", "", (m.sender_role === "admin" ? "مدیریت کاسپیر" : "شما") + " · " + new Date(m.created_at || Date.now()).toLocaleTimeString("fa-IR", { hour: "2-digit", minute: "2-digit" })));
+      b.appendChild(E("small", "", (m.sender_role === "admin" ? "مدیریت کاسپیر" : "تو") + " · " + new Date(m.created_at || Date.now()).toLocaleTimeString("fa-IR", { hour: "2-digit", minute: "2-digit" })));
       box.appendChild(b);
     });
     box.scrollTop = box.scrollHeight;
@@ -940,7 +940,7 @@ function relayCard(d) {
   refresh();
   var sb = btn("ارسال پیام به تیم گزینش", "g", function () {
     var v = inp.value.trim(); errEl.hidden = true;
-    if (!v) { errEl.textContent = "لطفاً متن پیام را بنویسید."; errEl.hidden = false; return; }
+    if (!v) { errEl.textContent = "متن پیامت رو بنویس."; errEl.hidden = false; return; }
     var prevMsgs = curMsgs.slice();
     var optMsg = { id: "tmp-" + Date.now(), sender_role: "member", body: v, created_at: new Date().toISOString() };
     curMsgs = curMsgs.concat([optMsg]);
@@ -1119,7 +1119,7 @@ function renderReviewStatus(ui, d) {
   c.appendChild(mh);
 
   c.appendChild(E("h3", "", st === "admitted"
-    ? "پرونده شما پذیرفته شده است"
+    ? "پرونده‌ت پذیرفته شده"
     : st === "rejected"
       ? "نتیجه بررسی این نوبت"
       : "پرونده از فیلتر اولیه عبور کرده است"));
@@ -1128,8 +1128,8 @@ function renderReviewStatus(ui, d) {
     c.appendChild(E("p", "", "درخواست شما شامل هدف، انگیزه و برنامه مشارکت بررسی شده و نزد مدیریت است. روزانه بین ۰ تا ۳ نفر به نسخه اصلی راه می‌یابند."));
   } else if (st === "admitted") {
     c.appendChild(E("p", "", d.main_app_unlocked
-      ? "دسترسی شما به فضای کار اصلی باز است."
-      : "پرونده شما پذیرفته شده و به‌محض گشایش دسترسی ادمین وارد محیط اصلی می‌شوید."));
+      ? "دسترسی‌ت به فضای کار اصلی بازه."
+      : "پرونده‌ت پذیرفته شده و به‌محض باز شدن دسترسی، وارد محیط اصلی می‌شی."));
   } else {
     c.appendChild(E("p", "", d.admin_note || "در این نوبت با توجه به سهمیه محدود ۰ تا ۳ نفر در روز، امکان پذیرش فراهم نشد."));
   }
@@ -1369,15 +1369,15 @@ function show(d) {
 
     if (!canShowWizard && st === "not_started") {
       $("#ed-badge").textContent = "حساب تاییدشده";
-      head(ui, tehranGreeting() + "؛ هویت شما تایید شد", "پرونده شما روی سرور تایید شده و در انتظار نوبت اعلام‌شده از سوی مدیریت است.", nm);
+      head(ui, tehranGreeting() + "؛ هویتت تأیید شد", "پرونده‌ت روی سرور تأیید شده و منتظر نوبتیه که مدیریت اعلام می‌کنه.", nm);
       renderVerifyOnlyView(ui, d);
     } else if (canShowWizard) {
       $("#ed-badge").textContent = "پرسش‌نامه گزینش";
-      head(ui, tehranGreeting() + "؛ شما انتخاب شدید", "اکنون پرسش‌نامه ارزیابی سه‌مرحله‌ای برای شما باز است؛ پذیرش نهایی بین ۰ تا ۳ نفر در روز است.", nm);
+      head(ui, tehranGreeting() + "؛ انتخاب شدی!", "الان پرسش‌نامه‌ی سه‌مرحله‌ای برات بازه؛ پذیرش نهایی روزی ۰ تا ۳ نفره.", nm);
       renderScreeningWizard(ui, d);
     } else {
       $("#ed-badge").textContent = "نتیجه ارزیابی";
-      head(ui, tehranGreeting() + "؛ وضعیت پرونده", "پرونده شما ثبت شده است و از همین صفحه قابل پیگیری است.", nm);
+      head(ui, tehranGreeting() + "؛ وضعیت پرونده", "پرونده‌ت ثبت شده و از همین صفحه می‌تونی پیگیری‌ش کنی.", nm);
       renderReviewStatus(ui, d);
     }
 
@@ -1426,7 +1426,7 @@ $$("#main-nav button").forEach(function (b) {
 
 function fail(msg) {
   $("#hero-wrap").hidden = false; $("#main-nav").hidden = true; $("#dock-scrim").hidden = true;
-  var ui = $("#ui"); ui.textContent = ""; head(ui, msg, "اتصال را بررسی کنید و دوباره امتحان کنید.", null);
+  var ui = $("#ui"); ui.textContent = ""; head(ui, msg, "اتصالت رو چک کن و دوباره امتحان کن.", null);
   var b = btn("تلاش دوباره", "", function () { load(true); }); b.style.marginTop = "12px"; ui.appendChild(b);
 }
 function initData() {
@@ -1510,7 +1510,7 @@ function prefetchWorkspace(d) {
 
 function load(check, onFailBtn) {
   var d = initData();
-  if (!d) { var ui = $("#ui"); ui.textContent = ""; head(ui, "برنامه را از داخل تلگرام باز کنید", "در ربات تلگرام دستور /me یا دکمه ورود به کاسپیر را بزنید.", null); return Promise.resolve(); }
+  if (!d) { var ui = $("#ui"); ui.textContent = ""; head(ui, "برنامه رو از داخل تلگرام باز کن", "تو ربات تلگرام /me یا دکمه‌ی ورود به کاسپیر رو بزن.", null); return Promise.resolve(); }
   if (!check) {
     var cached = cacheRead();
     if (cached) {
@@ -1529,7 +1529,7 @@ function load(check, onFailBtn) {
         show(x.j);
         prefetchWorkspace(x.j);
         if (x.j && x.j.status === "channel_required" && onFailBtn) { onFailBtn(); post("web_app_trigger_haptic_feedback", { type: "notification", notification_type: "warning" }); }
-      } else { fail(x.j && x.j.error ? x.j.error : "نشست شما منقضی شده است"); if (onFailBtn) onFailBtn(); }
+      } else { fail(x.j && x.j.error ? x.j.error : "نشستت تموم شده؛ دوباره باز کن"); if (onFailBtn) onFailBtn(); }
     }, function () { if (!cacheRead()) fail("ارتباط با سرور برقرار نشد"); if (onFailBtn) onFailBtn(); })
     .then(function () { inFlightLoad = null; }, function () { inFlightLoad = null; });
   inFlightLoad = req;
