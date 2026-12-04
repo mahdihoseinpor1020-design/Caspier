@@ -1,0 +1,83 @@
+name: Security checks
+
+# Free tools only: npm audit, gitleaks (open-source binary, no license needed), node:test, a throw-away local PostgreSQL.
+# Runs on every pull request and on pushes to non-main branches. It never deploys and never reads repository secrets.
+on:
+  pull_request:
+  push:
+    branches-ignore: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: security-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  secret-scan:
+    name: Secret-leak scan (gitleaks)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - name: Install gitleaks
+        env:
+          GITLEAKS_VERSION: "8.21.2"
+        run: |
+          curl -sSfL -o /tmp/gitleaks.tgz "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          tar -xzf /tmp/gitleaks.tgz -C /tmp gitleaks
+          /tmp/gitleaks version
+      - name: Scan the working tree
+        run: /tmp/gitleaks dir . --redact --no-banner --exit-code 1
+      - name: Scan the commits of this change
+        run: |
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            RANGE="${{ github.event.pull_request.base.sha }}..${{ github.event.pull_request.head.sha }}"
+          else
+            git fetch --no-tags origin main >/dev/null 2>&1 || true
+            BASE="$(git merge-base HEAD origin/main 2>/dev/null || true)"
+            RANGE="${BASE:+$BASE..}HEAD"
+          fi
+          echo "scanning $RANGE"
+          /tmp/gitleaks git . --log-opts="--no-merges $RANGE" --redact --no-banner --exit-code 1
+
+  dependency-audit:
+    name: Dependency audit (npm audit)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: npm audit (runtime dependencies, high and critical fail the check)
+        run: npm audit --omit=dev --audit-level=high
+      - name: npm audit (all dependencies, report only)
+        run: npm audit --audit-level=critical || echo "::warning::npm audit reports issues in development dependencies (not shipped)."
+
+  security-tests:
+    name: Security tests (guards, payments, TOTP, RLS)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Bundles are up to date with their sources
+        run: |
+          python3 cloudflare_workers/_work/build.py
+          (cd platform/caspier-server && node tools/build-worker.mjs)
+          git diff --exit-code -- cloudflare_workers/2_bot_worker cloudflare_workers/3_admin_worker platform/caspier-server/worker/worker.mjs \
+            || { echo "::error::Generated bundles differ from their sources: run the builds and commit the result."; exit 1; }
+      - name: Bot + admin security tests
+        run: |
+          node --test cloudflare_workers/_work/security.test.mjs
+          node --test cloudflare_workers/_work/admin_security.test.mjs
+      - name: Platform security tests + brand scan
+        run: |
+          (cd platform/caspier-server && node --test tests/security-unit.test.mjs)
+          node platform/caspier-server/tools/brand-scan.mjs
+      - name: RLS lock-down SQL (local throw-away PostgreSQL, applied twice)
+        run: bash cloudflare_workers/_work/security_sql_check.sh
