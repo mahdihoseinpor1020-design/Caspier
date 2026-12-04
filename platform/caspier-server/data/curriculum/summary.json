@@ -1,0 +1,267 @@
+{
+ "books": 84,
+ "mapped_books": 44,
+ "chapters": 217,
+ "lessons": 605,
+ "whole_chapter_lessons": 58,
+ "legacy_chapters": 66,
+ "by_stream": {
+  "ensani": {
+   "books": 51,
+   "mapped_books": 17,
+   "chapters": 83,
+   "lessons": 187
+  },
+  "riazi": {
+   "books": 50,
+   "mapped_books": 25,
+   "chapters": 119,
+   "lessons": 306
+  },
+  "tajrobi": {
+   "books": 48,
+   "mapped_books": 23,
+   "chapters": 126,
+   "lessons": 317
+  }
+ },
+ "by_subject": {
+  "persian_lit": {
+   "books": 3,
+   "chapters": 24,
+   "lessons": 54
+  },
+  "literary_arts": {
+   "books": 3,
+   "chapters": 4,
+   "lessons": 12
+  },
+  "arabic": {
+   "books": 6,
+   "chapters": 23,
+   "lessons": 23
+  },
+  "physics": {
+   "books": 6,
+   "chapters": 26,
+   "lessons": 160
+  },
+  "chemistry": {
+   "books": 3,
+   "chapters": 10,
+   "lessons": 10
+  },
+  "math": {
+   "books": 3,
+   "chapters": 21,
+   "lessons": 58
+  },
+  "math_stats": {
+   "books": 3,
+   "chapters": 10,
+   "lessons": 27
+  },
+  "geometry": {
+   "books": 3,
+   "chapters": 10,
+   "lessons": 26
+  },
+  "biology": {
+   "books": 3,
+   "chapters": 24,
+   "lessons": 69
+  },
+  "history": {
+   "books": 3,
+   "chapters": 3,
+   "lessons": 16
+  },
+  "sociology": {
+   "books": 3,
+   "chapters": 2,
+   "lessons": 16
+  },
+  "economics": {
+   "books": 1,
+   "chapters": 4,
+   "lessons": 14
+  },
+  "logic": {
+   "books": 1,
+   "chapters": 7,
+   "lessons": 10
+  },
+  "english": {
+   "books": 3,
+   "chapters": 10,
+   "lessons": 10
+  },
+  "religion": {
+   "books": 6,
+   "chapters": 4,
+   "lessons": 22
+  },
+  "calculus": {
+   "books": 2,
+   "chapters": 10,
+   "lessons": 33
+  },
+  "statistics": {
+   "books": 1,
+   "chapters": 4,
+   "lessons": 11
+  },
+  "psychology": {
+   "books": 1,
+   "chapters": 8,
+   "lessons": 8
+  },
+  "geology": {
+   "books": 1,
+   "chapters": 7,
+   "lessons": 7
+  },
+  "discrete": {
+   "books": 1,
+   "chapters": 3,
+   "lessons": 7
+  },
+  "philosophy": {
+   "books": 2,
+   "chapters": 3,
+   "lessons": 12
+  },
+  "writing": {
+   "books": 3,
+   "chapters": 0,
+   "lessons": 0
+  },
+  "defense": {
+   "books": 1,
+   "chapters": 0,
+   "lessons": 0
+  },
+  "lab": {
+   "books": 2,
+   "chapters": 0,
+   "lessons": 0
+  },
+  "geography": {
+   "books": 3,
+   "chapters": 0,
+   "lessons": 0
+  },
+  "art": {
+   "books": 1,
+   "chapters": 0,
+   "lessons": 0
+  },
+  "entrepreneurship": {
+   "books": 1,
+   "chapters": 0,
+   "lessons": 0
+  },
+  "media_literacy": {
+   "books": 1,
+   "chapters": 0,
+   "lessons": 0
+  },
+  "religion_minorities": {
+   "books": 3,
+   "chapters": 0,
+   "lessons": 0
+  },
+  "english_workbook": {
+   "books": 3,
+   "chapters": 0,
+   "lessons": 0
+  },
+  "contemporary_history": {
+   "books": 1,
+   "chapters": 0,
+   "lessons": 0
+  },
+  "religion_sunni": {
+   "books": 1,
+   "chapters": 0,
+   "lessons": 0
+  },
+  "environment": {
+   "books": 1,
+   "chapters": 0,
+   "lessons": 0
+  },
+  "social_identity": {
+   "books": 1,
+   "chapters": 0,
+   "lessons": 0
+  },
+  "cultural_analysis": {
+   "books": 1,
+   "chapters": 0,
+   "lessons": 0
+  },
+  "family": {
+   "books": 2,
+   "chapters": 0,
+   "lessons": 0
+  },
+  "health": {
+   "books": 1,
+   "chapters": 0,
+   "lessons": 0
+  }
+ },
+ "pending_books": [
+  "110202 نگارش (1)",
+  "110204 دین و زندگی (1)",
+  "110205 دین و زندگی (1)",
+  "110215 آمادگی دفاعی",
+  "110217 آزمایشگاه علوم تجربی (1)",
+  "110218 جغرافیای ایران",
+  "110222 هنر",
+  "110224 کارگاه کارآفرینی و تولید",
+  "110225 تفکر و سواد رسانه ای",
+  "110228 تعلیمات ادیان الهی و اخلاق (1) ـ ویژه اقلیت های دینی",
+  "110231 کتاب کار انگلیسی (1)",
+  "111202 نگارش (2)",
+  "111203 علوم و فنون ادبی (2)",
+  "111205 دین و زندگی (2)",
+  "111207 عربی، زبان قرآن (2)",
+  "111217 آزمایشگاه علوم تجربی (2)",
+  "111218 جغرافیای (2) ـ جغرافیای ناحیه ای",
+  "111219 تاریخ (2)",
+  "111220 تاریخ معاصر ایران",
+  "111222 جامعه شناسی (2)",
+  "111226 فلسفه (1)",
+  "111228 تعلیمات ادیان الهی و اخلاق (2) ـ ویژه اقلیت های دینی",
+  "111231 کتاب کار انگلیسی (2)",
+  "111238 ضمیمه دین و زندگی (2) - ویژه اهل سنت",
+  "111268 انسان و محیط زیست",
+  "112202 نگارش (3)",
+  "112203 علوم و فنون ادبی (3)",
+  "112205 دین و زندگی (3)",
+  "112206 عربی، زبان قرآن (3)",
+  "112207 عربی، زبان قرآن (3)",
+  "112218 جغرافیا (3) (کاربردی)",
+  "112219 تاریخ (3) - ایران و جهان معاصر",
+  "112220 هویت اجتماعی",
+  "112222 جامعه شناسی (3)",
+  "112223 تحلیل فرهنگی",
+  "112228 تعلیمات ادیان الهی و اخلاق (3) - ویژه اقلیت های دینی",
+  "112231 کتاب کار انگلیسی (3)",
+  "112240 مدیریت خانواده و سبک زندگی (دختران)",
+  "112245 مدیریت خانواده و سبک زندگی (پسران)",
+  "112268 سلامت و بهداشت"
+ ],
+ "blueprints": {
+  "books": 7,
+  "rows": 41,
+  "year": "1404-1405"
+ },
+ "source": {
+  "site": "http://chap.sch.ir",
+  "academic_year": "1405-1406",
+  "crawled": "2026-12-04"
+ }
+}

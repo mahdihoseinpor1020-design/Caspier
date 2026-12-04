@@ -1,0 +1,1599 @@
+{
+ "source": {
+  "name": "پایگاه کتاب‌های درسی — اداره کل نظارت بر نشر و توزیع مواد آموزشی، سازمان پژوهش و برنامه‌ریزی آموزشی",
+  "site": "http://chap.sch.ir",
+  "listing_pages": {
+   "riazi-10": "http://chap.sch.ir/category/%D8%AF%D9%88%D8%B1%D9%87/%D8%AF%D9%88%D8%B1%D9%87-%D8%A2%D9%85%D9%88%D8%B2%D8%B4-%D9%85%D8%AA%D9%88%D8%B3%D8%B7%D9%87/%D9%85%D8%AA%D9%88%D8%B3%D8%B7%D9%87-%D9%86%D8%B8%D8%B1%DB%8C/%D8%B1%DB%8C%D8%A7%D8%B6%DB%8C-%D9%81%DB%8C%D8%B2%DB%8C%DA%A9/%D8%B3%D8%A7%D9%84-%D8%AF%D9%88%D9%85",
+   "riazi-11": "http://chap.sch.ir/category/%D8%AF%D9%88%D8%B1%D9%87/%D8%AF%D9%88%D8%B1%D9%87-%D8%A2%D9%85%D9%88%D8%B2%D8%B4-%D9%85%D8%AA%D9%88%D8%B3%D8%B7%D9%87/%D9%85%D8%AA%D9%88%D8%B3%D8%B7%D9%87-%D9%86%D8%B8%D8%B1%DB%8C/%D8%B1%DB%8C%D8%A7%D8%B6%DB%8C-%D9%81%DB%8C%D8%B2%DB%8C%DA%A9/%D8%B3%D8%A7%D9%84-%D8%B3%D9%88%D9%85",
+   "riazi-12": "http://chap.sch.ir/category/%D8%AF%D9%88%D8%B1%D9%87/711",
+   "tajrobi-10": "http://chap.sch.ir/category/%D8%AF%D9%88%D8%B1%D9%87/%D8%AF%D9%88%D8%B1%D9%87-%D8%A2%D9%85%D9%88%D8%B2%D8%B4-%D9%85%D8%AA%D9%88%D8%B3%D8%B7%D9%87/%D9%85%D8%AA%D9%88%D8%B3%D8%B7%D9%87-%D9%86%D8%B8%D8%B1%DB%8C/%D8%B9%D9%84%D9%88%D9%85-%D8%AA%D8%AC%D8%B1%D8%A8%DB%8C/%D8%B3%D8%A7%D9%84-%D8%AF%D9%88%D9%85",
+   "tajrobi-11": "http://chap.sch.ir/category/%D8%AF%D9%88%D8%B1%D9%87/%D8%AF%D9%88%D8%B1%D9%87-%D8%A2%D9%85%D9%88%D8%B2%D8%B4-%D9%85%D8%AA%D9%88%D8%B3%D8%B7%D9%87/%D9%85%D8%AA%D9%88%D8%B3%D8%B7%D9%87-%D9%86%D8%B8%D8%B1%DB%8C/%D8%B9%D9%84%D9%88%D9%85-%D8%AA%D8%AC%D8%B1%D8%A8%DB%8C/%D8%B3%D8%A7%D9%84-%D8%B3%D9%88%D9%85",
+   "tajrobi-12": "http://chap.sch.ir/category/%D8%AF%D9%88%D8%B1%D9%87/712",
+   "ensani-10": "http://chap.sch.ir/category/%D8%AF%D9%88%D8%B1%D9%87/%D8%AF%D9%88%D8%B1%D9%87-%D8%A2%D9%85%D9%88%D8%B2%D8%B4-%D9%85%D8%AA%D9%88%D8%B3%D8%B7%D9%87/%D9%85%D8%AA%D9%88%D8%B3%D8%B7%D9%87-%D9%86%D8%B8%D8%B1%DB%8C/%D8%B9%D9%84%D9%88%D9%85-%D8%A7%D9%86%D8%B3%D8%A7%D9%86%DB%8C/%D8%B3%D8%A7%D9%84-%D8%AF%D9%88%D9%85",
+   "ensani-11": "http://chap.sch.ir/category/%D8%AF%D9%88%D8%B1%D9%87/%D8%AF%D9%88%D8%B1%D9%87-%D8%A2%D9%85%D9%88%D8%B2%D8%B4-%D9%85%D8%AA%D9%88%D8%B3%D8%B7%D9%87/%D9%85%D8%AA%D9%88%D8%B3%D8%B7%D9%87-%D9%86%D8%B8%D8%B1%DB%8C/%D8%B9%D9%84%D9%88%D9%85-%D8%A7%D9%86%D8%B3%D8%A7%D9%86%DB%8C/%D8%B3%D8%A7%D9%84-%D8%B3%D9%88%D9%85",
+   "ensani-12": "http://chap.sch.ir/category/%D8%AF%D9%88%D8%B1%D9%87/709"
+  },
+  "crawled": "2026-12-04",
+  "academic_year": "1405-1406",
+  "license": "«کلیه حقوق مادی و معنوی این کتاب متعلق به سازمان پژوهش و برنامه‌ریزی آموزشی وزارت آموزش و پرورش است و هرگونه استفاده از کتاب و اجزای آن به صورت چاپی و الکترونیکی و ارائه در پایگاه‌های مجازی، نمایش، اقتباس، تلخیص، تبدیل، ترجمه، عکس‌برداری، نقاشی، تهیه فیلم و تکثیر به هر شکل و نوع، بدون کسب مجوز از این سازمان ممنوع است و متخلفان تحت پیگرد قانونی قرار می‌گیرند.» (شناسنامهٔ هر کتاب، صفحهٔ حقوق)"
+ },
+ "books": [
+  {
+   "code": "110201",
+   "title": "فارسی (1)",
+   "grade": 10,
+   "subject": "persian_lit",
+   "kind": "core",
+   "konkur_general": true,
+   "streams": [
+    "ensani",
+    "riazi",
+    "tajrobi"
+   ],
+   "academic_year": "1405-1406",
+   "posted": "1405/05/20",
+   "page_url": "http://chap.sch.ir/books/14253",
+   "pdf_url": "http://chap.sch.ir/sites/default/files/lbooks/1405-1406/43/C110201.pdf",
+   "pdf_pages": 168,
+   "last_printed_page": null,
+   "toc_status": "mapped"
+  },
+  {
+   "code": "110202",
+   "title": "نگارش (1)",
+   "grade": 10,
+   "subject": "writing",
+   "kind": "general",
+   "konkur_general": false,
+   "streams": [
+    "ensani",
+    "riazi",
+    "tajrobi"
+   ],
+   "academic_year": "1405-1406",
+   "posted": "1405/05/20",
+   "page_url": "http://chap.sch.ir/books/14255",
+   "pdf_url": "http://chap.sch.ir/sites/default/files/lbooks/1405-1406/43/C110202.pdf",
+   "pdf_pages": 128,
+   "last_printed_page": null,
+   "toc_status": "pending"
+  },
+  {
+   "code": "110203",
+   "title": "علوم و فنون ادبی (1)",
+   "grade": 10,
+   "subject": "literary_arts",
+   "kind": "core",
+   "konkur_general": false,
+   "streams": [
+    "ensani"
+   ],
+   "academic_year": "1405-1406",
+   "posted": "1405/05/20",
+   "page_url": "http://chap.sch.ir/books/14270",
+   "pdf_url": "http://chap.sch.ir/sites/default/files/lbooks/1405-1406/43/C110203.pdf",
+   "pdf_pages": 112,
+   "last_printed_page": null,
+   "toc_status": "mapped"
+  },
+  {
+   "code": "110204",
+   "title": "دین و زندگی (1)",
+   "grade": 10,
+   "subject": "religion",
+   "kind": "core",
+   "konkur_general": true,
+   "streams": [
+    "riazi",
+    "tajrobi"
+   ],
+   "academic_year": "1405-1406",
+   "posted": "1405/05/20",
+   "page_url": "http://chap.sch.ir/books/14256",
+   "pdf_url": "http://chap.sch.ir/sites/default/files/lbooks/1405-1406/692/C110204.pdf",
+   "pdf_pages": 136,
+   "last_printed_page": 126,
+   "toc_status": "pending"
+  },
+  {
+   "code": "110205",
+   "title": "دین و زندگی (1)",
+   "grade": 10,
+   "subject": "religion",
+   "kind": "core",
+   "konkur_general": true,
+   "streams": [
+    "ensani"
+   ],
+   "academic_year": "1405-1406",
+   "posted": "1405/05/20",
+   "page_url": "http://chap.sch.ir/books/14269",
+   "pdf_url": "http://chap.sch.ir/sites/default/files/lbooks/1405-1406/37/C110205.pdf",
+   "pdf_pages": 144,
+   "last_printed_page": 134,
+   "toc_status": "pending"
+  },
+  {
+   "code": "110206",
+   "title": "عربی، زبان قرآن (1)",
+   "grade": 10,
+   "subject": "arabic",
+   "kind": "core",
+   "konkur_general": true,
+   "streams": [
+    "riazi",
+    "tajrobi"
+   ],
+   "academic_year": "1405-1406",
+   "posted": "1405/05/20",
+   "page_url": "http://chap.sch.ir/books/14257",
+   "pdf_url": "http://chap.sch.ir/sites/default/files/lbooks/1405-1406/40/C110206.pdf",
+   "pdf_pages": 128,
+   "last_printed_page": 120,
+   "toc_status": "mapped"
+  },
+  {
+   "code": "110207",
+   "title": "عربی، زبان قرآن (1)",
+   "grade": 10,
+   "subject": "arabic",
+   "kind": "core",
+   "konkur_general": true,
+   "streams": [
+    "ensani"
+   ],
+   "academic_year": "1405-1406",
+   "posted": "1405/05/20",
+   "page_url": "http://chap.sch.ir/books/14271",
+   "pdf_url": "http://chap.sch.ir/sites/default/files/lbooks/1405-1406/37/C110207.pdf",
+   "pdf_pages": 132,
+   "last_printed_page": 120,
+   "toc_status": "mapped"
+  },
+  {
+   "code": "110209",
+   "title": "فیزیک (1)",
+   "grade": 10,
+   "subject": "physics",
+   "kind": "core",
+   "konkur_general": false,
+   "streams": [
+    "riazi"
+   ],
+   "academic_year": "1405-1406",
+   "posted": "1405/05/24",
+   "page_url": "http://chap.sch.ir/books/14284",
+   "pdf_url": "http://chap.sch.ir/sites/default/files/lbooks/1405-1406/30/C110209.pdf",
+   "pdf_pages": 160,
+   "last_printed_page": 152,
+   "toc_status": "mapped"
+  },
+  {
+   "code": "110210",
+   "title": "شیمی (1)",
+   "grade": 10,
+   "subject": "chemistry",
+   "kind": "core",
+   "konkur_general": false,
+   "streams": [
+    "riazi",
+    "tajrobi"
+   ],
+   "academic_year": "1405-1406",
+   "posted": "1405/05/20",
+   "page_url": "http://chap.sch.ir/books/14258",
+   "pdf_url": "http://chap.sch.ir/sites/default/files/lbooks/1405-1406/40/C110210.pdf",
+   "pdf_pages": 136,
+   "last_printed_page": 126,
+   "toc_status": "mapped"
+  },
+  {
+   "code": "110211",
+   "title": "ریاضی (1)",
+   "grade": 10,
+   "subject": "math",
+   "kind": "core",
+   "konkur_general": false,
+   "streams": [
+    "riazi",
+    "tajrobi"
+   ],
+   "academic_year": "1405-1406",
+   "posted": "1405/05/20",
+   "page_url": "http://chap.sch.ir/books/14259",
+   "pdf_url": "http://chap.sch.ir/sites/default/files/lbooks/1405-1406/40/C110211.pdf",
+   "pdf_pages": 176,
+   "last_printed_page": 170,
+   "toc_status": "mapped"
+  },
+  {
+   "code": "110212",
+   "title": "ریاضی و آمار (1)",
+   "grade": 10,
+   "subject": "math_stats",
+   "kind": "core",
+   "konkur_general": false,
+   "streams": [
+    "ensani"
+   ],
+   "academic_year": "1405-1406",
+   "posted": "1405/05/20",
+   "page_url": "http://chap.sch.ir/books/14272",
+   "pdf_url": "http://chap.sch.ir/sites/default/files/lbooks/1405-1406/43/C110212.pdf",
+   "pdf_pages": 120,
+   "last_printed_page": null,
+   "toc_status": "mapped"
+  },
+  {
+   "code": "110213",
+   "title": "هندسه (1)",
+   "grade": 10,
+   "subject": "geometry",
+   "kind": "core",
+   "konkur_general": false,
+   "streams": [
+    "riazi"
+   ],
+   "academic_year": "1405-1406",
+   "posted": "1405/05/20",
+   "page_url": "http://chap.sch.ir/books/14260",
+   "pdf_url": "http://chap.sch.ir/sites/default/files/lbooks/1405-1406/29/C110213.pdf",
+   "pdf_pages": 96,
+   "last_printed_page": 96,
+   "toc_status": "mapped"
+  },
+  {
+   "code": "110214",
+   "title": "فیزیک (1)",
+   "grade": 10,
+   "subject": "physics",
+   "kind": "core",
+   "konkur_general": false,
+   "streams": [
+    "tajrobi"
+   ],
+   "academic_year": "1405-1406",
+   "posted": "1405/05/20",
+   "page_url": "http://chap.sch.ir/books/14267",
+   "pdf_url": "http://chap.sch.ir/sites/default/files/lbooks/1405-1406/40/C110214.pdf",
+   "pdf_pages": 136,
+   "last_printed_page": 126,
+   "toc_status": "mapped"
+  },
+  {
+   "code": "110215",
+   "title": "آمادگی دفاعی",
+   "grade": 10,
+   "subject": "defense",
+   "kind": "general",
+   "konkur_general": false,
+   "streams": [
+    "ensani",
+    "riazi",
+    "tajrobi"
+   ],
+   "academic_year": "1405-1406",
+   "posted": "1405/06/15",
+   "page_url": "http://chap.sch.ir/books/14974",
+   "pdf_url": "http://chap.sch.ir/sites/default/files/lbooks/1405-1406/694/C110215.pdf",
+   "pdf_pages": 168,
+   "last_printed_page": null,
+   "toc_status": "pending"
+  },
+  {
+   "code": "110216",
+   "title": "زیست شناسی (1)",
+   "grade": 10,
+   "subject": "biology",
+   "kind": "core",
+   "konkur_general": false,
+   "streams": [
+    "tajrobi"
+   ],
+   "academic_year": "1405-1406",
+   "posted": "1405/05/20",
+   "page_url": "http://chap.sch.ir/books/14268",
+   "pdf_url": "http://chap.sch.ir/sites/default/files/lbooks/1405-1406/40/C110216.pdf",
+   "pdf_pages": 120,
+   "last_printed_page": null,
+   "toc_status": "mapped"
+  },
+  {
+   "code": "110217",
+   "title": "آزمایشگاه علوم تجربی (1)",
+   "grade": 10,
+   "subject": "lab",
+   "kind": "companion",
+   "konkur_general": false,
+   "streams": [
+    "riazi",
+    "tajrobi"
+   ],
+   "academic_year": "1405-1406",
+   "posted": "1405/05/20",
+   "page_url": "http://chap.sch.ir/books/14261",
+   "pdf_url": "http://chap.sch.ir/sites/default/files/lbooks/1405-1406/40/C110217.pdf",
+   "pdf_pages": 152,
+   "last_printed_page": null,
+   "toc_status": "pending"
+  },
+  {
+   "code": "110218",
+   "title": "جغرافیای ایران",
+   "grade": 10,
+   "subject": "geography",
+   "kind": "core",
+   "konkur_general": false,
+   "streams": [
+    "ensani",
+    "riazi",
+    "tajrobi"
+   ],
+   "academic_year": "1405-1406",
+   "posted": "1405/05/20",
+   "page_url": "http://chap.sch.ir/books/14262",
+   "pdf_url": "http://chap.sch.ir/sites/default/files/lbooks/1405-1406/692/C110218.pdf",
+   "pdf_pages": 120,
+   "last_printed_page": null,
+   "toc_status": "pending"
+  },
+  {
+   "code": "110219",
+   "title": "تاریخ 1 (ایران و جهان باستان)",
+   "grade": 10,
+   "subject": "history",
+   "kind": "core",
+   "konkur_general": false,
+   "streams": [
+    "ensani"
+   ],
+   "academic_year": "1405-1406",
+   "posted": "1405/05/20",
+   "page_url": "http://chap.sch.ir/books/14273",
+   "pdf_url": "http://chap.sch.ir/sites/default/files/lbooks/1405-1406/37/C110219.pdf",
+   "pdf_pages": 168,
+   "last_printed_page": 158,
+   "toc_status": "mapped"
+  },
+  {
+   "code": "110220",
+   "title": "جامعه شناسی (1)",
+   "grade": 10,
+   "subject": "sociology",
+   "kind": "core",
+   "konkur_general": false,
+   "streams": [
+    "ensani"
+   ],
+   "academic_year": "1405-1406",
+   "posted": "1405/05/20",
+   "page_url": "http://chap.sch.ir/books/14274",
+   "pdf_url": "http://chap.sch.ir/sites/default/files/lbooks/1405-1406/43/C110220.pdf",
+   "pdf_pages": 152,
+   "last_printed_page": 144,
+   "toc_status": "mapped"
+  },
+  {
+   "code": "110221",
+   "title": "اقتصاد",
+   "grade": 10,
+   "subject": "economics",
+   "kind": "core",
+   "konkur_general": false,
+   "streams": [
+    "ensani"
+   ],
+   "academic_year": "1405-1406",
+   "posted": "1405/05/20",
+   "page_url": "http://chap.sch.ir/books/14275",
+   "pdf_url": "http://chap.sch.ir/sites/default/files/lbooks/1405-1406/43/C110221.pdf",
+   "pdf_pages": 176,
+   "last_printed_page": null,
+   "toc_status": "mapped"
+  },
+  {
+   "code": "110222",
+   "title": "هنر",
+   "grade": 10,
+   "subject": "art",
+   "kind": "general",
+   "konkur_general": false,
+   "streams": [
+    "ensani",
+    "riazi",
+    "tajrobi"
+   ],
+   "academic_year": "1405-1406",
+   "posted": "1405/05/20",
+   "page_url": "http://chap.sch.ir/books/14263",
+   "pdf_url": "http://chap.sch.ir/sites/default/files/lbooks/1405-1406/693/C110222.pdf",
+   "pdf_pages": 144,
+   "last_printed_page": null,
+   "toc_status": "pending"
+  },
+  {
+   "code": "110223",
+   "title": "منطق",
+   "grade": 10,
+   "subject": "logic",
+   "kind": "core",
+   "konkur_general": false,
+   "streams": [
+    "ensani"
+   ],
+   "academic_year": "1405-1406",
+   "posted": "1405/05/20",
+   "page_url": "http://chap.sch.ir/books/14276",
+   "pdf_url": "http://chap.sch.ir/sites/default/files/lbooks/1405-1406/43/C110223.pdf",
+   "pdf_pages": 136,
+   "last_printed_page": 126,
+   "toc_status": "mapped"
+  },
+  {
+   "code": "110224",
+   "title": "کارگاه کارآفرینی و تولید",
+   "grade": 10,
+   "subject": "entrepreneurship",
+   "kind": "general",
+   "konkur_general": false,
+   "streams": [
+    "ensani",
+    "riazi",
+    "tajrobi"
+   ],
+   "academic_year": "1405-1406",
+   "posted": "1405/05/20",
+   "page_url": "http://chap.sch.ir/books/14264",
+   "pdf_url": "http://chap.sch.ir/sites/default/files/lbooks/1405-1406/43/C110224.pdf",
+   "pdf_pages": 136,
+   "last_printed_page": 128,
+   "toc_status": "pending"
+  },
+  {
+   "code": "110225",
+   "title": "تفکر و سواد رسانه ای",
+   "grade": 10,
+   "subject": "media_literacy",
+   "kind": "general",
+   "konkur_general": false,
+   "streams": [
+    "ensani",
+    "riazi",
+    "tajrobi"
+   ],
+   "academic_year": "1405-1406",
+   "posted": "1405/06/26",
+   "page_url": "http://chap.sch.ir/books/15018",
+   "pdf_url": "http://chap.sch.ir/sites/default/files/lbooks/1405-1406/693/C110225.pdf",
+   "pdf_pages": 176,
+   "last_printed_page": 176,
+   "toc_status": "pending"
+  },
+  {
+   "code": "110228",
+   "title": "تعلیمات ادیان الهی و اخلاق (1) ـ ویژه اقلیت های دینی",
+   "grade": 10,
+   "subject": "religion_minorities",
+   "kind": "companion",
+   "konkur_general": false,
+   "streams": [
+    "ensani",
+    "riazi",
+    "tajrobi"
+   ],
+   "academic_year": "1405-1406",
+   "posted": "1405/05/25",
+   "page_url": "http://chap.sch.ir/books/14347",
+   "pdf_url": "http://chap.sch.ir/sites/default/files/lbooks/1405-1406/692/C110228.pdf",
+   "pdf_pages": 96,
+   "last_printed_page": null,
+   "toc_status": "pending"
+  },
+  {
+   "code": "110230",
+   "title": "انگلیسی (1)",
+   "grade": 10,
+   "subject": "english",
+   "kind": "core",
+   "konkur_general": true,
+   "streams": [
+    "ensani",
+    "riazi",
+    "tajrobi"
+   ],
+   "academic_year": "1405-1406",
+   "posted": "1405/05/20",
+   "page_url": "http://chap.sch.ir/books/14265",
+   "pdf_url": "http://chap.sch.ir/sites/default/files/lbooks/1405-1406/43/C110230.pdf",
+   "pdf_pages": 128,
+   "last_printed_page": null,
+   "toc_status": "mapped"
+  },
+  {
+   "code": "110231",
+   "title": "کتاب کار انگلیسی (1)",
+   "grade": 10,
+   "subject": "english_workbook",
+   "kind": "companion",
+   "konkur_general": false,
+   "streams": [
+    "ensani",
+    "riazi",
+    "tajrobi"
+   ],
+   "academic_year": "1405-1406",
+   "posted": "1405/05/20",
+   "page_url": "http://chap.sch.ir/books/14266",
+   "pdf_url": "http://chap.sch.ir/sites/default/files/lbooks/1405-1406/43/C110231_0.pdf",
+   "pdf_pages": 80,
+   "last_printed_page": null,
+   "toc_status": "pending"
+  },
+  {
+   "code": "111201",
+   "title": "فارسی (2)",
+   "grade": 11,
+   "subject": "persian_lit",
+   "kind": "core",
+   "konkur_general": true,
+   "streams": [
+    "ensani",
+    "riazi",
+    "tajrobi"
+   ],
+   "academic_year": "1405-1406",
+   "posted": "1405/05/24",
+   "page_url": "http://chap.sch.ir/books/14316",
+   "pdf_url": "http://chap.sch.ir/sites/default/files/lbooks/1405-1406/44/C111201.pdf",
+   "pdf_pages": 168,
+   "last_printed_page": 168,
+   "toc_status": "mapped"
+  },
+  {
+   "code": "111202",
+   "title": "نگارش (2)",
+   "grade": 11,
+   "subject": "writing",
+   "kind": "general",
+   "konkur_general": false,
+   "streams": [
+    "ensani",
+    "riazi",
+    "tajrobi"
+   ],
+   "academic_year": "1405-1406",
+   "posted": "1405/05/24",
+   "page_url": "http://chap.sch.ir/books/14317",
+   "pdf_url": "http://chap.sch.ir/sites/default/files/lbooks/1405-1406/44/C111202.pdf",
+   "pdf_pages": 128,
+   "last_printed_page": null,
+   "toc_status": "pending"
+  },
+  {
+   "code": "111203",
+   "title": "علوم و فنون ادبی (2)",
+   "grade": 11,
+   "subject": "literary_arts",
+   "kind": "core",
+   "konkur_general": false,
+   "streams": [
+    "ensani"
+   ],
+   "academic_year": "1405-1406",
+   "posted": "1405/05/24",
+   "page_url": "http://chap.sch.ir/books/14334",
+   "pdf_url": "http://chap.sch.ir/sites/default/files/lbooks/1405-1406/44/C111203.pdf",
+   "pdf_pages": 111,
+   "last_printed_page": null,
+   "toc_status": "pending"
+  },
+  {
+   "code": "111204",
+   "title": "دین و زندگی (2)",
+   "grade": 11,
+   "subject": "religion",
+   "kind": "core",
+   "konkur_general": true,
+   "streams": [
+    "riazi",
+    "tajrobi"
+   ],
+   "academic_year": "1405-1406",
+   "posted": "1405/05/24",
+   "page_url": "http://chap.sch.ir/books/14319",
+   "pdf_url": "http://chap.sch.ir/sites/default/files/lbooks/1405-1406/693/C111204.pdf",
+   "pdf_pages": 160,
+   "last_printed_page": null,
+   "toc_status": "mapped"
+  },
+  {
+   "code": "111205",
+   "title": "دین و زندگی (2)",
+   "grade": 11,
+   "subject": "religion",
+   "kind": "core",
+   "konkur_general": true,
+   "streams": [
+    "ensani"
+   ],
+   "academic_year": "1405-1406",
+   "posted": "1405/05/24",
+   "page_url": "http://chap.sch.ir/books/14335",
+   "pdf_url": "http://chap.sch.ir/sites/default/files/lbooks/1405-1406/38/C111205.pdf",
+   "pdf_pages": 240,
+   "last_printed_page": 232,
+   "toc_status": "pending"
+  },
+  {
+   "code": "111206",
+   "title": "عربی، زبان قرآن (2)",
+   "grade": 11,
+   "subject": "arabic",
+   "kind": "core",
+   "konkur_general": true,
+   "streams": [
+    "riazi",
+    "tajrobi"
+   ],
+   "academic_year": "1405-1406",
+   "posted": "1405/05/24",
+   "page_url": "http://chap.sch.ir/books/14320",
+   "pdf_url": "http://chap.sch.ir/sites/default/files/lbooks/1405-1406/41/C111206.pdf",
+   "pdf_pages": 112,
+   "last_printed_page": 102,
+   "toc_status": "mapped"
+  },
+  {
+   "code": "111207",
+   "title": "عربی، زبان قرآن (2)",
+   "grade": 11,
+   "subject": "arabic",
+   "kind": "core",
+   "konkur_general": true,
+   "streams": [
+    "ensani"
+   ],
+   "academic_year": "1405-1406",
+   "posted": "1405/05/24",
+   "page_url": "http://chap.sch.ir/books/14336",
+   "pdf_url": "http://chap.sch.ir/sites/default/files/lbooks/1405-1406/38/C111207.pdf",
+   "pdf_pages": 112,
+   "last_printed_page": 102,
+   "toc_status": "pending"
+  },
+  {
+   "code": "111209",
+   "title": "فیزیک (2)",
+   "grade": 11,
+   "subject": "physics",
+   "kind": "core",
+   "konkur_general": false,
+   "streams": [
+    "riazi"
+   ],
+   "academic_year": "1405-1406",
+   "posted": "1405/05/24",
+   "page_url": "http://chap.sch.ir/books/14318",
+   "pdf_url": "http://chap.sch.ir/sites/default/files/lbooks/1405-1406/30/C111209.pdf",
+   "pdf_pages": 144,
+   "last_printed_page": 136,
+   "toc_status": "mapped"
+  },
+  {
+   "code": "111210",
+   "title": "شیمی (2)",
+   "grade": 11,
+   "subject": "chemistry",
+   "kind": "core",
+   "konkur_general": false,
+   "streams": [
+    "riazi",
+    "tajrobi"
+   ],
+   "academic_year": "1405-1406",
+   "posted": "1405/05/24",
+   "page_url": "http://chap.sch.ir/books/14321",
+   "pdf_url": "http://chap.sch.ir/sites/default/files/lbooks/1405-1406/41/C111210.pdf",
+   "pdf_pages": 136,
+   "last_printed_page": 128,
+   "toc_status": "mapped"
+  },
+  {
+   "code": "111211",
+   "title": "ریاضی (2)",
+   "grade": 11,
+   "subject": "math",
+   "kind": "core",
+   "konkur_general": false,
+   "streams": [
+    "tajrobi"
+   ],
+   "academic_year": "1405-1406",
+   "posted": "1405/05/24",
+   "page_url": "http://chap.sch.ir/books/14330",
+   "pdf_url": "http://chap.sch.ir/sites/default/files/lbooks/1405-1406/41/C111211.pdf",
+   "pdf_pages": 176,
+   "last_printed_page": 168,
+   "toc_status": "mapped"
+  },
+  {
+   "code": "111212",
+   "title": "ریاضی و آمار (2)",
+   "grade": 11,
+   "subject": "math_stats",
+   "kind": "core",
+   "konkur_general": false,
+   "streams": [
+    "ensani"
+   ],
+   "academic_year": "1405-1406",
+   "posted": "1405/05/24",
+   "page_url": "http://chap.sch.ir/books/14337",
+   "pdf_url": "http://chap.sch.ir/sites/default/files/lbooks/1405-1406/44/C111212.pdf",
+   "pdf_pages": 80,
+   "last_printed_page": 71,
+   "toc_status": "mapped"
+  },
+  {
+   "code": "111213",
+   "title": "هندسه (2)",
+   "grade": 11,
+   "subject": "geometry",
+   "kind": "core",
+   "konkur_general": false,
+   "streams": [
+    "riazi"
+   ],
+   "academic_year": "1405-1406",
+   "posted": "1405/05/24",
+   "page_url": "http://chap.sch.ir/books/14322",
+   "pdf_url": "http://chap.sch.ir/sites/default/files/lbooks/1405-1406/30/C111213.pdf",
+   "pdf_pages": 80,
+   "last_printed_page": null,
+   "toc_status": "mapped"
+  },
+  {
+   "code": "111214",
+   "title": "حسابان (1)",
+   "grade": 11,
+   "subject": "calculus",
+   "kind": "core",
+   "konkur_general": false,
+   "streams": [
+    "riazi"
+   ],
+   "academic_year": "1405-1406",
+   "posted": "1405/05/24",
+   "page_url": "http://chap.sch.ir/books/14323",
+   "pdf_url": "http://chap.sch.ir/sites/default/files/lbooks/1405-1406/30/C111214.pdf",
+   "pdf_pages": 160,
+   "last_printed_page": null,
+   "toc_status": "mapped"
+  },
+  {
+   "code": "111215",
+   "title": "آمار و احتمال",
+   "grade": 11,
+   "subject": "statistics",
+   "kind": "core",
+   "konkur_general": false,
+   "streams": [
+    "riazi"
+   ],
+   "academic_year": "1405-1406",
+   "posted": "1405/05/24",
+   "page_url": "http://chap.sch.ir/books/14324",
+   "pdf_url": "http://chap.sch.ir/sites/default/files/lbooks/1405-1406/30/C111215.pdf",
+   "pdf_pages": 128,
+   "last_printed_page": 122,
+   "toc_status": "mapped"
+  },
+  {
+   "code": "111216",
+   "title": "زیست شناسی (2)",
+   "grade": 11,
+   "subject": "biology",
+   "kind": "core",
+   "konkur_general": false,
+   "streams": [
+    "tajrobi"
+   ],
+   "academic_year": "1405-1406",
+   "posted": "1405/05/24",
+   "page_url": "http://chap.sch.ir/books/14331",
+   "pdf_url": "http://chap.sch.ir/sites/default/files/lbooks/1405-1406/41/C111216.pdf",
+   "pdf_pages": 168,
+   "last_printed_page": null,
+   "toc_status": "mapped"
+  },
+  {
+   "code": "111217",
+   "title": "آزمایشگاه علوم تجربی (2)",
+   "grade": 11,
+   "subject": "lab",
+   "kind": "companion",
+   "konkur_general": false,
+   "streams": [
+    "riazi",
+    "tajrobi"
+   ],
+   "academic_year": "1405-1406",
+   "posted": "1405/05/24",
+   "page_url": "http://chap.sch.ir/books/14325",
+   "pdf_url": "http://chap.sch.ir/sites/default/files/lbooks/1405-1406/41/C111217.pdf",
+   "pdf_pages": 136,
+   "last_printed_page": null,
+   "toc_status": "pending"
+  },
+  {
+   "code": "111218",
+   "title": "جغرافیای (2) ـ جغرافیای ناحیه ای",
+   "grade": 11,
+   "subject": "geography",
+   "kind": "core",
+   "konkur_general": false,
+   "streams": [
+    "ensani"
+   ],
+   "academic_year": "1405-1406",
+   "posted": "1405/05/25",
+   "page_url": "http://chap.sch.ir/books/14348",
+   "pdf_url": "http://chap.sch.ir/sites/default/files/lbooks/1405-1406/38/C111218.pdf",
+   "pdf_pages": 176,
+   "last_printed_page": 168,
+   "toc_status": "pending"
+  },
+  {
+   "code": "111219",
+   "title": "تاریخ (2)",
+   "grade": 11,
+   "subject": "history",
+   "kind": "core",
+   "konkur_general": false,
+   "streams": [
+    "ensani"
+   ],
+   "academic_year": "1405-1406",
+   "posted": "1405/05/24",
+   "page_url": "http://chap.sch.ir/books/14338",
+   "pdf_url": "http://chap.sch.ir/sites/default/files/lbooks/1405-1406/38/C111219.pdf",
+   "pdf_pages": 216,
+   "last_printed_page": 206,
+   "toc_status": "pending"
+  },
+  {
+   "code": "111220",
+   "title": "تاریخ معاصر ایران",
+   "grade": 11,
+   "subject": "contemporary_history",
+   "kind": "general",
+   "konkur_general": false,
+   "streams": [
+    "riazi",
+    "tajrobi"
+   ],
+   "academic_year": "1405-1406",
+   "posted": "1405/06/15",
+   "page_url": "http://chap.sch.ir/books/14975",
+   "pdf_url": "http://chap.sch.ir/sites/default/files/lbooks/1405-1406/693/C111220.pdf",
+   "pdf_pages": 271,
+   "last_printed_page": 263,
+   "toc_status": "pending"
+  },
+  {
+   "code": "111222",
+   "title": "جامعه شناسی (2)",
+   "grade": 11,
+   "subject": "sociology",
+   "kind": "core",
+   "konkur_general": false,
+   "streams": [
+    "ensani"
+   ],
+   "academic_year": "1405-1406",
+   "posted": "1405/05/24",
+   "page_url": "http://chap.sch.ir/books/14339",
+   "pdf_url": "http://chap.sch.ir/sites/default/files/lbooks/1405-1406/38/C111222.pdf",
+   "pdf_pages": 148,
+   "last_printed_page": 140,
+   "toc_status": "pending"
+  },
+  {
+   "code": "111224",
+   "title": "روان شناسی",
+   "grade": 11,
+   "subject": "psychology",
+   "kind": "core",
+   "konkur_general": false,
+   "streams": [
+    "ensani"
+   ],
+   "academic_year": "1405-1406",
+   "posted": "1405/05/24",
+   "page_url": "http://chap.sch.ir/books/14340",
+   "pdf_url": "http://chap.sch.ir/sites/default/files/lbooks/1405-1406/44/C111224.pdf",
+   "pdf_pages": 208,
+   "last_printed_page": null,
+   "toc_status": "mapped"
+  },
+  {
+   "code": "111226",
+   "title": "فلسفه (1)",
+   "grade": 11,
+   "subject": "philosophy",
+   "kind": "core",
+   "konkur_general": false,
+   "streams": [
+    "ensani"
+   ],
+   "academic_year": "1405-1406",
+   "posted": "1405/05/24",
+   "page_url": "http://chap.sch.ir/books/14341",
+   "pdf_url": "http://chap.sch.ir/sites/default/files/lbooks/1405-1406/44/C111226.pdf",
+   "pdf_pages": 104,
+   "last_printed_page": 98,
+   "toc_status": "pending"
+  },
+  {
+   "code": "111228",
+   "title": "تعلیمات ادیان الهی و اخلاق (2) ـ ویژه اقلیت های دینی",
+   "grade": 11,
+   "subject": "religion_minorities",
+   "kind": "companion",
+   "konkur_general": false,
+   "streams": [
+    "ensani",
+    "riazi",
+    "tajrobi"
+   ],
+   "academic_year": "1405-1406",
+   "posted": "1405/05/24",
+   "page_url": "http://chap.sch.ir/books/14326",
+   "pdf_url": "http://chap.sch.ir/sites/default/files/lbooks/1405-1406/693/C111228.pdf",
+   "pdf_pages": 104,
+   "last_printed_page": null,
+   "toc_status": "pending"
+  },
+  {
+   "code": "111230",
+   "title": "انگلیسی (2)",
+   "grade": 11,
+   "subject": "english",
+   "kind": "core",
+   "konkur_general": true,
+   "streams": [
+    "ensani",
+    "riazi",
+    "tajrobi"
+   ],
+   "academic_year": "1405-1406",
+   "posted": "1405/05/24",
+   "page_url": "http://chap.sch.ir/books/14327",
+   "pdf_url": "http://chap.sch.ir/sites/default/files/lbooks/1405-1406/44/C111230.pdf",
+   "pdf_pages": 112,
+   "last_printed_page": null,
+   "toc_status": "mapped"
+  },
+  {
+   "code": "111231",
+   "title": "کتاب کار انگلیسی (2)",
+   "grade": 11,
+   "subject": "english_workbook",
+   "kind": "companion",
+   "konkur_general": false,
+   "streams": [
+    "ensani",
+    "riazi",
+    "tajrobi"
+   ],
+   "academic_year": "1405-1406",
+   "posted": "1405/05/25",
+   "page_url": "http://chap.sch.ir/books/14349",
+   "pdf_url": "http://chap.sch.ir/sites/default/files/lbooks/1404-1405/44/C111231_0.pdf",
+   "pdf_pages": 64,
+   "last_printed_page": null,
+   "toc_status": "pending"
+  },
+  {
+   "code": "111237",
+   "title": "زمین شناسی",
+   "grade": 11,
+   "subject": "geology",
+   "kind": "core",
+   "konkur_general": false,
+   "streams": [
+    "riazi",
+    "tajrobi"
+   ],
+   "academic_year": "1405-1406",
+   "posted": "1405/05/24",
+   "page_url": "http://chap.sch.ir/books/14332",
+   "pdf_url": "http://chap.sch.ir/sites/default/files/lbooks/1405-1406/41/C111237.pdf",
+   "pdf_pages": 128,
+   "last_printed_page": 128,
+   "toc_status": "mapped"
+  },
+  {
+   "code": "111238",
+   "title": "ضمیمه دین و زندگی (2) - ویژه اهل سنت",
+   "grade": 11,
+   "subject": "religion_sunni",
+   "kind": "companion",
+   "konkur_general": false,
+   "streams": [
+    "ensani",
+    "riazi",
+    "tajrobi"
+   ],
+   "academic_year": "1405-1406",
+   "posted": "1405/05/24",
+   "page_url": "http://chap.sch.ir/books/14328",
+   "pdf_url": "http://chap.sch.ir/sites/default/files/lbooks/1405-1406/41/C111238.pdf",
+   "pdf_pages": 92,
+   "last_printed_page": 92,
+   "toc_status": "pending"
+  },
+  {
+   "code": "111244",
+   "title": "فیزیک (2)",
+   "grade": 11,
+   "subject": "physics",
+   "kind": "core",
+   "konkur_general": false,
+   "streams": [
+    "tajrobi"
+   ],
+   "academic_year": "1405-1406",
+   "posted": "1405/05/24",
+   "page_url": "http://chap.sch.ir/books/14333",
+   "pdf_url": "http://chap.sch.ir/sites/default/files/lbooks/1405-1406/41/C111244.pdf",
+   "pdf_pages": 119,
+   "last_printed_page": 112,
+   "toc_status": "mapped"
+  },
+  {
+   "code": "111268",
+   "title": "انسان و محیط زیست",
+   "grade": 11,
+   "subject": "environment",
+   "kind": "general",
+   "konkur_general": false,
+   "streams": [
+    "ensani",
+    "riazi",
+    "tajrobi"
+   ],
+   "academic_year": "1405-1406",
+   "posted": "1405/05/24",
+   "page_url": "http://chap.sch.ir/books/14329",
+   "pdf_url": "http://chap.sch.ir/sites/default/files/lbooks/1405-1406/693/C111268.pdf",
+   "pdf_pages": 136,
+   "last_printed_page": 128,
+   "toc_status": "pending"
+  },
+  {
+   "code": "112201",
+   "title": "فارسی (3)",
+   "grade": 12,
+   "subject": "persian_lit",
+   "kind": "core",
+   "konkur_general": true,
+   "streams": [
+    "ensani",
+    "riazi",
+    "tajrobi"
+   ],
+   "academic_year": "1405-1406",
+   "posted": "1405/05/25",
+   "page_url": "http://chap.sch.ir/books/14350",
+   "pdf_url": "http://chap.sch.ir/sites/default/files/lbooks/1405-1406/710/C112201.pdf",
+   "pdf_pages": 184,
+   "last_printed_page": 184,
+   "toc_status": "mapped"
+  },
+  {
+   "code": "112202",
+   "title": "نگارش (3)",
+   "grade": 12,
+   "subject": "writing",
+   "kind": "general",
+   "konkur_general": false,
+   "streams": [
+    "ensani",
+    "riazi",
+    "tajrobi"
+   ],
+   "academic_year": "1405-1406",
+   "posted": "1405/05/25",
+   "page_url": "http://chap.sch.ir/books/14351",
+   "pdf_url": "http://chap.sch.ir/sites/default/files/lbooks/1405-1406/710/C112202.pdf",
+   "pdf_pages": 128,
+   "last_printed_page": null,
+   "toc_status": "pending"
+  },
+  {
+   "code": "112203",
+   "title": "علوم و فنون ادبی (3)",
+   "grade": 12,
+   "subject": "literary_arts",
+   "kind": "core",
+   "konkur_general": false,
+   "streams": [
+    "ensani"
+   ],
+   "academic_year": "1405-1406",
+   "posted": "1405/05/25",
+   "page_url": "http://chap.sch.ir/books/14382",
+   "pdf_url": "http://chap.sch.ir/sites/default/files/lbooks/1405-1406/43/C112203.pdf",
+   "pdf_pages": 128,
+   "last_printed_page": 128,
+   "toc_status": "pending"
+  },
+  {
+   "code": "112204",
+   "title": "دین و زندگی (3)",
+   "grade": 12,
+   "subject": "religion",
+   "kind": "core",
+   "konkur_general": true,
+   "streams": [
+    "riazi",
+    "tajrobi"
+   ],
+   "academic_year": "1405-1406",
+   "posted": "1405/05/25",
+   "page_url": "http://chap.sch.ir/books/14352",
+   "pdf_url": "http://chap.sch.ir/sites/default/files/lbooks/1405-1406/694/C112204.pdf",
+   "pdf_pages": 144,
+   "last_printed_page": null,
+   "toc_status": "mapped"
+  },
+  {
+   "code": "112205",
+   "title": "دین و زندگی (3)",
+   "grade": 12,
+   "subject": "religion",
+   "kind": "core",
+   "konkur_general": true,
+   "streams": [
+    "ensani"
+   ],
+   "academic_year": "1405-1406",
+   "posted": "1405/05/25",
+   "page_url": "http://chap.sch.ir/books/14353",
+   "pdf_url": "http://chap.sch.ir/sites/default/files/lbooks/1405-1406/709/C112205.pdf",
+   "pdf_pages": 176,
+   "last_printed_page": 170,
+   "toc_status": "pending"
+  },
+  {
+   "code": "112206",
+   "title": "عربی، زبان قرآن (3)",
+   "grade": 12,
+   "subject": "arabic",
+   "kind": "core",
+   "konkur_general": true,
+   "streams": [
+    "riazi",
+    "tajrobi"
+   ],
+   "academic_year": "1405-1406",
+   "posted": "1405/05/25",
+   "page_url": "http://chap.sch.ir/books/14354",
+   "pdf_url": "http://chap.sch.ir/sites/default/files/lbooks/1405-1406/712/C112206.pdf",
+   "pdf_pages": 80,
+   "last_printed_page": null,
+   "toc_status": "pending"
+  },
+  {
+   "code": "112207",
+   "title": "عربی، زبان قرآن (3)",
+   "grade": 12,
+   "subject": "arabic",
+   "kind": "core",
+   "konkur_general": true,
+   "streams": [
+    "ensani"
+   ],
+   "academic_year": "1405-1406",
+   "posted": "1405/05/25",
+   "page_url": "http://chap.sch.ir/books/14355",
+   "pdf_url": "http://chap.sch.ir/sites/default/files/lbooks/1405-1406/709/C112207.pdf",
+   "pdf_pages": 96,
+   "last_printed_page": null,
+   "toc_status": "pending"
+  },
+  {
+   "code": "112209",
+   "title": "فیزیک (3)",
+   "grade": 12,
+   "subject": "physics",
+   "kind": "core",
+   "konkur_general": false,
+   "streams": [
+    "riazi"
+   ],
+   "academic_year": "1405-1406",
+   "posted": "1405/05/25",
+   "page_url": "http://chap.sch.ir/books/14357",
+   "pdf_url": "http://chap.sch.ir/sites/default/files/lbooks/1405-1406/711/C112209.pdf",
+   "pdf_pages": 176,
+   "last_printed_page": 164,
+   "toc_status": "mapped"
+  },
+  {
+   "code": "112210",
+   "title": "شیمی (3)",
+   "grade": 12,
+   "subject": "chemistry",
+   "kind": "core",
+   "konkur_general": false,
+   "streams": [
+    "riazi",
+    "tajrobi"
+   ],
+   "academic_year": "1405-1406",
+   "posted": "1405/05/25",
+   "page_url": "http://chap.sch.ir/books/14358",
+   "pdf_url": "http://chap.sch.ir/sites/default/files/lbooks/1405-1406/712/C112210.pdf",
+   "pdf_pages": 136,
+   "last_printed_page": 128,
+   "toc_status": "mapped"
+  },
+  {
+   "code": "112211",
+   "title": "ریاضی (3)",
+   "grade": 12,
+   "subject": "math",
+   "kind": "core",
+   "konkur_general": false,
+   "streams": [
+    "tajrobi"
+   ],
+   "academic_year": "1405-1406",
+   "posted": "1405/05/25",
+   "page_url": "http://chap.sch.ir/books/14359",
+   "pdf_url": "http://chap.sch.ir/sites/default/files/lbooks/1405-1406/712/C112211.pdf",
+   "pdf_pages": 160,
+   "last_printed_page": 152,
+   "toc_status": "mapped"
+  },
+  {
+   "code": "112212",
+   "title": "ریاضی و آمار (3)",
+   "grade": 12,
+   "subject": "math_stats",
+   "kind": "core",
+   "konkur_general": false,
+   "streams": [
+    "ensani"
+   ],
+   "academic_year": "1405-1406",
+   "posted": "1405/05/25",
+   "page_url": "http://chap.sch.ir/books/14360",
+   "pdf_url": "http://chap.sch.ir/sites/default/files/lbooks/1405-1406/710/C112212.pdf",
+   "pdf_pages": 112,
+   "last_printed_page": 106,
+   "toc_status": "mapped"
+  },
+  {
+   "code": "112213",
+   "title": "هندسه (3)",
+   "grade": 12,
+   "subject": "geometry",
+   "kind": "core",
+   "konkur_general": false,
+   "streams": [
+    "riazi"
+   ],
+   "academic_year": "1405-1406",
+   "posted": "1405/05/25",
+   "page_url": "http://chap.sch.ir/books/14361",
+   "pdf_url": "http://chap.sch.ir/sites/default/files/lbooks/1405-1406/711/C112213.pdf",
+   "pdf_pages": 88,
+   "last_printed_page": 88,
+   "toc_status": "mapped"
+  },
+  {
+   "code": "112214",
+   "title": "حسابان (2)",
+   "grade": 12,
+   "subject": "calculus",
+   "kind": "core",
+   "konkur_general": false,
+   "streams": [
+    "riazi"
+   ],
+   "academic_year": "1405-1406",
+   "posted": "1405/05/25",
+   "page_url": "http://chap.sch.ir/books/14362",
+   "pdf_url": "http://chap.sch.ir/sites/default/files/lbooks/1405-1406/711/C112214.pdf",
+   "pdf_pages": 152,
+   "last_printed_page": 146,
+   "toc_status": "mapped"
+  },
+  {
+   "code": "112215",
+   "title": "ریاضیات گسسته",
+   "grade": 12,
+   "subject": "discrete",
+   "kind": "core",
+   "konkur_general": false,
+   "streams": [
+    "riazi"
+   ],
+   "academic_year": "1405-1406",
+   "posted": "1405/05/25",
+   "page_url": "http://chap.sch.ir/books/14363",
+   "pdf_url": "http://chap.sch.ir/sites/default/files/lbooks/1405-1406/711/C112215.pdf",
+   "pdf_pages": 94,
+   "last_printed_page": null,
+   "toc_status": "mapped"
+  },
+  {
+   "code": "112216",
+   "title": "زیست شناسی (3)",
+   "grade": 12,
+   "subject": "biology",
+   "kind": "core",
+   "konkur_general": false,
+   "streams": [
+    "tajrobi"
+   ],
+   "academic_year": "1405-1406",
+   "posted": "1405/05/25",
+   "page_url": "http://chap.sch.ir/books/14364",
+   "pdf_url": "http://chap.sch.ir/sites/default/files/lbooks/1405-1406/712/C112216.pdf",
+   "pdf_pages": 136,
+   "last_printed_page": null,
+   "toc_status": "mapped"
+  },
+  {
+   "code": "112218",
+   "title": "جغرافیا (3) (کاربردی)",
+   "grade": 12,
+   "subject": "geography",
+   "kind": "core",
+   "konkur_general": false,
+   "streams": [
+    "ensani"
+   ],
+   "academic_year": "1405-1406",
+   "posted": "1405/05/25",
+   "page_url": "http://chap.sch.ir/books/14365",
+   "pdf_url": "http://chap.sch.ir/sites/default/files/lbooks/1405-1406/709/C112218.pdf",
+   "pdf_pages": 128,
+   "last_printed_page": null,
+   "toc_status": "pending"
+  },
+  {
+   "code": "112219",
+   "title": "تاریخ (3) - ایران و جهان معاصر",
+   "grade": 12,
+   "subject": "history",
+   "kind": "core",
+   "konkur_general": false,
+   "streams": [
+    "ensani"
+   ],
+   "academic_year": "1405-1406",
+   "posted": "1405/06/15",
+   "page_url": "http://chap.sch.ir/books/14977",
+   "pdf_url": "http://chap.sch.ir/sites/default/files/lbooks/1405-1406/709/C112219.pdf",
+   "pdf_pages": 176,
+   "last_printed_page": 166,
+   "toc_status": "pending"
+  },
+  {
+   "code": "112220",
+   "title": "هویت اجتماعی",
+   "grade": 12,
+   "subject": "social_identity",
+   "kind": "general",
+   "konkur_general": false,
+   "streams": [
+    "riazi",
+    "tajrobi"
+   ],
+   "academic_year": "1405-1406",
+   "posted": "1405/05/25",
+   "page_url": "http://chap.sch.ir/books/14366",
+   "pdf_url": "http://chap.sch.ir/sites/default/files/lbooks/1405-1406/694/C112220.pdf",
+   "pdf_pages": 104,
+   "last_printed_page": 96,
+   "toc_status": "pending"
+  },
+  {
+   "code": "112222",
+   "title": "جامعه شناسی (3)",
+   "grade": 12,
+   "subject": "sociology",
+   "kind": "core",
+   "konkur_general": false,
+   "streams": [
+    "ensani"
+   ],
+   "academic_year": "1405-1406",
+   "posted": "1405/05/25",
+   "page_url": "http://chap.sch.ir/books/14367",
+   "pdf_url": "http://chap.sch.ir/sites/default/files/lbooks/1405-1406/709/C112222.pdf",
+   "pdf_pages": 128,
+   "last_printed_page": 120,
+   "toc_status": "pending"
+  },
+  {
+   "code": "112223",
+   "title": "تحلیل فرهنگی",
+   "grade": 12,
+   "subject": "cultural_analysis",
+   "kind": "general",
+   "konkur_general": false,
+   "streams": [
+    "ensani"
+   ],
+   "academic_year": "1405-1406",
+   "posted": "1405/05/25",
+   "page_url": "http://chap.sch.ir/books/14368",
+   "pdf_url": "http://chap.sch.ir/sites/default/files/lbooks/1405-1406/710/C112223.pdf",
+   "pdf_pages": 140,
+   "last_printed_page": null,
+   "toc_status": "pending"
+  },
+  {
+   "code": "112226",
+   "title": "فلسفه (2)",
+   "grade": 12,
+   "subject": "philosophy",
+   "kind": "core",
+   "konkur_general": false,
+   "streams": [
+    "ensani"
+   ],
+   "academic_year": "1405-1406",
+   "posted": "1405/05/25",
+   "page_url": "http://chap.sch.ir/books/14369",
+   "pdf_url": "http://chap.sch.ir/sites/default/files/lbooks/1405-1406/710/C112226.pdf",
+   "pdf_pages": 120,
+   "last_printed_page": 114,
+   "toc_status": "mapped"
+  },
+  {
+   "code": "112228",
+   "title": "تعلیمات ادیان الهی و اخلاق (3) - ویژه اقلیت های دینی",
+   "grade": 12,
+   "subject": "religion_minorities",
+   "kind": "companion",
+   "konkur_general": false,
+   "streams": [
+    "ensani",
+    "riazi",
+    "tajrobi"
+   ],
+   "academic_year": "1405-1406",
+   "posted": "1405/05/25",
+   "page_url": "http://chap.sch.ir/books/14371",
+   "pdf_url": "http://chap.sch.ir/sites/default/files/lbooks/1405-1406/694/C112228.pdf",
+   "pdf_pages": 88,
+   "last_printed_page": null,
+   "toc_status": "pending"
+  },
+  {
+   "code": "112230",
+   "title": "انگلیسی (3)",
+   "grade": 12,
+   "subject": "english",
+   "kind": "core",
+   "konkur_general": true,
+   "streams": [
+    "ensani",
+    "riazi",
+    "tajrobi"
+   ],
+   "academic_year": "1405-1406",
+   "posted": "1405/05/25",
+   "page_url": "http://chap.sch.ir/books/14372",
+   "pdf_url": "http://chap.sch.ir/sites/default/files/lbooks/1405-1406/710/C112230.pdf",
+   "pdf_pages": 104,
+   "last_printed_page": null,
+   "toc_status": "mapped"
+  },
+  {
+   "code": "112231",
+   "title": "کتاب کار انگلیسی (3)",
+   "grade": 12,
+   "subject": "english_workbook",
+   "kind": "companion",
+   "konkur_general": false,
+   "streams": [
+    "ensani",
+    "riazi",
+    "tajrobi"
+   ],
+   "academic_year": "1405-1406",
+   "posted": "1405/05/25",
+   "page_url": "http://chap.sch.ir/books/14373",
+   "pdf_url": "http://chap.sch.ir/sites/default/files/lbooks/1405-1406/710/C112231.pdf",
+   "pdf_pages": 64,
+   "last_printed_page": null,
+   "toc_status": "pending"
+  },
+  {
+   "code": "112240",
+   "title": "مدیریت خانواده و سبک زندگی (دختران)",
+   "grade": 12,
+   "subject": "family",
+   "kind": "general",
+   "konkur_general": false,
+   "streams": [
+    "ensani",
+    "riazi",
+    "tajrobi"
+   ],
+   "academic_year": "1405-1406",
+   "posted": "1405/05/25",
+   "page_url": "http://chap.sch.ir/books/14377",
+   "pdf_url": "http://chap.sch.ir/sites/default/files/lbooks/1405-1406/694/C112240.pdf",
+   "pdf_pages": 200,
+   "last_printed_page": 194,
+   "toc_status": "pending"
+  },
+  {
+   "code": "112244",
+   "title": "فیزیک (3)",
+   "grade": 12,
+   "subject": "physics",
+   "kind": "core",
+   "konkur_general": false,
+   "streams": [
+    "tajrobi"
+   ],
+   "academic_year": "1405-1406",
+   "posted": "1405/05/25",
+   "page_url": "http://chap.sch.ir/books/14379",
+   "pdf_url": "http://chap.sch.ir/sites/default/files/lbooks/1405-1406/712/C112244.pdf",
+   "pdf_pages": 143,
+   "last_printed_page": 134,
+   "toc_status": "mapped"
+  },
+  {
+   "code": "112245",
+   "title": "مدیریت خانواده و سبک زندگی (پسران)",
+   "grade": 12,
+   "subject": "family",
+   "kind": "general",
+   "konkur_general": false,
+   "streams": [
+    "ensani",
+    "riazi",
+    "tajrobi"
+   ],
+   "academic_year": "1405-1406",
+   "posted": "1405/05/25",
+   "page_url": "http://chap.sch.ir/books/14380",
+   "pdf_url": "http://chap.sch.ir/sites/default/files/lbooks/1405-1406/694/C112245.pdf",
+   "pdf_pages": 152,
+   "last_printed_page": 144,
+   "toc_status": "pending"
+  },
+  {
+   "code": "112268",
+   "title": "سلامت و بهداشت",
+   "grade": 12,
+   "subject": "health",
+   "kind": "general",
+   "konkur_general": false,
+   "streams": [
+    "ensani",
+    "riazi",
+    "tajrobi"
+   ],
+   "academic_year": "1405-1406",
+   "posted": "1405/05/25",
+   "page_url": "http://chap.sch.ir/books/14381",
+   "pdf_url": "http://chap.sch.ir/sites/default/files/lbooks/1405-1406/694/C112268.pdf",
+   "pdf_pages": 192,
+   "last_printed_page": 186,
+   "toc_status": "pending"
+  }
+ ]
+}

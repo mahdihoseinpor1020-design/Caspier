@@ -1,0 +1,304 @@
+{
+ "source": {
+  "title": "راهنمای عمل ارزشیابی و بارم‌بندی پایهٔ دوازدهم، سال تحصیلی ۱۴۰۴-۱۴۰۵ — سازمان پژوهش و برنامه‌ریزی آموزشی (دفتر برنامه‌ریزی و تألیف کتاب‌های درسی ابتدایی و متوسطه نظری)",
+  "pdf": "https://www.oerp.ir/Portals/0/%D8%B1%D8%A7%D9%87%D9%86%D9%85%D8%A7%DB%8C%20%D8%A8%D8%B1%D9%86%D8%A7%D9%85%D9%87%20%D8%AF%D8%B1%D8%B3%DB%8C/%D8%A8%D8%B1%D9%86%D8%A7%D9%85%D9%87%20%D8%AF%D8%B1%D8%B3%DB%8C/Aazmoon%20nahaei%20Paye%2012.pdf",
+  "page": "https://www.oerp.ir/%D8%A8%D8%B1%D9%86%D8%A7%D9%85%D9%87-%D8%AF%D8%B1%D8%B3%DB%8C/%D8%B1%D8%A7%D9%87%D9%86%D9%85%D8%A7%DB%8C-%D8%B9%D9%85%D9%84-%D8%A7%D8%B1%D8%B2%D8%B4%DB%8C%D8%A7%D8%A8%DB%8C",
+  "academic_year": "1404-1405",
+  "retrieved": "2026-12-04",
+  "note": "آخرین راهنمای رسمی منتشرشده در oerp.ir هنگام گردآوری؛ بارم هر فصل طبق خود راهنما تا نیم نمره قابل تغییر است. «first» = نوبت اول، «final» = نوبت پایانی خرداد، شهریور و دی."
+ },
+ "rows": [
+  {
+   "book": "112211",
+   "chapter": 1,
+   "term": "final",
+   "marks": 3,
+   "pdf_page": 111
+  },
+  {
+   "book": "112211",
+   "chapter": 2,
+   "term": "final",
+   "marks": 3,
+   "pdf_page": 111
+  },
+  {
+   "book": "112211",
+   "chapter": 3,
+   "term": "final",
+   "marks": 2,
+   "pdf_page": 111
+  },
+  {
+   "book": "112211",
+   "chapter": 4,
+   "term": "final",
+   "marks": 5,
+   "pdf_page": 111
+  },
+  {
+   "book": "112211",
+   "chapter": 5,
+   "term": "final",
+   "marks": 3,
+   "pdf_page": 111
+  },
+  {
+   "book": "112211",
+   "chapter": 6,
+   "term": "final",
+   "marks": 2.5,
+   "pdf_page": 111
+  },
+  {
+   "book": "112211",
+   "chapter": 7,
+   "term": "final",
+   "marks": 1.5,
+   "pdf_page": 111
+  },
+  {
+   "book": "112211",
+   "chapter": 1,
+   "term": "first",
+   "marks": 7,
+   "pdf_page": 111
+  },
+  {
+   "book": "112211",
+   "chapter": 2,
+   "term": "first",
+   "marks": 5,
+   "pdf_page": 111
+  },
+  {
+   "book": "112211",
+   "chapter": 3,
+   "term": "first",
+   "marks": 5,
+   "pdf_page": 111
+  },
+  {
+   "book": "112211",
+   "chapter": 4,
+   "term": "first",
+   "marks": 3,
+   "pdf_page": 111,
+   "note": "تا صفحهٔ ۷۶"
+  },
+  {
+   "book": "112213",
+   "chapter": 1,
+   "term": "final",
+   "marks": 6,
+   "pdf_page": 125
+  },
+  {
+   "book": "112213",
+   "chapter": 2,
+   "term": "final",
+   "marks": 8,
+   "pdf_page": 125
+  },
+  {
+   "book": "112213",
+   "chapter": 3,
+   "term": "final",
+   "marks": 6,
+   "pdf_page": 125
+  },
+  {
+   "book": "112213",
+   "chapter": 1,
+   "term": "first",
+   "marks": 13,
+   "pdf_page": 125
+  },
+  {
+   "book": "112213",
+   "chapter": 2,
+   "term": "first",
+   "marks": 7,
+   "pdf_page": 125,
+   "note": "تا پایان صفحهٔ ۴۶"
+  },
+  {
+   "book": "112214",
+   "chapter": 1,
+   "term": "final",
+   "marks": 3,
+   "pdf_page": 132
+  },
+  {
+   "book": "112214",
+   "chapter": 2,
+   "term": "final",
+   "marks": 3,
+   "pdf_page": 132
+  },
+  {
+   "book": "112214",
+   "chapter": 3,
+   "term": "final",
+   "marks": 3,
+   "pdf_page": 132
+  },
+  {
+   "book": "112214",
+   "chapter": 4,
+   "term": "final",
+   "marks": 5.5,
+   "pdf_page": 132
+  },
+  {
+   "book": "112214",
+   "chapter": 5,
+   "term": "final",
+   "marks": 5.5,
+   "pdf_page": 132
+  },
+  {
+   "book": "112214",
+   "chapter": 1,
+   "term": "first",
+   "marks": 7,
+   "pdf_page": 132
+  },
+  {
+   "book": "112214",
+   "chapter": 2,
+   "term": "first",
+   "marks": 6,
+   "pdf_page": 132
+  },
+  {
+   "book": "112214",
+   "chapter": 3,
+   "term": "first",
+   "marks": 7,
+   "pdf_page": 132
+  },
+  {
+   "book": "112215",
+   "chapter": 1,
+   "term": "final",
+   "marks": 7,
+   "pdf_page": 142
+  },
+  {
+   "book": "112215",
+   "chapter": 2,
+   "term": "final",
+   "marks": 6,
+   "pdf_page": 142
+  },
+  {
+   "book": "112215",
+   "chapter": 3,
+   "term": "final",
+   "marks": 7,
+   "pdf_page": 142
+  },
+  {
+   "book": "112215",
+   "chapter": 1,
+   "term": "first",
+   "marks": 15,
+   "pdf_page": 142
+  },
+  {
+   "book": "112215",
+   "chapter": 2,
+   "term": "first",
+   "marks": 5,
+   "pdf_page": 142,
+   "note": "تا صفحهٔ ۴۲"
+  },
+  {
+   "book": "112210",
+   "chapter": 1,
+   "term": "final",
+   "marks": 6.5,
+   "pdf_page": 103
+  },
+  {
+   "book": "112210",
+   "chapter": 2,
+   "term": "final",
+   "marks": 5,
+   "pdf_page": 103
+  },
+  {
+   "book": "112210",
+   "chapter": 3,
+   "term": "final",
+   "marks": 4,
+   "pdf_page": 103
+  },
+  {
+   "book": "112210",
+   "chapter": 4,
+   "term": "final",
+   "marks": 4.5,
+   "pdf_page": 103
+  },
+  {
+   "book": "112210",
+   "chapter": 1,
+   "term": "first",
+   "marks": 11.5,
+   "pdf_page": 103
+  },
+  {
+   "book": "112210",
+   "chapter": 2,
+   "term": "first",
+   "marks": 8.5,
+   "pdf_page": 103
+  },
+  {
+   "book": "112244",
+   "chapter": 1,
+   "term": "first",
+   "marks": 8,
+   "pdf_page": 91
+  },
+  {
+   "book": "112244",
+   "chapter": 2,
+   "term": "first",
+   "marks": 8.5,
+   "pdf_page": 91
+  },
+  {
+   "book": "112244",
+   "chapter": 3,
+   "term": "first",
+   "marks": 3.5,
+   "pdf_page": 91,
+   "note": "تا صفحهٔ ۶۲ (ابتدای ۳-۶ مشخصه‌های موج) و تمرین‌های مربوط"
+  },
+  {
+   "book": "112209",
+   "chapter": 1,
+   "term": "first",
+   "marks": 7.5,
+   "pdf_page": 264
+  },
+  {
+   "book": "112209",
+   "chapter": 2,
+   "term": "first",
+   "marks": 8,
+   "pdf_page": 264
+  },
+  {
+   "book": "112209",
+   "chapter": 3,
+   "term": "first",
+   "marks": 4.5,
+   "pdf_page": 264,
+   "note": "تا صفحهٔ ۷۷ (سر موج طولی) و تمرین‌های مربوط"
+  }
+ ]
+}

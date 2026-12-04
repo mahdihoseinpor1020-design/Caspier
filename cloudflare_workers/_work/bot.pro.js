@@ -445,6 +445,7 @@ async function proPracticeAnswer(env, chatId, messageId, uid, arg, cbId) {
     await kb(env, uid, [
       [pqTopic ? { t: "➡️ سؤال بعدی", a: "cq", g: pqTopic } : { t: "➡️ سؤال بعدی", a: "ps", g: subj }, { t: "📈 پیشرفت", a: "pg" }],
       plat ? [{ t: "🎓 ادامه در پلتفرم", web: `${plat}/` }] : [],
+      UUID_RE.test(String(q.id || "")) ? [{ t: "🚩 گزارش اشتباه در این سؤال", a: "rq", g: q.id }] : [],
       [{ t: "🏠 منوی اصلی", a: "h" }],
     ])
   );
@@ -1260,6 +1261,13 @@ async function handleProCallback(cb, env, ctx) {
     return coachCallback(env, ctx, cb, p, chatId, mid, uid);
   }
 
+  if (CURB_ACTIONS.has(p.action)) {
+    // error reports (students with access) and the review queue (admins) — curriculum_bot.js
+    const a = await proAccess(env, uid);
+    if (!a.ok && !isAdminUser(env, uid)) return answerCallback(env, cb.id, PRO_NO_ACCESS.slice(0, 190), true);
+    return curbCallback(env, cb, p, chatId, mid, uid);
+  }
+
   if (PRO_LEARN_ACTIONS.has(p.action)) {
     const a = await proAccess(env, uid);
     if (!a.ok) return answerCallback(env, cb.id, PRO_NO_ACCESS.slice(0, 190), true);
@@ -1430,6 +1438,7 @@ const BOT_ADMIN_COMMANDS = [
   { command: "selftest", description: "تست کامل گزینش با حساب خودم" },
   { command: "refund", description: "بازگشت وجه ستاره (charge_id)" },
   { command: "coachadmin", description: "آمار و کنترل مربی" },
+  { command: "reports", description: "صف بررسی گزارش‌های خطای سؤال" },
 ];
 const BOT_SHORT_DESCRIPTION = "کاسپیر · تمرین، آزمون و دستیار هوشمند کنکور تجربی — ورود گزینشی";
 const BOT_DESCRIPTION =

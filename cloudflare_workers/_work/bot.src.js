@@ -2221,6 +2221,7 @@ async function handleUpdate(update, env, ctx = null) {
     return proHome(env, message.chat.id, null, userId, name, ctx);
   }
   if (cmd(/^\/coachadmin(?:@\w+)?(?:\s|$)/i)) return coachAdminCommand(env, message.chat.id, userId, text);
+  if (cmd(/^\/reports(?:@\w+)?(?:\s|$)/i)) return curbReviewShow(env, message.chat.id, null, userId);
   const deep = text.match(/^\/start(?:@\w+)?\s+(practice|exam|menu|progress|coach)$/i);
   const proCmd = deep ? deep[1].toLowerCase() : (text.match(/^\/(practice|exam|progress|ask|coach)(?:@\w+)?(?:\s|$)/i) || [])[1]?.toLowerCase();
   if (proCmd) {
