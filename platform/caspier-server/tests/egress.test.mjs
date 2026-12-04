@@ -103,17 +103,17 @@ test('E4 signed endpoint: the platform signature is accepted by the bot; a repla
 });
 
 test('E5 model 404 → gemini-2.5-flash, then gemini-2.0-flash; TTS models are never swapped', async () => {
-  google = (u) => (/gemini-(old-alias|2\.5-flash)/.test(u.pathname) ? Response.json({ error: { code: 404, status: 'NOT_FOUND', message: 'not found' } }, { status: 404 }) : okJson('2.0'));
+  google = (u) => (/gemini-(old-alias|3\.6-flash|3\.5-flash-lite|4-hydrogen)/.test(u.pathname) ? Response.json({ error: { code: 404, status: 'NOT_FOUND', message: 'not found' } }, { status: 404 }) : okJson('2.0'));
   const ns = fakeNs({ GEMINI_API_KEY: BOT_KEY }); googleSeen = [];
   const r = await geminiFetch({ GEMINI_EGRESS: ns }, directMock(), URL_OK.replace('gemini-flash-latest', 'gemini-old-alias'), init());
   assert.equal(r.status, 200); assert.match(await r.text(), /2\.0/);
-  assert.deepEqual(googleSeen.map((g) => g.url.split('/models/')[1].split(':')[0]), ['gemini-old-alias', 'gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.0-flash']);
+  assert.deepEqual(googleSeen.map((g) => g.url.split('/models/')[1].split(':')[0]), ['gemini-old-alias', 'gemini-3.6-flash', 'gemini-3.5-flash-lite', 'gemini-4-hydrogen', 'gemini-3.1-flash-lite']);
   googleSeen = [];
   await geminiFetch({ GEMINI_EGRESS: ns }, directMock(), URL_OK.replace('gemini-flash-latest', 'gemini-old-alias'), init());
   assert.equal(googleSeen.length, 1, 'the working fallback is remembered');
   google = () => Response.json({ error: { code: 404, status: 'NOT_FOUND', message: 'nf' } }, { status: 404 }); googleSeen = [];
   const t = await geminiFetch({ GEMINI_EGRESS: ns }, directMock(), URL_OK.replace('gemini-flash-latest', 'gemini-2.5-flash-preview-tts'), init());
-  assert.equal(t.status, 404); assert.equal(googleSeen.length, 1);
+  assert.equal(t.status, 404); assert.equal(googleSeen.length, 2, 'TTS falls back only to the current TTS model');
   google = () => okJson('from-egress');
 });
 
@@ -122,7 +122,7 @@ test('E5b overloaded model (503/429) moves on to the next model and is not remem
   const ns = fakeNs({ GEMINI_API_KEY: BOT_KEY }); googleSeen = [];
   const r = await geminiFetch({ GEMINI_EGRESS: ns }, directMock(), URL_OK, init());
   assert.equal(r.status, 200); assert.match(await r.text(), /ok-fallback/);
-  assert.deepEqual(googleSeen.map((g) => g.url.split('/models/')[1].split(':')[0]), ['gemini-flash-latest', 'gemini-2.5-flash']);
+  assert.deepEqual(googleSeen.map((g) => g.url.split('/models/')[1].split(':')[0]), ['gemini-flash-latest', 'gemini-3.6-flash']);
   google = () => okJson('back'); googleSeen = [];
   await geminiFetch({ GEMINI_EGRESS: ns }, directMock(), URL_OK, init());
   assert.equal(googleSeen[0].url.split('/models/')[1].split(':')[0], 'gemini-flash-latest', 'busy is temporary: the configured model is tried first again');
@@ -145,7 +145,7 @@ test('E7 /api/health?ai=1 probes Gemini through the object and returns only diag
   const j = await res.json();
   assert.equal(j.config.upstreamEgress, 'durable_object');
   assert.equal(j.ai.ok, true); assert.equal(j.ai.via, 'egress'); assert.equal(j.ai.proxy_colo, 'LAX');
-  assert.equal(j.ai.model_used, 'gemini-2.5-flash'); assert.equal(j.ai.upstream_http_status, 200); assert.equal(j.ai.has_text, true);
+  assert.equal(j.ai.model_used, 'gemini-3.6-flash'); assert.equal(j.ai.upstream_http_status, 200); assert.equal(j.ai.has_text, true);
   assert.ok(!JSON.stringify(j).includes(KEY) && !JSON.stringify(j).includes(BOT_KEY));
   const plain = await (await app.fetch(new Request('https://platform.test/api/health'), env, { waitUntil() {} })).json();
   assert.equal(plain.ai, undefined, 'no Gemini call without ?ai=1');

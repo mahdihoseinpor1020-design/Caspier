@@ -82,7 +82,9 @@ function geminiRaceSignal(p, signal) {
   });
 }
 
-const GEMINI_FALLBACK_MODELS = ["gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash"];
+// Current text models (Dec 2026; 2.0 is shut down, 2.5-flash is retired). Order: stable flash, fast lite, newest, older lite.
+const GEMINI_FALLBACK_MODELS = ["gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-4-hydrogen", "gemini-3.1-flash-lite"];
+const GEMINI_TTS_FALLBACK = "gemini-3.8-flash-lite-tts";
 // Statuses that move on to the next model: 404 (model gone) and overload/quota/server errors.
 const GEMINI_NEXT_MODEL_STATUS = new Set([404, 429, 500, 502, 503, 504]);
 const geminiModelSwap = new Map(); // requested model → fallback that answered (per isolate)
@@ -174,7 +176,7 @@ async function geminiFetchChain(env, url, init = {}, direct = (u, i) => fetch(u,
   if (!m) return geminiFetchOnce(env, url, init, direct);
   const asked = decodeURIComponent(m[2]);
   const first = geminiModelSwap.get(asked) || asked;
-  const chain = /tts|image|embed|audio/i.test(asked) ? [asked] : [first, ...GEMINI_FALLBACK_MODELS.filter((x) => x !== first)];
+  const chain = /tts/i.test(asked) ? [...new Set([first, GEMINI_TTS_FALLBACK])] : /image|embed|audio/i.test(asked) ? [asked] : [first, ...GEMINI_FALLBACK_MODELS.filter((x) => x !== first)];
   let res;
   let gone404 = false;
   for (let i = 0; i < chain.length; i++) {
