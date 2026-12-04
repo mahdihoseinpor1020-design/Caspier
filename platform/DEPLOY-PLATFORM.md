@@ -81,6 +81,10 @@ Everything is on the server (`worker/parts/57-learn.mjs`, gated `/api/learn/*`, 
    Additive only (tables `learn_questions`, `learn_served`, `learn_attempts`, `learn_state`, `learn_exams`, functions `learn_*`,
    RLS on, `anon` gets nothing, + the seed questions); safe to run twice. Until it runs, `/api/learn/*` answers an error and the app
    shows no questions.
+3b. **Curriculum (textbook map, grounded questions, error reports):** paste **`cloudflare_workers/RUN_THIS_CURRICULUM_IN_SUPABASE.sql`** → Run,
+   **after** step 3. Additive only (tables `cur_*`, `learn_reports`, `konkur_*`, new optional columns on `learn_questions`); safe to run
+   twice. Until it runs, the new `/api/learn/curriculum|search|report|blueprint` routes answer 503 «به‌زودی» and everything else works
+   as before. Sources, licences and what is (not) stored: `platform/caspier-server/docs/CURRICULUM-fa.md`.
 4. Merge to `main` (or run the workflow manually): CI tests everything, builds `platform/caspier-server/dist` + `dist-worker`, deploys the
    Worker `caspier-app` with its secrets, gives the bot worker `PLATFORM_URL` (the workers.dev host), and still deploys the Pages copy.
 

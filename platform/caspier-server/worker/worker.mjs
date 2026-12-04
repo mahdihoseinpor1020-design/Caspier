@@ -17,6 +17,8 @@
      GET  /api/learn/state|home|progress|mistakes|exams|exam/{id}   POST /api/learn/question|answer|coach|exam/start|exam/submit|correct-mistake|profile/*
                                                    the real learning core (parts/57-learn.mjs): session + live access on every call
      POST /api/learn/topup                         scheduled bank top-up (HMAC of APP_SECRET, no session)
+     GET  /api/learn/curriculum|search|blueprint   POST /api/learn/report   GET|POST /api/learn/admin/reports|report-resolve
+                                                   the textbook map, grounded search, error reports + admin queue (parts/57-curriculum.mjs)
 
    Secrets (Pages -> Settings -> Variables and Secrets), NAMES only here:
      SUPABASE_URL  SUPABASE_SECRET_KEY  APP_SECRET            (required for login / sync / quotas)
@@ -2141,7 +2143,7 @@ const learnCfg = (env) => ({
   poolMin: int(env.LEARN_POOL_MIN, 12, 0, 500),           // below this a topic is refilled on demand
   poolTarget: int(env.LEARN_POOL_TARGET, 30, 1, 2000),    // the scheduled / traffic top-up fills topics up to this
   batch: int(env.LEARN_GEN_BATCH, 5, 1, 10),              // questions asked per Gemini call
-  genDaily: int(env.LEARN_GEN_DAILY, 24, 0, 2000),        // generation calls per day (each = 1 write + 1 check call)
+  genDaily: int(env.LEARN_GEN_DAILY, 48, 0, 2000),        // generation calls per day (each = 1 write + 1 check call); Gemini free tier allows a few hundred
   genRpm: int(env.LEARN_GEN_RPM, 3, 1, 60),               // generation calls per minute (all users together)
   genModel: env.LEARN_GEN_MODEL || geminiModel(env),
   verifyModel: env.LEARN_VERIFY_MODEL || 'gemini-flash-lite-latest',
@@ -2392,7 +2394,8 @@ const LEARN_MSG = {
 };
 
 /* ------------------------------------------------------------------ the routes */
-function createLearn({ fetchImpl, log, limit, aiCore, aiFail }) {
+function createLearn({ fetchImpl, log, limit, aiCore, aiFail, cur = null }) {
+  const curOn = async (db) => !!(cur && await cur.ready(db));             /* the curriculum SQL is in (else: the Tajrobi flow exactly as before) */
   async function loadState(db, uid) { const r = await db.rpc('learn_state_get', { user_id: uid }); return { version: (r && r.version) | 0, S: learnState(r && r.data) }; }
   /* optimistic write: recompute on a version conflict (two tabs answering at once) */
   async function commit(db, uid, rpcName, build) {
@@ -2422,6 +2425,8 @@ function createLearn({ fetchImpl, log, limit, aiCore, aiFail }) {
       try {
         const cands = await db.rpc('learn_bank_candidates', { topic_ids: [topic.id], limit: 40 }).catch(() => []);
         const avoid = [...new Set((Array.isArray(cands) ? cands : []).map((x) => x.concept))];
+        /* a chapter of the textbook map: grounded generation with the two-stage check; otherwise the original Tajrobi generator */
+        if (topic._target) return await curGenerateBatch({ env, db, fetchImpl, log, target: topic._target, n: c.batch, avoidConcepts: avoid });
         return await learnGenerateBatch({ env, db, fetchImpl, log, topic, n: c.batch, avoidConcepts: avoid });
       } catch (e) { log('learn_gen_error', { topic: topic.id, kind: (e && e.name) || 'Error' }); return { ok: false, error: 'exception' }; }
     })();
@@ -2429,7 +2434,15 @@ function createLearn({ fetchImpl, log, limit, aiCore, aiFail }) {
     try { return await job; } finally { inFlight.delete(topic.id); }
   }
   /* fill the emptiest topics (scheduled / traffic top-up) */
-  async function topup(env, db, batches = 1, subjects) {
+  async function topup(env, db, batches = 1, subjects, scope) {
+    if (scope === 'curriculum' && await curOn(db)) {                      /* every core book with a mapped table of contents, emptiest chapter first */
+      const done = [];
+      for (const t of await cur.targets(db, Math.max(0, batches))) {
+        const topic = { id: t.topic_id, subject: t.subject, grade: t.grade, title: t.topic_title, _target: t };
+        done.push({ topic: t.topic_id, lesson: t.lesson && t.lesson.key, before: t.questions | 0, ...(await ensurePool(env, db, topic)) });
+      }
+      return done;
+    }
     const c = learnCfg(env), counts = (await db.rpc('learn_bank_counts', {})) || {};
     const topics = learnTopicsOf(subjects || Object.keys(LEARN_SUBJECTS)).map((t) => ({ t, n: counts[t.id] | 0 }))
       .filter((x) => x.n < c.poolTarget).sort((a, b) => a.n - b.n || Math.random() - 0.5);
@@ -2446,10 +2459,22 @@ function createLearn({ fetchImpl, log, limit, aiCore, aiFail }) {
     return { topics: learnTopicsOf(sub), forced: false };
   }
 
+  /* {chapterKey | lessonKey} → that chapter of the textbook map as a topic (null when the curriculum SQL is not in yet) */
+  async function curTopic(db, body) {
+    const ck = body && typeof body.chapterKey === 'string' && /^k\d{6}-\d{1,2}$/.test(body.chapterKey) ? body.chapterKey : null;
+    const lk = body && typeof body.lessonKey === 'string' && /^k\d{6}-\d{1,2}-\d{1,2}$/.test(body.lessonKey) ? body.lessonKey : null;
+    if (!ck && !lk) return null;
+    if (!(await curOn(db))) throw new HttpError(503, 'curriculum_not_ready', { message: CUR_MSG.not_ready });
+    const t = await cur.target(db, lk ? { lesson_key: lk } : { chapter_key: ck });
+    if (!t) throw new HttpError(404, 'curriculum_not_found', { message: CUR_MSG.not_found });
+    return { id: t.topic_id, subject: t.subject, grade: t.grade, title: t.topic_title, _target: t };
+  }
+
   async function question(env, db, s, body, ctx) {
     await limit(db, 'learn:q:' + s.user_id, 600, 150);
     const { S } = await loadState(db, s.user_id);
-    const { topics, forced } = scopeTopics(S, body);
+    const ct = await curTopic(db, body);
+    const { topics, forced } = ct ? { topics: [ct], forced: true } : scopeTopics(S, body);
     const ranked = forced ? [{ t: topics[0], m: S.mastery[topics[0].title] }] : learnRankTopics(S, topics);
     const concept = body && typeof body.concept === 'string' ? body.concept.slice(0, 80) : null;
     const counts = (await db.rpc('learn_bank_counts', {})) || {};
@@ -2474,7 +2499,9 @@ function createLearn({ fetchImpl, log, limit, aiCore, aiFail }) {
     else if (typeof m !== 'number') reasons.push('این مبحث را هنوز تمرین نکرده‌ای');
     if (Object.values(S.misses).some((x) => x && x.topic === q.topic && !x.resolved)) reasons.push('روی همین مبحث اشتباه حل‌نشده داری');
     reasons.push('سختی سؤال با سطح فعلی‌ات جور است');
-    return { questionId: pick.serve_id, why: { engine: 'server', strategyFa: 'انتخاب از بانک سؤال کاسپیر', reasons, targetDifficulty: learnTargetDiff(m) }, question: learnPublicQ(q) };
+    const source = (await curOn(db)) ? await cur.citeForTopic(db, q.topic_id).catch(() => null) : null;
+    return { questionId: pick.serve_id, why: { engine: 'server', strategyFa: 'انتخاب از بانک سؤال کاسپیر', reasons, targetDifficulty: learnTargetDiff(m) },
+      question: { ...learnPublicQ(q), ...(source ? { source } : {}), ...(ct ? { subject: CUR_SUBJECT_FA[ct.subject] || null } : {}) } };
   }
 
   async function answer(env, db, s, body) {
@@ -2487,6 +2514,7 @@ function createLearn({ fetchImpl, log, limit, aiCore, aiFail }) {
     const q = sv.question, pickedIdx = learnLetterIndex(body.pickedLetter);
     if (pickedIdx === null) throw new HttpError(400, 'bad_answer');
     const correct = pickedIdx === q.correct_index, confRaw = typeof body.confidence === 'string' ? body.confidence : null, conf = LEARN_CONF[confRaw] || 'think';
+    const source = q.cite || ((await curOn(db)) ? await cur.citeForTopic(db, q.topic_id).catch(() => null) : null);   /* «کتاب …، صفحهٔ …» */
     let elapsed = Number(body.elapsedMs); if (!(elapsed > 0 && elapsed < 30 * 60e3)) elapsed = Math.min(30 * 60e3, Math.max(0, Date.now() - Date.parse(sv.served_at)));
     const c = await commit(db, s.user_id, 'learn_answer_commit', (S) => {
       const info = learnApply(S, q, { correct, conf, elapsedMs: elapsed, picked: pickedIdx, mode: 'practice' });
@@ -2497,7 +2525,8 @@ function createLearn({ fetchImpl, log, limit, aiCore, aiFail }) {
       else if (!correct) insight = 'اشتباه با اطمینان پایین یعنی مفهوم نیم‌بند است، نه غایب. یک مرور کوتاه «' + q.concept + '» احتمالاً کافی است.';
       else insight = 'درست بود و اطمینانت هم متعادل — همین نقطه‌ی سالمِ یادگیری است.';
       const result = { adaptive: null, diagnosis: learnDiagnose(q, correct, conf, info.prior, info.missCount), correct, correctLetter: LEARN_LETTERS[q.correct_index],
-        reasoning: q.explanation, whyTempting: q.why_tempting || '', insight, conceptTag: q.concept, topic: q.topic, mistakeKind: correct ? null : q.mistake_kind, bankId: q.id };
+        reasoning: q.explanation, whyTempting: q.why_tempting || '', insight, conceptTag: q.concept, topic: q.topic, mistakeKind: correct ? null : q.mistake_kind, bankId: q.id,
+        ...(source ? { source } : {}) };
       return { payload: { serve_id: sid, picked: pickedIdx, correct, confidence: confRaw ? confRaw.slice(0, 20) : null, elapsed_ms: Math.round(elapsed), result }, out: result };
     });
     if (c.notFound) throw new HttpError(404, 'question_not_found', { message: LEARN_MSG.question_gone });
@@ -2560,21 +2589,28 @@ function createLearn({ fetchImpl, log, limit, aiCore, aiFail }) {
     if (msgs.length && msgs[msgs.length - 1].role === 'user') msgs.pop();          // the new message is added below
     msgs.push({ role: 'user', content: msg });
     let out;
-    try { out = await aiCore(env, db, { system: PERSONA.LLM_SYS + LEARN_COACH_SYS, msgs, brief: learnBrief(S, recent), userId: s.user_id, ih, cacheable: false, premium: !!s.premium_active, noGuests: true }); }
+    /* textbook grounding: the official book pages (and licensed passages) that match the question, so the answer can cite «کتاب X، صفحه Y» */
+    const g = (await curOn(db)) ? await cur.grounding(db, msg).catch(() => null) : null;
+    try { out = await aiCore(env, db, { system: PERSONA.LLM_SYS + LEARN_COACH_SYS + (g && g.text ? g.text : ''), msgs, brief: learnBrief(S, recent), userId: s.user_id, ih, cacheable: false, premium: !!s.premium_active, noGuests: true }); }
     catch (e) {
       if (e instanceof HttpError && e.status === 429 && !e.extra.message) throw new HttpError(429, e.code, { ...e.extra, message: AI_MSG.rate_limited });
       throw e;
     }
     const t = cleanText(String(out.text || '').replace(/```[\s\S]*?```/g, '').replace(/\*\*|__/g, '').replace(/^#{1,6}\s*/gm, ''), 1800);
     if (!t) throw aiFail('empty');
-    return { reply: t, actions: ['یه مثال بزن', 'ساده‌تر بگو', 'از همین مبحث سؤال بده'], source: 'gemini' };
+    return { reply: t, actions: ['یه مثال بزن', 'ساده‌تر بگو', 'از همین مبحث سؤال بده'], source: 'gemini', ...(g && g.sources.length ? { sources: g.sources } : {}) };
   }
 
   async function examStart(env, db, s, body, ctx) {
     await limit(db, 'learn:exam:' + s.user_id, 86400, 40);
     const { S } = await loadState(db, s.user_id);
     const count = int(body.count, 10, 3, 40), minutes = int(body.minutes, 20, 1, 180);
-    const { topics } = scopeTopics(S, body);
+    let topics;
+    if (Array.isArray(body.chapterKeys) && body.chapterKeys.length) {         /* an exam on chosen chapters of the textbook map */
+      topics = [];
+      for (const k of body.chapterKeys.slice(0, 12)) { const t = await curTopic(db, { chapterKey: k }); if (t && !topics.some((x) => x.id === t.id)) topics.push(t); }
+      if (!topics.length) throw new HttpError(404, 'curriculum_not_found', { message: CUR_MSG.not_found });
+    } else ({ topics } = scopeTopics(S, body));
     const ids = topics.map((t) => t.id);
     let cands = await db.rpc('learn_bank_candidates', { topic_ids: ids, limit: 400 });
     if (!Array.isArray(cands) || cands.length < Math.min(count, 3)) {
@@ -2643,6 +2679,56 @@ function createLearn({ fetchImpl, log, limit, aiCore, aiFail }) {
     throw new HttpError(409, 'busy', { message: LEARN_MSG.busy });
   }
 
+  /* ---- curriculum routes (textbook map, search, error reports, admin review queue, final-exam blueprint) ---- */
+  async function curRoute({ method, path, url, request, env, db, s, readJson }) {
+    if (!(await curOn(db))) throw new HttpError(503, 'curriculum_not_ready', { message: CUR_MSG.not_ready });
+    if (method === 'GET' && path === '/api/learn/curriculum') {
+      const stream = url.searchParams.get('stream'), grade = int(url.searchParams.get('grade'), 0, 0, 12);
+      await limit(db, 'learn:cur:' + s.user_id, 600, 120);
+      return { ok: true, streams: CUR_STREAMS, subjects: CUR_SUBJECT_FA,
+        books: await db.rpc('cur_tree', { stream: stream && CUR_STREAMS[stream] ? stream : null, grade: grade >= 10 ? grade : null }),
+        source: { name: 'کتاب‌های درسی رسمی سال تحصیلی ۱۴۰۵-۱۴۰۶', url: 'http://chap.sch.ir' } };
+    }
+    if (method === 'GET' && path === '/api/learn/search') {
+      const q = cleanText(url.searchParams.get('q'), 300);
+      if (!q) throw new HttpError(400, 'validation');
+      await limit(db, 'learn:search:' + s.user_id, 600, 60);
+      const r = await db.rpc('cur_search', { q, limit: int(url.searchParams.get('limit'), 5, 1, 10) });
+      const lessons = (r && Array.isArray(r.lessons) ? r.lessons : []).map((l) => ({ ...l, cite: curCite(l) }));
+      const passages = (r && Array.isArray(r.passages) ? r.passages : []).map((p) => ({ ...p, cite: curCite({ ...p, page_from: p.page, page_to: p.page }) }));
+      return { ok: true, lessons, passages };
+    }
+    if (method === 'GET' && path === '/api/learn/blueprint') {
+      const code = String(url.searchParams.get('book') || '');
+      if (!/^\d{6}$/.test(code)) throw new HttpError(400, 'validation');
+      return { ok: true, book: code, parts: await db.rpc('cur_blueprint_get', { book_code: code }) };
+    }
+    if (method === 'POST' && path === '/api/learn/report') {               /* «گزارش اشتباه» on a question the student has seen */
+      const b = await readJson(request, 2048);
+      const qid = String(b.bankId || b.questionId || '');
+      if (!UUID.test(qid)) throw new HttpError(400, 'validation');
+      const reason = CUR_REPORT_REASONS[b.reason] ? b.reason : 'other';
+      await limit(db, 'learn:report:' + s.user_id, 86400, 30);
+      const r = await db.rpc('learn_report_add', { question_id: qid, user_id: s.user_id, reason, note: cleanText(b.note, 500) || null, via: 'platform' });
+      if (!r || !r.ok) throw new HttpError(r && r.reason === 'not_found' ? 404 : 400, (r && r.reason) || 'bad_request');
+      return { ok: true, duplicate: !!r.duplicate, message: r.duplicate ? CUR_MSG.reported_dup : CUR_MSG.reported, reasons: CUR_REPORT_REASONS };
+    }
+    if (path.startsWith('/api/learn/admin/')) {                            /* the review queue: admins (ADMIN_TG_IDS) only */
+      if (!s.tg_id || !isAdminId(env, s.tg_id)) throw new HttpError(403, 'forbidden', { message: CUR_MSG.forbidden });
+      if (method === 'GET' && path === '/api/learn/admin/reports') return { ok: true, queue: await db.rpc('learn_report_queue', { limit: int(url.searchParams.get('limit'), 10, 1, 50) }), reasons: CUR_REPORT_REASONS };
+      if (method === 'POST' && path === '/api/learn/admin/report-resolve') {
+        const b = await readJson(request, 4096), qid = String(b.questionId || '');
+        if (!UUID.test(qid) || !['retire', 'keep', 'fix'].includes(b.action)) throw new HttpError(400, 'validation');
+        const fix = b.action === 'fix' && learnObj(b.fix) ? { correct_index: Number.isInteger(b.fix.correctIndex) ? b.fix.correctIndex : null, explanation: cleanText(b.fix.explanation, 1200) || null } : undefined;
+        const r = await db.rpc('learn_report_resolve', { question_id: qid, action: b.action, by: 'tg:' + s.tg_id, ...(fix ? { fix } : {}) });
+        if (!r || !r.ok) throw new HttpError(r && r.reason === 'not_found' ? 404 : 400, (r && r.reason) || 'bad_request');
+        log('learn_report_resolved', { action: b.action });
+        return { ok: true, status: r.status };
+      }
+    }
+    return undefined;
+  }
+
   /* router: returns a JSON body, or undefined when the path is not ours. The caller has ALREADY checked session + live access. */
   async function route({ method, path, url, request, env, db, s, ctx, readJson, ih }) {
     if (method === 'GET' && path === '/api/learn/state') { const { S } = await loadState(db, s.user_id); return { ok: true, state: S, topics: learnTopicsOf(learnSubjectScope(S.subject)).map((t) => t.title), allTopics: LEARN_TOPICS.map((t) => ({ id: t.id, subject: t.subject, grade: t.grade, title: t.title })), subjects: LEARN_SUBJECTS }; }
@@ -2652,6 +2738,10 @@ function createLearn({ fetchImpl, log, limit, aiCore, aiFail }) {
     if (method === 'GET' && path === '/api/learn/exams') return { ok: true, exams: await db.rpc('learn_exam_list', { user_id: s.user_id, limit: int(url.searchParams.get('limit'), 10, 1, 50) }) };
     let m;
     if (method === 'GET' && (m = path.match(/^\/api\/learn\/exam\/([^/]+)$/))) return { ok: true, ...(await examGet(db, s, m[1])) };
+    if (path.startsWith('/api/learn/curriculum') || path === '/api/learn/report' || path.startsWith('/api/learn/admin/') || path === '/api/learn/search' || path === '/api/learn/blueprint') {
+      const r = await curRoute({ method, path, url, request, env, db, s, readJson });
+      if (r !== undefined) return r;
+    }
     if (method !== 'POST') return undefined;
     if (path === '/api/learn/question') return { ok: true, ...(await question(env, db, s, await readJson(request, 2048), ctx)) };
     if (path === '/api/learn/answer') return { ok: true, ...(await answer(env, db, s, await readJson(request, 2048))) };
@@ -2678,6 +2768,197 @@ function createLearn({ fetchImpl, log, limit, aiCore, aiFail }) {
     return undefined;
   }
   return { route, topup, ensurePool };
+}
+
+/* ---------------------------------------------------------------- parts/57-curriculum.mjs */
+/* Curriculum: the official textbook map (streams → books → chapters → lessons with printed pages, from chap.sch.ir), textbook-grounded
+   retrieval for the coach, grounded question generation with a two-stage check, and the students' "report an error" + admin queue.
+   - Everything reads the cur_* tables (RUN_THIS_CURRICULUM_IN_SUPABASE.sql). Until that file is run, curReady() is false and every
+     caller falls back to the existing Tajrobi flow untouched; the new routes answer 503 «به‌زودی».
+   - The map holds only titles and page numbers. Textbook body text (cur_passages) is used when the owner loaded it under the
+     publisher's permission; otherwise grounding = "this book, this chapter/lesson, these pages", and the model is told so.
+   - Users never see model or provider names: citations and messages are plain Persian «کاسپیر». */
+
+const CUR_SUBJECT_FA = Object.freeze({
+  biology: 'زیست‌شناسی', chemistry: 'شیمی', physics: 'فیزیک', math: 'ریاضی', geometry: 'هندسه', calculus: 'حسابان', statistics: 'آمار و احتمال',
+  discrete: 'ریاضیات گسسته', geology: 'زمین‌شناسی', math_stats: 'ریاضی و آمار', literary_arts: 'علوم و فنون ادبی', sociology: 'جامعه‌شناسی',
+  history: 'تاریخ', geography: 'جغرافیا', logic: 'منطق', philosophy: 'فلسفه', psychology: 'روان‌شناسی', economics: 'اقتصاد',
+  persian_lit: 'فارسی', arabic: 'عربی، زبان قرآن', religion: 'دین و زندگی', english: 'انگلیسی',
+});
+const CUR_STREAMS = Object.freeze({ tajrobi: 'علوم تجربی', riazi: 'ریاضی و فیزیک', ensani: 'ادبیات و علوم انسانی' });
+const CUR_REPORT_REASONS = Object.freeze({ wrong_key: 'پاسخ درست اشتباه است', ambiguous: 'سؤال مبهم است یا دو جواب دارد', out_of_book: 'خارج از کتاب درسی است', typo: 'غلط تایپی یا نگارشی', other: 'مورد دیگر' });
+const CUR_MSG = {
+  not_ready: 'این بخش به‌زودی فعال می‌شود.',
+  not_found: 'این فصل یا درس در نقشهٔ کتاب‌ها پیدا نشد.',
+  reported: 'ممنون! گزارشت ثبت شد و تیم کاسپیر بررسی‌اش می‌کند.',
+  reported_dup: 'این سؤال را قبلاً گزارش کرده بودی؛ در صف بررسی است.',
+  forbidden: 'این بخش فقط برای مدیران است.',
+};
+const curFa = (v) => String(v == null ? '' : v).replace(/[0-9]/g, (d) => '۰۱۲۳۴۵۶۷۸۹'[d]);
+
+/* the same normalisation as public.cur_norm (search + dedupe): letter forms, digits, harakat, ZWNJ, punctuation */
+function curNorm(s) {
+  return String(s == null ? '' : s).normalize('NFC')
+    .replace(/[\u064B-\u065F\u0670\u0640\u200C\u200D\u200E\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g, '')
+    .replace(/[يى]/g, 'ی').replace(/ك/g, 'ک').replace(/[ۀة]/g, 'ه').replace(/[أإآٱ]/g, 'ا').replace(/ؤ/g, 'و').replace(/ئ/g, 'ی')
+    .replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 0x6f0)).replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x660))
+    .toLowerCase().replace(/[^0-9a-z\u0620-\u064A\u066E-\u06D3\u06D5\u06FA-\u06FF]+/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
+/* «کتاب زیست شناسی (۲)، فصل ۵ «ایمنی»، «دومین خط دفاعی…»، صفحهٔ ۶۶ تا ۷۱» — pages are the book's printed page numbers */
+function curCite(x) {
+  if (!x || !x.book_title) return null;
+  const pf = x.page_from, pt = x.page_to;
+  const pages = pf ? (pt && pt !== pf ? 'صفحهٔ ' + curFa(pf) + ' تا ' + curFa(pt) : 'صفحهٔ ' + curFa(pf)) : '';
+  const lesson = x.lesson_title && !x.whole_chapter && x.lesson_title !== x.chapter_title ? '، «' + x.lesson_title + '»' : '';
+  return ('کتاب ' + x.book_title + (x.chapter_n ? '، فصل ' + curFa(x.chapter_n) : '') + (x.chapter_title ? ' «' + x.chapter_title + '»' : '') + lesson + (pages ? '، ' + pages : '')).slice(0, 240);
+}
+/* a generation target (cur_gen_targets row) → cite fields of its lesson */
+const curTargetCite = (t) => curCite({ book_title: t.book_title, chapter_n: t.chapter_n, chapter_title: t.chapter_title,
+  lesson_title: t.lesson && t.lesson.title, whole_chapter: !t.lesson || t.lesson.whole_chapter,
+  page_from: (t.lesson && t.lesson.page_from) || t.page_from, page_to: (t.lesson && t.lesson.page_to) || t.page_to });
+
+/* the coach's grounding block: which official pages answer this, plus licensed passages when there are any */
+function curGroundingText(found) {
+  const ls = Array.isArray(found && found.lessons) ? found.lessons : [], ps = Array.isArray(found && found.passages) ? found.passages : [];
+  if (!ls.length && !ps.length) return { text: '', sources: [] };
+  const sources = [], seen = new Set();
+  for (const p of ps) { const c = curCite({ ...p, page_from: p.page, page_to: p.page }); if (c && !seen.has(c)) { seen.add(c); sources.push(c); } }
+  for (const l of ls) { const c = curCite(l); if (c && !seen.has(c)) { seen.add(c); sources.push(c); } }
+  let text = '\n\nمنابع کتاب درسی رسمی (سال تحصیلی ۱۴۰۵-۱۴۰۶) که به این پرسش مربوط‌اند:\n' + sources.slice(0, 4).map((s) => '- ' + s).join('\n');
+  let budget = 1600;
+  for (const p of ps.slice(0, 3)) {
+    const body = String(p.body || '').slice(0, Math.max(0, Math.min(600, budget)));
+    if (!body) break; budget -= body.length;
+    text += '\nمتن کتاب [' + (p.book_title || '') + '، صفحهٔ ' + curFa(p.page) + ']: ' + body;
+  }
+  text += '\nپاسخ را مطابق همین کتاب درسی بده و اگر از این منابع استفاده کردی، در پایان پاسخ در یک خط بنویس: «منبع: …» (نام کتاب و صفحه دقیقاً همان‌طور که بالا آمده). '
+    + 'اگر متن کتاب بالا نیامده، فقط نام کتاب و صفحه‌ها را ارجاع بده و از کتاب نقل‌قول نساز. اگر پرسش به این منابع ربطی ندارد، منبع ننویس.';
+  return { text, sources: sources.slice(0, 4) };
+}
+
+/* ------------------------------------------------------------------ grounded generation + two-stage verification */
+const CUR_GEN_SYS = 'تو طراح باتجربهٔ سؤال‌های چهارگزینه‌ای کنکور سراسری و امتحان نهایی ایران هستی و فقط بر پایهٔ کتاب درسی رسمی همان پایه (سال تحصیلی ۱۴۰۵-۱۴۰۶) سؤال می‌نویسی. '
+  + 'هر سؤال باید فقط با مطالب همان فصل/درس و همان صفحه‌هایی که گفته می‌شود پاسخ‌پذیر باشد و از کتاب بیرون نزند. '
+  + 'متن سؤال باید دست‌کم یک جملهٔ فارسی داشته باشد (برای درس انگلیسی یا عربی، دستور سؤال فارسی باشد و متن انگلیسی/عربی در ادامه بیاید). '
+  + 'فقط یک گزینه کاملاً درست باشد و سه گزینهٔ دیگر قطعاً نادرست ولی فریبنده؛ گزینه‌ها شماره یا حرف نداشته باشند؛ از «همهٔ موارد» و «هیچ‌کدام» پرهیز کن. '
+  + 'فرمول‌ها را با متن ساده بنویس (مثلاً x^2، H2O). explanation: دلیل درستی گزینهٔ درست، دقیق و آموزشی، با اشاره به مفهوم کتاب. '
+  + 'why_tempting: برای هر گزینهٔ نادرست کوتاه بگو چرا غلط است و چرا ممکن است دانش‌آموز را فریب دهد. concept: نام کوتاه مفهوم دقیق سؤال مطابق کتاب. '
+  + 'اگر متنی از کتاب داده شده، سؤال را فقط بر همان متن بنا کن. اگر از درستی محتوایی یا هم‌خوانی با کتاب مطمئن نیستی، آن سؤال را ننویس.';
+const CUR_VERIFY_SYS = 'تو داور مستقل و سخت‌گیر سؤال‌های کنکور و امتحان نهایی ایران هستی. هر سؤال را خودت از اول حل کن (به پاسخ پیشنهادی دسترسی نداری) '
+  + 'و شمارهٔ گزینهٔ درست را از ۰ تا ۳ بده. sure را فقط وقتی true بگذار که دقیقاً یک گزینه درست است. '
+  + 'in_scope: آیا سؤال فقط با مطالب همان کتاب درسی رسمی و همان فصل/درس و صفحه‌هایی که گفته شده پاسخ‌پذیر است؟ '
+  + 'consistent: آیا گزینهٔ درست با متن کتاب داده‌شده (اگر داده شده) و با محتوای رسمی همان کتاب درسی سازگار است؟ اگر شک داری false بگذار.';
+const CUR_VERIFY_SCHEMA = {
+  type: 'OBJECT', required: ['answers'],
+  properties: { answers: { type: 'ARRAY', items: { type: 'OBJECT', required: ['n', 'index', 'sure', 'in_scope', 'consistent'],
+    properties: { n: { type: 'INTEGER' }, index: { type: 'INTEGER' }, sure: { type: 'BOOLEAN' }, in_scope: { type: 'BOOLEAN' }, consistent: { type: 'BOOLEAN' } } } } },
+};
+const CUR_GRADE_FA = { 10: 'دهم', 11: 'یازدهم', 12: 'دوازدهم' };
+
+/* the part of the prompt that pins a question to the book: title, chapter, lesson, printed pages, and licensed passages */
+function curContext(t, passages) {
+  const l = t.lesson || {}, pf = l.page_from || t.page_from, pt = l.page_to || t.page_to;
+  let s = 'کتاب درسی «' + t.book_title + '» پایهٔ ' + (CUR_GRADE_FA[t.grade] || curFa(t.grade)) + '، فصل «' + t.chapter_title + '»'
+    + (l.title && !l.whole_chapter ? '، درس/گفتار «' + l.title + '»' : '') + (pf ? '، صفحه‌های ' + curFa(pf) + (pt ? ' تا ' + curFa(pt) : '') : '') + '.';
+  const ps = Array.isArray(passages) ? passages.slice(0, 4) : [];
+  if (ps.length) s += '\nمتن همین بخش از کتاب (برای استناد):\n' + ps.map((p) => '[صفحهٔ ' + curFa(p.page) + '] ' + String(p.body).slice(0, 900)).join('\n');
+  return s;
+}
+
+/* one batch for one lesson: write (grounded) → strict validation → independent solve + scope/consistency check → insert with citation */
+async function curGenerateBatch({ env, db, fetchImpl, log, target, n, avoidConcepts }) {
+  const c = learnCfg(env);
+  if (!geminiKey(env)) return { ok: false, error: 'ai_disabled', inserted: 0 };
+  const topic = { id: target.topic_id, subject: target.subject, grade: target.grade, title: target.topic_title };
+  const lesson = await db.rpc('cur_lesson_get', { key: target.lesson && target.lesson.key, passages: 4 }).catch(() => null);
+  const passages = lesson && lesson.found ? lesson.passages || [] : [];
+  const ctx = curContext(target, passages);
+  const mix = n >= 3 ? 'ترکیب سختی: حدود یک‌سوم آسان، یک‌سوم متوسط، یک‌سوم سخت.' : 'سختی را متنوع انتخاب کن.';
+  const prompt = ctx + '\n' + n + ' سؤال چهارگزینه‌ای تازه در سطح کنکور سراسری و امتحان نهایی فقط از همین بخش کتاب بنویس. ' + mix
+    + (avoidConcepts && avoidConcepts.length ? ' این مفهوم‌ها قبلاً سؤال دارند؛ تا جای ممکن سراغ مفهوم‌های دیگر همین بخش برو: ' + avoidConcepts.slice(0, 15).join('، ') + '.' : '')
+    + ' خروجی فقط JSON مطابق طرح.';
+  const t = timeout(28000);
+  let gen;
+  try { gen = await geminiJson({ env, fetchImpl, model: c.genModel, system: CUR_GEN_SYS, prompt, schema: LEARN_GEN_SCHEMA, maxTokens: 8192, temperature: 0.6, thinkingBudget: 512, signal: t.signal }); }
+  finally { t.done(); }
+  if (!gen.ok) { log('cur_gen_failed', { topic: topic.id, error: gen.error }); return { ok: false, error: gen.error, inserted: 0 }; }
+  const items = Array.isArray(gen.data && gen.data.questions) ? gen.data.questions.slice(0, 10) : [];
+  const valid = [], seen = new Set(), rejected = {};
+  for (const it of items) {
+    const v = learnValidate(it, topic);
+    if (!v.ok) { rejected[v.reason] = (rejected[v.reason] || 0) + 1; continue; }
+    v.q.stem_hash = await learnStemHash(v.q.stem);
+    if (seen.has(v.q.stem_hash)) { rejected.duplicate = (rejected.duplicate || 0) + 1; continue; }
+    seen.add(v.q.stem_hash); valid.push(v.q);
+  }
+  if (!valid.length) return { ok: true, inserted: 0, generated: items.length, rejected };
+  /* stage 2: another pass that never sees the key solves every question and judges scope + consistency with the book */
+  const vprompt = ctx + '\n\n' + valid.map((q, i) => 'سؤال ' + i + ': ' + q.stem + '\n' + q.options.map((o, k) => k + ') ' + o).join('\n')).join('\n\n')
+    + '\n\nبرای هر سؤال n (شمارهٔ سؤال)، index (۰ تا ۳)، sure، in_scope و consistent بده. خروجی فقط JSON.';
+  const vt = timeout(25000);
+  let ver;
+  try {
+    ver = await geminiJson({ env, fetchImpl, model: c.verifyModel, system: CUR_VERIFY_SYS, prompt: vprompt, schema: CUR_VERIFY_SCHEMA, maxTokens: 2048, temperature: 0, thinkingBudget: 0, signal: vt.signal });
+    if (!ver.ok && /^provider_404$/.test(ver.error) && c.verifyModel !== c.genModel) {
+      ver = await geminiJson({ env, fetchImpl, model: c.genModel, system: CUR_VERIFY_SYS, prompt: vprompt, schema: CUR_VERIFY_SCHEMA, maxTokens: 2048, temperature: 0, thinkingBudget: 0, signal: vt.signal });
+    }
+  } finally { vt.done(); }
+  if (!ver.ok) { log('cur_verify_failed', { topic: topic.id, error: ver.error }); return { ok: false, error: ver.error, inserted: 0, generated: items.length }; }
+  const answers = new Map((Array.isArray(ver.data && ver.data.answers) ? ver.data.answers : []).map((a) => [a && a.n, a]));
+  const cite = curTargetCite(target), at = new Date().toISOString(), passageIds = passages.map((p) => p.id).filter(Boolean);
+  const keep = [];
+  valid.forEach((q, i) => {
+    const a = answers.get(i);
+    const why = !a ? 'verify_missing' : a.sure !== true ? 'verify_unsure' : a.index !== q.correct_index ? 'verify_disagree'
+      : a.in_scope !== true ? 'verify_out_of_book' : a.consistent !== true ? 'verify_inconsistent' : null;
+    if (why) { rejected[why] = (rejected[why] || 0) + 1; return; }
+    keep.push({ ...q, source: 'gemini', model: c.genModel, lesson_key: target.lesson && target.lesson.key, book_code: target.book_code, cite,
+      verify: { stage1: 'blind_solve_agreed', stage2: 'in_scope_and_consistent', grounded_on: passageIds.length ? 'passages' : 'book_pages', passages: passageIds, at } });
+  });
+  const ins = keep.length ? await db.rpc('cur_bank_insert', { questions: keep }) : { inserted: 0, duplicates: 0, rejected: 0 };
+  if (ins && ins.duplicates) rejected.duplicate = (rejected.duplicate || 0) + ins.duplicates;
+  log('cur_gen', { topic: topic.id, lesson: target.lesson && target.lesson.key, generated: items.length, inserted: (ins && ins.inserted) || 0 });
+  return { ok: true, inserted: (ins && ins.inserted) || 0, generated: items.length, rejected };
+}
+
+/* ------------------------------------------------------------------ the module the learning routes use */
+function createCurriculum({ log }) {
+  let readyMemo = { at: 0, v: null };
+  /* is RUN_THIS_CURRICULUM_IN_SUPABASE.sql in? (cached a minute per isolate; a missing function = not yet) */
+  async function ready(db) {
+    if (readyMemo.v !== null && Date.now() - readyMemo.at < 60e3) return readyMemo.v;
+    let v = false;
+    try { const r = await db.rpc('cur_status', {}); v = !!(r && r.ready); } catch (e) { v = false; }
+    readyMemo = { at: Date.now(), v };
+    return v;
+  }
+  const citeMemo = new Map();                                              // topic_id → chapter-level citation (the map changes only with a new seed)
+  async function citeForTopic(db, topicId) {
+    if (!topicId) return null;
+    if (citeMemo.has(topicId)) return citeMemo.get(topicId);
+    const r = await db.rpc('cur_gen_targets', { topic_id: topicId, limit: 1 }).catch(() => null);
+    const t = Array.isArray(r) && r[0];
+    const cite = t ? curCite({ book_title: t.book_title, chapter_n: t.chapter_n, chapter_title: t.chapter_title, page_from: t.page_from, page_to: t.page_to }) : null;
+    if (citeMemo.size > 500) citeMemo.clear();
+    citeMemo.set(topicId, cite);
+    return cite;
+  }
+  async function target(db, sel) {                                         // one chapter (and one lesson) by topic_id / chapter_key / lesson_key
+    const r = await db.rpc('cur_gen_targets', { ...sel, limit: 1 }).catch(() => null);
+    return Array.isArray(r) && r[0] ? r[0] : null;
+  }
+  async function targets(db, n, subjects) {
+    const r = await db.rpc('cur_gen_targets', { limit: n, subjects: subjects || [] }).catch(() => null);
+    return Array.isArray(r) ? r : [];
+  }
+  async function grounding(db, text, subjects) {
+    const q = String(text || '').slice(0, 400);
+    if (curNorm(q).length < 2) return { text: '', sources: [] };
+    const found = await db.rpc('cur_search', { q, limit: 4, subjects: subjects || [] }).catch(() => null);
+    return curGroundingText(found);
+  }
+  return { ready, citeForTopic, target, targets, grounding, log };
 }
 
 /* ---------------------------------------------------------------- parts/60-setup.mjs */
@@ -3016,7 +3297,7 @@ function createApp(deps = {}) {
   }
 
   const bot = createBot({ fetchImpl, log, sleep, settings, setSetting, aiRun: aiCore });
-  const learn = createLearn({ fetchImpl, log, limit, aiCore, aiFail });
+  const learn = createLearn({ fetchImpl, log, limit, aiCore, aiFail, cur: createCurriculum({ log }) });
 
   /* scheduled top-up of the question bank (GitHub Actions cron or any caller that knows APP_SECRET): x-caspier-learn-ts + x-caspier-learn-sig */
   async function learnTopupRoute(request, env, ctx) {
@@ -3026,8 +3307,8 @@ function createApp(deps = {}) {
     const body = await readJson(request, 512).catch(() => ({}));
     const db = makeDb(env);
     await limit(db, 'learn:topup', 600, 6);
-    const done = await learn.topup(env, db, int(body.batches, 1, 1, 3));
-    return json(200, { ok: true, batches: done.map((d) => ({ topic: d.topic, before: d.before, inserted: d.inserted || 0, skipped: !!d.skipped, error: d.error || null })) });
+    const done = await learn.topup(env, db, int(body.batches, 1, 1, 3), undefined, body.scope === 'curriculum' ? 'curriculum' : 'legacy');   /* curriculum: every mapped core book, with citations */
+    return json(200, { ok: true, batches: done.map((d) => ({ topic: d.topic, ...(d.lesson ? { lesson: d.lesson } : {}), before: d.before, inserted: d.inserted || 0, skipped: !!d.skipped, error: d.error || null })) });
   }
 
   /* ----- sync ----- */
@@ -3474,3 +3755,4 @@ export default { fetch: (request, env, ctx) => app.fetch(request, env, ctx) };
 export { tehranDayWindow, TEHRAN_DAY_WIN, LEARN_TOPICS, LEARN_SUBJECTS, LEARN_LETTERS, learnNorm, learnStemHash, learnValidate, learnState, learnApply, learnScoreExam, learnSchedule, learnDiagnose, learnHomeView, learnMistakesView, learnBrief, learnSubjectScope, learnPublicQ, learnGenerateBatch, LEARN_GEN_SCHEMA, CASPIER_MEDALS, medalView, trialDaysFor, premiumPayload, parsePremiumPayload, invoiceSlug, pcmToWavB64, bridged, legacyStandalone, STARS, geminiVoice, geminiTts, voiceHistory, ttsModel, VOICE_LIVE_STYLE, VOICE_MAX_B64, VOICE_MAX_B64_WAV, bcParseMessage, bcParseFilterText, bcCleanFilter, bcDescribe, bcRender, bcClassify, bcView, createBroadcaster, createBroadcastConsole, BC_CFG, brainRoute, brainNorm, createApp, normalizePhone, cfg, VERSION, deid, cleanText, deviceLabel, toJalali, fromJalali, jalaliLabel, parseDateFa, daysUntil, tehranToday, validIso,
   brandSafe, AI_IDENTITY, geminiFetch, geminiProbe, egressMode, egressErrorInfo, egressIsRegion, egressSign, geminiError,
   verifyInitData, sanitizePanel, mergePanel, panelBrief, planText, progressText, splitText, tgWebhookSecret, contactToPhone };
+export { curNorm, curCite, curTargetCite, curGroundingText, curGenerateBatch, curContext, createCurriculum, CUR_SUBJECT_FA, CUR_REPORT_REASONS, CUR_VERIFY_SCHEMA };

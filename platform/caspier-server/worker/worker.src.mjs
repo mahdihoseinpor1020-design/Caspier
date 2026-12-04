@@ -17,6 +17,8 @@
      GET  /api/learn/state|home|progress|mistakes|exams|exam/{id}   POST /api/learn/question|answer|coach|exam/start|exam/submit|correct-mistake|profile/*
                                                    the real learning core (parts/57-learn.mjs): session + live access on every call
      POST /api/learn/topup                         scheduled bank top-up (HMAC of APP_SECRET, no session)
+     GET  /api/learn/curriculum|search|blueprint   POST /api/learn/report   GET|POST /api/learn/admin/reports|report-resolve
+                                                   the textbook map, grounded search, error reports + admin queue (parts/57-curriculum.mjs)
 
    Secrets (Pages -> Settings -> Variables and Secrets), NAMES only here:
      SUPABASE_URL  SUPABASE_SECRET_KEY  APP_SECRET            (required for login / sync / quotas)
@@ -237,6 +239,7 @@ const timeout = (ms) => { const c = new AbortController(); const t = setTimeout(
 //#include parts/55-caspier.mjs
 //#include parts/56-egress.mjs
 //#include parts/57-learn.mjs
+//#include parts/57-curriculum.mjs
 //#include parts/60-setup.mjs
 
 /* =================================================================== the app */
@@ -518,7 +521,7 @@ function createApp(deps = {}) {
   }
 
   const bot = createBot({ fetchImpl, log, sleep, settings, setSetting, aiRun: aiCore });
-  const learn = createLearn({ fetchImpl, log, limit, aiCore, aiFail });
+  const learn = createLearn({ fetchImpl, log, limit, aiCore, aiFail, cur: createCurriculum({ log }) });
 
   /* scheduled top-up of the question bank (GitHub Actions cron or any caller that knows APP_SECRET): x-caspier-learn-ts + x-caspier-learn-sig */
   async function learnTopupRoute(request, env, ctx) {
@@ -528,8 +531,8 @@ function createApp(deps = {}) {
     const body = await readJson(request, 512).catch(() => ({}));
     const db = makeDb(env);
     await limit(db, 'learn:topup', 600, 6);
-    const done = await learn.topup(env, db, int(body.batches, 1, 1, 3));
-    return json(200, { ok: true, batches: done.map((d) => ({ topic: d.topic, before: d.before, inserted: d.inserted || 0, skipped: !!d.skipped, error: d.error || null })) });
+    const done = await learn.topup(env, db, int(body.batches, 1, 1, 3), undefined, body.scope === 'curriculum' ? 'curriculum' : 'legacy');   /* curriculum: every mapped core book, with citations */
+    return json(200, { ok: true, batches: done.map((d) => ({ topic: d.topic, ...(d.lesson ? { lesson: d.lesson } : {}), before: d.before, inserted: d.inserted || 0, skipped: !!d.skipped, error: d.error || null })) });
   }
 
   /* ----- sync ----- */
@@ -976,3 +979,4 @@ export default { fetch: (request, env, ctx) => app.fetch(request, env, ctx) };
 export { tehranDayWindow, TEHRAN_DAY_WIN, LEARN_TOPICS, LEARN_SUBJECTS, LEARN_LETTERS, learnNorm, learnStemHash, learnValidate, learnState, learnApply, learnScoreExam, learnSchedule, learnDiagnose, learnHomeView, learnMistakesView, learnBrief, learnSubjectScope, learnPublicQ, learnGenerateBatch, LEARN_GEN_SCHEMA, CASPIER_MEDALS, medalView, trialDaysFor, premiumPayload, parsePremiumPayload, invoiceSlug, pcmToWavB64, bridged, legacyStandalone, STARS, geminiVoice, geminiTts, voiceHistory, ttsModel, VOICE_LIVE_STYLE, VOICE_MAX_B64, VOICE_MAX_B64_WAV, bcParseMessage, bcParseFilterText, bcCleanFilter, bcDescribe, bcRender, bcClassify, bcView, createBroadcaster, createBroadcastConsole, BC_CFG, brainRoute, brainNorm, createApp, normalizePhone, cfg, VERSION, deid, cleanText, deviceLabel, toJalali, fromJalali, jalaliLabel, parseDateFa, daysUntil, tehranToday, validIso,
   brandSafe, AI_IDENTITY, geminiFetch, geminiProbe, egressMode, egressErrorInfo, egressIsRegion, egressSign, geminiError,
   verifyInitData, sanitizePanel, mergePanel, panelBrief, planText, progressText, splitText, tgWebhookSecret, contactToPhone };
+export { curNorm, curCite, curTargetCite, curGroundingText, curGenerateBatch, curContext, createCurriculum, CUR_SUBJECT_FA, CUR_REPORT_REASONS, CUR_VERIFY_SCHEMA };

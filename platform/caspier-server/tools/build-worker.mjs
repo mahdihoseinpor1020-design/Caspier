@@ -43,7 +43,7 @@ if (problems.length) { console.error('WORKER BUILD FAILED:\n - ' + problems.join
 
 fs.writeFileSync(path.join(root, 'worker/worker.mjs'), full);
 fs.mkdirSync(path.join(root, 'dist'), { recursive: true });
-const prod = full.replace(/^export \{[^}]*\};\s*$/m, '');           // Pages only needs the default export
+const prod = full.replace(/^export \{[^}]*\};\s*$/gm, '');           // Pages only needs the default export
 if (/^export \{/m.test(prod)) throw new Error('named export left in dist');
 fs.writeFileSync(path.join(root, 'dist/_worker.js'), prod);
 console.log('built worker.mjs', full.length, '| dist/_worker.js', prod.length, 'bytes |', seen.size, 'top-level names, no clashes');
