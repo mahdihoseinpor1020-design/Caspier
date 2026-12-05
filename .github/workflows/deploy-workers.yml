@@ -45,6 +45,7 @@ jobs:
           node --test cloudflare_workers/_work/coach.test.mjs
           node --test cloudflare_workers/_work/infra.test.mjs
           node --test cloudflare_workers/_work/curriculum_bot.test.mjs
+          node --test cloudflare_workers/_work/admin_pro.test.mjs
           # free plan: keep each Worker far below the 3 MB (gzip) script limit
           for f in cloudflare_workers/2_bot_worker/index.js cloudflare_workers/3_admin_worker/admin.js; do
             sz=$(gzip -c "$f" | wc -c); echo "$f gzip=$sz"; test "$sz" -lt 1500000
@@ -64,6 +65,7 @@ jobs:
           bash cloudflare_workers/_work/coach_sql_check.sh
           # the infrastructure SQL (usage meter, client errors, admin stats): applied twice, behaviour + grants
           bash cloudflare_workers/_work/infra_sql_check.sh
+          bash cloudflare_workers/_work/admin_sql_check.sh
           # backup → restore round trip (pg_dump + REST modes), encryption, refusal of a wrong passphrase / tampered file
           bash ops/backup/selftest.sh
           # the deployable site: dist/ (app served only to sessions with access, gate page, _worker.js)

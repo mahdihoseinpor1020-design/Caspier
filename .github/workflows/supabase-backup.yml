@@ -75,6 +75,23 @@ jobs:
             echo "- file: $(basename "$BACKUP_FILE") ($(wc -c < "$BACKUP_FILE") bytes, encrypted)"
           } >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Record the result for the admin panel (casper_kv backup_last; no secret is written)
+        if: always() && steps.cfg.outputs.run == '1'
+        continue-on-error: true
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY || secrets.SUPABASE_KEY }}
+          OK: ${{ job.status == 'success' }}
+        run: |
+          [ -n "$SUPABASE_URL" ] && [ -n "$SUPABASE_SECRET_KEY" ] || { echo "no REST credentials: status not recorded"; exit 0; }
+          NOW="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          VAL="{\"ok\":$OK,\"at\":\"$NOW\",\"mode\":\"${{ steps.cfg.outputs.mode }}\",\"run_id\":\"${{ github.run_id }}\"}"
+          BODY="$(jq -n --arg v "$VAL" --arg t "$NOW" '{key:"backup_last", value:$v, updated_at:$t}')"
+          AUTH=(); case "$SUPABASE_SECRET_KEY" in sb_secret_*) ;; *) AUTH=(-H "Authorization: Bearer $SUPABASE_SECRET_KEY");; esac
+          curl -sS -o /dev/null -w '%{http_code}\n' -X POST "${SUPABASE_URL%/}/rest/v1/casper_kv?on_conflict=key" \
+            -H "apikey: $SUPABASE_SECRET_KEY" "${AUTH[@]}" -H "Content-Type: application/json" \
+            -H "Prefer: resolution=merge-duplicates,return=minimal" -d "$BODY"
+
       - name: Keep as a private artifact
         if: steps.cfg.outputs.run == '1'
         uses: actions/upload-artifact@v4

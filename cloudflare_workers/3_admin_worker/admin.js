@@ -139,8 +139,8 @@ async function handleRequest(request, env, ctx) {
 
   const admin = await authenticateAdmin(request, env);
 
-  if (method === "GET" && path === "/") {
-    return new Response(HTML, {
+  if (method === "GET" && (path === "/" || path === "/classic")) {
+    return new Response(path === "/" ? PRO_HTML : HTML, {
       status: 200,
       headers: {
         "Content-Type": "text/html; charset=utf-8",
@@ -173,7 +173,13 @@ async function handleRequest(request, env, ctx) {
   if (method === "POST" && path === "/api/auth/totp") return handleTotpVerify(request, env, admin);
   if (!admin.mfa) return J({ error: "کد تأیید دومرحله‌ای لازم است.", totp_required: true }, 403);
 
+  // roles: every route is checked on the server (owner / admin / support), see _work/admin_pro.js
+  const denied = proGuard(admin, method, path);
+  if (denied) return denied;
+
   try {
+    const proRes = await proRoute(request, env, ctx, admin, url, path, method);
+    if (proRes) return proRes;
     if (method === "GET" && path === "/api/health") return await apiHealth(env);
     if (method === "GET" && path === "/api/stats") return await infraStatsAugment(env, await apiStats(env, admin));
     if (method === "GET" && path === "/api/curation") return await apiCurationList(env, url);
@@ -245,6 +251,7 @@ async function handleRequest(request, env, ctx) {
     return jsonErr("مسیر پیدا نشد.", 404);
   } catch (e) {
     console.error("admin api error:", e?.message || "unknown");
+    await proRecordError(env, path, e);
     return jsonErr(e?.message || "خطای سرور", 500);
   }
 }
@@ -301,7 +308,7 @@ async function handleTelegramAuth(request, env, url) {
     return jsonErr("احراز تلگرام معتبر نیست؛ پنل را از دکمه /panel داخل ربات باز کنید.", 401);
   }
   const uid = String(user.id);
-  if (!isAllowedAdminId(env, uid)) {
+  if (!(await proIsStaff(env, uid))) {
     return jsonErr("این شناسه تلگرام دسترسی مدیریت ندارد.", 403);
   }
 
@@ -367,7 +374,7 @@ async function handleTokenAuth(request, env, url) {
     return jsonErr("لینک یا توکن ورود منقضی یا نامعتبر است؛ دوباره در ربات /panel بزنید.", 401);
   }
   const uid = String(payload.u);
-  if (!isAllowedAdminId(env, uid)) {
+  if (!(await proIsStaff(env, uid))) {
     return jsonErr("این شناسه دسترسی مدیریت ندارد.", 403);
   }
 
@@ -416,7 +423,7 @@ async function handleLoginGet(env, url) {
   if (!payload || payload.k !== "login" || !payload.u || !Number.isFinite(payload.e) || payload.e < nowSec) {
     return new Response(UNAUTH_HTML, { status: 401, headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" } });
   }
-  if (!isAllowedAdminId(env, payload.u)) {
+  if (!(await proIsStaff(env, payload.u))) {
     return new Response("Forbidden", { status: 403 });
   }
   const nonceKey = `adm_nonce:${await sha256Hex(payload.jti || token)}`;
@@ -462,7 +469,7 @@ async function handleLoginPost(request, env, url) {
   if (!payload || payload.k !== "login" || !payload.u || !Number.isFinite(payload.e) || payload.e < nowSec) {
     return new Response(UNAUTH_HTML, { status: 401, headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" } });
   }
-  if (!isAllowedAdminId(env, payload.u)) {
+  if (!(await proIsStaff(env, payload.u))) {
     return new Response("Forbidden", { status: 403 });
   }
 
@@ -487,7 +494,7 @@ async function handleLoginPost(request, env, url) {
   return new Response(null, {
     status: 302,
     headers: {
-      Location: "/#curation",
+      Location: "/",
       "Cache-Control": "no-store",
       "Set-Cookie": buildAdminCookie(sessionToken, SESSION_TTL_SEC),
     },
@@ -522,10 +529,11 @@ async function authenticateAdmin(request, env) {
   if (!payload || payload.k !== "admin_sess" || !payload.u || !Number.isFinite(payload.e) || payload.e < nowSec) {
     return null;
   }
-  if (!isAllowedAdminId(env, payload.u)) {
+  const role = await proRoleOf(env, payload.u);
+  if (!role) {
     return null;
   }
-  return { id: String(payload.u), label: `ادمین (${payload.u})`, via, mfa: !adminTotpSecret(env) || payload.m === 1, exp: payload.e };
+  return { id: String(payload.u), label: `ادمین (${payload.u})`, role, via, mfa: !adminTotpSecret(env) || payload.m === 1, exp: payload.e };
 }
 
 // ============================================================================
@@ -2077,6 +2085,9 @@ async function apiBroadcastTest(env, bid, admin) {
 }
 
 async function populateTargetsForBroadcast(env, bc) {
+  // a broadcast made in the new panel may target a segment (premium, inactive N days, grade/stream): see admin_pro.js
+  const seg = await proSegmentFor(env, bc.id);
+  if (seg) return proPopulateSegment(env, bc, seg);
   const rawStatuses = Array.isArray(bc.statuses) ? [...bc.statuses] : [];
   const accessOnly = rawStatuses.includes("access");
   if (!accessOnly) {
@@ -4531,3 +4542,2109 @@ async function bcxRunBatch(env, io, opts = {}) {
   return out;
 }
 // ==== /BC_ENGINE ====
+
+// ==== ADMIN_PRO (generated from _work/admin_pro.js + _work/admin_pro_ui.html; do not edit here) ====
+// ============================================================================
+// Admin Pro («میز مدیریت کاسپیر») — generated into 3_admin_worker/admin.js by _work/build.py
+// ----------------------------------------------------------------------------
+//  • Roles: owner (ADMIN_OWNER_ID, else the first id of ADMIN_TELEGRAM_IDS) · admin · support (read-only + feedback).
+//    Staff beyond ADMIN_TELEGRAM_IDS live in casper_kv "admin_roles"; the owner manages them in the panel.
+//    Every /api/* route is checked here on the server (proGuard), every successful write is audited.
+//  • Everything degrades gracefully before RUN_THIS_ADMIN_IN_SUPABASE.sql: aggregates come from small direct
+//    queries (bounded: free plan = 50 subrequests per invocation), optional tables are feature-detected.
+//  • Global limits / flags: casper_kv "admin_overrides" (non-secret keys only, white-listed with ranges).
+//    Per-user AI limits: casper_kv "ulim_map"; bans: casper_kv "ban_list". The bot (admin_overrides.js) and the
+//    platform read them (cached ~30 s).
+//  • No secret, token, phone number or raw IP ever leaves this file in a response (phones are masked).
+// ============================================================================
+
+const PRO_BUILD = "5f7d9c684d";
+const PRO_LEVEL = { support: 1, admin: 2, owner: 3 };
+const PRO_ROLES_KEY = "admin_roles";
+const PRO_OVR_KEY = "admin_overrides";
+const PRO_ULIM_KEY = "ulim_map";
+const PRO_BAN_KEY = "ban_list";
+const PRO_FB_DONE_KEY = "feedback_done";
+const PRO_ERR_RING_KEY = "admin_err_ring";
+const PRO_TZ_MS = 12_600_000; // Iran: fixed UTC+03:30
+const PRO_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const PRO_SUBJECT = /^[a-z][a-z0-9_]{1,23}$/;
+const PRO_PAGE = 20;
+
+// White-listed global flags (never secrets). [min, max] for numbers, a list for enums.
+const PRO_FLAGS = {
+  AI_USER_DAILY: { kind: "int", min: 0, max: 5000, def: 20, label: "پیام هوش کاسپیر در روز (عادی)" },
+  AI_PREMIUM_DAILY: { kind: "int", min: 0, max: 5000, def: 80, label: "پیام هوش کاسپیر در روز (پرمیوم)" },
+  AI_VOICE_DAILY: { kind: "int", min: 0, max: 500, def: 15, label: "پیام صوتی در روز (عادی)" },
+  AI_VOICE_PREMIUM_DAILY: { kind: "int", min: 0, max: 500, def: 60, label: "پیام صوتی در روز (پرمیوم)" },
+  AI_TTS_DAILY: { kind: "int", min: 0, max: 500, def: 15, label: "خواندن پاسخ با صدا در روز (عادی)" },
+  AI_TTS_PREMIUM_DAILY: { kind: "int", min: 0, max: 500, def: 60, label: "خواندن پاسخ با صدا در روز (پرمیوم)" },
+  AI_GLOBAL_DAILY: { kind: "int", min: 1, max: 1000000, def: 240, label: "سقف کل هوش کاسپیر در روز (همه)" },
+  INFRA_AI_DAILY: { kind: "int", min: 10, max: 10000000, def: 1500, label: "سقف نگهبان مصرف هوش در روز" },
+  FLOOD_PER_MIN: { kind: "int", min: 5, max: 10000, def: 40, label: "سقف پیام هر کاربر در دقیقه (ضد اسپم)" },
+  IP_RATE_PER_MIN: { kind: "int", min: 10, max: 100000, def: 120, label: "سقف درخواست هر آی‌پی در دقیقه" },
+  COACH_ENABLED: { kind: "enum", values: ["on", "off", "admins"], def: "on", label: "مربی کاسپیر" },
+};
+
+// ------------------------------------------------------------------ small helpers
+const proDay = (now = Date.now()) => new Date(now + PRO_TZ_MS).toISOString().slice(0, 10);
+const proDayStartIso = (day) => new Date(Date.parse(`${day}T00:00:00Z`) - PRO_TZ_MS).toISOString();
+const proDaysAgo = (n, now = Date.now()) => proDay(now - n * 86400_000);
+const proIsoAgo = (ms) => new Date(Date.now() - ms).toISOString();
+function proParse(raw, def) {
+  if (raw == null || raw === "") return def;
+  if (typeof raw === "object") return raw;
+  try {
+    const v = JSON.parse(raw);
+    return v == null ? def : v;
+  } catch {
+    return def;
+  }
+}
+function proMissing(e) {
+  return !!(e && (e.missingRpc || e.missingTable || e.missingColumn || e.status === 404 || e.pgCode === "PGRST202" || e.pgCode === "42883" || e.pgCode === "PGRST205" || e.pgCode === "42P01" || e.pgCode === "42703"));
+}
+// a query that may hit an optional table: null on any failure (the panel shows "not installed yet")
+async function proTry(p) {
+  try {
+    return await p;
+  } catch {
+    return null;
+  }
+}
+function proStrictInt(v, lo, hi) {
+  if (typeof v === "string" && /^-?\d{1,12}$/.test(v.trim())) v = Number(v.trim());
+  if (typeof v !== "number" || !Number.isInteger(v) || v < lo || v > hi) return null;
+  return v;
+}
+function proFaDigits(s) {
+  return String(s == null ? "" : s)
+    .replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 0x6f0))
+    .replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x660));
+}
+function proQuoteIn(list) {
+  return list.map((x) => `"${String(x).replace(/["\\]/g, "")}"`).join(",");
+}
+function proSafeText(v, max) {
+  return String(v == null ? "" : v)
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, "")
+    .trim()
+    .slice(0, max);
+}
+async function proBody(request, max = 16384) {
+  const parsed = await readJsonBounded(request, max);
+  if (!parsed.ok) return { err: jsonErr(parsed.error, parsed.status) };
+  const d = parsed.data;
+  if (!d || typeof d !== "object" || Array.isArray(d)) return { err: jsonErr("بدنهٔ درخواست نامعتبره.", 400) };
+  return { d };
+}
+
+// ------------------------------------------------------------------ roles
+let proRolesCache = { at: 0, v: null };
+function proOwnerId(env) {
+  const o = String(env.ADMIN_OWNER_ID || "").trim();
+  if (/^\d{1,20}$/.test(o)) return o;
+  const ids = allowedAdminIds(env).filter((x) => /^\d{1,20}$/.test(x));
+  return ids[0] || null;
+}
+async function proLoadRoles(env, force = false) {
+  const now = Date.now();
+  if (!force && proRolesCache.v && now - proRolesCache.at < 20_000) return proRolesCache.v;
+  let v = proRolesCache.v || {};
+  try {
+    const raw = await kvGet(env, PRO_ROLES_KEY);
+    const o = proParse(raw, {});
+    v = o && typeof o === "object" && !Array.isArray(o) ? o : {};
+  } catch {
+    // database hiccup: the last known list (env admins and the owner keep working anyway)
+  }
+  proRolesCache = { at: now, v };
+  return v;
+}
+// → "owner" | "admin" | "support" | null
+async function proRoleOf(env, uid) {
+  const id = String(uid || "");
+  if (!/^\d{1,20}$/.test(id)) return null;
+  if (id === proOwnerId(env)) return "owner";
+  const roles = await proLoadRoles(env);
+  const r = roles[id];
+  if (r && typeof r === "object") {
+    if (r.role === "revoked") return null;
+    if (r.role === "admin" || r.role === "support") return r.role;
+  }
+  if (allowedAdminIds(env).includes(id)) return "admin";
+  return null;
+}
+async function proIsStaff(env, uid) {
+  return !!(await proRoleOf(env, uid));
+}
+function proCan(role, need) {
+  return (PRO_LEVEL[role] || 0) >= (PRO_LEVEL[need] || 99);
+}
+
+// Server-side permission for every /api/* route (classic and pro). Returns a 403 response or null.
+const PRO_CLASSIC_RULES = [
+  [/^POST \/api\/users\/\d{1,20}\/erase$/, "owner"],
+  [/^GET \/api\/export$/, "admin"],
+  [/^GET \/api\/broadcasts\/\d+\/export$/, "admin"],
+  [/^POST \/api\/users\/\d{1,20}\/reveal$/, "admin"],
+  [/^POST \/api\/relay\/\d{1,20}\/reply$/, "support"],
+  [/^POST \/api\/users\/\d{1,20}\/message$/, "support"],
+  [/^POST \/api\/auth\/totp$/, "support"],
+  [/^POST \/api\/maintenance$/, "admin"],
+  [/^GET /, "support"],
+  [/^POST /, "admin"],
+];
+function proNeedFor(method, path) {
+  if (path.startsWith("/api/pro/")) {
+    for (const r of PRO_ROUTES) if (r.m === method && r.re.test(path)) return r.need;
+    return "support"; // unknown pro path: the router answers 404
+  }
+  const key = `${method} ${path}`;
+  for (const [re, need] of PRO_CLASSIC_RULES) if (re.test(key)) return need;
+  return "owner";
+}
+function proGuard(admin, method, path) {
+  const need = proNeedFor(method, path);
+  if (proCan(admin.role, need)) return null;
+  return J({ error: "این کار با نقشی که داری مجاز نیست.", forbidden: true, need }, 403);
+}
+
+// ------------------------------------------------------------------ audit + error ring
+async function proAudit(env, admin, action, targetId, details) {
+  await writeAudit(env, admin.label, action, targetId, { role: admin.role, ...(details || {}) }).catch(() => {});
+}
+async function proRecordError(env, path, e) {
+  try {
+    const list = proParse(await kvGet(env, PRO_ERR_RING_KEY), []);
+    const arr = Array.isArray(list) ? list : [];
+    arr.unshift({ at: new Date().toISOString(), path: String(path || "").replace(/\d{5,}/g, ":id").slice(0, 80), msg: String(e?.message || "unknown").slice(0, 160) });
+    await kvSet(env, PRO_ERR_RING_KEY, JSON.stringify(arr.slice(0, 30)));
+  } catch {}
+}
+
+// ------------------------------------------------------------------ overrides (read by the workers)
+async function proKvJson(env, key, def) {
+  return proParse(await kvGet(env, key).catch(() => null), def);
+}
+function proOverrideEnv(env, flags) {
+  const out = {};
+  for (const k of Object.keys(PRO_FLAGS)) {
+    const v = flags && flags[k] != null && flags[k] !== "" ? flags[k] : env[k];
+    out[k] = v == null ? null : String(v);
+  }
+  return out;
+}
+function proEffInt(env, flags, key) {
+  const f = PRO_FLAGS[key];
+  const raw = flags && flags[key] != null ? flags[key] : env[key];
+  const x = parseInt(raw, 10);
+  return Number.isFinite(x) ? Math.min(f.max, Math.max(f.min, x)) : f.def;
+}
+function proEffectiveLimits(env, flags) {
+  return {
+    chat: proEffInt(env, flags, "AI_USER_DAILY"),
+    chat_premium: proEffInt(env, flags, "AI_PREMIUM_DAILY"),
+    voice: proEffInt(env, flags, "AI_VOICE_DAILY"),
+    voice_premium: proEffInt(env, flags, "AI_VOICE_PREMIUM_DAILY"),
+    tts: proEffInt(env, flags, "AI_TTS_DAILY"),
+    tts_premium: proEffInt(env, flags, "AI_TTS_PREMIUM_DAILY"),
+    global: proEffInt(env, flags, "AI_GLOBAL_DAILY"),
+    guard_ai: proEffInt(env, flags, "INFRA_AI_DAILY"),
+  };
+}
+
+// rate_counters key → { feature, who, day }   (keys built by the bot and the platform)
+function proParseAiKey(key) {
+  const k = String(key || "");
+  let m = k.match(/^ai:bot:(chat|voice):(\d{1,20}):d(\d{4}-\d{2}-\d{2})$/);
+  if (m) return { feature: m[1], tg: m[2], day: m[3] };
+  m = k.match(/^ai:(u|v|tts|p|photo|img):([0-9a-f-]{36}):d(\d{4}-\d{2}-\d{2})$/i);
+  if (m) return { feature: { u: "chat", v: "voice", tts: "tts", p: "photo", photo: "photo", img: "photo" }[m[1].toLowerCase()], uid: m[2].toLowerCase(), day: m[3] };
+  m = k.match(/^ai:all:d(\d{4}-\d{2}-\d{2})$/);
+  if (m) return { feature: "all", day: m[1] };
+  m = k.match(/^ai:ip:[0-9a-f]+:d(\d{4}-\d{2}-\d{2})$/i);
+  if (m) return { feature: "guest", day: m[1] };
+  return null;
+}
+
+// Telegram id → platform account (uuid) through tg_links (optional table)
+async function proLinkOf(env, tg) {
+  const rows = await proTry(dbRequest(env, `tg_links?tg_id=eq.${encodeURIComponent(tg)}&select=tg_id,user_id,tg_username,language,blocked,created_at,last_seen_at,state&limit=1`));
+  return rows && rows[0] ? rows[0] : null;
+}
+
+function proMemberView(r, full = false) {
+  if (!r) return null;
+  const v = {
+    telegram_user_id: String(r.telegram_user_id),
+    first_name: r.first_name || null,
+    username: r.username || null,
+    lang: r.lang || null,
+    status: r.status || null,
+    screening_stage: r.screening_stage || "not_started",
+    total_score: Number(r.total_score || 0),
+    app_access_granted: !!r.app_access_granted,
+    phone: maskPhone(r.phone_number),
+    referred_by: r.referred_by || null,
+    created_at: r.created_at || null,
+    updated_at: r.updated_at || null,
+    verified_at: r.verified_at || null,
+    admitted_at: r.admitted_at || null,
+    policy_accepted_at: r.policy_accepted_at || null,
+    session_version: Number(r.session_version || 1),
+  };
+  if (full) {
+    v.screening = {
+      goal: r.screening_goal || null,
+      motivation: r.screening_motivation || null,
+      evidence: r.screening_evidence || null,
+      commitment: r.screening_commitment || null,
+      signal_score: r.signal_score ?? null,
+      ai_score: r.ai_score ?? null,
+      ai_verdict: r.ai_verdict || null,
+      ai_summary: r.ai_summary || null,
+      submitted_at: r.screening_submitted_at || null,
+    };
+    v.admin_note = r.admin_note || null;
+  }
+  return v;
+}
+
+function proPremiumView(p, now = Date.now()) {
+  if (!p) return { active: false, until: null, trial_until: null, trial_days: null, kind: "none" };
+  const pu = p.premium_until ? Date.parse(p.premium_until) : 0;
+  const tu = p.trial_until ? Date.parse(p.trial_until) : 0;
+  const active = pu > now || tu > now;
+  return {
+    active,
+    kind: pu > now ? "paid" : tu > now ? "trial" : "none",
+    until: p.premium_until || null,
+    trial_until: p.trial_until || null,
+    trial_days: p.trial_days ?? null,
+    trial_granted_at: p.trial_granted_at || null,
+  };
+}
+
+// ============================================================================ handlers
+async function proMe({ env, admin }) {
+  return J({ ok: true, id: admin.id, role: admin.role, owner: admin.role === "owner", build: PRO_BUILD, mfa: !!adminTotpSecret(env) });
+}
+
+// ------------------------------------------------------------------ dashboard
+async function proDashboard({ env }) {
+  const now = Date.now();
+  const today = proDay(now);
+  const dayStart = proDayStartIso(today);
+  const since14 = proDaysAgo(13, now);
+  const kv = (await kvGetMany(env, ["infra_watchdog", "maintenance", PRO_OVR_KEY, "backup_last", "bot_last_error", "admin_cron_at", "public_url"]).catch(() => ({}))) || {};
+  const flags = proParse(kv[PRO_OVR_KEY], {});
+  const L = proEffectiveLimits(env, flags);
+
+  let sql = await dbRpc(env, "admin_pro_dashboard", { p: { day: today } }).catch((e) => (proMissing(e) ? null : null));
+  const missing = [];
+  let k;
+  if (sql && typeof sql === "object" && sql.users_total != null) {
+    k = sql;
+  } else {
+    missing.push("admin_sql");
+    const cnt = (t, q) => proTry(dbCount(env, t, q));
+    const [usersTotal, newToday, new7, act1, act7, act30, premPaid, premTrial, dlqOutbox, payRows, bank] = await Promise.all([
+      cnt("casper_members", ""),
+      cnt("casper_members", `created_at=gte.${encodeURIComponent(dayStart)}`),
+      cnt("casper_members", `created_at=gte.${encodeURIComponent(proIsoAgo(7 * 86400_000))}`),
+      cnt("tg_links", `last_seen_at=gte.${encodeURIComponent(dayStart)}`),
+      cnt("tg_links", `last_seen_at=gte.${encodeURIComponent(proIsoAgo(7 * 86400_000))}`),
+      cnt("tg_links", `last_seen_at=gte.${encodeURIComponent(proIsoAgo(30 * 86400_000))}`),
+      cnt("casper_premium", `premium_until=gt.${encodeURIComponent(new Date(now).toISOString())}`),
+      cnt("casper_premium", `trial_until=gt.${encodeURIComponent(new Date(now).toISOString())}`),
+      cnt("casper_outbox", "status=eq.failed"),
+      proTry(dbRequest(env, "casper_star_payments?select=amount,created_at,refunded_at&order=created_at.desc&limit=2000")),
+      proTry(dbRpc(env, "learn_bank_stats", { p: {} })),
+    ]);
+    let revenue = 0;
+    let revenue30 = 0;
+    const revDaily = {};
+    for (const r of payRows || []) {
+      if (r.refunded_at) continue;
+      const a = Number(r.amount) || 0;
+      revenue += a;
+      if (Date.parse(r.created_at) > now - 30 * 86400_000) revenue30 += a;
+      const d = proDay(Date.parse(r.created_at));
+      if (d >= since14) revDaily[d] = (revDaily[d] || 0) + a;
+    }
+    const signupRows = await proTry(dbRequest(env, `casper_members?select=created_at&created_at=gte.${encodeURIComponent(proDayStartIso(since14))}&limit=10000`));
+    const sDaily = {};
+    for (const r of signupRows || []) {
+      const d = proDay(Date.parse(r.created_at));
+      sDaily[d] = (sDaily[d] || 0) + 1;
+    }
+    k = {
+      users_total: usersTotal,
+      new_today: newToday,
+      new_7d: new7,
+      active_today: act1,
+      active_7d: act7,
+      active_30d: act30,
+      premium_active: premPaid,
+      trial_active: premTrial,
+      stars_total: payRows ? revenue : null,
+      stars_30d: payRows ? revenue30 : null,
+      dead_letters_outbox: dlqOutbox,
+      bank: bank && typeof bank === "object" ? bank : null,
+      series: { signups: sDaily, stars: revDaily, active: null },
+    };
+  }
+
+  // usage meter (RUN_THIS_INFRA): today's AI calls, cache hits and the 14-day AI series
+  const usageRows = await proTry(dbRequest(env, `infra_usage?day=gte.${since14}&select=day,metric,n&limit=2000`));
+  const aiDaily = {};
+  let aiToday = 0;
+  let reqToday = 0;
+  let cacheHit = 0;
+  let cacheMiss = 0;
+  for (const r of usageRows || []) {
+    const n = Number(r.n) || 0;
+    if (/\.ai$/.test(r.metric)) {
+      aiDaily[r.day] = (aiDaily[r.day] || 0) + n;
+      if (r.day === today) aiToday += n;
+    }
+    if (r.day === today && /\.req$/.test(r.metric)) reqToday += n;
+    if (r.day === today && /\.aiqhit$/.test(r.metric)) cacheHit += n;
+    if (r.day === today && /\.aiqmiss$/.test(r.metric)) cacheMiss += n;
+  }
+  if (!usageRows) missing.push("infra_sql");
+  const allRow = await proTry(dbRequest(env, `rate_counters?key=eq.${encodeURIComponent(`ai:all:d${today}`)}&select=n&limit=1`));
+  const aiAllCounter = allRow && allRow[0] ? Number(allRow[0].n) || 0 : null;
+  const infra = await proTry(dbRpc(env, "infra_admin_stats", { p: {} }));
+
+  // the bot's own health (dispatcher dead letters) — one short call, never blocks the dashboard
+  const bot = await proFetchJson(proBotUrl(env, kv), "/health", env, 3500);
+  const wd = proParse(kv.infra_watchdog, null);
+  const mt = proParse(kv.maintenance, null);
+  const mtOn = !!(mt && mt.on === true && Number(mt.until) > now);
+  const backup = proParse(kv.backup_last, null);
+
+  return J({
+    ok: true,
+    at: new Date(now).toISOString(),
+    day: today,
+    missing,
+    kpi: {
+      users_total: k.users_total ?? null,
+      new_today: k.new_today ?? null,
+      new_7d: k.new_7d ?? null,
+      active_today: k.active_today ?? null,
+      active_7d: k.active_7d ?? null,
+      active_30d: k.active_30d ?? null,
+      premium_active: k.premium_active ?? null,
+      trial_active: k.trial_active ?? null,
+      stars_total: k.stars_total ?? null,
+      stars_30d: k.stars_30d ?? null,
+      ai_today: usageRows ? aiToday : aiAllCounter,
+      ai_counter_today: aiAllCounter,
+      ai_quota: L.guard_ai,
+      ai_global_cap: L.global,
+      requests_today: usageRows ? reqToday : null,
+      cache_hits: cacheHit,
+      cache_misses: cacheMiss,
+      cache_hit_rate: cacheHit + cacheMiss > 0 ? Math.round((cacheHit / (cacheHit + cacheMiss)) * 1000) / 10 : null,
+      errors_today: infra && infra.client_errors_today != null ? Number(infra.client_errors_today) : null,
+      errors_7d: infra && infra.client_errors_7d != null ? Number(infra.client_errors_7d) : null,
+      dead_letters: (Number(k.dead_letters_outbox) || 0) + (Number(bot?.edge_dispatcher?.dead_letters) || 0),
+      dead_letters_outbox: k.dead_letters_outbox ?? null,
+      dead_letters_dispatcher: bot?.edge_dispatcher?.dead_letters ?? null,
+      bank_total: k.bank ? Number(k.bank.total) || 0 : null,
+      bank_by_subject: k.bank ? k.bank.by_subject || {} : null,
+    },
+    watchdog: wd ? { last_run: wd.last_run ? new Date(wd.last_run).toISOString() : null, problems: Object.keys(wd.problems || {}) } : null,
+    maintenance: { on: mtOn, until: mtOn ? new Date(Number(mt.until)).toISOString() : null },
+    backup: backup && typeof backup === "object" ? { ok: backup.ok !== false, at: backup.at || null } : null,
+    bot: bot ? { ok: bot.ok !== false, mode: bot.mode || null, runtime: bot.runtime || null } : null,
+    series: {
+      days: proDayList(since14, today),
+      signups: k.series?.signups || {},
+      stars: k.series?.stars || {},
+      active: k.series?.active || null,
+      ai: aiDaily,
+    },
+  });
+}
+function proDayList(from, to) {
+  const out = [];
+  let t = Date.parse(`${from}T00:00:00Z`);
+  const end = Date.parse(`${to}T00:00:00Z`);
+  for (let i = 0; t <= end && i < 400; i++, t += 86400_000) out.push(new Date(t).toISOString().slice(0, 10));
+  return out;
+}
+function proBotUrl(env, kv) {
+  const u = String((kv && kv.public_url) || env.BOT_PUBLIC_URL || "").trim();
+  return u.startsWith("https://") ? u.replace(/\/$/, "") : "";
+}
+async function proFetchJson(base, path, env, ms = 4000) {
+  if (!base) return null;
+  try {
+    const sig = typeof AbortSignal?.timeout === "function" ? AbortSignal.timeout(ms) : undefined;
+    const headers = {};
+    if (env && env.ENGINEER_TOKEN) headers["x-caspier-engineer"] = String(env.ENGINEER_TOKEN);
+    const r = await fetch(base + path, { headers, ...(sig ? { signal: sig } : {}) });
+    const d = await r.json().catch(() => null);
+    return d && typeof d === "object" ? { ...d, _status: r.status } : { ok: false, _status: r.status };
+  } catch {
+    return { ok: false, unreachable: true };
+  }
+}
+
+// ------------------------------------------------------------------ users
+function proUserSearchFilter(qRaw) {
+  const q = proFaDigits(String(qRaw || "")).trim().slice(0, 60);
+  if (!q) return "";
+  const digits = q.replace(/[\s\-()+]/g, "");
+  if (/^\d{4,20}$/.test(digits)) {
+    let phone = digits;
+    if (phone.startsWith("0098")) phone = phone.slice(4);
+    else if (phone.startsWith("98") && phone.length >= 12) phone = phone.slice(2);
+    else if (phone.startsWith("0")) phone = phone.slice(1);
+    const parts = [`telegram_user_id.eq.${digits}`];
+    if (phone.length >= 4) parts.push(`phone_number.ilike.${encodeURIComponent(`*${phone}*`)}`);
+    return `or=(${parts.join(",")})`;
+  }
+  const safe = q.replace(/^@/, "").replace(/[^a-zA-Z0-9\u0600-\u06FF\u200c\s_.-]/g, "").slice(0, 40);
+  if (!safe) return "";
+  const pat = encodeURIComponent(`*${safe}*`);
+  return `or=(first_name.ilike.${pat},username.ilike.${pat})`;
+}
+
+async function proUsers({ env, url }) {
+  const page = proStrictInt(url.searchParams.get("page") || "0", 0, 5000);
+  if (page === null) return jsonErr("شمارهٔ صفحه نامعتبره.", 400);
+  const filter = url.searchParams.get("filter") || "";
+  if (filter && !["access", "premium", "banned", "verified", "pending", "declined"].includes(filter)) return jsonErr("فیلتر نامعتبره.", 400);
+  const parts = [];
+  const s = proUserSearchFilter(url.searchParams.get("q"));
+  if (s) parts.push(s);
+  if (filter === "access") parts.push("app_access_granted=is.true");
+  if (filter === "verified") parts.push("status=eq.verified");
+  if (filter === "declined") parts.push("status=eq.declined");
+  if (filter === "pending") parts.push("status=in.(invited,awaiting_contact,awaiting_otp)");
+  const ban = await proKvJson(env, PRO_BAN_KEY, {});
+  let idSet = null;
+  if (filter === "banned") idSet = Object.keys(ban || {}).filter((x) => /^\d{1,20}$/.test(x)).slice(0, 300);
+  if (filter === "premium") {
+    const nowIso = encodeURIComponent(new Date().toISOString());
+    const rows = (await proTry(dbRequest(env, `casper_premium?or=(premium_until.gt.${nowIso},trial_until.gt.${nowIso})&select=tg_id&limit=300`))) || [];
+    idSet = rows.map((r) => String(r.tg_id)).filter((x) => /^\d{1,20}$/.test(x));
+  }
+  if (idSet) {
+    if (!idSet.length) return J({ total: 0, page, page_size: PRO_PAGE, rows: [] });
+    parts.push(`telegram_user_id=in.(${idSet.join(",")})`);
+  }
+  const q = parts.join("&");
+  const [total, rows] = await Promise.all([
+    dbCount(env, "casper_members", q).catch(() => null),
+    dbRequest(env, `casper_members?${q ? q + "&" : ""}select=*&order=created_at.desc&limit=${PRO_PAGE}&offset=${page * PRO_PAGE}`),
+  ]);
+  const ids = (rows || []).map((r) => String(r.telegram_user_id));
+  let prem = {};
+  let seen = {};
+  if (ids.length) {
+    const [p, l] = await Promise.all([
+      proTry(dbRequest(env, `casper_premium?tg_id=in.(${proQuoteIn(ids)})&select=tg_id,premium_until,trial_until`)),
+      proTry(dbRequest(env, `tg_links?tg_id=in.(${ids.join(",")})&select=tg_id,last_seen_at,blocked`)),
+    ]);
+    for (const r of p || []) prem[String(r.tg_id)] = proPremiumView(r);
+    for (const r of l || []) seen[String(r.tg_id)] = r;
+  }
+  return J({
+    total,
+    page,
+    page_size: PRO_PAGE,
+    rows: (rows || []).map((r) => {
+      const id = String(r.telegram_user_id);
+      return {
+        ...proMemberView(r),
+        premium: prem[id] ? prem[id].kind : "none",
+        last_seen_at: seen[id]?.last_seen_at || null,
+        bot_blocked: !!seen[id]?.blocked,
+        banned: !!(ban && ban[id]),
+      };
+    }),
+  });
+}
+
+async function proUserDetailData(env, id, { forExport = false } = {}) {
+  const member = await dbGetUserAdmin(env, id).catch(() => null);
+  if (!member) return null;
+  const link = await proLinkOf(env, id);
+  const uid = link && PRO_UUID.test(String(link.user_id || "")) ? String(link.user_id) : null;
+  const since = proDaysAgo(13);
+  const kv = (await kvGetMany(env, [PRO_OVR_KEY, PRO_ULIM_KEY, PRO_BAN_KEY, `gfx:${id}`, `graphics:${id}`]).catch(() => ({}))) || {};
+  const flags = proParse(kv[PRO_OVR_KEY], {});
+  const ulim = proParse(kv[PRO_ULIM_KEY], {});
+  const ban = proParse(kv[PRO_BAN_KEY], {});
+  const lim = forExport ? 1000 : 20;
+  const [prem, pays, medals, coach, feedback, audit, botCounters, user, sessions, lstate, exams, attemptsN, correctN, reports, appCounters, learnSql] = await Promise.all([
+    proTry(dbRequest(env, `casper_premium?tg_id=eq.${encodeURIComponent(id)}&select=*`)),
+    proTry(dbRequest(env, `casper_star_payments?tg_id=eq.${encodeURIComponent(id)}&select=charge_id,amount,currency,days,created_at,refunded_at,refunded_by&order=created_at.desc&limit=50`)),
+    proTry(dbRpc(env, "caspier_member_medals", { p: { tg_id: id } })),
+    proTry(dbRequest(env, `coach_profiles?tg_id=eq.${encodeURIComponent(id)}&select=enabled,onboarded,stopped,admin_blocked,paused_until,profile,last_sent_at,last_engaged_at,next_at`)),
+    proTry(dbRequest(env, `casper_feedback?telegram_user_id=eq.${encodeURIComponent(id)}&select=id,text,created_at&order=created_at.desc&limit=${lim}`)),
+    proTry(dbRequest(env, `casper_audit_log?target_id=eq.${encodeURIComponent(id)}&select=id,admin_email,action,details,created_at&order=id.desc&limit=${forExport ? 200 : 30}`)),
+    proTry(dbRequest(env, `rate_counters?key=like.ai:bot:*:${encodeURIComponent(id)}:d*&select=key,n,updated_at&order=updated_at.desc&limit=200`)),
+    uid ? proTry(dbRequest(env, `users?id=eq.${uid}&select=id,phone_mask,created_at,last_login_at`)) : null,
+    uid ? proTry(dbRequest(env, `sessions?user_id=eq.${uid}&select=id,device,created_at,last_seen_at,expires_at,revoked_at&order=last_seen_at.desc&limit=${lim}`)) : null,
+    uid ? proTry(dbRequest(env, `learn_state?user_id=eq.${uid}&select=version,data,updated_at`)) : null,
+    uid ? proTry(dbRequest(env, `learn_exams?user_id=eq.${uid}&select=id,subject,started_at,submitted_at,score_pct,duration_sec&order=started_at.desc&limit=${lim}`)) : null,
+    uid ? proTry(dbCount(env, "learn_attempts", `user_id=eq.${uid}`)) : null,
+    uid ? proTry(dbCount(env, "learn_attempts", `user_id=eq.${uid}&correct=is.true`)) : null,
+    uid ? proTry(dbRequest(env, `learn_reports?user_id=eq.${uid}&select=id,question_id,reason,note,status,created_at&order=created_at.desc&limit=${lim}`)) : null,
+    uid ? proTry(dbRequest(env, `rate_counters?key=like.ai:*:${uid}:d*&select=key,n,updated_at&order=updated_at.desc&limit=200`)) : null,
+    uid ? proTry(dbRpc(env, "admin_pro_user_learning", { p: { user_id: uid, since } })) : null,
+  ]);
+
+  // AI usage per day and feature (Tehran days)
+  const usage = {};
+  for (const r of [...(botCounters || []), ...(appCounters || [])]) {
+    const k = proParseAiKey(r.key);
+    if (!k || !k.feature || k.feature === "all" || k.feature === "guest") continue;
+    if (!usage[k.day]) usage[k.day] = { chat: 0, voice: 0, photo: 0, tts: 0 };
+    usage[k.day][k.feature] = (usage[k.day][k.feature] || 0) + (Number(r.n) || 0);
+  }
+  const today = proDay();
+  const p = proPremiumView(prem && prem[0]);
+  const L = proEffectiveLimits(env, flags);
+  const u = ulim && ulim[id] && typeof ulim[id] === "object" ? ulim[id] : {};
+  const limits = {
+    chat: { base: p.active ? L.chat_premium : L.chat, override: Number.isInteger(u.chat) ? u.chat : null },
+    voice: { base: p.active ? L.voice_premium : L.voice, override: Number.isInteger(u.voice) ? u.voice : null },
+    tts: { base: p.active ? L.tts_premium : L.tts, override: Number.isInteger(u.tts) ? u.tts : null },
+  };
+
+  // learning summary: mastery / streak from the learner model (shape is the platform's; only numbers are passed on)
+  const ls = lstate && lstate[0] ? lstate[0] : null;
+  const learn = proLearnSummary(ls && ls.data);
+  // graphics level (feature-detected: written by the app / bot when that feature ships)
+  const gfx =
+    proParse(kv[`gfx:${id}`], null) ??
+    proParse(kv[`graphics:${id}`], null) ??
+    (link && link.state && (link.state.gfx ?? link.state.graphics)) ??
+    (ls && ls.data && (ls.data.graphics ?? ls.data.gfx ?? (ls.data.settings && (ls.data.settings.graphics ?? ls.data.settings.gfx)))) ??
+    null;
+
+  const pays2 = pays || [];
+  return {
+    member: proMemberView(member, true),
+    link: link
+      ? { linked: !!uid, platform_user: uid ? uid.slice(0, 8) : null, tg_username: link.tg_username || null, language: link.language || null, bot_blocked: !!link.blocked, created_at: link.created_at, last_seen_at: link.last_seen_at }
+      : null,
+    platform: user && user[0] ? { created_at: user[0].created_at, last_login_at: user[0].last_login_at, phone_mask: user[0].phone_mask || null } : null,
+    premium: p,
+    payments: pays2.map((x) => ({ charge_id: x.charge_id, amount: x.amount, days: x.days, created_at: x.created_at, refunded_at: x.refunded_at, refunded_by: x.refunded_by })),
+    stars_paid: pays2.filter((x) => !x.refunded_at).reduce((n, x) => n + (Number(x.amount) || 0), 0),
+    medals: medals && typeof medals === "object" ? medals : null,
+    ai: { today: usage[today] || { chat: 0, voice: 0, photo: 0, tts: 0 }, by_day: usage, limits },
+    learning: {
+      attempts: attemptsN,
+      correct: correctN,
+      accuracy: attemptsN ? Math.round(((correctN || 0) / attemptsN) * 100) : null,
+      summary: learn,
+      by_subject: learnSql && learnSql.by_subject ? learnSql.by_subject : null,
+      daily: learnSql && learnSql.daily ? learnSql.daily : null,
+      updated_at: ls ? ls.updated_at : null,
+    },
+    exams: (exams || []).map((e) => ({ id: String(e.id).slice(0, 8), subject: e.subject, started_at: e.started_at, submitted_at: e.submitted_at, score_pct: e.score_pct, duration_sec: e.duration_sec })),
+    coach: coach && coach[0] ? coach[0] : null,
+    feedback: feedback || [],
+    reports: reports || [],
+    sessions: (sessions || []).map((s) => ({ id: String(s.id).slice(0, 8), device: s.device || "", created_at: s.created_at, last_seen_at: s.last_seen_at, expires_at: s.expires_at, revoked: !!s.revoked_at, active: !s.revoked_at && Date.parse(s.expires_at) > Date.now() })),
+    graphics: gfx,
+    ban: ban && ban[id] ? { reason: ban[id].reason || "", at: ban[id].at || null, by: ban[id].by || null } : null,
+    audit: audit || [],
+    _uid: uid,
+  };
+}
+
+function proLearnSummary(data) {
+  if (!data || typeof data !== "object") return null;
+  const out = {};
+  const num = (v) => (typeof v === "number" && Number.isFinite(v) ? v : null);
+  for (const k of ["streak", "bestStreak", "xp", "level", "studyMinutes", "minutes", "answered", "correct", "goal"]) {
+    if (num(data[k]) !== null) out[k] = data[k];
+  }
+  const m = data.mastery || data.topics || null;
+  if (m && typeof m === "object") {
+    const list = [];
+    for (const [topic, v] of Object.entries(m).slice(0, 80)) {
+      const val = typeof v === "number" ? v : v && typeof v === "object" ? num(v.mastery) ?? num(v.p) ?? num(v.score) : null;
+      if (val !== null) list.push({ topic: String(topic).slice(0, 40), mastery: Math.round((val > 1 ? val : val * 100) * 10) / 10 });
+    }
+    list.sort((a, b) => a.mastery - b.mastery);
+    out.mastery = list.slice(0, 40);
+  }
+  return Object.keys(out).length ? out : null;
+}
+
+async function proUserDetail({ env, params }) {
+  const d = await proUserDetailData(env, params[0]);
+  if (!d) return jsonErr("کاربر پیدا نشد.", 404);
+  delete d._uid;
+  return J({ ok: true, ...d });
+}
+
+async function proUserExport({ env, params, admin }) {
+  const d = await proUserDetailData(env, params[0], { forExport: true });
+  if (!d) return jsonErr("کاربر پیدا نشد.", 404);
+  const uid = d._uid;
+  delete d._uid;
+  let attempts = null;
+  if (uid) attempts = await proTry(dbRequest(env, `learn_attempts?user_id=eq.${uid}&select=subject,topic,concept,mode,picked,correct,elapsed_ms,created_at&order=created_at.desc&limit=2000`));
+  const body = JSON.stringify({ exported_at: new Date().toISOString(), exported_by_role: admin.role, user: d, learn_attempts: attempts }, null, 2);
+  return new Response(body, {
+    status: 200,
+    headers: {
+      "Content-Type": "application/json; charset=utf-8",
+      "Content-Disposition": `attachment; filename="caspier-user-${params[0]}.json"`,
+      "Cache-Control": "no-store",
+    },
+  });
+}
+
+async function proRequireMember(env, id) {
+  const rows = await dbRequest(env, `casper_members?telegram_user_id=eq.${encodeURIComponent(id)}&select=telegram_user_id,first_name,app_access_granted,session_version,admitted_at`);
+  return rows && rows[0] ? rows[0] : null;
+}
+async function proRevokeSessions(env, id) {
+  const link = await proLinkOf(env, id);
+  const uid = link && PRO_UUID.test(String(link.user_id || "")) ? String(link.user_id) : null;
+  let revoked = 0;
+  if (uid) {
+    const rows = await proTry(
+      dbRequest(env, `sessions?user_id=eq.${uid}&revoked_at=is.null`, {
+        method: "PATCH",
+        headers: { Prefer: "return=representation" },
+        body: JSON.stringify({ revoked_at: new Date().toISOString() }),
+      })
+    );
+    revoked = Array.isArray(rows) ? rows.length : 0;
+  }
+  return { uid, revoked };
+}
+
+async function proUserAccess({ request, env, params }) {
+  const id = params[0];
+  const { d, err } = await proBody(request, 1024);
+  if (err) return err;
+  if (typeof d.grant !== "boolean") return jsonErr("مقدار grant باید true یا false باشه.", 400);
+  const m = await proRequireMember(env, id);
+  if (!m) return jsonErr("کاربر پیدا نشد.", 404);
+  const patch = { app_access_granted: d.grant, updated_at: new Date().toISOString() };
+  if (d.grant && !m.admitted_at) patch.admitted_at = new Date().toISOString();
+  if (!d.grant) patch.session_version = Number(m.session_version || 1) + 1;
+  await dbPatchUserAdmin(env, id, patch);
+  let revoked = 0;
+  if (!d.grant) revoked = (await proRevokeSessions(env, id)).revoked;
+  const res = J({ ok: true, app_access_granted: d.grant, sessions_revoked: revoked });
+  proDetails.set(res, { grant: d.grant });
+  return res;
+}
+
+async function proUserPremium({ request, env, params }) {
+  const id = params[0];
+  const { d, err } = await proBody(request, 1024);
+  if (err) return err;
+  const action = d.action;
+  if (!["grant", "extend", "revoke"].includes(action)) return jsonErr("کار نامعتبره (grant / extend / revoke).", 400);
+  const days = action === "revoke" ? 0 : proStrictInt(d.days, 1, 366);
+  if (days === null) return jsonErr("تعداد روز باید بین ۱ تا ۳۶۶ باشه.", 400);
+  if (!(await proRequireMember(env, id))) return jsonErr("کاربر پیدا نشد.", 404);
+  const cur = (await dbRequest(env, `casper_premium?tg_id=eq.${encodeURIComponent(id)}&select=*`).catch((e) => {
+    if (proMissing(e)) throw Object.assign(new Error("جدول پرمیوم هنوز ساخته نشده (اسکریپت پلتفرم رو اجرا کن)."), { status: 409 });
+    throw e;
+  })) || [];
+  const now = Date.now();
+  const nowIso = new Date(now).toISOString();
+  let row;
+  if (action === "revoke") {
+    row = { tg_id: id, premium_until: nowIso, updated_at: nowIso };
+    if (cur[0] && cur[0].trial_until && Date.parse(cur[0].trial_until) > now) row.trial_until = nowIso;
+  } else {
+    const base = cur[0] && cur[0].premium_until && Date.parse(cur[0].premium_until) > now ? Date.parse(cur[0].premium_until) : now;
+    row = { tg_id: id, premium_until: new Date(base + days * 86400_000).toISOString(), updated_at: nowIso };
+  }
+  const out = await dbRequest(env, "casper_premium?on_conflict=tg_id", {
+    method: "POST",
+    headers: { Prefer: "resolution=merge-duplicates,return=representation" },
+    body: JSON.stringify(row),
+  });
+  const res = J({ ok: true, premium: proPremiumView(Array.isArray(out) ? out[0] : row), note: "ربات تا چند دقیقه وضعیت تازه رو می‌بینه." });
+  proDetails.set(res, { action, days });
+  return res;
+}
+
+async function proUserQuotaReset({ env, params }) {
+  const id = params[0];
+  if (!(await proRequireMember(env, id))) return jsonErr("کاربر پیدا نشد.", 404);
+  const day = proDay();
+  const link = await proLinkOf(env, id);
+  const uid = link && PRO_UUID.test(String(link.user_id || "")) ? String(link.user_id) : null;
+  const keys = [`ai:bot:chat:${id}:d${day}`, `ai:bot:voice:${id}:d${day}`];
+  if (uid) for (const p of ["u", "v", "tts", "p"]) keys.push(`ai:${p}:${uid}:d${day}`);
+  const del = await proTry(
+    dbRequest(env, `rate_counters?key=in.(${proQuoteIn(keys)})`, { method: "DELETE", headers: { Prefer: "return=representation" } })
+  );
+  const res = J({ ok: true, cleared: Array.isArray(del) ? del.length : 0, day });
+  proDetails.set(res, { day });
+  return res;
+}
+
+async function proKvMapUpdate(env, key, fn, cap = 5000) {
+  const cur = await proKvJson(env, key, {});
+  const map = cur && typeof cur === "object" && !Array.isArray(cur) ? cur : {};
+  fn(map);
+  const keys = Object.keys(map);
+  if (keys.length > cap) return { error: "فهرست خیلی بزرگ شده؛ اول چندتا رو پاک کن." };
+  await kvSet(env, key, JSON.stringify(map));
+  return { map };
+}
+
+async function proUserLimits({ request, env, params }) {
+  const id = params[0];
+  const { d, err } = await proBody(request, 1024);
+  if (err) return err;
+  const next = {};
+  for (const k of ["chat", "voice", "tts"]) {
+    if (!(k in d) || d[k] === null || d[k] === "") continue;
+    const v = proStrictInt(d[k], 0, k === "chat" ? 5000 : 500);
+    if (v === null) return jsonErr(`مقدار ${k} نامعتبره.`, 400);
+    next[k] = v;
+  }
+  if (!(await proRequireMember(env, id))) return jsonErr("کاربر پیدا نشد.", 404);
+  const r = await proKvMapUpdate(env, PRO_ULIM_KEY, (map) => {
+    if (Object.keys(next).length) map[id] = { ...next, at: new Date().toISOString() };
+    else delete map[id];
+  });
+  if (r.error) return jsonErr(r.error, 409);
+  const res = J({ ok: true, limits: Object.keys(next).length ? next : null });
+  proDetails.set(res, { limits: next });
+  return res;
+}
+
+async function proUserBan({ request, env, params, admin }) {
+  const id = params[0];
+  const { d, err } = await proBody(request, 2048);
+  if (err) return err;
+  if (typeof d.ban !== "boolean") return jsonErr("مقدار ban باید true یا false باشه.", 400);
+  const reason = proSafeText(d.reason, 200);
+  if (d.ban && reason.length < 3) return jsonErr("دلیل مسدودسازی رو بنویس (حداقل ۳ نویسه).", 400);
+  if (d.ban && (await proRoleOf(env, id))) return jsonErr("اعضای تیم مدیریت رو نمی‌شه مسدود کرد.", 409);
+  const m = await proRequireMember(env, id);
+  if (!m) return jsonErr("کاربر پیدا نشد.", 404);
+  let prev = null;
+  const r = await proKvMapUpdate(env, PRO_BAN_KEY, (map) => {
+    prev = map[id] || null;
+    if (d.ban) map[id] = { reason, at: new Date().toISOString(), by: `tg:${admin.id}`, had_access: prev ? !!prev.had_access : !!m.app_access_granted };
+    else delete map[id];
+  });
+  if (r.error) return jsonErr(r.error, 409);
+  let revoked = 0;
+  if (d.ban) {
+    await dbPatchUserAdmin(env, id, { app_access_granted: false, session_version: Number(m.session_version || 1) + 1, updated_at: new Date().toISOString() });
+    revoked = (await proRevokeSessions(env, id)).revoked;
+  } else if (prev && prev.had_access) {
+    await dbPatchUserAdmin(env, id, { app_access_granted: true, updated_at: new Date().toISOString() });
+  }
+  const res = J({ ok: true, banned: d.ban, sessions_revoked: revoked, access_restored: !d.ban && !!(prev && prev.had_access) });
+  proDetails.set(res, { ban: d.ban, reason });
+  return res;
+}
+
+async function proUserMessage({ request, env, params, admin, ctx }) {
+  return apiUserMessage(request, env, params[0], admin, ctx);
+}
+
+async function proUserLogout({ env, params }) {
+  const id = params[0];
+  const m = await proRequireMember(env, id);
+  if (!m) return jsonErr("کاربر پیدا نشد.", 404);
+  await dbPatchUserAdmin(env, id, { session_version: Number(m.session_version || 1) + 1, updated_at: new Date().toISOString() });
+  const { revoked } = await proRevokeSessions(env, id);
+  const res = J({ ok: true, sessions_revoked: revoked });
+  proDetails.set(res, { revoked });
+  return res;
+}
+
+async function proUserDelete({ request, env, params, admin }) {
+  const id = params[0];
+  const { d, err } = await proBody(request, 1024);
+  if (err) return err;
+  if (String(d.confirm_id || "") !== id || d.confirm !== "حذف") return jsonErr("برای حذف، شناسهٔ کاربر و کلمهٔ «حذف» رو دقیق وارد کن.", 400);
+  if (await proRoleOf(env, id)) return jsonErr("حساب اعضای تیم مدیریت از اینجا حذف نمی‌شه.", 409);
+  if (!(await proRequireMember(env, id))) return jsonErr("کاربر پیدا نشد.", 404);
+  const link = await proLinkOf(env, id);
+  const uid = link && PRO_UUID.test(String(link.user_id || "")) ? String(link.user_id) : null;
+  const erased = await apiUserErase(env, id, admin);
+  if (erased.status >= 400) return erased;
+  const extra = await Promise.all([
+    proTry(dbRequest(env, `coach_profiles?tg_id=eq.${encodeURIComponent(id)}`, { method: "DELETE" })),
+    uid ? proTry(dbRpc(env, "account_delete", { p: { user_id: uid } })) : null,
+    proKvMapUpdate(env, PRO_ULIM_KEY, (map) => delete map[id]).catch(() => null),
+  ]);
+  const res = J({ ok: true, platform_deleted: !!(uid && extra[1]) });
+  proDetails.set(res, { platform: !!uid });
+  return res;
+}
+
+// ------------------------------------------------------------------ usage & costs
+const PRO_LIMIT_HINTS = [
+  [/^ip:otpreq:/, 20, "درخواست کد ورود (آی‌پی)"],
+  [/^ip:otpver:/, 60, "بررسی کد ورود (آی‌پی)"],
+  [/^ph:otpver:/, 30, "بررسی کد ورود (شماره)"],
+  [/^ip:ai:/, 30, "هوش کاسپیر (آی‌پی)"],
+  [/^ip:tgstart:/, 12, "ورود تلگرامی (آی‌پی)"],
+  [/^ip:tgpoll:/, 400, "انتظار ورود تلگرامی (آی‌پی)"],
+  [/^ip:tgweb:/, 40, "ورود از مینی‌اپ (آی‌پی)"],
+  [/^ip:setup:/, 8, "صفحهٔ راه‌اندازی (آی‌پی)"],
+  [/^tg:poll:/, 260, "انتظار ورود تلگرامی"],
+  [/^tg:\d/, 30, "پیام ربات به پلتفرم"],
+  [/^learn:q:/, 150, "گرفتن سؤال"],
+  [/^learn:a:/, 200, "ثبت جواب"],
+  [/^learn:exam:/, 40, "ساخت آزمون"],
+  [/^learn:examsub:/, 60, "ثبت آزمون"],
+  [/^learn:search:/, 60, "جست‌وجوی درس"],
+  [/^learn:report:/, 30, "گزارش اشتباه"],
+  [/^stars:inv:/, 10, "ساخت صورتحساب ستاره"],
+  [/^sync:/, 20, "همگام‌سازی"],
+  [/^panel:/, 30, "پنل"],
+  [/^cerr:ip:/, 30, "گزارش خطای برنامه (آی‌پی)"],
+];
+function proLimitHint(key) {
+  for (const [re, max, label] of PRO_LIMIT_HINTS) if (re.test(key)) return { max, label };
+  return null;
+}
+function proMaskKey(key) {
+  // hashes / uuids are cut short; Telegram ids stay (they are not secret, admins see them anyway)
+  return String(key).replace(/[0-9a-f]{20,}/gi, (h) => h.slice(0, 6) + "…").replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f-]{23,}/gi, (u) => u.slice(0, 8) + "…");
+}
+
+async function proUsage({ env, url }) {
+  const days = proStrictInt(url.searchParams.get("days") || "7", 1, 30);
+  if (days === null) return jsonErr("بازهٔ روز نامعتبره.", 400);
+  const today = proDay();
+  const since = proDaysAgo(days - 1);
+  const flags = await proKvJson(env, PRO_OVR_KEY, {});
+  const L = proEffectiveLimits(env, flags);
+  const [usageRows, todayCounters, recent] = await Promise.all([
+    proTry(dbRequest(env, `infra_usage?day=gte.${since}&select=day,metric,n&order=day.asc&limit=3000`)),
+    proTry(dbRequest(env, `rate_counters?key=like.ai:*:d${today}&select=key,n&order=n.desc&limit=1000`)),
+    proTry(dbRequest(env, `rate_counters?updated_at=gte.${encodeURIComponent(proIsoAgo(3600_000))}&key=not.like.ai:*&select=key,n,updated_at&order=n.desc&limit=60`)),
+  ]);
+  // per-feature today + top users
+  const feature = { chat: 0, voice: 0, photo: 0, tts: 0, guest: 0 };
+  const perUser = {};
+  let all = null;
+  for (const r of todayCounters || []) {
+    const k = proParseAiKey(r.key);
+    if (!k) continue;
+    const n = Number(r.n) || 0;
+    if (k.feature === "all") {
+      all = n;
+      continue;
+    }
+    feature[k.feature] = (feature[k.feature] || 0) + n;
+    const who = k.tg ? `tg:${k.tg}` : k.uid ? `u:${k.uid}` : null;
+    if (!who) continue;
+    if (!perUser[who]) perUser[who] = { chat: 0, voice: 0, photo: 0, tts: 0, total: 0 };
+    perUser[who][k.feature] = (perUser[who][k.feature] || 0) + n;
+    perUser[who].total += n;
+  }
+  const top = Object.entries(perUser)
+    .sort((a, b) => b[1].total - a[1].total)
+    .slice(0, 20);
+  const uuids = top.map(([w]) => w).filter((w) => w.startsWith("u:")).map((w) => w.slice(2));
+  const links = uuids.length ? (await proTry(dbRequest(env, `tg_links?user_id=in.(${uuids.join(",")})&select=tg_id,user_id`))) || [] : [];
+  const tgOf = {};
+  for (const l of links) tgOf[String(l.user_id).toLowerCase()] = String(l.tg_id);
+  const tgIds = [...new Set(top.map(([w]) => (w.startsWith("tg:") ? w.slice(3) : tgOf[w.slice(2)])).filter(Boolean))];
+  const names = tgIds.length ? (await proTry(dbRequest(env, `casper_members?telegram_user_id=in.(${tgIds.join(",")})&select=telegram_user_id,first_name,username`))) || [] : [];
+  const nameOf = {};
+  for (const n of names) nameOf[String(n.telegram_user_id)] = n;
+  const topUsers = top.map(([w, v]) => {
+    const tg = w.startsWith("tg:") ? w.slice(3) : tgOf[w.slice(2)] || null;
+    return { tg_id: tg, name: tg && nameOf[tg] ? nameOf[tg].first_name || nameOf[tg].username || null : null, ...v };
+  });
+
+  // series by metric family
+  const series = {};
+  const metricsToday = {};
+  for (const r of usageRows || []) {
+    const fam = String(r.metric).split(".")[1] || r.metric;
+    if (!series[fam]) series[fam] = {};
+    series[fam][r.day] = (series[fam][r.day] || 0) + (Number(r.n) || 0);
+    if (r.day === today) metricsToday[r.metric] = Number(r.n) || 0;
+  }
+  const sum = (re) => Object.entries(metricsToday).reduce((n, [k, v]) => (re.test(k) ? n + v : n), 0);
+  const reqCap = proStrictInt(String(env.INFRA_REQUESTS_DAILY || "100000"), 100, 100_000_000) || 100_000;
+  const warnPct = proStrictInt(String(env.INFRA_WARN_PCT || "80"), 10, 99) || 80;
+  const degradePct = proStrictInt(String(env.INFRA_DEGRADE_PCT || "95"), 20, 100) || 95;
+  const aiUsed = sum(/\.ai$/);
+  const reqUsed = sum(/\.req$/);
+  const ratio = { ai: L.guard_ai ? aiUsed / L.guard_ai : 0, requests: reqCap ? reqUsed / reqCap : 0 };
+  const guard = {
+    ai: { used: aiUsed, cap: L.guard_ai, pct: Math.round(ratio.ai * 1000) / 10, state: ratio.ai >= degradePct / 100 ? "degrade" : ratio.ai >= warnPct / 100 ? "warn" : "ok" },
+    requests: { used: reqUsed, cap: reqCap, pct: Math.round(ratio.requests * 1000) / 10, state: ratio.requests >= degradePct / 100 ? "degrade" : ratio.requests >= warnPct / 100 ? "warn" : "ok" },
+    ai_global: { used: all, cap: L.global },
+    warn_pct: warnPct,
+    degrade_pct: degradePct,
+  };
+  const hits = (recent || []).map((r) => {
+    const h = proLimitHint(r.key);
+    return { key: proMaskKey(r.key), n: Number(r.n) || 0, label: h ? h.label : null, max: h ? h.max : null, at_limit: !!(h && Number(r.n) >= h.max), ip: /^ip:|^cerr:ip:/.test(r.key), at: r.updated_at };
+  });
+  return J({
+    ok: true,
+    day: today,
+    days: proDayList(since, today),
+    missing: [...(usageRows ? [] : ["infra_sql"]), ...(todayCounters ? [] : ["rate_counters"])],
+    feature_today: feature,
+    ai_all_today: all,
+    top_users: topUsers,
+    series,
+    metrics_today: metricsToday,
+    guard,
+    limits: L,
+    rate_hits: hits,
+    ip_blocks: hits.filter((h) => h.ip && h.at_limit),
+  });
+}
+
+async function proFlagsGet({ env }) {
+  const flags = await proKvJson(env, PRO_OVR_KEY, {});
+  const settings = await proTry(dbRpc(env, "settings_all", { p: {} }));
+  const list = Object.entries(PRO_FLAGS).map(([key, f]) => ({
+    key,
+    label: f.label,
+    kind: f.kind,
+    min: f.min ?? null,
+    max: f.max ?? null,
+    values: f.values || null,
+    override: flags && flags[key] != null ? String(flags[key]) : null,
+    env: env[key] != null && env[key] !== "" ? String(env[key]) : null,
+    default: String(f.def),
+  }));
+  return J({
+    ok: true,
+    flags: list,
+    platform: settings && typeof settings === "object" ? { ai_enabled: settings.ai_enabled !== false, ai_user_daily: Number.isInteger(settings.ai_user_daily) ? settings.ai_user_daily : null, access_mode: settings.access_mode || null } : null,
+  });
+}
+
+async function proFlagsSet({ request, env, admin }) {
+  const { d, err } = await proBody(request, 4096);
+  if (err) return err;
+  const set = d.set && typeof d.set === "object" && !Array.isArray(d.set) ? d.set : {};
+  const changes = {};
+  for (const [key, raw] of Object.entries(set)) {
+    const f = PRO_FLAGS[key];
+    if (!f) return jsonErr(`کلید ${String(key).slice(0, 40)} مجاز نیست.`, 400);
+    if (raw === null || raw === "") {
+      changes[key] = null;
+      continue;
+    }
+    if (f.kind === "int") {
+      const v = proStrictInt(raw, f.min, f.max);
+      if (v === null) return jsonErr(`مقدار ${key} باید بین ${f.min} و ${f.max} باشه.`, 400);
+      changes[key] = String(v);
+    } else {
+      if (!f.values.includes(String(raw))) return jsonErr(`مقدار ${key} نامعتبره.`, 400);
+      changes[key] = String(raw);
+    }
+  }
+  let platform = null;
+  if (d.platform && typeof d.platform === "object") {
+    const p = d.platform;
+    if ("ai_enabled" in p) {
+      if (typeof p.ai_enabled !== "boolean") return jsonErr("ai_enabled باید true یا false باشه.", 400);
+      platform = { ...(platform || {}), ai_enabled: p.ai_enabled };
+    }
+    if ("ai_user_daily" in p) {
+      if (p.ai_user_daily !== null && proStrictInt(p.ai_user_daily, 0, 5000) === null) return jsonErr("ai_user_daily باید بین ۰ تا ۵۰۰۰ باشه.", 400);
+      platform = { ...(platform || {}), ai_user_daily: p.ai_user_daily === null ? null : proStrictInt(p.ai_user_daily, 0, 5000) };
+    }
+  }
+  if (!Object.keys(changes).length && !platform) return jsonErr("چیزی برای تغییر نفرستادی.", 400);
+  if (Object.keys(changes).length) {
+    const cur = await proKvJson(env, PRO_OVR_KEY, {});
+    const next = cur && typeof cur === "object" && !Array.isArray(cur) ? { ...cur } : {};
+    for (const [k, v] of Object.entries(changes)) {
+      if (v === null) delete next[k];
+      else next[k] = v;
+    }
+    for (const k of Object.keys(next)) if (!PRO_FLAGS[k]) delete next[k];
+    await kvSet(env, PRO_OVR_KEY, JSON.stringify(next));
+  }
+  const platformErrors = [];
+  if (platform) {
+    for (const [key, value] of Object.entries(platform)) {
+      try {
+        await dbRpc(env, "setting_set", { p: { key, value, by: `tg:${admin.id}` } });
+      } catch {
+        platformErrors.push(key);
+      }
+    }
+  }
+  const res = J({ ok: true, changed: changes, platform, platform_errors: platformErrors });
+  proDetails.set(res, { changed: changes, platform });
+  return res;
+}
+
+// ------------------------------------------------------------------ content
+async function proQuestions({ env, url }) {
+  const page = proStrictInt(url.searchParams.get("page") || "0", 0, 10000);
+  if (page === null) return jsonErr("شمارهٔ صفحه نامعتبره.", 400);
+  const subject = url.searchParams.get("subject") || "";
+  const status = url.searchParams.get("status") || "";
+  if (subject && !PRO_SUBJECT.test(subject)) return jsonErr("درس نامعتبره.", 400);
+  if (status && !["active", "flagged", "retired"].includes(status)) return jsonErr("وضعیت نامعتبره.", 400);
+  const parts = [];
+  if (subject) parts.push(`subject=eq.${subject}`);
+  if (status) parts.push(`status=eq.${status}`);
+  const q = proSafeText(url.searchParams.get("q"), 60).replace(/[*(),"\\]/g, " ").trim();
+  if (q) parts.push(`stem=ilike.${encodeURIComponent(`*${q}*`)}`);
+  const filter = parts.join("&");
+  const cols = "id,subject,topic_id,topic,concept,difficulty,stem,options,correct_index,explanation,source,validated,served_count,answered_count,correct_count,created_at";
+  let rows;
+  let total;
+  try {
+    [total, rows] = await Promise.all([
+      dbCount(env, "learn_questions", filter).catch(() => null),
+      dbRequest(env, `learn_questions?${filter ? filter + "&" : ""}select=${cols},status,report_count&order=created_at.desc&limit=${PRO_PAGE}&offset=${page * PRO_PAGE}`),
+    ]);
+  } catch (e) {
+    if (e?.missingTable) return J({ ok: true, installed: false, rows: [], total: 0 });
+    if (!e?.missingColumn || status) throw e;
+    rows = await dbRequest(env, `learn_questions?${filter ? filter + "&" : ""}select=${cols}&order=created_at.desc&limit=${PRO_PAGE}&offset=${page * PRO_PAGE}`);
+  }
+  return J({ ok: true, installed: true, total, page, page_size: PRO_PAGE, rows: rows || [] });
+}
+
+async function proQuestionEdit({ request, env, params, admin }) {
+  const qid = params[0];
+  const { d, err } = await proBody(request, 16384);
+  if (err) return err;
+  const patch = {};
+  if ("stem" in d) {
+    const s = proSafeText(d.stem, 700);
+    if (s.length < 8) return jsonErr("صورت سؤال باید بین ۸ تا ۷۰۰ نویسه باشه.", 400);
+    patch.stem = s;
+  }
+  if ("options" in d) {
+    if (!Array.isArray(d.options) || d.options.length !== 4) return jsonErr("دقیقاً ۴ گزینه لازمه.", 400);
+    const opts = d.options.map((o) => proSafeText(o, 300));
+    if (opts.some((o) => !o)) return jsonErr("هیچ گزینه‌ای نباید خالی باشه.", 400);
+    patch.options = opts;
+  }
+  if ("correct_index" in d) {
+    const ci = proStrictInt(d.correct_index, 0, 3);
+    if (ci === null) return jsonErr("گزینهٔ درست باید بین ۰ تا ۳ باشه.", 400);
+    patch.correct_index = ci;
+  }
+  if ("explanation" in d) {
+    const ex = proSafeText(d.explanation, 1600);
+    if (ex.length < 10) return jsonErr("پاسخ تشریحی باید بین ۱۰ تا ۱۶۰۰ نویسه باشه.", 400);
+    patch.explanation = ex;
+  }
+  if ("hidden" in d) {
+    if (typeof d.hidden !== "boolean") return jsonErr("hidden باید true یا false باشه.", 400);
+    patch.validated = !d.hidden;
+    patch.status = d.hidden ? "retired" : "active";
+  }
+  if (!Object.keys(patch).length) return jsonErr("چیزی برای تغییر نفرستادی.", 400);
+  let rows;
+  try {
+    rows = await dbRequest(env, `learn_questions?id=eq.${qid}`, { method: "PATCH", headers: { Prefer: "return=representation" }, body: JSON.stringify(patch) });
+  } catch (e) {
+    if (e?.missingColumn === "status") {
+      delete patch.status;
+      rows = await dbRequest(env, `learn_questions?id=eq.${qid}`, { method: "PATCH", headers: { Prefer: "return=representation" }, body: JSON.stringify(patch) });
+    } else if (e?.status === 400) {
+      return jsonErr("پایگاه داده این تغییر رو قبول نکرد (طول متن یا قالب رو بررسی کن).", 400);
+    } else throw e;
+  }
+  if (!rows || !rows[0]) return jsonErr("سؤال پیدا نشد.", 404);
+  const res = J({ ok: true, question: { id: rows[0].id, status: rows[0].status || null, validated: rows[0].validated } });
+  proDetails.set(res, { fields: Object.keys(patch) });
+  return res;
+}
+
+async function proReports({ env }) {
+  const q = await dbRpc(env, "learn_report_queue", { p: { limit: 30 } }).catch((e) => (proMissing(e) ? null : Promise.reject(e)));
+  if (Array.isArray(q)) return J({ ok: true, installed: true, rows: q });
+  const raw = await proTry(dbRequest(env, "learn_reports?status=eq.open&select=id,question_id,reason,note,via,created_at&order=created_at.asc&limit=100"));
+  if (!raw) return J({ ok: true, installed: false, rows: [] });
+  const byQ = {};
+  for (const r of raw) (byQ[r.question_id] = byQ[r.question_id] || []).push(r);
+  const ids = Object.keys(byQ).slice(0, 30);
+  const qs = ids.length ? (await proTry(dbRequest(env, `learn_questions?id=in.(${ids.join(",")})&select=id,subject,topic,stem,options,correct_index,explanation`))) || [] : [];
+  return J({ ok: true, installed: true, rows: qs.map((x) => ({ question: x, open: byQ[x.id].length, reports: byQ[x.id] })) });
+}
+
+async function proReportResolve({ request, env, params, admin }) {
+  const qid = params[0];
+  const { d, err } = await proBody(request, 8192);
+  if (err) return err;
+  const map = { approve: "keep", keep: "keep", hide: "retire", retire: "retire", fix: "fix" };
+  const action = map[d.action];
+  if (!action) return jsonErr("کار نامعتبره (keep / fix / hide).", 400);
+  const p = { question_id: qid, action, by: `tg:${admin.id}` };
+  if (action === "fix") {
+    const fix = {};
+    if (d.correct_index != null) {
+      const ci = proStrictInt(d.correct_index, 0, 3);
+      if (ci === null) return jsonErr("گزینهٔ درست باید بین ۰ تا ۳ باشه.", 400);
+      fix.correct_index = ci;
+    }
+    if (d.explanation != null) {
+      const ex = proSafeText(d.explanation, 1600);
+      if (ex.length < 10) return jsonErr("پاسخ تشریحی خیلی کوتاهه.", 400);
+      fix.explanation = ex;
+    }
+    if (!Object.keys(fix).length) return jsonErr("برای اصلاح، گزینهٔ درست یا پاسخ تشریحی رو بفرست.", 400);
+    p.fix = fix;
+  }
+  let out;
+  try {
+    out = await dbRpc(env, "learn_report_resolve", { p });
+  } catch (e) {
+    if (!proMissing(e)) throw e;
+    return jsonErr("صف گزارش‌ها هنوز نصب نشده (اسکریپت محتوای درسی رو اجرا کن).", 409);
+  }
+  if (out && out.ok === false) return jsonErr(out.reason === "not_found" ? "سؤال پیدا نشد." : "این تغییر انجام نشد.", out.reason === "not_found" ? 404 : 400);
+  const res = J({ ok: true, result: out || null });
+  proDetails.set(res, { action });
+  return res;
+}
+
+async function proCoverage({ env }) {
+  const [cur, bank, byTopic, gen, newDay] = await Promise.all([
+    proTry(dbRpc(env, "cur_status", { p: {} })),
+    proTry(dbRpc(env, "learn_bank_stats", { p: {} })),
+    proTry(dbRpc(env, "learn_bank_counts", { p: {} })),
+    proTry(dbRequest(env, `rate_counters?key=like.learn:gen:day*&select=key,n,updated_at&order=updated_at.desc&limit=3`)),
+    proTry(dbCount(env, "learn_questions", `created_at=gte.${encodeURIComponent(proIsoAgo(86400_000))}`)),
+  ]);
+  const topic = byTopic && typeof byTopic === "object" ? Object.entries(byTopic).map(([t, n]) => ({ topic_id: t, n: Number(n) || 0 })) : [];
+  topic.sort((a, b) => a.n - b.n);
+  return J({
+    ok: true,
+    curriculum: cur || null,
+    bank: bank || null,
+    thin_topics: topic.slice(0, 25),
+    topics_total: topic.length,
+    topup: { generated_today: gen && gen[0] ? Number(gen[0].n) || 0 : null, last_at: gen && gen[0] ? gen[0].updated_at : null, new_24h: newDay },
+  });
+}
+
+async function proFeedback({ env, url }) {
+  const page = proStrictInt(url.searchParams.get("page") || "0", 0, 5000);
+  if (page === null) return jsonErr("شمارهٔ صفحه نامعتبره.", 400);
+  const rows = await proTry(dbRequest(env, `casper_feedback?select=id,telegram_user_id,text,created_at&order=id.desc&limit=${PRO_PAGE}&offset=${page * PRO_PAGE}`));
+  if (!rows) return J({ ok: true, installed: false, rows: [] });
+  const done = await proKvJson(env, PRO_FB_DONE_KEY, []);
+  const doneSet = new Set(Array.isArray(done) ? done.map(String) : []);
+  const ids = [...new Set(rows.map((r) => String(r.telegram_user_id)))];
+  const names = ids.length ? (await proTry(dbRequest(env, `casper_members?telegram_user_id=in.(${ids.join(",")})&select=telegram_user_id,first_name,username`))) || [] : [];
+  const nameOf = {};
+  for (const n of names) nameOf[String(n.telegram_user_id)] = n.first_name || n.username || null;
+  return J({ ok: true, installed: true, page, rows: rows.map((r) => ({ ...r, telegram_user_id: String(r.telegram_user_id), name: nameOf[String(r.telegram_user_id)] || null, done: doneSet.has(String(r.id)) })) });
+}
+
+async function proFeedbackAction({ request, env, params, admin, ctx }) {
+  const fid = params[0];
+  const { d, err } = await proBody(request, 8192);
+  if (err) return err;
+  if (!["done", "reopen", "reply"].includes(d.action)) return jsonErr("کار نامعتبره (done / reopen / reply).", 400);
+  const row = (await dbRequest(env, `casper_feedback?id=eq.${fid}&select=id,telegram_user_id`))?.[0];
+  if (!row) return jsonErr("بازخورد پیدا نشد.", 404);
+  if (d.action === "reply") {
+    const text = cleanUserText(d.text, 3500);
+    if (!text) return jsonErr("متن جواب خالیه.", 400);
+    const delivery = await deliverMessageNowOrRelay(env, ctx, String(row.telegram_user_id), "admin_user_dm", { text: `💬 جواب تیم کاسپیر به بازخوردت:\n\n${text}` });
+    await proMarkFeedback(env, fid, true);
+    const res = J({ ok: true, delivered_now: !!delivery.delivered_now, blocked: !!delivery.blocked });
+    proDetails.set(res, { action: "reply", delivered: !!delivery.delivered_now });
+    return res;
+  }
+  await proMarkFeedback(env, fid, d.action === "done");
+  const res = J({ ok: true, done: d.action === "done" });
+  proDetails.set(res, { action: d.action });
+  return res;
+}
+async function proMarkFeedback(env, fid, done) {
+  const cur = await proKvJson(env, PRO_FB_DONE_KEY, []);
+  const set = new Set(Array.isArray(cur) ? cur.map(String) : []);
+  if (done) set.add(String(fid));
+  else set.delete(String(fid));
+  await kvSet(env, PRO_FB_DONE_KEY, JSON.stringify([...set].slice(-3000)));
+}
+
+// ------------------------------------------------------------------ payments
+async function proPayments({ env, url }) {
+  const page = proStrictInt(url.searchParams.get("page") || "0", 0, 5000);
+  if (page === null) return jsonErr("شمارهٔ صفحه نامعتبره.", 400);
+  const filter = url.searchParams.get("filter") || "";
+  if (filter && !["refunded", "paid"].includes(filter)) return jsonErr("فیلتر نامعتبره.", 400);
+  const f = filter === "refunded" ? "refunded_at=not.is.null&" : filter === "paid" ? "refunded_at=is.null&" : "";
+  let rows;
+  try {
+    rows = await dbRequest(env, `casper_star_payments?${f}select=charge_id,tg_id,amount,currency,days,created_at,refunded_at,refunded_by&order=created_at.desc&limit=${PRO_PAGE}&offset=${page * PRO_PAGE}`);
+  } catch (e) {
+    if (proMissing(e)) return J({ ok: true, installed: false, rows: [] });
+    throw e;
+  }
+  const [total, sums, mism, pend] = await Promise.all([
+    proTry(dbCount(env, "casper_star_payments", f.replace(/&$/, ""))),
+    proTry(dbRequest(env, "casper_star_payments?select=amount,refunded_at&limit=5000")),
+    proTry(dbRequest(env, "casper_kv?key=like.stars_mismatch:*&select=key,value,updated_at&order=updated_at.desc&limit=30")),
+    proTry(dbRequest(env, "casper_kv?key=like.stars_pending:*&select=key,value,updated_at&order=updated_at.desc&limit=30")),
+  ]);
+  const ids = [...new Set((rows || []).map((r) => String(r.tg_id)).filter((x) => /^\d{1,20}$/.test(x)))];
+  const names = ids.length ? (await proTry(dbRequest(env, `casper_members?telegram_user_id=in.(${ids.join(",")})&select=telegram_user_id,first_name,username`))) || [] : [];
+  const nameOf = {};
+  for (const n of names) nameOf[String(n.telegram_user_id)] = n.first_name || n.username || null;
+  let gross = 0;
+  let refunded = 0;
+  for (const s of sums || []) {
+    if (s.refunded_at) refunded += Number(s.amount) || 0;
+    else gross += Number(s.amount) || 0;
+  }
+  const kvView = (list, kind) =>
+    (list || []).map((r) => {
+      const v = proParse(r.value, {}) || {};
+      return { kind, charge_id: String(r.key).split(":").slice(1).join(":"), tg_id: v.tg_id || null, amount: v.amount || null, reason: v.reason || null, at: v.at || r.updated_at };
+    });
+  return J({
+    ok: true,
+    installed: true,
+    page,
+    total,
+    totals: sums ? { stars_net: gross, stars_refunded: refunded } : null,
+    rows: (rows || []).map((r) => ({ ...r, name: nameOf[String(r.tg_id)] || null })),
+    mismatches: [...kvView(mism, "mismatch"), ...kvView(pend, "pending")],
+  });
+}
+
+async function proRefund({ request, env, params, admin }) {
+  const charge = params[0];
+  const { d, err } = await proBody(request, 1024);
+  if (err) return err;
+  if (d.confirm !== true) return jsonErr("برای بازگشت وجه، تأیید لازمه.", 400);
+  const pay = (await dbRequest(env, `casper_star_payments?charge_id=eq.${encodeURIComponent(charge)}&select=*`))?.[0];
+  if (!pay) return jsonErr("پرداخت پیدا نشد.", 404);
+  if (pay.refunded_at) return jsonErr("این پرداخت قبلاً برگشت خورده.", 409);
+  const r = await telegramRaw(env, "refundStarPayment", { user_id: Number(pay.tg_id), telegram_payment_charge_id: pay.charge_id });
+  const already = /CHARGE_ALREADY_REFUNDED/i.test(r.desc || "");
+  if (!r.ok && !already) return jsonErr(`تلگرام بازگشت رو قبول نکرد: ${String(r.desc || r.code).slice(0, 120)}`, 502);
+  let out = null;
+  try {
+    out = await dbRpc(env, "caspier_premium_refund", { p: { charge_id: pay.charge_id, by: `tg:${admin.id}` } });
+  } catch (e) {
+    if (!proMissing(e)) throw e;
+    await dbRequest(env, `casper_star_payments?charge_id=eq.${encodeURIComponent(charge)}`, {
+      method: "PATCH",
+      headers: { Prefer: "return=minimal" },
+      body: JSON.stringify({ refunded_at: new Date().toISOString(), refunded_by: `tg:${admin.id}` }),
+    });
+  }
+  const res = J({ ok: true, telegram: already ? "already_refunded" : "refunded", premium_until: out && out.premium_until ? out.premium_until : null });
+  proDetails.set(res, { amount: pay.amount, tg_id: String(pay.tg_id) });
+  return res;
+}
+
+// ------------------------------------------------------------------ broadcast segments
+// A broadcast row keeps its legacy columns; the segment lives in casper_kv "bc_seg:<id>" and is honoured by
+// populateTargetsForBroadcast (start now, scheduled start by the cron, and retries).
+function proCleanSegment(raw) {
+  const s = raw && typeof raw === "object" ? raw : {};
+  const kind = String(s.kind || "all");
+  if (!["all", "access", "premium", "inactive", "grade"].includes(kind)) return { error: "گروه مخاطب نامعتبره." };
+  const out = { kind };
+  if (kind === "inactive") {
+    const days = proStrictInt(s.days, 1, 365);
+    if (days === null) return { error: "تعداد روزهای غیرفعال باید بین ۱ تا ۳۶۵ باشه." };
+    out.days = days;
+  }
+  if (kind === "grade") {
+    const grade = s.grade == null || s.grade === "" ? null : proStrictInt(s.grade, 1, 12);
+    const stream = s.stream ? String(s.stream).trim().slice(0, 20) : null;
+    if (grade === null && !stream) return { error: "پایه یا رشته رو انتخاب کن." };
+    if (stream && !/^[a-z_]{2,20}$|^[\u0600-\u06FF\u200c ]{2,20}$/.test(stream)) return { error: "رشته نامعتبره." };
+    out.grade = grade;
+    out.stream = stream;
+  }
+  return { seg: out };
+}
+
+// → [{ telegram_user_id, first_name, lang }]   (banned users and people who blocked the bot are left out)
+async function proSegmentRecipients(env, seg) {
+  const viaSql = await dbRpc(env, "admin_pro_segment", { p: seg }).catch((e) => (proMissing(e) ? null : Promise.reject(e)));
+  let list;
+  if (Array.isArray(viaSql)) {
+    list = viaSql.map((r) => ({ telegram_user_id: String(r.id ?? r.telegram_user_id), first_name: r.first_name || null, lang: r.lang || null }));
+  } else {
+    const base =
+      seg.kind === "all"
+        ? "status=in.(invited,awaiting_contact,awaiting_otp,verified)"
+        : "status=eq.verified" + (seg.kind === "access" || seg.kind === "premium" || seg.kind === "inactive" || seg.kind === "grade" ? "&app_access_granted=is.true" : "");
+    const members = (await dbRequest(env, `casper_members?${base}&select=telegram_user_id,first_name,lang&limit=10000`)) || [];
+    let keep = null;
+    if (seg.kind === "premium") {
+      const nowIso = encodeURIComponent(new Date().toISOString());
+      const rows = (await proTry(dbRequest(env, `casper_premium?or=(premium_until.gt.${nowIso},trial_until.gt.${nowIso})&select=tg_id&limit=10000`))) || [];
+      keep = new Set(rows.map((r) => String(r.tg_id)));
+    } else if (seg.kind === "inactive") {
+      const rows = (await proTry(dbRequest(env, `tg_links?last_seen_at=lt.${encodeURIComponent(proIsoAgo(seg.days * 86400_000))}&select=tg_id&limit=10000`))) || [];
+      keep = new Set(rows.map((r) => String(r.tg_id)));
+    } else if (seg.kind === "grade") {
+      const parts = [];
+      if (seg.grade) parts.push(`profile->>grade=eq.${seg.grade}`);
+      if (seg.stream) parts.push(`profile->>stream=eq.${encodeURIComponent(seg.stream)}`);
+      const rows = (await proTry(dbRequest(env, `coach_profiles?${parts.join("&")}&select=tg_id&limit=10000`))) || [];
+      keep = new Set(rows.map((r) => String(r.tg_id)));
+    }
+    list = members
+      .map((m) => ({ telegram_user_id: String(m.telegram_user_id), first_name: m.first_name || null, lang: m.lang || null }))
+      .filter((m) => !keep || keep.has(m.telegram_user_id));
+  }
+  const ban = await proKvJson(env, PRO_BAN_KEY, {});
+  return list.filter((m) => /^\d{1,20}$/.test(m.telegram_user_id) && !(ban && ban[m.telegram_user_id]));
+}
+
+async function proSegmentFor(env, bid) {
+  const raw = await kvGet(env, `bc_seg:${bid}`).catch(() => null);
+  const s = proParse(raw, null);
+  return s && typeof s === "object" && s.kind ? s : null;
+}
+
+async function proPopulateSegment(env, bc, seg) {
+  const recipients = await proSegmentRecipients(env, seg);
+  for (let i = 0; i < recipients.length; i += 500) {
+    const chunk = recipients.slice(i, i + 500).map((u) => ({ broadcast_id: bc.id, telegram_user_id: u.telegram_user_id, first_name: u.first_name, lang: u.lang, status: "pending" }));
+    await dbRequest(env, "casper_broadcast_targets?on_conflict=broadcast_id,telegram_user_id", {
+      method: "POST",
+      headers: { Prefer: "resolution=ignore-duplicates,return=minimal" },
+      body: JSON.stringify(chunk),
+    });
+  }
+  return recipients.length;
+}
+
+async function proSegmentCount({ env, url }) {
+  let raw;
+  try {
+    raw = JSON.parse(url.searchParams.get("seg") || "{}");
+  } catch {
+    return jsonErr("گروه مخاطب نامعتبره.", 400);
+  }
+  const c = proCleanSegment(raw);
+  if (c.error) return jsonErr(c.error, 400);
+  const list = await proSegmentRecipients(env, c.seg);
+  return J({ ok: true, total: list.length, segment: c.seg });
+}
+
+async function proBroadcasts({ env }) {
+  const res = await apiBroadcastsList(env);
+  const body = await res.json().catch(() => ({ rows: [] }));
+  const rows = Array.isArray(body.rows) ? body.rows : [];
+  const segs = rows.length ? (await kvGetMany(env, rows.map((r) => `bc_seg:${r.id}`)).catch(() => ({}))) || {} : {};
+  return J({ ok: true, rows: rows.map((r) => ({ ...r, segment: proParse(segs[`bc_seg:${r.id}`], null) })) });
+}
+
+async function proBroadcastCreate({ request, env, admin }) {
+  const { d, err } = await proBody(request, 32768);
+  if (err) return err;
+  const c = proCleanSegment(d.segment);
+  if (c.error) return jsonErr(c.error, 400);
+  if (d.scheduled_at != null && d.scheduled_at !== "") {
+    const t = Date.parse(d.scheduled_at);
+    if (!Number.isFinite(t)) return jsonErr("زمان ارسال نامعتبره.", 400);
+    if (t < Date.now() - 60_000) return jsonErr("زمان ارسال گذشته؛ یه زمان آینده انتخاب کن.", 400);
+    if (t > Date.now() + 60 * 86400_000) return jsonErr("زمان ارسال حداکثر تا ۶۰ روز آینده‌ست.", 400);
+  }
+  const statuses = c.seg.kind === "all" ? ["invited", "awaiting_contact", "verified"] : ["access"];
+  const inner = new Request(request.url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      body: d.body,
+      html: !!d.html,
+      button_text: d.button_text || null,
+      button_url: d.button_url || null,
+      photo_file_id: d.photo_file_id || null,
+      statuses,
+      scheduled_at: d.scheduled_at || null,
+    }),
+  });
+  const res = await apiBroadcastCreate(inner, env, admin);
+  if (res.status >= 400) return res;
+  const out = await res.json().catch(() => ({}));
+  if (!out.id) return jsonErr("ساخت پیام همگانی ناموفق بود.", 502);
+  if (c.seg.kind !== "all" && c.seg.kind !== "access") await kvSet(env, `bc_seg:${out.id}`, JSON.stringify(c.seg));
+  const r = J({ ok: true, id: out.id, segment: c.seg });
+  proDetails.set(r, { segment: c.seg.kind, scheduled: !!d.scheduled_at });
+  return r;
+}
+
+// ------------------------------------------------------------------ system
+async function proSystem({ env, admin }) {
+  const kv = (await kvGetMany(env, ["public_url", "platform_url", "infra_watchdog", "maintenance", "backup_last", "bot_last_error", "bot_mode", "admin_cron_at", PRO_ERR_RING_KEY, "learn_topup_last"]).catch(() => ({}))) || {};
+  const botBase = proBotUrl(env, kv);
+  const platBase = String(env.PLATFORM_URL || kv.platform_url || "").trim().replace(/\/$/, "");
+  const [bot, plat, wh, errs] = await Promise.all([
+    proFetchJson(botBase, "/health", env, 4500),
+    platBase.startsWith("https://") ? proFetchJson(platBase, "/api/health", env, 4500) : null,
+    telegramRaw(env, "getWebhookInfo", {}).catch(() => null),
+    proTry(dbRequest(env, "infra_client_errors?select=fp,kind,message,source,line,build,total,first_seen,last_seen&order=last_seen.desc&limit=20")),
+  ]);
+  let webhook = null;
+  if (wh && wh.ok && wh.result) {
+    const w = wh.result;
+    let host = null;
+    try {
+      host = w.url ? new URL(w.url).host : null;
+    } catch {}
+    webhook = {
+      set: !!w.url,
+      host,
+      pending: w.pending_update_count || 0,
+      last_error_at: w.last_error_date ? new Date(w.last_error_date * 1000).toISOString() : null,
+      last_error: w.last_error_message ? String(w.last_error_message).slice(0, 160) : null,
+      max_connections: w.max_connections || null,
+      ip: null,
+    };
+  } else if (wh) webhook = { set: false, error: String(wh.desc || "").slice(0, 120) };
+  const wd = proParse(kv.infra_watchdog, null);
+  const mt = proParse(kv.maintenance, null);
+  const now = Date.now();
+  const engineer = admin.role === "owner" || admin.role === "admin";
+  const ai = bot
+    ? {
+        configured: bot.gemini_configured ?? null,
+        egress: bot.upstream_egress || null,
+        ...(engineer && bot.infra ? { model: bot.infra.default_text_model || null, quota: bot.infra.quota || null } : {}),
+      }
+    : null;
+  return J({
+    ok: true,
+    at: new Date(now).toISOString(),
+    admin: { ok: true, build: PRO_BUILD, cron_at: kv.admin_cron_at || null },
+    bot: bot
+      ? { reachable: !bot.unreachable, ok: bot.ok !== false && !bot.unreachable, mode: bot.mode || null, runtime: bot.runtime || null, alive: bot.bot_alive ?? null, dispatcher: bot.edge_dispatcher || null, outbox_pending: bot.outbox_pending ?? null, version: bot.version || null }
+      : { reachable: false, note: "نشانی ربات (public_url) تنظیم نشده." },
+    app: plat ? { reachable: !plat.unreachable, ok: plat.ok !== false && !plat.unreachable, version: plat.version || plat.build || null, database: plat.database || null } : null,
+    ai,
+    webhook,
+    watchdog: wd ? { last_run: wd.last_run ? new Date(wd.last_run).toISOString() : null, problems: Object.entries(wd.problems || {}).map(([k, v]) => ({ key: k, since: v && v.since ? new Date(v.since).toISOString() : null, detail: v && v.detail ? String(v.detail).slice(0, 140) : null })) } : null,
+    maintenance: { on: !!(mt && mt.on === true && Number(mt.until) > now), until: mt && Number(mt.until) > now ? new Date(Number(mt.until)).toISOString() : null, by: mt && mt.by ? String(mt.by) : null },
+    backup: proParse(kv.backup_last, null),
+    errors: {
+      client: errs ? errs.map((e) => ({ ...e, message: String(e.message || "").slice(0, 200) })) : null,
+      bot_last: kv.bot_last_error ? String(kv.bot_last_error).slice(0, 240) : null,
+      admin: proParse(kv[PRO_ERR_RING_KEY], []),
+    },
+    engineer,
+  });
+}
+
+async function proAuditList({ env, url }) {
+  const page = proStrictInt(url.searchParams.get("page") || "0", 0, 5000);
+  if (page === null) return jsonErr("شمارهٔ صفحه نامعتبره.", 400);
+  const parts = [];
+  const action = (url.searchParams.get("action") || "").trim();
+  if (action) {
+    if (!/^[a-z0-9_]{2,40}$/.test(action)) return jsonErr("نام کار نامعتبره.", 400);
+    parts.push(`action=ilike.${encodeURIComponent(`*${action}*`)}`);
+  }
+  const who = (url.searchParams.get("admin") || "").trim();
+  if (who) {
+    if (!/^\d{1,20}$/.test(who)) return jsonErr("شناسهٔ مدیر نامعتبره.", 400);
+    parts.push(`admin_email=ilike.${encodeURIComponent(`*${who}*`)}`);
+  }
+  const target = (url.searchParams.get("target") || "").trim();
+  if (target) {
+    if (!/^[\w:-]{1,64}$/.test(target)) return jsonErr("هدف نامعتبره.", 400);
+    parts.push(`target_id=eq.${encodeURIComponent(target)}`);
+  }
+  for (const [k, op] of [["from", "gte"], ["to", "lte"]]) {
+    const v = (url.searchParams.get(k) || "").trim();
+    if (!v) continue;
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(v) || !Number.isFinite(Date.parse(v))) return jsonErr("تاریخ نامعتبره.", 400);
+    parts.push(`created_at=${op}.${encodeURIComponent(k === "from" ? proDayStartIso(v) : new Date(Date.parse(proDayStartIso(v)) + 86400_000 - 1).toISOString())}`);
+  }
+  const q = parts.join("&");
+  try {
+    const [total, rows] = await Promise.all([
+      dbCount(env, "casper_audit_log", q).catch(() => null),
+      dbRequest(env, `casper_audit_log?${q ? q + "&" : ""}select=id,admin_email,action,target_id,details,created_at&order=id.desc&limit=30&offset=${page * 30}`),
+    ]);
+    return J({ ok: true, total, page, page_size: 30, rows: rows || [] });
+  } catch (e) {
+    if (!proMissing(e)) throw e;
+    const fb = await kvReadJsonArray(env, "audit_fallback");
+    return J({ ok: true, total: fb.length, page: 0, page_size: 30, rows: fb.slice(0, 30), fallback: true });
+  }
+}
+
+// ------------------------------------------------------------------ roles
+async function proRolesGet({ env }) {
+  const roles = await proLoadRoles(env, true);
+  const owner = proOwnerId(env);
+  const envAdmins = allowedAdminIds(env).filter((x) => /^\d{1,20}$/.test(x) && x !== owner);
+  const ids = [...new Set([owner, ...envAdmins, ...Object.keys(roles)].filter(Boolean))].slice(0, 100);
+  const names = ids.length ? (await proTry(dbRequest(env, `casper_members?telegram_user_id=in.(${ids.join(",")})&select=telegram_user_id,first_name,username`))) || [] : [];
+  const nameOf = {};
+  for (const n of names) nameOf[String(n.telegram_user_id)] = n.first_name || n.username || null;
+  const staff = [];
+  for (const id of ids) {
+    const r = roles[id] || null;
+    const role = id === owner ? "owner" : r && r.role ? r.role : "admin";
+    staff.push({ id, role, source: id === owner ? "owner" : envAdmins.includes(id) ? "env" : "panel", name: (r && r.name) || nameOf[id] || null, at: r ? r.at || null : null, by: r ? r.by || null : null });
+  }
+  return J({ ok: true, owner, staff });
+}
+
+async function proRolesSet({ request, env, admin }) {
+  const { d, err } = await proBody(request, 2048);
+  if (err) return err;
+  const id = String(d.id || "").trim();
+  if (!/^\d{3,20}$/.test(id)) return jsonErr("شناسهٔ تلگرام نامعتبره.", 400);
+  if (id === proOwnerId(env)) return jsonErr("نقش مالک تغییر نمی‌کنه.", 409);
+  const role = d.role === null || d.role === "" ? null : String(d.role);
+  if (role !== null && !["admin", "support", "revoked"].includes(role)) return jsonErr("نقش نامعتبره (admin / support / revoked).", 400);
+  const name = proSafeText(d.name, 60);
+  const r = await proKvMapUpdate(
+    env,
+    PRO_ROLES_KEY,
+    (map) => {
+      if (role === null) delete map[id];
+      else map[id] = { role, name: name || (map[id] && map[id].name) || null, at: new Date().toISOString(), by: `tg:${admin.id}` };
+    },
+    200
+  );
+  if (r.error) return jsonErr(r.error, 409);
+  proRolesCache = { at: 0, v: null };
+  const res = J({ ok: true, id, role });
+  proDetails.set(res, { role });
+  return res;
+}
+
+// a one-time login link for a staff member (signed like the bot's /panel links; valid 30 minutes, single use)
+async function proRoleLink({ env, params, url }) {
+  const id = params[0];
+  const role = await proRoleOf(env, id);
+  if (!role) return jsonErr("اول برای این شناسه نقش تعیین کن.", 409);
+  if (!env.ADMIN_SESSION_SECRET || env.ADMIN_SESSION_SECRET.length < 32) return jsonErr("کلید نشست مدیریتی روی سرور تنظیم نشده.", 500);
+  const token = await signToken(env.ADMIN_SESSION_SECRET, { k: "login", u: id, e: Math.floor(Date.now() / 1000) + 1800, jti: randomAdminHex(12) });
+  const res = J({ ok: true, url: `${url.origin}/login?t=${encodeURIComponent(token)}`, expires_in: 1800, role });
+  proDetails.set(res, { role });
+  return res;
+}
+
+// ------------------------------------------------------------------ router
+const proDetails = new WeakMap();
+const PRO_ID = "(\\d{1,20})";
+const PRO_ROUTES = [
+  { m: "GET", re: /^\/api\/pro\/me$/, need: "support", fn: proMe },
+  { m: "GET", re: /^\/api\/pro\/dashboard$/, need: "support", fn: proDashboard },
+  { m: "GET", re: /^\/api\/pro\/users$/, need: "support", fn: proUsers },
+  { m: "GET", re: new RegExp(`^/api/pro/users/${PRO_ID}$`), need: "support", fn: proUserDetail },
+  { m: "GET", re: new RegExp(`^/api/pro/users/${PRO_ID}/export$`), need: "admin", fn: proUserExport, audit: "user_export" },
+  { m: "POST", re: new RegExp(`^/api/pro/users/${PRO_ID}/access$`), need: "admin", fn: proUserAccess, audit: "user_access" },
+  { m: "POST", re: new RegExp(`^/api/pro/users/${PRO_ID}/premium$`), need: "admin", fn: proUserPremium, audit: "user_premium" },
+  { m: "POST", re: new RegExp(`^/api/pro/users/${PRO_ID}/quota-reset$`), need: "admin", fn: proUserQuotaReset, audit: "user_quota_reset" },
+  { m: "POST", re: new RegExp(`^/api/pro/users/${PRO_ID}/limits$`), need: "admin", fn: proUserLimits, audit: "user_limits" },
+  { m: "POST", re: new RegExp(`^/api/pro/users/${PRO_ID}/ban$`), need: "admin", fn: proUserBan, audit: "user_ban" },
+  { m: "POST", re: new RegExp(`^/api/pro/users/${PRO_ID}/message$`), need: "support", fn: proUserMessage, audit: null },
+  { m: "POST", re: new RegExp(`^/api/pro/users/${PRO_ID}/logout$`), need: "admin", fn: proUserLogout, audit: "user_logout" },
+  { m: "POST", re: new RegExp(`^/api/pro/users/${PRO_ID}/delete$`), need: "owner", fn: proUserDelete, audit: "user_delete" },
+  { m: "GET", re: /^\/api\/pro\/usage$/, need: "support", fn: proUsage },
+  { m: "GET", re: /^\/api\/pro\/flags$/, need: "support", fn: proFlagsGet },
+  { m: "POST", re: /^\/api\/pro\/flags$/, need: "owner", fn: proFlagsSet, audit: "flags_set" },
+  { m: "GET", re: /^\/api\/pro\/content\/questions$/, need: "support", fn: proQuestions },
+  { m: "POST", re: /^\/api\/pro\/content\/questions\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i, need: "admin", fn: proQuestionEdit, audit: "question_edit" },
+  { m: "GET", re: /^\/api\/pro\/content\/reports$/, need: "support", fn: proReports },
+  { m: "POST", re: /^\/api\/pro\/content\/reports\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i, need: "admin", fn: proReportResolve, audit: "report_resolve" },
+  { m: "GET", re: /^\/api\/pro\/content\/coverage$/, need: "support", fn: proCoverage },
+  { m: "GET", re: /^\/api\/pro\/feedback$/, need: "support", fn: proFeedback },
+  { m: "POST", re: /^\/api\/pro\/feedback\/(\d{1,18})$/, need: "support", fn: proFeedbackAction, audit: "feedback_action" },
+  { m: "GET", re: /^\/api\/pro\/payments$/, need: "admin", fn: proPayments },
+  { m: "POST", re: /^\/api\/pro\/payments\/([A-Za-z0-9_:.-]{6,160})\/refund$/, need: "owner", fn: proRefund, audit: "payment_refund" },
+  { m: "GET", re: /^\/api\/pro\/broadcasts$/, need: "support", fn: proBroadcasts },
+  { m: "GET", re: /^\/api\/pro\/broadcasts\/segment-count$/, need: "admin", fn: proSegmentCount },
+  { m: "POST", re: /^\/api\/pro\/broadcasts$/, need: "admin", fn: proBroadcastCreate, audit: "broadcast_create" },
+  { m: "GET", re: /^\/api\/pro\/system$/, need: "support", fn: proSystem },
+  { m: "GET", re: /^\/api\/pro\/audit$/, need: "support", fn: proAuditList },
+  { m: "GET", re: /^\/api\/pro\/roles$/, need: "owner", fn: proRolesGet },
+  { m: "POST", re: /^\/api\/pro\/roles$/, need: "owner", fn: proRolesSet, audit: "role_set" },
+  { m: "POST", re: new RegExp(`^/api/pro/roles/${PRO_ID}/link$`), need: "owner", fn: proRoleLink, audit: "role_login_link" },
+];
+
+// → a Response for /api/pro/* (permission already checked by proGuard), or null for any other path
+async function proRoute(request, env, ctx, admin, url, path, method) {
+  if (!path.startsWith("/api/pro/")) return null;
+  for (const r of PRO_ROUTES) {
+    if (r.m !== method) continue;
+    const m = path.match(r.re);
+    if (!m) continue;
+    if (!proCan(admin.role, r.need)) return J({ error: "این کار با نقشی که داری مجاز نیست.", forbidden: true, need: r.need }, 403);
+    let res;
+    try {
+      res = await r.fn({ request, env, ctx, admin, url, params: m.slice(1) });
+    } catch (e) {
+      if (e && e.status === 409) return jsonErr(e.message, 409);
+      throw e;
+    }
+    if (r.audit && res && res.status < 400) {
+      const target = m[1] && /^\d{1,20}$/.test(m[1]) ? m[1] : m[1] ? String(m[1]).slice(0, 64) : null;
+      await proAudit(env, admin, r.audit, target, proDetails.get(res) || {});
+    }
+    return res;
+  }
+  return jsonErr("مسیر پیدا نشد.", 404);
+}
+
+const PRO_HTML = String.raw`<!doctype html>
+<html lang="fa" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#F5F5F7">
+<title>کاسپیر · میز مدیریت</title>
+<script src="https://telegram.org/js/telegram-web-app.js" defer></script>
+<style>
+:root{--bg:#F5F5F7;--s1:#FFFFFF;--s2:#ECECF0;--ln:rgba(29,29,31,.10);--tx:#1D1D1F;--mu:#6E6E73;--acc:#0071E3;--tint:rgba(0,113,227,.10);--ok:#248A3D;--okb:rgba(36,138,61,.12);--bad:#D70015;--badb:rgba(215,0,21,.10);--warn:#B25000;--warnb:rgba(178,80,0,.12);color-scheme:light}
+html.dark{--bg:#0A0B0E;--s1:#16181D;--s2:#1E2027;--ln:rgba(245,245,247,.12);--tx:#F5F5F7;--mu:#9A9CA6;--acc:#2997FF;--tint:rgba(41,151,255,.16);--ok:#30D158;--okb:rgba(48,209,88,.14);--bad:#FF453A;--badb:rgba(255,69,58,.14);--warn:#FF9F0A;--warnb:rgba(255,159,10,.14);color-scheme:dark}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;max-width:100%;overflow-x:hidden;background:var(--bg);color:var(--tx)}
+body{font:14px/1.7 Vazirmatn,"Segoe UI",Tahoma,system-ui,sans-serif;padding-bottom:calc(76px + env(safe-area-inset-bottom));min-height:100vh}
+header{position:sticky;top:0;z-index:5;display:flex;align-items:center;gap:8px;padding:max(10px,env(safe-area-inset-top)) 12px 10px;background:var(--s1);border-bottom:1px solid var(--ln)}
+header b{font-size:15px}header .sp{flex:1}
+.role{font-size:11px;border-radius:999px;padding:2px 9px;background:var(--tint);color:var(--acc);font-weight:700}
+main{max-width:860px;margin:0 auto;padding:10px}
+section[hidden]{display:none}
+h2{font-size:15px;margin:4px 0 8px}h3{font-size:13px;margin:10px 0 6px;color:var(--mu)}
+.card{background:var(--s1);border:1px solid var(--ln);border-radius:18px;padding:12px;margin-bottom:10px;min-width:0;overflow-wrap:anywhere}
+.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-bottom:10px}
+@media(min-width:640px){.grid{grid-template-columns:repeat(4,minmax(0,1fr))}}
+.k{background:var(--s1);border:1px solid var(--ln);border-radius:16px;padding:10px;min-width:0}
+.k b{display:block;font-size:20px;line-height:1.3;font-variant-numeric:tabular-nums}.k span{color:var(--mu);font-size:11.5px}
+.k.warn{border-color:var(--warn)}.k.bad{border-color:var(--bad)}
+.mu{color:var(--mu);font-size:12px}.row{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+button,input,select,textarea{font:inherit;color:var(--tx)}
+button{min-height:40px;border-radius:999px;border:1px solid var(--ln);background:var(--s2);padding:6px 13px;font-weight:600;font-size:13px;cursor:pointer}
+button.p{background:var(--acc);color:#FFFFFF;border:0}button.d{background:var(--badb);color:var(--bad);border-color:var(--bad)}
+button.ok{background:var(--okb);color:var(--ok)}button:disabled{opacity:.45}
+input,select,textarea{width:100%;min-width:0;background:var(--bg);border:1px solid var(--ln);border-radius:12px;padding:9px 11px}
+textarea{min-height:96px;resize:vertical}
+.list .it{display:flex;gap:8px;align-items:center;padding:10px 2px;border-bottom:1px solid var(--ln);cursor:pointer;min-width:0}
+.list .it:last-child{border-bottom:0}.it .t{flex:1;min-width:0}.it .t div{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tag{display:inline-block;font-size:11px;border-radius:999px;padding:1px 8px;background:var(--s2);color:var(--mu);margin:1px 2px}
+.tag.ok{background:var(--okb);color:var(--ok)}.tag.bad{background:var(--badb);color:var(--bad)}.tag.warn{background:var(--warnb);color:var(--warn)}.tag.acc{background:var(--tint);color:var(--acc)}
+.kv{display:grid;grid-template-columns:minmax(0,40%) minmax(0,60%);gap:4px 8px;font-size:13px}.kv span:nth-child(odd){color:var(--mu)}
+.chart{width:100%;height:110px;display:block}.chart rect{fill:var(--acc)}.chart text{fill:var(--mu);font-size:9px}
+.tabs{display:flex;gap:6px;overflow-x:auto;padding-bottom:6px;margin-bottom:6px;scrollbar-width:none}.tabs::-webkit-scrollbar{display:none}
+.tabs button{flex:0 0 auto;min-height:34px;font-size:12.5px}.tabs button.on{background:var(--tint);color:var(--acc);border-color:var(--acc)}
+nav{position:fixed;bottom:0;left:0;right:0;z-index:6;display:flex;background:var(--s1);border-top:1px solid var(--ln);padding:4px 4px calc(4px + env(safe-area-inset-bottom))}
+nav a{flex:1;text-align:center;font-size:11px;color:var(--mu);text-decoration:none;padding:5px 0;border-radius:12px;min-width:0}
+nav a i{display:block;font-style:normal;font-size:18px;line-height:1.2}nav a.on{color:var(--acc);background:var(--tint)}
+.more{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.more a{display:block;padding:14px;border-radius:16px;background:var(--s1);border:1px solid var(--ln);color:var(--tx);text-decoration:none;font-weight:600}
+.pager{display:flex;justify-content:space-between;align-items:center;margin-top:8px}
+#toast{position:fixed;bottom:calc(84px + env(safe-area-inset-bottom));left:12px;right:12px;z-index:9;background:var(--tx);color:var(--bg);padding:10px 14px;border-radius:14px;text-align:center}
+#toast.bad{background:var(--bad);color:#FFFFFF}
+#gate,#modal{position:fixed;inset:0;z-index:10;background:rgba(0,0,0,.45);display:grid;place-items:center;padding:16px}
+#gate[hidden],#modal[hidden],#toast[hidden]{display:none}
+.box{background:var(--s1);border-radius:20px;padding:16px;width:100%;max-width:420px;max-height:90vh;overflow:auto}
+.bar{height:8px;border-radius:99px;background:var(--s2);overflow:hidden}.bar i{display:block;height:100%;background:var(--acc)}
+.bar.warn i{background:var(--warn)}.bar.bad i{background:var(--bad)}
+pre{white-space:pre-wrap;word-break:break-word;font-size:12px;margin:0}
+.skel{color:var(--mu);padding:16px;text-align:center}
+</style>
+</head>
+<body>
+<header><b>میز مدیریت کاسپیر</b><span class="role" id="role">…</span><span class="sp"></span><button id="refresh" aria-label="تازه‌سازی">⟳</button></header>
+<main>
+<section id="v-dash"><div class="skel">در حال بارگذاری…</div></section>
+<section id="v-users" hidden></section>
+<section id="v-user" hidden></section>
+<section id="v-usage" hidden></section>
+<section id="v-content" hidden></section>
+<section id="v-more" hidden>
+ <h2>بخش‌های دیگه</h2>
+ <div class="more">
+  <a href="#pay">💫 پرداخت‌ها</a><a href="#bc">📣 پیام همگانی</a><a href="#sys">🩺 سلامت سیستم</a><a href="#audit">🧾 گزارش کارها</a>
+  <a href="#roles" id="m-roles">👥 نقش‌ها</a><a href="#fb">💬 بازخوردها</a><a href="/classic">🗂 میز گزینش و تنظیمات ربات</a><a href="/logout">🚪 خروج</a>
+ </div>
+</section>
+<section id="v-pay" hidden></section>
+<section id="v-bc" hidden></section>
+<section id="v-sys" hidden></section>
+<section id="v-audit" hidden></section>
+<section id="v-roles" hidden></section>
+<section id="v-fb" hidden></section>
+</main>
+<nav>
+ <a href="#dash" data-v="dash"><i>📊</i>داشبورد</a><a href="#users" data-v="users"><i>👤</i>کاربرها</a><a href="#usage" data-v="usage"><i>⚡️</i>مصرف</a><a href="#content" data-v="content"><i>📚</i>محتوا</a><a href="#more" data-v="more"><i>☰</i>بیشتر</a>
+</nav>
+<div id="toast" hidden></div>
+<div id="gate" hidden><div class="box"><h2 id="g-t">نشست مدیریتی فعال نیست</h2><p class="mu" id="g-m">توی ربات دستور /panel رو بفرست و از دکمهٔ پنل وارد شو.</p>
+ <div id="g-totp" hidden><input id="g-code" inputmode="numeric" autocomplete="one-time-code" placeholder="کد ۶ رقمی"><div class="row" style="margin-top:8px"><button class="p" id="g-go">تأیید</button></div></div>
+ <div id="g-tok"><input id="g-token" placeholder="لینک یا توکن ورود"><div class="row" style="margin-top:8px"><button class="p" id="g-login">ورود</button></div></div></div></div>
+<div id="modal" hidden><div class="box"><h2 id="m-t"></h2><p class="mu" id="m-d"></p><div id="m-f"></div><div class="row" style="margin-top:10px"><button class="p" id="m-ok">تأیید</button><button id="m-no">بی‌خیال</button></div></div></div>
+<script>
+(function(){
+"use strict";
+var $=function(s,r){return (r||document).querySelector(s)};
+var NL=String.fromCharCode(10);
+var FA="۰۱۲۳۴۵۶۷۸۹";
+function fd(x){return String(x==null?"":x).replace(/[0-9]/g,function(d){return FA[d]})}
+function fa(n){if(n==null||n==="")return "—";var v=Number(n);return isFinite(v)?v.toLocaleString("fa-IR"):fd(n)}
+function dt(d){return d?new Date(d).toLocaleString("fa-IR",{dateStyle:"short",timeStyle:"short"}):"—"}
+function dd(d){return d?new Date(d).toLocaleDateString("fa-IR"):"—"}
+function el(t,c,x){var e=document.createElement(t);if(c)e.className=c;if(x!=null)e.textContent=x;return e}
+function add(p){for(var i=1;i<arguments.length;i++){var c=arguments[i];if(c!=null)p.appendChild(typeof c==="string"?document.createTextNode(c):c)}return p}
+function btn(label,cls,fn){var b=el("button",cls||"",label);b.type="button";b.onclick=fn;return b}
+function tag(t,c){return el("span","tag"+(c?" "+c:""),t)}
+var auth="",ME={role:""},tgInit="";
+try{var h=new URLSearchParams((location.hash||"").replace(/^#/,"")).get("tgWebAppData");if(h){tgInit=h;sessionStorage.setItem("cpro_tgd",h)}else tgInit=sessionStorage.getItem("cpro_tgd")||""}catch(e){}
+function theme(){var tg=window.Telegram&&window.Telegram.WebApp;var dark=(tg&&tg.colorScheme==="dark")||matchMedia("(prefers-color-scheme: dark)").matches;document.documentElement.classList.toggle("dark",!!dark)}
+theme();
+var tt;function toast(m,bad){var t=$("#toast");t.textContent=m;t.className=bad?"bad":"";t.hidden=false;clearTimeout(tt);tt=setTimeout(function(){t.hidden=true},3500)}
+function fail(e){toast((e&&e.message)||"یه خطا پیش اومد",true)}
+function b64u(s){try{var b=new TextEncoder().encode(s),x="";for(var i=0;i<b.length;i++)x+=String.fromCharCode(b[i]);return btoa(x).replace(/\+/g,"-").replace(/\//g,"_").replace(/=+$/,"")}catch(e){return ""}}
+function gate(t,m){$("#g-t").textContent=t;$("#g-m").textContent=m;$("#g-totp").hidden=true;$("#g-tok").hidden=false;$("#gate").hidden=false}
+function tgLogin(){
+ var tg=window.Telegram&&window.Telegram.WebApp,init=(tg&&tg.initData)||tgInit;
+ if(!init)return Promise.resolve(false);
+ try{tg&&tg.ready();tg&&tg.expand()}catch(e){}
+ return fetch("/api/auth/telegram",{method:"POST",headers:{"Content-Type":"application/json","X-Caspier-Admin":"1","X-Tg-InitData-B64":b64u(init)},body:JSON.stringify({initData:init})}).then(function(r){return r.json().then(function(d){if(!r.ok||!d.session_token)throw new Error(d.error||"ورود ناموفق بود");auth=d.session_token;$("#gate").hidden=true;return true})}).catch(function(e){gate("دسترسی تأیید نشد",e.message);return false});
+}
+var totpP=null;
+function askTotp(){if(totpP)return totpP.p;var w={};w.p=new Promise(function(r){w.r=r});totpP=w;$("#g-t").textContent="تأیید دومرحله‌ای";$("#g-m").textContent="کد ۶ رقمی برنامهٔ احراز هویتت رو بزن.";$("#g-tok").hidden=true;$("#g-totp").hidden=false;$("#gate").hidden=false;return w.p}
+$("#g-go").onclick=function(){fetch("/api/auth/totp",{method:"POST",headers:hdr({"Content-Type":"application/json"}),body:JSON.stringify({code:($("#g-code").value||"").trim()})}).then(function(r){return r.json().then(function(d){if(!r.ok)throw new Error(d.error||"کد درست نیست");if(d.session_token)auth=d.session_token;$("#gate").hidden=true;var w=totpP;totpP=null;w&&w.r(true)})}).catch(fail)};
+$("#g-login").onclick=function(){fetch("/api/auth/token",{method:"POST",headers:{"Content-Type":"application/json","X-Caspier-Admin":"1"},body:JSON.stringify({token:$("#g-token").value})}).then(function(r){return r.json().then(function(d){if(!r.ok||!d.session_token)throw new Error(d.error||"توکن معتبر نیست");auth=d.session_token;$("#gate").hidden=true;boot()})}).catch(fail)};
+function hdr(b){var h={"X-Caspier-Admin":"1"};for(var k in b||{})h[k]=b[k];if(auth)h.Authorization="Bearer "+auth;return h}
+function api(p,body,again){
+ var o={method:body!==undefined?"POST":"GET",headers:hdr(body!==undefined?{"Content-Type":"application/json"}:{})};
+ if(body!==undefined)o.body=JSON.stringify(body);
+ return fetch(p,o).then(function(r){
+  if(r.status===401&&!again)return tgLogin().then(function(ok){if(ok)return api(p,body,true);gate("نشست مدیریتی فعال نیست","توی ربات دستور /panel رو بفرست و از دکمهٔ پنل وارد شو.");throw new Error("نشست فعال نیست")});
+  return r.json().catch(function(){return {}}).then(function(j){
+   if(r.status===403&&j.totp_required&&!again)return askTotp().then(function(){return api(p,body,true)});
+   if(!r.ok)throw new Error(j.error||("خطا "+fd(r.status)));
+   return j;
+  });
+ });
+}
+function download(p,name){fetch(p,{headers:hdr()}).then(function(r){if(!r.ok)throw new Error("دریافت فایل نشد");return r.blob()}).then(function(b){var a=el("a");a.href=URL.createObjectURL(b);a.download=name;document.body.appendChild(a);a.click();setTimeout(function(){URL.revokeObjectURL(a.href);a.remove()},500)}).catch(fail)}
+var mcb=null;
+function modal(title,desc,fields,okLabel,danger,cb){$("#m-t").textContent=title;$("#m-d").textContent=desc||"";var f=$("#m-f");f.textContent="";(fields||[]).forEach(function(x){f.appendChild(x)});var ok=$("#m-ok");ok.textContent=okLabel||"تأیید";ok.className=danger?"d":"p";mcb=cb;$("#modal").hidden=false}
+$("#m-no").onclick=function(){$("#modal").hidden=true;mcb=null};
+$("#m-ok").onclick=function(){var c=mcb;$("#modal").hidden=true;mcb=null;if(c)c()};
+function inp(ph,type,val){var i=el(type==="area"?"textarea":"input");if(type&&type!=="area")i.type=type;i.placeholder=ph||"";if(val!=null)i.value=val;i.style.marginTop="6px";return i}
+function can(need){var L={support:1,admin:2,owner:3};return (L[ME.role]||0)>=(L[need]||9)}
+function chart(days,map,label){
+ var w=320,h=110,n=days.length||1,max=1,i;for(i=0;i<days.length;i++)max=Math.max(max,Number((map||{})[days[i]])||0);
+ var bw=w/n,s='<svg class="chart" viewBox="0 0 '+w+' '+h+'" preserveAspectRatio="none" role="img" aria-label="'+label+'">';
+ for(i=0;i<days.length;i++){var v=Number((map||{})[days[i]])||0,bh=Math.round((v/max)*(h-22));s+='<rect x="'+(i*bw+1)+'" y="'+(h-12-bh)+'" width="'+Math.max(1,bw-2)+'" height="'+bh+'" rx="2"><title>'+fd(days[i])+": "+fa(v)+'</title></rect>'}
+ s+='<text x="'+(w-2)+'" y="'+(h-1)+'" text-anchor="end">'+fd(days[0]?days[0].slice(5):"")+'</text><text x="2" y="'+(h-1)+'">'+fd(days.length?days[days.length-1].slice(5):"")+'</text><text x="'+(w-2)+'" y="9" text-anchor="end">'+fa(max)+'</text></svg>';
+ var c=el("div","card");add(c,el("h3","",label));var d=el("div");d.innerHTML=s;c.appendChild(d);return c;
+}
+function kpi(label,val,cls){var k=el("div","k"+(cls?" "+cls:""));add(k,el("b","",val),el("span","",label));return k}
+function pager(page,total,size,go){var p=el("div","pager");var pages=Math.max(1,Math.ceil((total||0)/size));add(p,btn("قبلی","",function(){go(page-1)}),el("span","mu","صفحهٔ "+fa(page+1)+" از "+fa(pages)),btn("بعدی","",function(){go(page+1)}));p.firstChild.disabled=page<=0;p.lastChild.disabled=page+1>=pages;return p}
+function missingNote(m){if(!m||!m.length)return null;return el("div","card mu","بعضی آمارها تقریبی‌ان؛ برای عدد دقیق، فایل RUN_THIS_ADMIN_IN_SUPABASE.sql رو توی Supabase اجرا کن.")}
+var SUBJ={biology:"زیست",chemistry:"شیمی",physics:"فیزیک",math:"ریاضی"};
+var STL={invited:"دعوت‌شده",awaiting_contact:"منتظر شماره",awaiting_otp:"منتظر کد",verified:"تأییدشده",declined:"انصراف"};
+var STG={not_started:"شروع نشده",q_goal:"سؤال هدف",q_motivation:"سؤال انگیزه",q_evidence:"سؤال شواهد",q_commitment:"سؤال تعهد",under_review:"در حال بررسی",needs_evidence:"نیاز به شواهد",ready_for_admin:"آمادهٔ تصمیم",admitted:"پذیرفته",rejected:"رد شده"};
+var FEAT={chat:"گفت‌وگو",voice:"صوتی",photo:"عکس",tts:"خواندن با صدا",guest:"مهمان"};
+
+/* ---------------- dashboard ---------------- */
+function vDash(){
+ var v=$("#v-dash");
+ return api("/api/pro/dashboard").then(function(d){
+  v.textContent="";var k=d.kpi;
+  add(v,missingNote(d.missing));
+  var g=el("div","grid");
+  add(g,kpi("کل کاربرها",fa(k.users_total)),kpi("ثبت‌نام امروز / ۷ روز",fa(k.new_today)+" / "+fa(k.new_7d)),kpi("فعال امروز",fa(k.active_today)),kpi("فعال ۷ / ۳۰ روز",fa(k.active_7d)+" / "+fa(k.active_30d)),
+   kpi("پرمیوم فعال (+آزمایشی)",fa(k.premium_active)+" (+"+fa(k.trial_active)+")"),kpi("درآمد ستاره (۳۰ روز)",fa(k.stars_total)+" ("+fa(k.stars_30d)+")"),
+   kpi("هوش امروز از سقف",fa(k.ai_today)+" / "+fa(k.ai_quota),k.ai_quota&&k.ai_today/k.ai_quota>0.8?"warn":""),kpi("بازدهی حافظهٔ پاسخ",k.cache_hit_rate==null?"—":fa(k.cache_hit_rate)+"٪"),
+   kpi("خطای برنامه امروز / ۷ روز",fa(k.errors_today)+" / "+fa(k.errors_7d),k.errors_today>0?"warn":""),kpi("پیام‌های گیرکرده",fa(k.dead_letters),k.dead_letters>0?"bad":""),
+   kpi("بانک سؤال",fa(k.bank_total)),kpi("به‌روزرسانی",d.maintenance&&d.maintenance.on?"روشن 🛠":"خاموش ✅",d.maintenance&&d.maintenance.on?"warn":""));
+  v.appendChild(g);
+  var st=el("div","card");add(st,el("h3","","وضعیت"));
+  var wd=d.watchdog;add(st,el("div","",wd?(wd.problems.length?"🚨 پایشگر: "+wd.problems.length.toLocaleString("fa-IR")+" مشکل باز":"✅ پایشگر: همه‌چی سالمه")+" · آخرین بررسی "+dt(wd.last_run):"پایشگر هنوز گزارشی نداده."));
+  add(st,el("div","",d.bot?(d.bot.ok?"✅ ربات در دسترسه":"⚠️ ربات جواب نمی‌ده"):"نشانی ربات تنظیم نشده."));
+  add(st,el("div","",d.backup?(d.backup.ok?"✅ آخرین پشتیبان: "+dt(d.backup.at):"⚠️ پشتیبان آخر ناموفق بود"):"از پشتیبان روزانه هنوز خبری ثبت نشده."));
+  v.appendChild(st);
+  if(k.bank_by_subject){var bs=el("div","card");add(bs,el("h3","","بانک سؤال به تفکیک درس"));var r=el("div","row");Object.keys(k.bank_by_subject).forEach(function(s){r.appendChild(tag((SUBJ[s]||s)+": "+fa(k.bank_by_subject[s]),"acc"))});bs.appendChild(r);v.appendChild(bs)}
+  var S=d.series;add(v,chart(S.days,S.signups,"ثبت‌نام روزانه"),chart(S.days,S.ai,"درخواست‌های هوش کاسپیر"),chart(S.days,S.stars,"درآمد ستاره"));
+  if(S.active)add(v,chart(S.days,S.active,"دانش‌آموزهای فعال در تمرین"));
+  add(v,el("p","mu","به‌روز شده: "+dt(d.at)));
+ });
+}
+
+/* ---------------- users ---------------- */
+var US={q:"",filter:"",page:0};
+function vUsers(){
+ var v=$("#v-users");v.textContent="";
+ var c=el("div","card"),q=inp("جست‌وجو: اسم، یوزرنیم، شناسهٔ تلگرام یا شماره","search",US.q);q.style.marginTop="0";
+ q.onkeydown=function(e){if(e.key==="Enter"){US.q=q.value;US.page=0;load()}};
+ var tabs=el("div","tabs");[["","همه"],["access","دسترسی دارن"],["premium","پرمیوم"],["verified","تأییدشده"],["pending","در انتظار"],["banned","مسدود"],["declined","انصراف"]].forEach(function(f){var b=btn(f[1],US.filter===f[0]?"on":"",function(){US.filter=f[0];US.page=0;vUsers()});tabs.appendChild(b)});
+ add(c,q,el("div","row"),tabs);c.children[1].style.marginTop="6px";add(c.children[1],btn("بگرد","p",function(){US.q=q.value;US.page=0;load()}));
+ var list=el("div","card list");add(v,c,list);
+ function load(){list.textContent="";list.appendChild(el("div","skel","در حال جست‌وجو…"));
+  var p=new URLSearchParams({page:String(US.page)});if(US.q)p.set("q",US.q);if(US.filter)p.set("filter",US.filter);
+  return api("/api/pro/users?"+p).then(function(d){list.textContent="";
+   add(list,el("div","mu",fa(d.total)+" نفر"));
+   if(!d.rows.length)add(list,el("div","skel","کسی پیدا نشد."));
+   d.rows.forEach(function(u){var it=el("div","it"),t=el("div","t");
+    add(t,el("div","",(u.first_name||"بی‌نام")+(u.username?" · @"+u.username:"")),el("div","mu",fd(u.telegram_user_id)+" · "+(u.phone||"—")+" · دیده‌شده "+dt(u.last_seen_at)));
+    var tg=el("div");if(u.app_access_granted)tg.appendChild(tag("دسترسی","ok"));if(u.premium!=="none")tg.appendChild(tag(u.premium==="trial"?"آزمایشی":"پرمیوم","acc"));if(u.banned)tg.appendChild(tag("مسدود","bad"));if(u.bot_blocked)tg.appendChild(tag("ربات رو بسته","warn"));
+    add(it,t,tg);it.onclick=function(){location.hash="user/"+u.telegram_user_id};list.appendChild(it)});
+   list.appendChild(pager(US.page,d.total,d.page_size,function(n){US.page=n;load()}));
+  }).catch(function(e){list.textContent="";fail(e)});
+ }
+ return load();
+}
+
+/* ---------------- user detail ---------------- */
+function act(path,body,ok,after){return api(path,body).then(function(r){toast(typeof ok==="function"?ok(r):ok||"انجام شد ✓");if(after)after(r);return r}).catch(fail)}
+function vUser(id){
+ var v=$("#v-user");v.textContent="";v.appendChild(el("div","skel","در حال بارگذاری…"));
+ return api("/api/pro/users/"+id).then(function(d){
+  v.textContent="";var m=d.member,base="/api/pro/users/"+id,reload=function(){vUser(id)};
+  var h=el("div","card");add(h,el("h2","",(m.first_name||"بی‌نام")+(m.username?" · @"+m.username:"")),el("div","mu","شناسه "+fd(m.telegram_user_id)+" · "+(m.phone||"—")));
+  var tg=el("div","row");tg.style.marginTop="6px";tg.appendChild(tag(m.app_access_granted?"دسترسی داره":"دسترسی نداره",m.app_access_granted?"ok":""));tg.appendChild(tag(d.premium.active?(d.premium.kind==="trial"?"آزمایشی تا ":"پرمیوم تا ")+dd(d.premium.kind==="trial"?d.premium.trial_until:d.premium.until):"بدون پرمیوم",d.premium.active?"acc":""));
+  if(d.ban)tg.appendChild(tag("مسدود: "+d.ban.reason,"bad"));if(d.link&&d.link.bot_blocked)tg.appendChild(tag("ربات رو بسته","warn"));h.appendChild(tg);v.appendChild(h);
+  /* actions */
+  var a=el("div","card");add(a,el("h3","","کارها"));var r=el("div","row");
+  if(can("admin")){
+   r.appendChild(btn(m.app_access_granted?"گرفتن دسترسی":"دادن دسترسی",m.app_access_granted?"d":"ok",function(){var g=!m.app_access_granted;modal(g?"دادن دسترسی":"گرفتن دسترسی",g?"این کاربر وارد پلتفرم یادگیری می‌شه.":"نشست‌های فعالش هم بسته می‌شه.",[],"تأیید",!g,function(){act(base+"/access",{grant:g},null,reload)})}));
+   r.appendChild(btn("پرمیوم","",function(){var days=inp("چند روز؟ (۱ تا ۳۶۶)","number","30");var sel=el("select");[["extend","تمدید / اضافه"],["grant","دادن"],["revoke","گرفتن پرمیوم"]].forEach(function(o){var op=el("option","",o[1]);op.value=o[0];sel.appendChild(op)});sel.style.marginTop="6px";
+    modal("پرمیوم","",[sel,days],"ثبت",false,function(){act(base+"/premium",{action:sel.value,days:Number(fdLatin(days.value))},"پرمیوم به‌روز شد ✓",reload)})}));
+   r.appendChild(btn("صفر کردن سهمیهٔ امروز","",function(){modal("صفر کردن سهمیه","شمارندهٔ امروز هوش کاسپیر برای این کاربر صفر می‌شه.",[],"صفر کن",false,function(){act(base+"/quota-reset",{},"سهمیه صفر شد ✓",reload)})}));
+   r.appendChild(btn("سقف شخصی","",function(){var L=d.ai.limits,c=inp("گفت‌وگو در روز (خالی = پیش‌فرض)","number",L.chat.override),vo=inp("صوتی در روز","number",L.voice.override),t=inp("خواندن با صدا در روز","number",L.tts.override);
+    modal("سقف شخصی هوش کاسپیر","پیش‌فرض الان: گفت‌وگو "+fa(L.chat.base)+"، صوتی "+fa(L.voice.base)+"، صدا "+fa(L.tts.base),[c,vo,t],"ذخیره",false,function(){act(base+"/limits",{chat:numOrNull(c.value),voice:numOrNull(vo.value),tts:numOrNull(t.value)},"سقف ذخیره شد ✓",reload)})}));
+   r.appendChild(btn(d.ban?"رفع مسدودی":"مسدود کردن",d.ban?"ok":"d",function(){if(d.ban){modal("رفع مسدودی","",[],"رفع کن",false,function(){act(base+"/ban",{ban:false},"مسدودی برداشته شد ✓",reload)});return}var why=inp("دلیل (لازمه)","area");modal("مسدود کردن","دسترسی و نشست‌هاش بسته می‌شه و ربات هم جوابش رو نمی‌ده.",[why],"مسدود کن",true,function(){act(base+"/ban",{ban:true,reason:why.value},"مسدود شد",reload)})}));
+   r.appendChild(btn("خروج از همهٔ دستگاه‌ها","",function(){modal("خروج اجباری","همهٔ نشست‌های پلتفرمش بسته می‌شه.",[],"خارجش کن",true,function(){act(base+"/logout",{},function(x){return fa(x.sessions_revoked)+" نشست بسته شد"},reload)})}));
+   r.appendChild(btn("خروجی JSON","",function(){download(base+"/export","caspier-user-"+id+".json")}));
+  }
+  r.appendChild(btn("پیام مستقیم","p",function(){var t=inp("متن پیام","area");modal("پیام به "+(m.first_name||"کاربر"),"",[t],"بفرست",false,function(){act(base+"/message",{text:t.value},function(x){return x.delivered_now?"پیام رسید ✓":x.blocked?"کاربر ربات رو بسته":"توی صف ارسال قرار گرفت"})})}));
+  if(can("owner"))r.appendChild(btn("حذف حساب","d",function(){var i1=inp("شناسهٔ کاربر رو دوباره بنویس"),i2=inp("کلمهٔ «حذف» رو بنویس");modal("حذف کامل حساب","این کار برگشت نداره: اطلاعات، نشست‌ها و حساب پلتفرمش پاک می‌شه (سابقهٔ پرداخت می‌مونه).",[i1,i2],"حذف همیشگی",true,function(){act(base+"/delete",{confirm_id:fdLatin(i1.value).trim(),confirm:i2.value.trim()},"حساب حذف شد",function(){location.hash="users"})})}));
+  a.appendChild(r);v.appendChild(a);
+  /* profile */
+  var p=el("div","card");add(p,el("h3","","نمایه و پذیرش"));var kv=el("div","kv");
+  [["وضعیت",STL[m.status]||m.status],["مرحلهٔ گزینش",STG[m.screening_stage]||m.screening_stage],["امتیاز",fa(m.total_score)],["ثبت‌نام",dt(m.created_at)],["تأیید",dt(m.verified_at)],["پذیرش",dt(m.admitted_at)],["معرف",m.referred_by?fd(m.referred_by):"—"],["زبان",m.lang||"—"],["آخرین حضور",dt(d.link&&d.link.last_seen_at)],["حساب پلتفرم",d.platform?"از "+dd(d.platform.created_at)+" · ورود "+dt(d.platform.last_login_at):"وصل نیست"],["سطح گرافیک",d.graphics==null?"ثبت نشده":fd(typeof d.graphics==="object"?JSON.stringify(d.graphics):d.graphics)]].forEach(function(x){add(kv,el("span","",x[0]),el("span","",x[1]==null?"—":String(x[1])))});
+  p.appendChild(kv);
+  if(m.screening&&(m.screening.goal||m.screening.ai_summary)){var det=el("details");add(det,el("summary","mu","پاسخ‌های گزینش"),el("pre","",[m.screening.goal,m.screening.motivation,m.screening.evidence,m.screening.commitment,m.screening.ai_summary].filter(Boolean).join(NL+NL)));p.appendChild(det)}
+  v.appendChild(p);
+  /* AI usage */
+  var ai=el("div","card");add(ai,el("h3","","مصرف هوش کاسپیر"));var today=d.ai.today,L2=d.ai.limits;
+  [["chat",L2.chat],["voice",L2.voice],["tts",L2.tts],["photo",null]].forEach(function(x){var used=today[x[0]]||0,cap=x[1]?(x[1].override!=null?x[1].override:x[1].base):null;var row=el("div");add(row,el("div","",FEAT[x[0]]+": "+fa(used)+(cap!=null?" از "+fa(cap)+(x[1].override!=null?" (سقف شخصی)":""):"")));if(cap){var b=el("div","bar"+(used>=cap?" bad":used/cap>0.8?" warn":""));var i=el("i");i.style.width=Math.min(100,Math.round(used/cap*100))+"%";b.appendChild(i);row.appendChild(b)}ai.appendChild(row)});
+  var days=Object.keys(d.ai.by_day).sort().reverse().slice(0,14);if(days.length){var t2=el("div","mu");t2.style.marginTop="8px";days.forEach(function(dy){var u=d.ai.by_day[dy];add(t2,el("div","",fd(dy)+" · گفت‌وگو "+fa(u.chat)+" · صوتی "+fa(u.voice)+" · عکس "+fa(u.photo)+" · صدا "+fa(u.tts)))});ai.appendChild(t2)}
+  v.appendChild(ai);
+  /* learning */
+  var le=el("div","card");add(le,el("h3","","یادگیری"));var lg=d.learning;
+  add(le,el("div","",lg.attempts==null?"هنوز تمرینی ثبت نشده.":fa(lg.attempts)+" جواب · درصد درستی "+(lg.accuracy==null?"—":fa(lg.accuracy)+"٪")));
+  if(lg.by_subject){var rr=el("div","row");Object.keys(lg.by_subject).forEach(function(s){var x=lg.by_subject[s];rr.appendChild(tag((SUBJ[s]||s)+": "+fa(x.correct)+"/"+fa(x.n)))});le.appendChild(rr)}
+  if(lg.summary&&lg.summary.mastery&&lg.summary.mastery.length){add(le,el("div","mu","ضعیف‌ترین مباحث:"));lg.summary.mastery.slice(0,8).forEach(function(x){add(le,el("div","",fd(x.topic)+" · "+fa(x.mastery)+"٪"))})}
+  if(d.exams.length){add(le,el("h3","","آزمون‌ها"));d.exams.forEach(function(e){add(le,el("div","",(SUBJ[e.subject]||e.subject||"ترکیبی")+" · "+(e.score_pct==null?"نیمه‌کاره":fa(e.score_pct)+"٪")+" · "+dt(e.started_at)))})}
+  if(d.coach){add(le,el("h3","","مربی کاسپیر"),el("div","",(d.coach.enabled?"روشن":"خاموش")+(d.coach.admin_blocked?" · بسته‌شده توسط مدیر":"")+(d.coach.stopped?" · کاربر خاموشش کرده":"")+" · آخرین پیام "+dt(d.coach.last_sent_at)))}
+  v.appendChild(le);
+  /* payments */
+  var pay=el("div","card");add(pay,el("h3","","پرمیوم و پرداخت‌ها"),el("div","","جمع پرداخت: "+fa(d.stars_paid)+" ستاره"+(d.premium.trial_days!=null?" · دورهٔ آزمایشی "+fa(d.premium.trial_days)+" روز":"")));
+  d.payments.forEach(function(x){add(pay,el("div","mu",fa(x.amount)+" ستاره · "+fa(x.days)+" روز · "+dt(x.created_at)+(x.refunded_at?" · برگشت خورده":"")))});
+  if(d.medals&&d.medals.list){var mr=el("div","row");(d.medals.list||[]).forEach(function(md){mr.appendChild(tag(md.title||md.id||"مدال","acc"))});pay.appendChild(mr)}
+  v.appendChild(pay);
+  /* sessions */
+  var se=el("div","card");add(se,el("h3","","نشست‌ها و دستگاه‌ها"));if(!d.sessions.length)add(se,el("div","mu","نشستی ثبت نشده."));d.sessions.forEach(function(s){add(se,el("div","",(s.device||"دستگاه نامشخص")+" · "+(s.active?"فعال":"بسته")+" · آخرین حضور "+dt(s.last_seen_at)))});v.appendChild(se);
+  /* feedback / reports / audit */
+  var fb=el("div","card");add(fb,el("h3","","بازخورد و گزارش‌ها"));if(!d.feedback.length&&!d.reports.length)add(fb,el("div","mu","چیزی نفرستاده."));
+  d.feedback.forEach(function(f){add(fb,el("div","","💬 "+f.text),el("div","mu",dt(f.created_at)))});d.reports.forEach(function(x){add(fb,el("div","","🚩 "+x.reason+(x.note?" · "+x.note:"")+" · "+x.status))});v.appendChild(fb);
+  var au=el("div","card");add(au,el("h3","","سابقهٔ کارهای مدیریتی"));if(!d.audit.length)add(au,el("div","mu","هنوز کاری ثبت نشده."));d.audit.forEach(function(x){add(au,el("div","mu",dt(x.created_at)+" · "+x.admin_email+" · "+x.action))});v.appendChild(au);
+ });
+}
+function fdLatin(s){return String(s||"").replace(/[۰-۹]/g,function(c){return String(FA.indexOf(c))})}
+function numOrNull(s){s=fdLatin(s).trim();return s===""?null:Number(s)}
+
+/* ---------------- usage ---------------- */
+function vUsage(){
+ var v=$("#v-usage");
+ return Promise.all([api("/api/pro/usage?days=14"),api("/api/pro/flags")]).then(function(res){
+  var d=res[0],f=res[1];v.textContent="";add(v,missingNote(d.missing));
+  var g=el("div","grid");Object.keys(d.feature_today).forEach(function(k){g.appendChild(kpi(FEAT[k]+" امروز",fa(d.feature_today[k])))});g.appendChild(kpi("کل امروز از سقف",fa(d.ai_all_today)+" / "+fa(d.limits.global)));v.appendChild(g);
+  var gu=el("div","card");add(gu,el("h3","","نگهبان مصرف"));[["ai","هوش کاسپیر"],["requests","درخواست‌ها"]].forEach(function(x){var q=d.guard[x[0]];add(gu,el("div","",x[1]+": "+fa(q.used)+" از "+fa(q.cap)+" ("+fa(q.pct)+"٪)"));var b=el("div","bar"+(q.state==="degrade"?" bad":q.state==="warn"?" warn":""));var i=el("i");i.style.width=Math.min(100,q.pct)+"%";b.appendChild(i);gu.appendChild(b)});v.appendChild(gu);
+  if(d.series.ai)v.appendChild(chart(d.days,d.series.ai,"درخواست‌های هوش کاسپیر"));if(d.series.req)v.appendChild(chart(d.days,d.series.req,"درخواست‌های کل"));
+  var tu=el("div","card list");add(tu,el("h3","","پرمصرف‌ترین‌های امروز"));if(!d.top_users.length)add(tu,el("div","mu","امروز هنوز مصرفی نبوده."));
+  d.top_users.forEach(function(u){var it=el("div","it"),t=el("div","t");add(t,el("div","",(u.name||"کاربر")+(u.tg_id?" · "+fd(u.tg_id):"")),el("div","mu","گفت‌وگو "+fa(u.chat)+" · صوتی "+fa(u.voice)+" · صدا "+fa(u.tts)+" · عکس "+fa(u.photo)));add(it,t,tag(fa(u.total),"acc"));if(u.tg_id)it.onclick=function(){location.hash="user/"+u.tg_id};tu.appendChild(it)});v.appendChild(tu);
+  var rh=el("div","card");add(rh,el("h3","","برخورد با سقف‌ها (یک ساعت اخیر)"));if(!d.rate_hits.length)add(rh,el("div","mu","موردی نیست."));
+  d.rate_hits.slice(0,25).forEach(function(x){var row=el("div","");add(row,el("span","",(x.label||x.key)+" · "+fa(x.n)+(x.max?" از "+fa(x.max):"")),x.at_limit?tag(x.ip?"آی‌پی مسدود موقت":"به سقف رسیده","bad"):null);rh.appendChild(row)});v.appendChild(rh);
+  /* flags */
+  var fc=el("div","card");add(fc,el("h3","","تنظیم سقف‌ها و کلیدها"),el("div","mu",can("owner")?"خالی بذاری یعنی مقدار پیش‌فرض سرور. تغییرها تا یک دقیقه به ربات و پلتفرم می‌رسه.":"فقط مالک می‌تونه این‌ها رو تغییر بده."));
+  var inputs={};f.flags.forEach(function(x){var lab=el("div","mu",x.label+" — الان: "+fd(x.override!=null?x.override:x.env!=null?x.env:x.default)+(x.override!=null?" (از پنل)":""));lab.style.marginTop="8px";var i;
+   if(x.kind==="enum"){i=el("select");[["","پیش‌فرض سرور"],["on","روشن"],["off","خاموش"],["admins","فقط مدیرها"]].forEach(function(o){var op=el("option","",o[1]);op.value=o[0];i.appendChild(op)});i.value=x.override||""}else{i=inp(fd(x.min)+" تا "+fd(x.max),"number",x.override)}
+   i.disabled=!can("owner");inputs[x.key]=i;add(fc,lab,i)});
+  var pf=f.platform;var aiSel=null;if(pf){aiSel=el("select");[["1","هوش کاسپیر روشن"],["0","هوش کاسپیر خاموش (همه‌جا)"]].forEach(function(o){var op=el("option","",o[1]);op.value=o[0];aiSel.appendChild(op)});aiSel.value=pf.ai_enabled?"1":"0";aiSel.disabled=!can("owner");aiSel.style.marginTop="10px";fc.appendChild(aiSel)}
+  if(can("owner"))add(fc,el("div","row"),null).lastChild.appendChild(btn("ذخیرهٔ تنظیم‌ها","p",function(){var set={};Object.keys(inputs).forEach(function(k){var val=fdLatin(inputs[k].value).trim();var cur=f.flags.filter(function(x){return x.key===k})[0].override;if((cur||"")!==val)set[k]=val===""?null:(inputs[k].tagName==="SELECT"?val:Number(val))});var body={set:set};if(aiSel&&(aiSel.value==="1")!==pf.ai_enabled)body.platform={ai_enabled:aiSel.value==="1"};
+   if(!Object.keys(set).length&&!body.platform){toast("چیزی تغییر نکرده");return}modal("ذخیرهٔ تنظیم‌ها","این تغییرها برای همهٔ کاربرها اعمال می‌شه.",[],"ذخیره",false,function(){act("/api/pro/flags",body,"ذخیره شد ✓",function(){vUsage()})})}));
+  if(fc.lastChild&&fc.lastChild.className==="row")fc.lastChild.style.marginTop="10px";
+  v.appendChild(fc);
+ });
+}
+
+/* ---------------- content ---------------- */
+var CS={tab:"reports",page:0,subject:"",status:"",q:""};
+function vContent(){
+ var v=$("#v-content");v.textContent="";var tabs=el("div","tabs");
+ [["reports","گزارش‌های اشتباه"],["bank","بانک سؤال"],["coverage","پوشش درسی"]].forEach(function(t){tabs.appendChild(btn(t[1],CS.tab===t[0]?"on":"",function(){CS.tab=t[0];CS.page=0;vContent()}))});v.appendChild(tabs);
+ var box=el("div");v.appendChild(box);
+ if(CS.tab==="reports")return api("/api/pro/content/reports").then(function(d){
+  if(!d.installed){box.appendChild(el("div","card mu","صف گزارش‌ها هنوز نصب نشده."));return}
+  if(!d.rows.length)box.appendChild(el("div","card skel","گزارش بازی نیست 🎉"));
+  d.rows.forEach(function(r){var q=r.question||{},c=el("div","card");add(c,el("div","mu",(SUBJ[q.subject]||q.subject||"")+" · "+(q.topic||"")+" · "+fa(r.open)+" گزارش"),el("div","",q.stem||""));
+   (q.options||[]).forEach(function(o,i){add(c,el("div",i===q.correct_index?"tag ok":"",fd(i+1)+") "+o))});
+   (r.reports||[]).forEach(function(x){add(c,el("div","mu","🚩 "+x.reason+(x.note?": "+x.note:"")))});
+   if(can("admin")){var row=el("div","row");row.style.marginTop="8px";
+    row.appendChild(btn("سؤال درسته","ok",function(){act("/api/pro/content/reports/"+q.id,{action:"keep"},"گزارش‌ها بسته شد ✓",vContent)}));
+    row.appendChild(btn("اصلاح","",function(){var ci=inp("شمارهٔ گزینهٔ درست (۱ تا ۴)","number",q.correct_index!=null?q.correct_index+1:"");var ex=inp("پاسخ تشریحی تازه (اختیاری)","area",q.explanation||"");modal("اصلاح سؤال","",[ci,ex],"ثبت",false,function(){var body={action:"fix"};var n=numOrNull(ci.value);if(n!=null)body.correct_index=n-1;if(ex.value.trim()&&ex.value!==q.explanation)body.explanation=ex.value;act("/api/pro/content/reports/"+q.id,body,"اصلاح شد ✓",vContent)})}));
+    row.appendChild(btn("مخفی کن","d",function(){act("/api/pro/content/reports/"+q.id,{action:"hide"},"سؤال مخفی شد",vContent)}));c.appendChild(row)}
+   box.appendChild(c)});
+ });
+ if(CS.tab==="coverage")return api("/api/pro/content/coverage").then(function(d){
+  var c=el("div","card");add(c,el("h3","","بانک و برنامهٔ درسی"));var kv=el("div","kv");var cur=d.curriculum||{},b=d.bank||{};
+  [["کل سؤال‌های تأییدشده",fa(b.total)],["کتاب‌ها (نقشه‌دار)",fa(cur.books)+" ("+fa(cur.mapped_books)+")"],["فصل‌ها / درس‌ها",fa(cur.chapters)+" / "+fa(cur.lessons)],["گزارش باز",fa(cur.open_reports)],["سؤال تازه در ۲۴ ساعت",fa(d.topup.new_24h)],["تولید خودکار امروز",fa(d.topup.generated_today)+" · "+dt(d.topup.last_at)],["مبحث‌ها",fa(d.topics_total)]].forEach(function(x){add(kv,el("span","",x[0]),el("span","",x[1]))});c.appendChild(kv);box.appendChild(c);
+  var t=el("div","card");add(t,el("h3","","کم‌سؤال‌ترین مبحث‌ها"));d.thin_topics.forEach(function(x){add(t,el("div","",fd(x.topic_id)+" · "+fa(x.n)+" سؤال"))});box.appendChild(t);
+ });
+ /* bank */
+ var f=el("div","card"),q=inp("جست‌وجو در صورت سؤال","search",CS.q);q.style.marginTop="0";var sub=el("select"),stt=el("select");
+ [["","همهٔ درس‌ها"],["biology","زیست"],["chemistry","شیمی"],["physics","فیزیک"],["math","ریاضی"]].forEach(function(o){var op=el("option","",o[1]);op.value=o[0];sub.appendChild(op)});sub.value=CS.subject;
+ [["","همهٔ وضعیت‌ها"],["active","فعال"],["flagged","گزارش‌شده"],["retired","مخفی"]].forEach(function(o){var op=el("option","",o[1]);op.value=o[0];stt.appendChild(op)});stt.value=CS.status;
+ var row=el("div","row");row.style.marginTop="6px";sub.style.flex=stt.style.flex="1";add(row,sub,stt,btn("بگرد","p",function(){CS.q=q.value;CS.subject=sub.value;CS.status=stt.value;CS.page=0;vContent()}));add(f,q,row);box.appendChild(f);
+ var p=new URLSearchParams({page:String(CS.page)});if(CS.q)p.set("q",CS.q);if(CS.subject)p.set("subject",CS.subject);if(CS.status)p.set("status",CS.status);
+ return api("/api/pro/content/questions?"+p).then(function(d){
+  if(!d.installed){box.appendChild(el("div","card mu","بانک سؤال هنوز نصب نشده."));return}
+  add(box,el("div","mu",fa(d.total)+" سؤال"));
+  d.rows.forEach(function(x){var c=el("div","card");add(c,el("div","mu",(SUBJ[x.subject]||x.subject)+" · "+x.topic+" · "+x.difficulty+" · "+(x.status||(x.validated?"active":"retired"))+" · درستی "+(x.answered_count?fa(Math.round(x.correct_count/x.answered_count*100))+"٪":"—")),el("div","",x.stem));
+   if(can("admin")){var r2=el("div","row");r2.style.marginTop="6px";r2.appendChild(btn("ویرایش","",function(){editQ(x)}));var hid=x.status==="retired"||x.validated===false;r2.appendChild(btn(hid?"نمایش دوباره":"مخفی کن",hid?"ok":"d",function(){act("/api/pro/content/questions/"+x.id,{hidden:!hid},"انجام شد ✓",vContent)}));c.appendChild(r2)}
+   box.appendChild(c)});
+  box.appendChild(pager(CS.page,d.total,d.page_size,function(n){CS.page=n;vContent()}));
+ });
+}
+function editQ(x){var st=inp("صورت سؤال","area",x.stem),ops=(x.options||[]).map(function(o,i){return inp("گزینهٔ "+fd(i+1),"text",o)}),ci=inp("شمارهٔ گزینهٔ درست (۱ تا ۴)","number",x.correct_index+1),ex=inp("پاسخ تشریحی","area",x.explanation);
+ modal("ویرایش سؤال","",[st].concat(ops,[ci,ex]),"ذخیره",false,function(){act("/api/pro/content/questions/"+x.id,{stem:st.value,options:ops.map(function(o){return o.value}),correct_index:(numOrNull(ci.value)||1)-1,explanation:ex.value},"ذخیره شد ✓",vContent)})}
+
+/* ---------------- feedback ---------------- */
+var FB={page:0};
+function vFb(){var v=$("#v-fb");return api("/api/pro/feedback?page="+FB.page).then(function(d){v.textContent="";add(v,el("h2","","بازخوردهای کاربرها"));
+ if(!d.installed){v.appendChild(el("div","card mu","جدول بازخورد هنوز ساخته نشده."));return}
+ d.rows.forEach(function(f){var c=el("div","card");add(c,el("div","mu",(f.name||"کاربر")+" · "+fd(f.telegram_user_id)+" · "+dt(f.created_at)),el("div","",f.text));var r=el("div","row");r.style.marginTop="6px";
+  r.appendChild(btn("جواب","p",function(){var t=inp("متن جواب","area");modal("جواب بازخورد","",[t],"بفرست",false,function(){act("/api/pro/feedback/"+f.id,{action:"reply",text:t.value},"جواب فرستاده شد ✓",vFb)})}));
+  r.appendChild(btn(f.done?"باز کن":"رسیدگی شد",f.done?"":"ok",function(){act("/api/pro/feedback/"+f.id,{action:f.done?"reopen":"done"},null,vFb)}));
+  r.appendChild(btn("نمایه","",function(){location.hash="user/"+f.telegram_user_id}));if(f.done)c.style.opacity=".6";c.appendChild(r);v.appendChild(c)});
+ v.appendChild(pager(FB.page,(FB.page+1)*20+(d.rows.length===20?1:0),20,function(n){FB.page=n;vFb()}));
+})}
+
+/* ---------------- payments ---------------- */
+var PY={page:0,filter:""};
+function vPay(){var v=$("#v-pay");return api("/api/pro/payments?page="+PY.page+(PY.filter?"&filter="+PY.filter:"")).then(function(d){v.textContent="";add(v,el("h2","","پرداخت‌های ستاره‌ای"));
+ if(!d.installed){v.appendChild(el("div","card mu","جدول پرداخت هنوز ساخته نشده."));return}
+ if(d.totals){var g=el("div","grid");add(g,kpi("درآمد خالص",fa(d.totals.stars_net)+" ستاره"),kpi("برگشت‌خورده",fa(d.totals.stars_refunded)+" ستاره"));v.appendChild(g)}
+ var tabs=el("div","tabs");[["","همه"],["paid","پرداخت‌شده"],["refunded","برگشت‌خورده"]].forEach(function(t){tabs.appendChild(btn(t[1],PY.filter===t[0]?"on":"",function(){PY.filter=t[0];PY.page=0;vPay()}))});v.appendChild(tabs);
+ var l=el("div","card list");d.rows.forEach(function(p){var it=el("div","it"),t=el("div","t");add(t,el("div","",(p.name||"کاربر")+" · "+fa(p.amount)+" ستاره · "+fa(p.days)+" روز"),el("div","mu",dt(p.created_at)+(p.refunded_at?" · برگشت "+dt(p.refunded_at):"")));it.appendChild(t);
+  if(!p.refunded_at&&can("owner"))it.appendChild(btn("برگشت","d",function(e){e.stopPropagation();modal("بازگشت وجه",fa(p.amount)+" ستاره به کاربر برمی‌گرده و روزهای پرمیومش کم می‌شه.",[],"برگردون",true,function(){act("/api/pro/payments/"+encodeURIComponent(p.charge_id)+"/refund",{confirm:true},"ستاره‌ها برگشت ✓",vPay)})}));
+  it.onclick=function(){location.hash="user/"+p.tg_id};l.appendChild(it)});if(!d.rows.length)add(l,el("div","skel","پرداختی نیست."));v.appendChild(l);
+ v.appendChild(pager(PY.page,d.total,20,function(n){PY.page=n;vPay()}));
+ if(d.mismatches.length){var m=el("div","card");add(m,el("h3","","پرداخت‌های ناجور یا معلق"));d.mismatches.forEach(function(x){add(m,el("div","",(x.kind==="pending"?"⏳ معلق":"⚠️ ناجور")+" · "+fd(x.tg_id||"")+" · "+fa(x.amount)+" · "+(x.reason||"")+" · "+dt(x.at)))});v.appendChild(m)}
+})}
+
+/* ---------------- broadcast ---------------- */
+function vBc(){var v=$("#v-bc");v.textContent="";add(v,el("h2","","پیام همگانی"));
+ if(can("admin")){var c=el("div","card"),body=inp("متن پیام ({name} = اسم کاربر)","area");body.style.marginTop="0";var kind=el("select");[["all","همه"],["access","کسایی که دسترسی دارن"],["premium","پرمیوم‌ها"],["inactive","غیرفعال‌ها"],["grade","پایه / رشته"]].forEach(function(o){var op=el("option","",o[1]);op.value=o[0];kind.appendChild(op)});kind.style.marginTop="6px";
+  var days=inp("چند روزه غیرفعال؟","number","14"),grade=inp("پایه (مثلاً ۱۲)","number"),stream=inp("رشته (مثلاً تجربی)","text"),when=inp("","datetime-local"),bt=inp("متن دکمه (اختیاری)","text"),bu=inp("لینک دکمه https://… (اختیاری)","url"),cnt=el("div","mu","");
+  function vis(){days.hidden=kind.value!=="inactive";grade.hidden=stream.hidden=kind.value!=="grade"}vis();
+  function seg(){var s={kind:kind.value};if(s.kind==="inactive")s.days=numOrNull(days.value);if(s.kind==="grade"){s.grade=numOrNull(grade.value);s.stream=stream.value.trim()||null}return s}
+  function count(){cnt.textContent="در حال شمردن…";api("/api/pro/broadcasts/segment-count?seg="+encodeURIComponent(JSON.stringify(seg()))).then(function(d){cnt.textContent="این پیام به "+fa(d.total)+" نفر می‌رسه."}).catch(function(e){cnt.textContent=e.message})}
+  kind.onchange=function(){vis();count()};days.onchange=grade.onchange=stream.onchange=count;
+  var wl=el("div","mu","زمان ارسال (خالی = همین الان):");wl.style.marginTop="6px";
+  var prev=el("div","card");prev.style.marginTop="8px";prev.style.background="var(--bg)";body.oninput=function(){prev.textContent=body.value.replace(/\{name\}/g,"علی")||"پیش‌نمایش پیام اینجا میاد."};body.oninput();
+  add(c,body,kind,days,grade,stream,wl,when,bt,bu,cnt,el("h3","","پیش‌نمایش"),prev);
+  var row=el("div","row");row.style.marginTop="8px";row.appendChild(btn("ساخت پیام","p",function(){var b={body:body.value,segment:seg(),button_text:bt.value||null,button_url:bu.value||null,scheduled_at:when.value?new Date(when.value).toISOString():null};
+   api("/api/pro/broadcasts",b).then(function(r){toast("پیام ساخته شد؛ حالا آزمایشی بفرست یا شروعش کن ✓");body.value="";body.oninput();list()}).catch(fail)}));c.appendChild(row);v.appendChild(c);count()}
+ var l=el("div");v.appendChild(l);
+ function list(){api("/api/pro/broadcasts").then(function(d){l.textContent="";if(!d.rows.length)l.appendChild(el("div","card skel","هنوز پیام همگانی‌ای نساختی."));
+  d.rows.forEach(function(b){var c=el("div","card"),k=b.counts||{},tot=(k.pending||0)+(k.sent||0)+(k.blocked||0)+(k.failed||0);
+   add(c,el("div","mu","#"+fa(b.id)+" · "+b.status+" · "+dt(b.created_at)+(b.scheduled_at?" · زمان‌بندی "+dt(b.scheduled_at):"")+(b.segment?" · گروه "+b.segment.kind:"")),el("div","",String(b.body||"").slice(0,180)));
+   if(tot){var bar=el("div","bar");var i=el("i");i.style.width=Math.round(((k.sent||0)+(k.blocked||0)+(k.failed||0))/tot*100)+"%";bar.appendChild(i);add(c,bar,el("div","mu","رسیده "+fa(k.sent)+" · بسته "+fa(k.blocked)+" · خطا "+fa(k.failed)+" · مونده "+fa(k.pending)))}
+   if(can("admin")){var r=el("div","row");r.style.marginTop="6px";var base="/api/broadcasts/"+b.id+"/";
+    if(b.status==="draft"||b.status==="paused"||b.status==="scheduled")r.appendChild(btn("آزمایشی برای خودم","",function(){act(base+"test",{},"پیش‌نمایش برات فرستاده شد ✓")}));
+    if(b.status==="draft"||b.status==="paused")r.appendChild(btn(b.scheduled_at&&b.status==="draft"?"زمان‌بندی":"شروع ارسال","p",function(){modal("شروع ارسال","از این لحظه پیام برای گروه انتخابی فرستاده می‌شه.",[],"شروع",false,function(){act(base+(b.status==="paused"?"resume":"start"),{},"ارسال شروع شد ✓",list)})}));
+    if(b.status==="sending")r.appendChild(btn("مکث","",function(){act(base+"pause",{},"مکث شد",list)}));
+    if(["draft","scheduled","sending","paused"].indexOf(b.status)>=0)r.appendChild(btn("لغو","d",function(){modal("لغو پیام","",[],"لغو کن",true,function(){act(base+"cancel",{},"لغو شد",list)})}));
+    if(k.failed)r.appendChild(btn("ارسال دوبارهٔ خطاها","",function(){act(base+"retry",{},"دوباره فرستاده شد",list)}));
+    c.appendChild(r)}
+   l.appendChild(c)})}).catch(fail)}
+ list();return Promise.resolve();
+}
+
+/* ---------------- system ---------------- */
+function vSys(){var v=$("#v-sys");return Promise.all([api("/api/pro/system"),api("/api/maintenance").catch(function(){return null})]).then(function(res){var d=res[0],mt=res[1];v.textContent="";add(v,el("h2","","سلامت سیستم"));
+ var g=el("div","grid");add(g,kpi("پنل مدیریت","سالم ✅"),kpi("ربات",d.bot.ok?"سالم ✅":d.bot.reachable?"مشکل داره ⚠️":"در دسترس نیست ⛔️",d.bot.ok?"":"bad"),kpi("پلتفرم",d.app?(d.app.ok?"سالم ✅":"مشکل داره ⚠️"):"تنظیم نشده",d.app&&!d.app.ok?"bad":""),kpi("هوش کاسپیر",d.ai?(d.ai.configured?"وصل ✅":"وصل نیست ⚠️"):"—",d.ai&&!d.ai.configured?"warn":""));v.appendChild(g);
+ var m=el("div","card");add(m,el("h3","","حالت به‌روزرسانی"),el("div","",d.maintenance.on?"🛠 روشنه تا "+dt(d.maintenance.until):"✅ خاموشه؛ کاسپیر برای همه بازه."));
+ if(mt&&can("admin")){var r=el("div","row");r.style.marginTop="6px";r.appendChild(btn("روشن (۳۰ دقیقه)","",function(){modal("روشن کردن حالت به‌روزرسانی","بقیهٔ کاربرها تا خاموش شدنش پیام «کاسپیر داره به‌روز می‌شه» می‌گیرن.",[],"روشن کن",true,function(){act("/api/maintenance",{on:true,minutes:30},"روشن شد 🛠",vSys)})}));r.appendChild(btn("خاموش","ok",function(){act("/api/maintenance",{on:false},"خاموش شد ✅",vSys)}));m.appendChild(r)}else if(!mt)add(m,el("div","mu","کلید این بخش با نسخهٔ حالت به‌روزرسانی فعال می‌شه."));v.appendChild(m);
+ var w=el("div","card");add(w,el("h3","","وب‌هوک تلگرام"));if(d.webhook){var kv=el("div","kv");[["وضعیت",d.webhook.set?"تنظیم شده":"تنظیم نشده (حالت دریافت دوره‌ای)"],["میزبان",d.webhook.host||"—"],["در صف",fa(d.webhook.pending)],["آخرین خطا",d.webhook.last_error?d.webhook.last_error+" · "+dt(d.webhook.last_error_at):"—"]].forEach(function(x){add(kv,el("span","",x[0]),el("span","",x[1]))});w.appendChild(kv)}v.appendChild(w);
+ var wd=el("div","card");add(wd,el("h3","","پایشگر و پشتیبان"));add(wd,el("div","",d.watchdog?"آخرین بررسی "+dt(d.watchdog.last_run):"پایشگر هنوز اجرا نشده."));(d.watchdog&&d.watchdog.problems||[]).forEach(function(p){add(wd,el("div","","🚨 "+p.key+(p.detail?" · "+p.detail:"")+" · از "+dt(p.since)))});
+ add(wd,el("div","",d.backup?((d.backup.ok!==false?"✅ ":"⚠️ ")+"پشتیبان: "+dt(d.backup.at)):"از پشتیبان روزانه خبری ثبت نشده."));v.appendChild(wd);
+ var er=el("div","card");add(er,el("h3","","خطاهای اخیر"));if(d.errors.bot_last)add(er,el("div","","🤖 "+d.errors.bot_last));(d.errors.admin||[]).slice(0,10).forEach(function(x){add(er,el("div","mu","🧭 "+dt(x.at)+" · "+x.path+" · "+x.msg))});
+ (d.errors.client||[]).forEach(function(x){add(er,el("div","mu","📱 "+fa(x.total)+"× · "+x.message+" · "+dt(x.last_seen)))});if(!d.errors.bot_last&&!(d.errors.admin||[]).length&&!(d.errors.client||[]).length)add(er,el("div","mu","خطایی ثبت نشده 🎉"));v.appendChild(er);
+ var dp=el("div","card");add(dp,el("h3","","نسخه‌ها"),el("div","mu","پنل: "+d.admin.build+" · ربات: "+(d.bot.runtime||"—")+(d.app&&d.app.version?" · پلتفرم: "+d.app.version:"")));
+ if(d.engineer&&d.ai){var det=el("details");add(det,el("summary","mu","جزئیات فنی (مهندس)"),el("pre","",JSON.stringify({ai:d.ai,dispatcher:d.bot.dispatcher},null,1)));dp.appendChild(det)}v.appendChild(dp);
+})}
+
+/* ---------------- audit ---------------- */
+var AU={page:0,action:"",admin:"",target:"",from:"",to:""};
+function vAudit(){var v=$("#v-audit");v.textContent="";add(v,el("h2","","گزارش کارهای مدیریتی"));
+ var f=el("div","card"),a=inp("نوع کار (مثلاً user_ban)","text",AU.action),ad=inp("شناسهٔ مدیر","text",AU.admin),t=inp("هدف (شناسهٔ کاربر)","text",AU.target),fr=inp("","date",AU.from),to=inp("","date",AU.to);a.style.marginTop="0";
+ add(f,a,ad,t,el("div","mu","از تاریخ / تا تاریخ"),fr,to);var r=el("div","row");r.style.marginTop="6px";r.appendChild(btn("فیلتر","p",function(){AU={page:0,action:a.value.trim(),admin:fdLatin(ad.value).trim(),target:fdLatin(t.value).trim(),from:fr.value,to:to.value};vAudit()}));f.appendChild(r);v.appendChild(f);
+ var l=el("div","card");v.appendChild(l);var p=new URLSearchParams({page:String(AU.page)});["action","admin","target","from","to"].forEach(function(k){if(AU[k])p.set(k,AU[k])});
+ return api("/api/pro/audit?"+p).then(function(d){add(l,el("div","mu",fa(d.total)+" مورد"));d.rows.forEach(function(x){var it=el("div");it.style.padding="6px 0";it.style.borderBottom="1px solid var(--ln)";add(it,el("div","",x.action+(x.target_id?" → "+fd(x.target_id):"")),el("div","mu",dt(x.created_at)+" · "+x.admin_email+(x.details&&x.details.role?" · "+x.details.role:"")));l.appendChild(it)});l.appendChild(pager(AU.page,d.total,d.page_size,function(n){AU.page=n;vAudit()}))});
+}
+
+/* ---------------- roles ---------------- */
+function vRoles(){var v=$("#v-roles");return api("/api/pro/roles").then(function(d){v.textContent="";add(v,el("h2","","نقش‌های تیم"),el("div","card mu","مالک همه‌کاره‌ست؛ مدیر همه‌چی جز نقش‌ها، تنظیم سقف‌ها، حذف حساب و بازگشت وجه؛ پشتیبان فقط می‌بینه و به بازخوردها و پیام‌ها جواب می‌ده."));
+ var RL={owner:"مالک",admin:"مدیر",support:"پشتیبان",revoked:"بدون دسترسی"};var l=el("div","card list");
+ d.staff.forEach(function(s){var it=el("div","it"),t=el("div","t");add(t,el("div","",(s.name||"عضو تیم")+" · "+fd(s.id)),el("div","mu",RL[s.role]+(s.source==="env"?" · از تنظیمات سرور":"")));it.appendChild(t);
+  if(s.role!=="owner"){it.appendChild(btn("تغییر","",function(e){e.stopPropagation();roleEdit(s.id,s.role,s.name)}));if(s.role!=="revoked")it.appendChild(btn("لینک ورود","p",function(e){e.stopPropagation();link(s.id)}))}l.appendChild(it)});v.appendChild(l);
+ var c=el("div","card");add(c,el("h3","","افزودن عضو تازه"));c.appendChild(btn("افزودن","p",function(){roleEdit("","support","")}));v.appendChild(c);
+})}
+function roleEdit(id,role,name){var i=inp("شناسهٔ عددی تلگرام","text",id),n=inp("اسم (اختیاری)","text",name),s=el("select");[["admin","مدیر"],["support","پشتیبان"],["revoked","بدون دسترسی"],["","پاک کردن از فهرست"]].forEach(function(o){var op=el("option","",o[1]);op.value=o[0];s.appendChild(op)});s.value=role||"support";s.style.marginTop="6px";i.disabled=!!id;
+ modal("نقش عضو تیم","",[i,n,s],"ذخیره",false,function(){act("/api/pro/roles",{id:fdLatin(i.value).trim(),role:s.value||null,name:n.value},"ذخیره شد ✓",vRoles)})}
+function link(id){api("/api/pro/roles/"+id+"/link",{}).then(function(d){var i=inp("","text",d.url);i.readOnly=true;modal("لینک ورود یک‌بارمصرف","این لینک تا ۳۰ دقیقه و فقط یک بار کار می‌کنه؛ فقط برای خود اون شخص بفرستش.",[i],"کپی",false,function(){try{navigator.clipboard.writeText(d.url);toast("کپی شد ✓")}catch(e){}})}).catch(fail)}
+
+/* ---------------- router ---------------- */
+var VIEWS={dash:vDash,users:vUsers,usage:vUsage,content:vContent,more:function(){return Promise.resolve()},pay:vPay,bc:vBc,sys:vSys,audit:vAudit,roles:vRoles,fb:vFb};
+function route(){
+ var h=(location.hash||"#dash").replace(/^#/,"");if(h.indexOf("tgWebAppData")>=0)h="dash";
+ var m=h.match(/^user\/(\d{1,20})$/),name=m?"user":(VIEWS[h]?h:"dash");
+ Array.prototype.forEach.call(document.querySelectorAll("main>section"),function(s){s.hidden=s.id!=="v-"+name});
+ Array.prototype.forEach.call(document.querySelectorAll("nav a"),function(a){var t=a.getAttribute("data-v");a.className=(t===name||(name==="user"&&t==="users")||(["pay","bc","sys","audit","roles","fb"].indexOf(name)>=0&&t==="more"))?"on":""});
+ window.scrollTo(0,0);
+ var p=m?vUser(m[1]):VIEWS[name]();
+ if(p&&p.catch)p.catch(fail);
+}
+window.addEventListener("hashchange",route);
+$("#refresh").onclick=route;
+function boot(){api("/api/pro/me").then(function(me){ME=me;var R={owner:"مالک",admin:"مدیر",support:"پشتیبان"};$("#role").textContent=R[me.role]||me.role;$("#m-roles").hidden=me.role!=="owner";route()}).catch(fail)}
+if(document.readyState==="loading")document.addEventListener("DOMContentLoaded",boot);else boot();
+})();
+</script>
+</body>
+</html>`;
+// ==== /ADMIN_PRO ====

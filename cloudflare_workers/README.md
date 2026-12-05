@@ -92,3 +92,16 @@ node _work/bench.mjs 60 90                            # مقایسهٔ قبل/ب
 1. در تلگرام @BotFather را باز کنید و `/setinline` را بفرستید، ربات کاسپیر را انتخاب کنید و یک متن راهنما مثل «نام درس را بنویسید…» بفرستید (برای فعال شدن حالت Inline).
 2. (اختیاری) `/setinlinefeedback` → ربات → `Disabled` (نیازی نیست).
 3. دستورات، توضیحات و دکمهٔ منو را لازم نیست دستی وارد کنید: ربات خودش در اولین Cron بعد از استقرار تنظیم می‌کند (یا پنل ادمین ← تنظیمات ← «تنظیم دکمه منو و دستورات»).
+
+## Admin Pro («میز مدیریت کاسپیر»)
+
+- `/` is the new panel (mobile-first, RTL): dashboard, users (search + full profile + actions), usage & limits, content
+  (bank, error reports, coverage), payments (refunds), broadcast segments + scheduling, system health, audit log, roles.
+  The previous desk (admission/curation, bot settings) is still at `/classic`.
+- Roles: **owner** = `ADMIN_OWNER_ID` (optional variable), else the first id in `ADMIN_TELEGRAM_IDS`; other ids there are
+  **admin**. The owner adds admins / **support** (read-only + feedback/messages) in «نقش‌ها» and sends them a one-time
+  login link (30 min). Every route is checked on the server; every write is in the audit log.
+- Knobs the owner sets in «مصرف» are stored in `casper_kv` (`admin_overrides`, `ulim_map`, `ban_list`) and read by the bot
+  (~30 s) and the platform (after `RUN_THIS_ADMIN_IN_SUPABASE.sql`). Never secrets.
+- Optional SQL: `RUN_THIS_ADMIN_IN_SUPABASE.sql` (idempotent; functions + indexes only). Sources: `_work/admin_pro.js`,
+  `_work/admin_pro_ui.html`, `_work/admin_overrides.js`; tests `_work/admin_pro*.test.mjs`, `_work/admin_sql_check.sh`.

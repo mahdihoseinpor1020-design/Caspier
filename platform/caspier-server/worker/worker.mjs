@@ -2595,7 +2595,7 @@ function createLearn({ fetchImpl, log, limit, aiCore, aiFail, cur = null }) {
     let out;
     /* textbook grounding: the official book pages (and licensed passages) that match the question, so the answer can cite «کتاب X، صفحه Y» */
     const g = (await curOn(db)) ? await cur.grounding(db, msg).catch(() => null) : null;
-    try { out = await aiCore(env, db, { system: PERSONA.LLM_SYS + LEARN_COACH_SYS + (g && g.text ? g.text : ''), msgs, brief: learnBrief(S, recent), userId: s.user_id, ih, cacheable: false, premium: !!s.premium_active, noGuests: true }); }
+    try { out = await aiCore(env, db, { system: PERSONA.LLM_SYS + LEARN_COACH_SYS + (g && g.text ? g.text : ''), msgs, brief: learnBrief(S, recent), userId: s.user_id, tgId: s.tg_id || null, ih, cacheable: false, premium: !!s.premium_active, noGuests: true }); }
     catch (e) {
       if (e instanceof HttpError && e.status === 429 && !e.extra.message) throw new HttpError(429, e.code, { ...e.extra, message: AI_MSG.rate_limited });
       throw e;
@@ -3337,6 +3337,29 @@ function createApp(deps = {}) {
     return { mode, ai: v.ai_enabled !== false, aiUserDaily: Number.isInteger(v.ai_user_daily) ? v.ai_user_daily : null };
   }
   async function setSetting(env, db, key, value, by) { await db.rpc('setting_set', { key, value, by }); settingsCache = { t: 0, v: null }; }
+  /* admin panel knobs (RUN_THIS_ADMIN_IN_SUPABASE.sql → admin_overrides_get): global daily caps + per-user limits, ~30 s per isolate.
+     Before that SQL (or on a database hiccup) nothing changes: the Worker variables stay in charge. */
+  let adminOvCache = { t: 0, v: null };
+  async function adminOv(env, db) {
+    const now = Date.now();
+    if (!adminOvCache.v || now - adminOvCache.t >= 30000) {
+      let v = adminOvCache.v || { flags: {}, ulim: {} };
+      try { const r = await db.rpc('admin_overrides_get', {}); if (r && typeof r === 'object') v = { flags: r.flags && typeof r.flags === 'object' ? r.flags : {}, ulim: r.ulim && typeof r.ulim === 'object' ? r.ulim : {} }; } catch (e) { /* keep the last answer */ }
+      adminOvCache = { t: now, v };
+    }
+    return adminOvCache.v;
+  }
+  const ADMIN_OV_KEYS = ['AI_USER_DAILY', 'AI_PREMIUM_DAILY', 'AI_VOICE_DAILY', 'AI_VOICE_PREMIUM_DAILY', 'AI_TTS_DAILY', 'AI_TTS_PREMIUM_DAILY', 'AI_GLOBAL_DAILY', 'INFRA_AI_DAILY'];
+  function ovEnv(env, ov) {
+    const f = (ov && ov.flags) || {}; let out = null;
+    for (const k of ADMIN_OV_KEYS) if (f[k] !== undefined && f[k] !== null && f[k] !== '') { if (!out) out = Object.assign(Object.create(env), {}); out[k] = String(f[k]); }
+    return out || env;
+  }
+  function ovUserLimit(ov, tgId, kind) {
+    const r = tgId && ov && ov.ulim ? ov.ulim[String(tgId)] : null;
+    const v = r && typeof r === 'object' ? r[kind] : undefined;
+    return Number.isInteger(v) && v >= 0 && v <= 5000 ? v : null;
+  }
 
   function makeDb(env) {
     const base = String(env.SUPABASE_URL || '').replace(/\/+$/, ''); const key = String(env.SUPABASE_SECRET_KEY || '');
@@ -3493,11 +3516,13 @@ function createApp(deps = {}) {
   }
 
   /* ----- AI: one core for the web proxy and the Telegram consultant ----- */
-  async function aiCore(env, db, o) {
+  async function aiCore(env0, db, o) {
+    const ov = await adminOv(env0, db), env = ovEnv(env0, ov);
     const c = cfg(env), st = await settings(env, db), pick = pickAi(env, aiProviders), prov = pick && pick.p;
     if (!st.ai || !pick || pick.missing.length || !prov) throw new HttpError(503, 'ai_disabled', { message: AI_MSG.ai_disabled });
     const anonMax = o.noGuests ? 0 : c.aiAnon === null ? (st.mode === 'open' ? 15 : 0) : c.aiAnon;     /* guests get free answers only while the door is open (or when AI_ANON_DAILY says so); never in the bridged platform */
-    const userMax = aiLimitsFor(env, st, !!o.premium).ai;
+    const userOv = ovUserLimit(ov, o.tgId, 'chat');
+    const userMax = userOv !== null ? userOv : aiLimitsFor(env, st, !!o.premium).ai;
     if (!o.userId && anonMax <= 0) throw new HttpError(401, 'login_required');
 
     /* shared answer cache (parts/59-infra.mjs, same key as the bot): a GENERAL single-turn study question — nothing personal in it —
@@ -3507,7 +3532,8 @@ function createApp(deps = {}) {
     const ckey = cacheable ? await aiqKeyP(aiqN, { subject: o.subject, grade: o.grade }) : '';
     if (cacheable) {
       const hit = await db.rpc('ai_cache_get', { key: ckey, ttl_seconds: 7 * 86400 }).catch(() => null);
-      if (hit && hit.answer) return { ok: true, text: brandSafe(hit.answer), provider: pick.name, cached: true };
+      if (hit && hit.answer) { infraCountP('app.aiqhit'); return { ok: true, text: brandSafe(hit.answer), provider: pick.name, cached: true }; }
+      infraCountP('app.aiqmiss');
     }
     /* quota guard: close to the free daily limits the assistant pauses with a friendly note (nothing else is affected) */
     const guard = dbConfigured(env) ? infraQuotaP(await infraUsageP(infraIoP(env, fetchImpl)).catch(() => null), infraLimitsP(env), infraMeterP.pending) : null;
@@ -3570,7 +3596,7 @@ function createApp(deps = {}) {
 
     let sess = null; try { sess = await getSession(request, env, db); } catch (e) { sess = null; }
     if (sess) await requireApproved(env, db, sess);
-    const out = await aiCore(env, db, { system: PERSONA.LLM_SYS, msgs, brief, userId: sess ? sess.user_id : null, ih, cacheable: true, premium: !!(sess && sess.premium_active), noGuests: bridged(env) });
+    const out = await aiCore(env, db, { system: PERSONA.LLM_SYS, msgs, brief, userId: sess ? sess.user_id : null, tgId: sess ? sess.tg_id : null, ih, cacheable: true, premium: !!(sess && sess.premium_active), noGuests: bridged(env) });
     return { ok: true, text: cleanText(out.text, 1800), provider: out.provider, cached: out.cached };
   }
 
@@ -3990,9 +4016,10 @@ function createApp(deps = {}) {
       const mime = String(body.mime || ''), b64 = typeof body.audio === 'string' ? body.audio : '';
       const maxB64 = /^audio\/(x-)?wav$/i.test(mime) ? VOICE_MAX_B64_WAV : VOICE_MAX_B64, live = body.live === true, history = live ? voiceHistory(body.history) : [];
       if (!VOICE_MIME.test(mime) || b64.length < 200 || b64.length > maxB64 || !/^[A-Za-z0-9+/]+={0,2}$/.test(b64)) throw new HttpError(400, 'bad_audio', { message: AI_MSG.bad_audio });
-      const c = cfg(env), st = await settings(env, db), pick = pickAi(env, aiProviders);
+      const ov = await adminOv(env, db), c = cfg(ovEnv(env, ov)), st = await settings(env, db), pick = pickAi(env, aiProviders);
       if (!st.ai || !pick || pick.name !== 'gemini' || pick.missing.length) throw new HttpError(503, 'ai_disabled', { message: AI_MSG.ai_disabled });
-      try { await limit(db, 'ai:v:' + s.user_id, 86400, s.premium_active ? c.voicePremium : c.voiceUser); }
+      const vOv = ovUserLimit(ov, s.tg_id, 'voice');
+      try { await limit(db, 'ai:v:' + s.user_id, 86400, vOv !== null ? vOv : s.premium_active ? c.voicePremium : c.voiceUser); }
       catch (e) { if (e instanceof HttpError && e.status === 429) throw new HttpError(429, 'rate_limited', { ...e.extra, message: AI_MSG.rate_limited }); throw e; }
       await limit(db, 'ai:all', 86400, c.aiGlobal);
       const t = timeout(25000); let out;
@@ -4006,7 +4033,8 @@ function createApp(deps = {}) {
       const body = await readJson(request, 4096);
       if (!ttsModel(env) || !geminiKey(env) || !(await settings(env, db)).ai) throw new HttpError(503, 'tts_off', { message: AI_MSG.tts_off });
       const text = cleanText(body.text, 900); if (!text) throw new HttpError(400, 'bad_request');
-      await limit(db, 'ai:tts:' + s.user_id, 86400, s.premium_active ? cfg(env).ttsPremium : cfg(env).ttsDaily); await limit(db, 'ai:all', 86400, cfg(env).aiGlobal);
+      const tov = await adminOv(env, db), tc = cfg(ovEnv(env, tov)), tUser = ovUserLimit(tov, s.tg_id, 'tts');
+      await limit(db, 'ai:tts:' + s.user_id, 86400, tUser !== null ? tUser : s.premium_active ? tc.ttsPremium : tc.ttsDaily); await limit(db, 'ai:all', 86400, tc.aiGlobal);
       const t = timeout(25000); let out;
       try { out = await geminiTts({ env, fetchImpl, text, signal: t.signal }); } catch (e) { out = { ok: false, error: 'network' }; } finally { t.done(); }
       if (!out.ok) { log('ai_tts_failed', { error: out.error }); throw aiFail(out.error); }

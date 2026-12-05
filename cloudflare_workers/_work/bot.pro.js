@@ -921,11 +921,12 @@ const proInt = (v, d, lo, hi) => {
 };
 function aiLimits(env) {
   return {
-    user: proInt(env.AI_USER_DAILY, 20, 0, 5000),
-    premium: proInt(env.AI_PREMIUM_DAILY, 80, 0, 5000),
-    voiceUser: proInt(env.AI_VOICE_DAILY, 15, 0, 500),
-    voicePremium: proInt(env.AI_VOICE_PREMIUM_DAILY, 60, 0, 500),
-    global: proInt(env.AI_GLOBAL_DAILY, 240, 1, 1000000),
+    // ovGet: the value the owner set in the admin panel (casper_kv admin_overrides), else the Worker variable
+    user: proInt(ovGet(env, "AI_USER_DAILY"), 20, 0, 5000),
+    premium: proInt(ovGet(env, "AI_PREMIUM_DAILY"), 80, 0, 5000),
+    voiceUser: proInt(ovGet(env, "AI_VOICE_DAILY"), 15, 0, 500),
+    voicePremium: proInt(ovGet(env, "AI_VOICE_PREMIUM_DAILY"), 60, 0, 500),
+    global: proInt(ovGet(env, "AI_GLOBAL_DAILY"), 240, 1, 1000000),
   };
 }
 let platformSettingsCache = { at: 0, v: null };
@@ -974,12 +975,15 @@ function tehranDayIso(nowMs = Date.now()) {
 }
 // kind: "chat" | "voice". Returns null when allowed, or an error code.
 async function aiQuota(env, uid, platformUid, kind) {
+  await aovRefresh(env);
   const L = aiLimits(env);
   const st = await platformSettings(env);
   if (st.ai_enabled === false) return "disabled";
   const prem = await premiumActive(env, uid);
-  const userMax =
+  let userMax =
     kind === "voice" ? (prem ? L.voicePremium : L.voiceUser) : prem ? L.premium : Number.isInteger(st.ai_user_daily) ? st.ai_user_daily : L.user;
+  const perUser = aovUserLimit(uid, kind === "voice" ? "voice" : "chat"); // the admin's per-user limit wins over the plan
+  if (perUser !== null) userMax = perUser;
   if (userMax <= 0) return "rate_limited";
   // Tehran calendar day in the key, one huge bucket (rate_hit buckets are epoch-aligned): resets at Iran midnight — the very same
   // keys the platform builds (tehranDayWindow), so the bot and the platform spend one allowance.
