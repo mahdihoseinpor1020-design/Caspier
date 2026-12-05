@@ -180,6 +180,8 @@ export default {
       ctx.waitUntil(infraRunWatchdog(env).catch((e) => console.error("watchdog error:", String(e?.message || "unknown").slice(0, 160))));
     }
     infraAfter(env, ctx);
+    // maintenance mode: tell the admins about a change made elsewhere (admin panel, platform) or an automatic end
+    ctx.waitUntil(mtAnnounce(env).catch(() => null));
     ctx.waitUntil(
       runScheduledCycleV2(env, ctx).catch(async (e) => {
         const msg = String(e?.message || "scheduled_unknown").slice(0, 220);
@@ -883,6 +885,13 @@ async function route(request, env, ctx, local = false) {
   // per-IP anti-abuse on every public HTTP door (the Telegram webhook and the signed egress endpoint are not counted)
   if (!local && (url.pathname.startsWith("/api/") || url.pathname.startsWith("/health")) && sgIpLimited(request, env, url.pathname)) {
     return new Response(JSON.stringify({ error: RETRY }), { status: 429, headers: { "Content-Type": "application/json", "Retry-After": "60" } });
+  }
+
+  // maintenance mode (maintenance.js): the Mini App page and the user API answer "updating" to everyone outside the allowlist
+  if (!local && url.pathname === "/ops/maintenance") return mtOpsEndpoint(request, env);
+  if (!local) {
+    const mt = await mtHttpGate(request, env, url);
+    if (mt) return mt;
   }
 
   if (!local && env.USER_ACTOR && isActorApiPath(url.pathname)) {
@@ -2162,9 +2171,13 @@ async function resolveAccessContext(env, row) {
 // ============================================================================
 
 async function handleUpdate(update, env, ctx = null) {
+  // a paid update is always recorded first — maintenance mode or not (maintenance.js)
+  if (update.message?.successful_payment && update.message.chat?.id && update.message.from) return handleSuccessfulPayment(update.message, env);
+  if (await mtGateUpdate(update, env)) return; // maintenance: only the allowlist (admins) gets past this line
   if (update.pre_checkout_query) return handlePreCheckout(update.pre_checkout_query, env);
   if (update.inline_query) return handleInlineQuery(update.inline_query, env);
   if (update.callback_query) {
+    if (String(update.callback_query.data || "").startsWith("mt:")) return mtCallback(update.callback_query, env); // maintenance buttons (admins)
     if (String(update.callback_query.data || "").startsWith("x.")) return handleProCallback(update.callback_query, env, ctx);
     return handleCallback(update.callback_query, env, ctx);
   }
@@ -2189,6 +2202,10 @@ async function handleUpdate(update, env, ctx = null) {
   if (cmd(/^\/stop(?:@\w+)?(?:\s|$)/i)) return handleStop(message, env, text);
   if (cmd(/^\/deleteme(?:@\w+)?(?:\s|$)/i)) return handleStop(message, env, text);
   if (cmd(/^\/panel(?:@\w+)?(?:\s|$)/i)) return handlePanel(message, env);
+  if (cmd(/^\/maintenance(?:_on|_off)?(?:@\w+)?(?:\s|$)/i)) {
+    const r = await mtCommand(message, env, text);
+    if (r !== undefined) return r;
+  }
   if (cmd(/^\/selftest(?:@\w+)?(?:\s|$)/i)) return handleBotSelfTest(message, env);
   if (cmd(/^\/start(?:@\w+)?(?:\s|$)/i) && !/^\/start(?:@\w+)?\s+(?:practice|exam|menu|progress|coach)$/i.test(text)) {
     // a fresh start re-reads the platform account link and premium from the database (no stale per-user cache survives /start)
@@ -3234,7 +3251,8 @@ async function handlePanel(message, env) {
     return sendMessage(
       env,
       message.chat.id,
-      "\u200f⚠️ ADMIN_URL یا ADMIN_SESSION_SECRET (حداقل ۳۲ نویسه) تنظیم نشده است."
+      "\u200f⚠️ ADMIN_URL یا ADMIN_SESSION_SECRET (حداقل ۳۲ نویسه) تنظیم نشده است.\n\n🛠 حالت به‌روزرسانی: دکمه‌های زیر",
+      { reply_markup: mtKeyboard() }
     );
   }
   const token = await signToken(env.ADMIN_SESSION_SECRET, {
@@ -3251,8 +3269,8 @@ async function handlePanel(message, env) {
     {
       disable_web_page_preview: true,
       ...(base.startsWith("https://")
-        ? { reply_markup: { inline_keyboard: [[{ text: "🛡 باز کردن پنل مدیریت کاسپیر", web_app: { url: base } }]] } }
-        : {}),
+        ? { reply_markup: { inline_keyboard: [[{ text: "🛡 باز کردن پنل مدیریت کاسپیر", web_app: { url: base } }], ...mtKeyboard().inline_keyboard] } }
+        : { reply_markup: mtKeyboard() }),
     }
   );
 }
