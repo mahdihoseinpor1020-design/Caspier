@@ -4722,7 +4722,7 @@ async function bcxRunBatch(env, io, opts = {}) {
 //  • No secret, token, phone number or raw IP ever leaves this file in a response (phones are masked).
 // ============================================================================
 
-const PRO_BUILD = "7f4a54d2df";
+const PRO_BUILD = "f563abd260";
 const PRO_LEVEL = { support: 1, admin: 2, owner: 3 };
 const PRO_ROLES_KEY = "admin_roles";
 const PRO_OVR_KEY = "admin_overrides";
@@ -5288,7 +5288,9 @@ async function proUserDetailData(env, id, { forExport = false } = {}) {
   const ls = lstate && lstate[0] ? lstate[0] : null;
   const learn = proLearnSummary(ls && ls.data);
   // graphics level (feature-detected: written by the app / bot when that feature ships)
+  const uiG = ls && ls.data && ls.data.ui && ls.data.ui.gfx && typeof ls.data.ui.gfx === "object" ? ls.data.ui.gfx : null; // platform v16 graphics memory
   const gfx =
+    (uiG ? { pick: String(uiG.pick || "auto"), devices: (Array.isArray(uiG.dev) ? uiG.dev : []).slice(0, 6).map((d) => ({ tier: String((d && d.t) || ""), at: d && d.at ? new Date(Number(d.at)).toISOString() : null })) } : null) ??
     proParse(kv[`gfx:${id}`], null) ??
     proParse(kv[`graphics:${id}`], null) ??
     (link && link.state && (link.state.gfx ?? link.state.graphics)) ??
@@ -6606,7 +6608,7 @@ function vUser(id){
   a.appendChild(r);v.appendChild(a);
   /* profile */
   var p=el("div","card");add(p,el("h3","","نمایه و پذیرش"));var kv=el("div","kv");
-  [["وضعیت",STL[m.status]||m.status],["مرحلهٔ گزینش",STG[m.screening_stage]||m.screening_stage],["امتیاز",fa(m.total_score)],["ثبت‌نام",dt(m.created_at)],["تأیید",dt(m.verified_at)],["پذیرش",dt(m.admitted_at)],["معرف",m.referred_by?fd(m.referred_by):"—"],["زبان",m.lang||"—"],["آخرین حضور",dt(d.link&&d.link.last_seen_at)],["حساب پلتفرم",d.platform?"از "+dd(d.platform.created_at)+" · ورود "+dt(d.platform.last_login_at):"وصل نیست"],["سطح گرافیک",d.graphics==null?"ثبت نشده":fd(typeof d.graphics==="object"?JSON.stringify(d.graphics):d.graphics)]].forEach(function(x){add(kv,el("span","",x[0]),el("span","",x[1]==null?"—":String(x[1])))});
+  [["وضعیت",STL[m.status]||m.status],["مرحلهٔ گزینش",STG[m.screening_stage]||m.screening_stage],["امتیاز",fa(m.total_score)],["ثبت‌نام",dt(m.created_at)],["تأیید",dt(m.verified_at)],["پذیرش",dt(m.admitted_at)],["معرف",m.referred_by?fd(m.referred_by):"—"],["زبان",m.lang||"—"],["آخرین حضور",dt(d.link&&d.link.last_seen_at)],["حساب پلتفرم",d.platform?"از "+dd(d.platform.created_at)+" · ورود "+dt(d.platform.last_login_at):"وصل نیست"],["سطح گرافیک",gfxText(d.graphics)]].forEach(function(x){add(kv,el("span","",x[0]),el("span","",x[1]==null?"—":String(x[1])))});
   p.appendChild(kv);
   if(m.screening&&(m.screening.goal||m.screening.ai_summary)){var det=el("details");add(det,el("summary","mu","پاسخ‌های گزینش"),el("pre","",[m.screening.goal,m.screening.motivation,m.screening.evidence,m.screening.commitment,m.screening.ai_summary].filter(Boolean).join(NL+NL)));p.appendChild(det)}
   v.appendChild(p);
@@ -6636,6 +6638,7 @@ function vUser(id){
   var au=el("div","card");add(au,el("h3","","سابقهٔ کارهای مدیریتی"));if(!d.audit.length)add(au,el("div","mu","هنوز کاری ثبت نشده."));d.audit.forEach(function(x){add(au,el("div","mu",dt(x.created_at)+" · "+x.admin_email+" · "+x.action))});v.appendChild(au);
  });
 }
+function gfxText(g){if(g==null)return "ثبت نشده";if(typeof g!=="object")return fd(g);var P={auto:"خودکار",lite:"سبک",full:"کامل"},T={full:"کامل",mid:"متوسط",lite:"سبک"};if(g.pick){var t=(g.devices||[]).map(function(x){return T[x.tier]||x.tier}).join("، ");return "انتخاب: "+(P[g.pick]||g.pick)+(t?" · دستگاه‌ها: "+t:"")}return fd(JSON.stringify(g))}
 function fdLatin(s){return String(s||"").replace(/[۰-۹]/g,function(c){return String(FA.indexOf(c))})}
 function numOrNull(s){s=fdLatin(s).trim();return s===""?null:Number(s)}
 

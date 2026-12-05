@@ -578,7 +578,9 @@ async function proUserDetailData(env, id, { forExport = false } = {}) {
   const ls = lstate && lstate[0] ? lstate[0] : null;
   const learn = proLearnSummary(ls && ls.data);
   // graphics level (feature-detected: written by the app / bot when that feature ships)
+  const uiG = ls && ls.data && ls.data.ui && ls.data.ui.gfx && typeof ls.data.ui.gfx === "object" ? ls.data.ui.gfx : null; // platform v16 graphics memory
   const gfx =
+    (uiG ? { pick: String(uiG.pick || "auto"), devices: (Array.isArray(uiG.dev) ? uiG.dev : []).slice(0, 6).map((d) => ({ tier: String((d && d.t) || ""), at: d && d.at ? new Date(Number(d.at)).toISOString() : null })) } : null) ??
     proParse(kv[`gfx:${id}`], null) ??
     proParse(kv[`graphics:${id}`], null) ??
     (link && link.state && (link.state.gfx ?? link.state.graphics)) ??
