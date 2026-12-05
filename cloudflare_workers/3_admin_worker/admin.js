@@ -197,6 +197,8 @@ async function handleRequest(request, env, ctx) {
     if (method === "POST" && path === "/api/bot/texts") return await apiBotTexts(env, admin);
     if (method === "POST" && path === "/api/bot/test-channel") return await admAudited(env, ctx, admin, "bot_test_channel", null, apiBotTestChannel(env));
     if (method === "GET" && path === "/api/audit") return await apiAudit(env);
+    if (method === "GET" && path === "/api/maintenance") return await apiMaintenanceGet(env);
+    if (method === "POST" && path === "/api/maintenance") return await admAudited(env, ctx, admin, "maintenance_toggle", null, apiMaintenanceSet(request, env, admin));
 
     const curationMatch = path.match(/^\/api\/curation\/([^/]+)\/decide$/);
     if (curationMatch && method === "POST") {
@@ -3041,6 +3043,42 @@ function admIpLimited(request, bucket, maxPerMin) {
 }
 
 // Runs a route, then records the admin action when it succeeded (never blocks or breaks the answer).
+// ---- Maintenance mode (same casper_kv record the bot and the platform read; see _work/maintenance.js) ----
+const ADM_MT_KEY = "maintenance";
+const ADM_MT_MAX_MIN = 120;
+function admMtIds(raw) {
+  const list = Array.isArray(raw) ? raw : String(raw || "").split(/[\s,;]+/);
+  return list.map((x) => String(x).trim()).filter((x) => /^\d{3,20}$/.test(x));
+}
+function admMtParse(raw) {
+  try {
+    const o = typeof raw === "string" ? JSON.parse(raw) : raw;
+    return o && typeof o === "object" ? { on: o.on === true, at: Number(o.at) || 0, until: Number(o.until) || 0, allow: admMtIds(o.allow), by: String(o.by || "") } : null;
+  } catch {
+    return null;
+  }
+}
+function admMtActive(rec, now = Date.now()) {
+  return !!(rec && rec.on && rec.until > now && rec.until - (rec.at || now) <= ADM_MT_MAX_MIN * 60000 + 60000);
+}
+async function apiMaintenanceGet(env) {
+  const rec = admMtParse(await kvGet(env, ADM_MT_KEY).catch(() => null));
+  const on = admMtActive(rec);
+  return J({ ok: true, on, until: on ? new Date(rec.until).toISOString() : null, by: on ? rec.by : null });
+}
+async function apiMaintenanceSet(request, env, admin) {
+  const parsed = await readJsonBounded(request, 2048);
+  if (!parsed.ok) return jsonErr(parsed.error, parsed.status);
+  const on = parsed.data?.on === true;
+  const min = Math.min(ADM_MT_MAX_MIN, Math.max(1, Math.round(Number(parsed.data?.minutes) || 30)));
+  const prev = admMtParse(await kvGet(env, ADM_MT_KEY).catch(() => null));
+  const allow = [...new Set([...allowedAdminIds(env).filter((x) => /^\d{3,20}$/.test(x)), ...admMtIds(env.MAINTENANCE_ALLOW_IDS), ...(prev ? prev.allow : [])])].slice(0, 50);
+  const now = Date.now();
+  const rec = on ? { on: true, at: now, until: now + min * 60000, msg: "", by: `tg:${admin.id}`, allow } : { on: false, at: now, until: 0, msg: "", by: `tg:${admin.id}`, allow };
+  await kvSet(env, ADM_MT_KEY, JSON.stringify(rec));
+  return J({ ok: true, on, until: on ? new Date(rec.until).toISOString() : null });
+}
+
 async function admAudited(env, ctx, admin, action, targetId, pending) {
   const res = await pending;
   if (res && res.status < 400) {
@@ -3419,6 +3457,13 @@ details{margin:8px 0}summary{cursor:pointer;color:var(--mu)}
 </section>
 
 <section class="v" id="v-set" hidden>
+ <div class="card" id="mt-card">
+  <h2>حالت به‌روزرسانی 🛠</h2>
+  <p class="mu" style="margin:0 0 10px">وقتی روشنه، فقط مدیرها ربات و پلتفرم رو می‌بینن و بقیه پیام «کاسپیر داره به‌روز می‌شه» می‌گیرن. خودش بعد از مدت انتخابی خاموش می‌شه؛ موقع انتشار نسخهٔ تازه هم خودکار روشن و بعد خاموش می‌شه.</p>
+  <div class="mu" id="mt-st">در حال بررسی…</div>
+  <div class="row" style="margin-top:10px"><button id="mt-on" class="p">روشن کردن (۳۰ دقیقه)</button><button id="mt-off">خاموش کردن</button></div>
+ </div>
+
  <div class="card">
   <h2>همگام‌سازی پیوسته بدون وب‌هوک</h2>
   <p class="mu" style="margin:0 0 10px">ربات بدون نیاز به وب‌هوک، پیام‌ها را به‌صورت مداوم همراه با صف تضمین‌شده همگام‌سازی می‌کند. با دکمه زیر دریافت فوری اجرا می‌شود.</p>
@@ -4159,7 +4204,20 @@ $("#ob-flush").onclick=function(){
 };
 
 /* ---------- settings ---------- */
+function mtLoad(){
+ api("/api/maintenance").then(function(d){
+  var s=$("#mt-st");
+  s.textContent=d.on?("🛠 روشنه؛ تا "+fdt(d.until)+" خودکار خاموش می‌شه."):"✅ خاموشه؛ کاسپیر برای همه بازه.";
+  $("#mt-on").disabled=!!d.on;$("#mt-off").disabled=!d.on;
+ }).catch(function(e){$("#mt-st").textContent="وضعیت خونده نشد.";fail(e)});
+}
+function mtSave(on){
+ api("/api/maintenance",{json:{on:on,minutes:30}}).then(function(d){toast(d.on?"حالت به‌روزرسانی روشن شد 🛠":"حالت به‌روزرسانی خاموش شد ✓");mtLoad()}).catch(fail);
+}
+$("#mt-on").onclick=function(){mtSave(true)};
+$("#mt-off").onclick=function(){mtSave(false)};
 function settings(){
+ mtLoad();
  api("/api/settings").then(function(d){
   var s=$("#bs");s.textContent="";function L2(t){s.appendChild(el("div","",t))}
   L2((d.bot_alive?"✓ ":"! ")+(d.bot_alive?"همگام‌سازی زنده ربات فعال است ("+(d.bot_mode==="webhook"?"webhook":"بدون وب‌هوک")+")":"همگام‌سازی زنده هنوز ثبت نشده؛ دکمه زیر را بزنید."));

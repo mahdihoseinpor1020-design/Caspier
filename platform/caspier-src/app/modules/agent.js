@@ -640,6 +640,7 @@
       body:JSON.stringify({messages:hist.concat([{role:'user',content:q}]),brief:mem&&mem.brief?String(mem.brief):''})
     }).then(function(r){clearTimeout(to);
       if(r.ok)return r.json();
+      if(root.CaspierAccount&&typeof root.CaspierAccount.maintenanceCheck==='function')root.CaspierAccount.maintenanceCheck(r);
       return r.json().catch(function(){return null;}).then(function(j){var e=j&&j.error;
         if(r.status===401||e==='guest_quota')throw oerr('LOGIN');
         if(r.status===403&&e==='not_approved')throw oerr('PENDING');
