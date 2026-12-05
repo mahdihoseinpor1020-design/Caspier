@@ -415,3 +415,18 @@ test("C14 without the Durable Object bindings (legacy runtime) the whole flow st
   assert.equal(v.json.state, "passed");
   assert.equal(calls(w, "approveChatJoinRequest").length, 1);
 });
+
+test("C15 maintenance mode on: join requests are still answered and the captcha still approves", async () => {
+  const w = await world();
+  w.db.kv.set("maintenance", JSON.stringify({ on: true, until: Date.now() + 20 * 60_000, at: Date.now(), msg: "", by: "test", allow: [] }));
+  const j = await join(w);
+  assert.ok(j, "the DM still goes out during maintenance");
+  const s = await api(w, "/api/captcha/start", { c: j.c, t: j.t });
+  assert.equal(s.json.state, "challenge");
+  age(w);
+  const v = await api(w, "/api/captcha/verify", { c: j.c, t: j.t, nonce: s.json.challenge.nonce, answer: solve(rec(w)), tel: human });
+  assert.equal(v.json.state, "passed");
+  assert.equal(calls(w, "approveChatJoinRequest").length, 1);
+  const page = await w.run("page", () => w.mods.bot.default.fetch(new Request("https://bot.casper.test/captcha"), w.env, w.ctx));
+  assert.match(await page.text(), /من ربات نیستم/);
+});

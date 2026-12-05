@@ -45,6 +45,7 @@ jobs:
           node --test cloudflare_workers/_work/coach.test.mjs
           node --test cloudflare_workers/_work/infra.test.mjs
           node --test cloudflare_workers/_work/curriculum_bot.test.mjs
+          node --test cloudflare_workers/_work/maintenance.test.mjs
           node --test cloudflare_workers/_work/captcha.test.mjs
           # free plan: keep each Worker far below the 3 MB (gzip) script limit
           for f in cloudflare_workers/2_bot_worker/index.js cloudflare_workers/3_admin_worker/admin.js; do
@@ -59,7 +60,7 @@ jobs:
           node --test platform/caspier-src/app/tests/*.test.cjs
           (cd platform/caspier-src && node tools/sec-scan.mjs)
           # server: pure tests, then the database tests against a throw-away local PostgreSQL that also holds the live bot schema
-          (cd platform/caspier-server && node tools/build-curriculum.mjs --check && node tools/build-sql.mjs --check && node --test tests/curriculum-unit.test.mjs tests/unit.test.mjs tests/gate.test.mjs tests/brain.test.mjs tests/broadcast.test.mjs tests/learn-unit.test.mjs tests/egress.test.mjs tests/voice-live.test.mjs tests/sync-unit2.test.mjs tests/thinking-unit2.test.mjs tests/brand-unit2.test.mjs)
+          (cd platform/caspier-server && node tools/build-curriculum.mjs --check && node tools/build-sql.mjs --check && node --test tests/curriculum-unit.test.mjs tests/unit.test.mjs tests/gate.test.mjs tests/brain.test.mjs tests/broadcast.test.mjs tests/learn-unit.test.mjs tests/egress.test.mjs tests/voice-live.test.mjs tests/sync-unit2.test.mjs tests/thinking-unit2.test.mjs tests/brand-unit2.test.mjs tests/maintenance-unit.test.mjs)
           (cd platform/caspier-server && tests/run.sh tests/bridge.test.mjs tests/db.test.mjs tests/worker.test.mjs tests/telegram.test.mjs tests/db-broadcast.test.mjs tests/learn.test.mjs tests/app-worker-db.test.mjs tests/sync.test.mjs tests/infra.test.mjs tests/curriculum.test.mjs && bash tests/check-all-sql.sh)
           # the study coach SQL on top of live + platform + learning, applied twice, behaviour + grants
           bash cloudflare_workers/_work/coach_sql_check.sh
@@ -81,6 +82,20 @@ jobs:
           name: Caspier-Cloudflare-Workers
           path: cloudflare_workers/
           retention-days: 30
+
+      - name: Maintenance mode ON (users see «کاسپیر داره به‌روز می‌شه» while the new version goes live)
+        # admins keep full access and get a Telegram message; it switches itself off after 30 minutes even if this run dies.
+        # Skipped without failing when the live workers cannot be reached (e.g. the very first deploy of this feature).
+        id: mt_on
+        if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          APP_SECRET: ${{ secrets.APP_SECRET }}
+          ENGINEER_TOKEN: ${{ secrets.ENGINEER_TOKEN }}
+          BOT_URL: ${{ secrets.CASPER_WORKER_URL }}
+        run: |
+          if [ -z "$CLOUDFLARE_API_TOKEN" ]; then echo "nothing will be deployed"; exit 0; fi
+          bash ops/maintenance.sh on 30 deploy
 
       - name: Record the live versions (automatic rollback target)
         # wrangler rollback without an id would only undo the LAST version — and every "secret put" below makes a new one.
@@ -290,6 +305,18 @@ jobs:
           export APP_URL="${PLATFORM_APP_URL:-}"
           bash ops/smoke.sh
 
+      - name: Maintenance mode OFF (the new version passed its smoke tests)
+        id: mt_off
+        if: steps.mt_on.outcome == 'success' && steps.smoke.outcome == 'success'
+        env:
+          APP_SECRET: ${{ secrets.APP_SECRET }}
+          ENGINEER_TOKEN: ${{ secrets.ENGINEER_TOKEN }}
+          BOT_URL: ${{ secrets.CASPER_WORKER_URL }}
+        run: |
+          export APP_URL="${PLATFORM_APP_URL:-}"
+          bash ops/maintenance.sh off deploy
+          bash ops/maintenance.sh status
+
       - name: Roll back to the versions that were live before this deploy
         # runs when a smoke test or a Worker deploy step failed; Pages (legacy host) is not rolled back
         if: failure() && steps.prev.outcome == 'success' && (steps.smoke.outcome == 'failure' || steps.deploy_app.outcome == 'failure' || steps.deploy_bot.outcome == 'failure' || steps.bind.outcome == 'failure')
@@ -381,3 +408,14 @@ jobs:
           npx --yes wrangler@4 pages deploy platform/caspier-server/dist --project-name "$PAGES_PROJECT" --branch main --commit-dirty=true \
             || { [ -f wrangler.json ] && echo "::warning::Deploy with the Pages config failed; deploying without it." && rm -f wrangler.json \
                  && npx --yes wrangler@4 pages deploy platform/caspier-server/dist --project-name "$PAGES_PROJECT" --branch main --commit-dirty=true; }
+
+      - name: Maintenance mode OFF (always — a failed, rolled-back or cancelled deploy never leaves users on the update page)
+        if: always() && steps.mt_on.outcome == 'success' && steps.mt_off.outcome != 'success'
+        env:
+          APP_SECRET: ${{ secrets.APP_SECRET }}
+          ENGINEER_TOKEN: ${{ secrets.ENGINEER_TOKEN }}
+          BOT_URL: ${{ secrets.CASPER_WORKER_URL }}
+        run: |
+          export APP_URL="${PLATFORM_APP_URL:-}"
+          bash ops/maintenance.sh off deploy
+          bash ops/maintenance.sh status
