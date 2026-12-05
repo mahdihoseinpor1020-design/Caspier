@@ -304,3 +304,23 @@ test("M15 every admin is told when it turns on and off — by a deploy, by anoth
     S.kv.set("maintenance", JSON.stringify({ on: false, at: Date.now(), until: 0, allow: [] }));
   }
 });
+
+test("M16 back-to-back deploys: 'on' while on extends the expiry, keeps the start, and admins are told only once", async () => {
+  env.ADMIN_TELEGRAM_IDS = `${ADMIN},${ADMIN2}`;
+  try {
+    S.kv.set("maintenance", JSON.stringify({ on: false, at: Date.now(), until: 0, allow: [] })); S.kv.delete("maintenance_seen"); await tick();
+    const b0 = textsTo(ADMIN2).length;
+    assert.equal((await ops({ on: true, minutes: 30, by: "deploy" })).status, 200);
+    const first = JSON.parse(S.kv.get("maintenance"));
+    later(20 * 60000);
+    assert.equal((await ops({ on: true, minutes: 30, by: "deploy" })).status, 200);
+    const second = JSON.parse(S.kv.get("maintenance"));
+    assert.equal(second.since, first.since); assert.ok(second.until > first.until + 19 * 60000, "expiry extended");
+    later(15 * 60000); later(6000);
+    assert.equal((await (await get("/api/maintenance")).json()).on, true, "still on after the first window");
+    assert.equal(textsTo(ADMIN2).slice(b0).filter((t) => /روشن شد/.test(t)).length, 1);
+  } finally {
+    env.ADMIN_TELEGRAM_IDS = ADMIN;
+    S.kv.set("maintenance", JSON.stringify({ on: false, at: Date.now(), until: 0, allow: [] }));
+  }
+});

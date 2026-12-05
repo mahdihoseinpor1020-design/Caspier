@@ -16,6 +16,9 @@ jobs:
   build-and-deploy:
     name: Build & Deploy Bot + Mini App + Admin Workers
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read   # maintenance OFF looks for a newer queued deploy (back-to-back merges keep the update page on)
 
     steps:
       - name: Checkout repository
@@ -316,7 +319,7 @@ jobs:
           ENGINEER_TOKEN: ${{ secrets.ENGINEER_TOKEN }}
           BOT_URL: ${{ secrets.CASPER_WORKER_URL }}
         run: |
-          export APP_URL="${PLATFORM_APP_URL:-}"
+          export APP_URL="${PLATFORM_APP_URL:-}" MAINT_SKIP_IF_NEWER=1 GITHUB_TOKEN="${{ github.token }}"
           bash ops/maintenance.sh off deploy
           bash ops/maintenance.sh status
 
@@ -419,6 +422,6 @@ jobs:
           ENGINEER_TOKEN: ${{ secrets.ENGINEER_TOKEN }}
           BOT_URL: ${{ secrets.CASPER_WORKER_URL }}
         run: |
-          export APP_URL="${PLATFORM_APP_URL:-}"
+          export APP_URL="${PLATFORM_APP_URL:-}" MAINT_SKIP_IF_NEWER=1 GITHUB_TOKEN="${{ github.token }}"
           bash ops/maintenance.sh off deploy
           bash ops/maintenance.sh status
