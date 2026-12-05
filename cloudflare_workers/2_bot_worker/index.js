@@ -941,6 +941,7 @@ async function route(request, env, ctx, local = false) {
   if (request.method === "POST" && url.pathname === "/api/captcha/refresh") return handleCaptchaStart(request, env, true);
   if (request.method === "POST" && url.pathname === "/api/captcha/verify") return handleCaptchaVerify(request, env);
   if (request.method === "POST" && url.pathname === "/api/me") return handleMe(request, env, ctx);
+  if (request.method === "POST" && url.pathname === "/api/gfx") return handleGfxPrefs(request, env); // graphics memory (bot.pro.js)
   if (request.method === "POST" && url.pathname === "/api/invite") return handleInvite(request, env);
   if (request.method === "POST" && url.pathname === "/api/otp/send") return handleOtpSend(request, env);
   if (request.method === "POST" && url.pathname === "/api/otp/verify") return handleOtpVerify(request, env);
@@ -5297,6 +5298,7 @@ function learnState(raw) {
       since: r.provenance && typeof r.provenance.since === 'string' ? r.provenance.since : null },
     exams: { count: learnNum(r.exams && r.exams.count, 0, 1e6, 0) | 0, lastPct: r.exams && Number.isFinite(r.exams.lastPct) ? r.exams.lastPct : null },
     adaptive: null,
+    ui: learnObj(r.ui) ? r.ui : {},                                                          // graphics memory (parts/63-ui.mjs), validated where it is written
   };
 }
 function learnSchedule(h, correct, conf, now) {
@@ -6962,6 +6964,38 @@ async function handleBcKick(request, env, ctx, url) {
 async function handleBotProfileApply(request, env) {
   if (!(await verifyAdminInternal(request, env, "admin_bc"))) return J({ error: "دسترسی مجاز نیست." }, 401);
   return J(await applyBotProfile(env, true));
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Graphics memory for the bot's own Mini App (POST /api/gfx, signed initData). READ ONLY: it never links an account.
+// The learning platform remembers the student's «خودکار/سبک» pick and the graphics tier each device settled on, inside the
+// learner state (learn_state.data.ui, see platform/caspier-server/worker/parts/63-ui.mjs). The Mini App on the same phone
+// computes the same device id and opens with the same tier. Unlinked / no platform → { gfx: null } and the page keeps its default.
+async function handleGfxPrefs(request, env) {
+  try {
+    const bodyText = await readBoundedText(request, 8192);
+    if (bodyText === null) return J({ ok: false }, 400);
+    const user = await verifyInitData(env, extractInitData(request, bodyText));
+    if (!user?.id) return J({ error: EXPIRED }, 401);
+    if (limited(user.id)) return J({ error: RETRY }, 429);
+    const store = ustore(env, user.id);
+    let uid = puFromCache(await store.get("pu").catch(() => null));
+    if (!uid) {
+      const r = await lrpc(env, "tg_user_by_tg", { tg_id: String(user.id) }).catch(() => null);
+      if (!(r && r.linked && UUID_RE.test(String(r.user_id)))) return J({ ok: true, gfx: null });
+      uid = String(r.user_id);
+      await store.put("pu", { id: uid, at: Date.now() }).catch(() => {});
+    }
+    const ls = await lrpc(env, "learn_state_get", { user_id: uid }).catch(() => null);
+    const g = ls && ls.data && ls.data.ui && ls.data.ui.gfx;
+    if (!g || typeof g !== "object") return J({ ok: true, gfx: null });
+    const TIERS = { full: 1, mid: 1, lite: 1 };
+    const dev = (Array.isArray(g.dev) ? g.dev : []).filter((d) => d && /^[a-z0-9]{6,16}$/.test(String(d.fp)) && TIERS[d.t] === 1).slice(0, 6).map((d) => ({ fp: d.fp, t: d.t }));
+    return J({ ok: true, gfx: { pick: g.pick === "lite" || g.pick === "full" ? g.pick : "auto", dev } });
+  } catch (e) {
+    console.error("gfx prefs error:", String(e?.message || e).slice(0, 120));
+    return J({ ok: true, gfx: null });
+  }
 }
 
 // ============================================================================
@@ -11520,6 +11554,26 @@ const APP_HTML = String.raw`<!doctype html>
 <html lang="fa" dir="rtl">
 <head>
 <meta charset="utf-8">
+<script>
+/* graphics memory: the tier this phone settled on in the learning platform (same device id as platform/caspier-src/app/modules/gfx-memory.js),
+   applied before the first paint. html[data-gfx="lite"] = no blur, no endless animation; the 3D mark draws one calm frame. */
+(function () {
+  "use strict";
+  function fnv(s, h) { for (var i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619) >>> 0; } return h; }
+  function deviceId() {
+    var n = navigator || {}, s = screen || {};
+    var ua = String(n.userAgent || "").replace(/\d+(?:[._]\d+)+/g, "").replace(/\s+/g, " ").slice(0, 400);
+    var w = s.width | 0, h = s.height | 0;
+    var key = [ua, Math.min(w, h) + "x" + Math.max(w, h), Math.round((window.devicePixelRatio || 1) * 100), n.hardwareConcurrency | 0, n.deviceMemory || 0].join("|");
+    var a = fnv(key, 2166136261).toString(36), b = fnv(key, 0x811c9dc5 ^ 0x5bd1e995).toString(36);
+    return ("000000" + a).slice(-6) + ("000000" + b).slice(-6);
+  }
+  var fp = deviceId(), tier = "";
+  try { var c = JSON.parse(localStorage.getItem("casper_gfx_v1") || "null"); if (c && c.fp === fp && /^(full|mid|lite)$/.test(c.tier)) tier = c.tier; } catch (e) {}
+  if (tier) document.documentElement.setAttribute("data-gfx", tier);
+  window.__casperGfx = { fp: fp, tier: tier };
+})();
+</script>
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
 <meta name="theme-color" content="#F5F5F7">
 <title>کاسپیر</title>
@@ -11855,6 +11909,9 @@ textarea{min-height:110px;resize:vertical}
 .sh h3{margin:6px 0 0;font-size:21px;font-weight:800;color:var(--tx)}
 .sh p{margin:8px auto 16px;color:var(--tx2);font-size:13.5px;max-width:24em;text-wrap:balance;line-height:1.8}
 .sk{height:124px;width:100%;border-radius:26px;background:var(--s2);border:1px solid var(--ln);margin-top:16px}
+/* graphics memory: a phone that settled on the light tier gets no blur and no endless animation */
+html[data-gfx="lite"] *,html[data-gfx="lite"] *::before,html[data-gfx="lite"] *::after{backdrop-filter:none!important;-webkit-backdrop-filter:none!important;animation-iteration-count:1!important}
+html[data-gfx="lite"] .bg{animation:none!important}
 @media (prefers-reduced-motion:reduce){.in,.sh,.verify-halo,.verify-halo svg path{animation:none!important}.bar i,button,.bento-tile,.nav button{transition:none}}
 @media (max-height:660px){.stage-wrap{width:min(42vw,156px)}}
 </style>
@@ -11902,7 +11959,8 @@ textarea{min-height:110px;resize:vertical}
 "use strict";
 var $ = function (s) { return document.querySelector(s); };
 var $$ = function (s) { return [].slice.call(document.querySelectorAll(s)); };
-var RM = matchMedia("(prefers-reduced-motion: reduce)").matches, TAU = Math.PI * 2;
+var RM_OS = matchMedia("(prefers-reduced-motion: reduce)").matches, TAU = Math.PI * 2;
+var RM = RM_OS || document.documentElement.getAttribute("data-gfx") === "lite";   /* light graphics = the calm, reduced-motion path */
 var fa = function (n) { return Number(n || 0).toLocaleString("fa-IR"); };
 function E(t, c, x) { var e = document.createElement(t); if (c) e.className = c; if (x != null) e.textContent = x; return e; }
 function clamp(v, a, b) { return Math.min(Math.max(v, a), b); }
@@ -13055,6 +13113,17 @@ function load(check, onFailBtn) {
 }
 
 load(false);
+/* graphics memory from the student's account (read only): newer than this phone's cache → apply it and remember it */
+function applyGfx(res) {
+  var G = window.__casperGfx || {}, g = res && res.gfx, pick = g && g.pick, tier = "";
+  if (!g) return;
+  (Array.isArray(g.dev) ? g.dev : []).forEach(function (d) { if (d && d.fp === G.fp && /^(full|mid|lite)$/.test(d.t)) tier = d.t; });
+  if (pick === "lite" || pick === "full") tier = pick;
+  if (!tier) return;
+  try { localStorage.setItem("casper_gfx_v1", JSON.stringify({ fp: G.fp, tier: tier, at: Date.now() })); } catch (e) {}
+  if (tier !== G.tier) { G.tier = tier; document.documentElement.setAttribute("data-gfx", tier); RM = RM_OS || tier === "lite"; }
+}
+if (initData()) apiJson("/api/gfx", { method: "POST", body: {} }).then(applyGfx, function () {});
 var startHero = function () { setTimeout(hero, 40); };
 if (typeof requestAnimationFrame === "function") requestAnimationFrame(startHero); else startHero();
 })();

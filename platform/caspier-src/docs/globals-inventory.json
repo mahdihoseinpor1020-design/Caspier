@@ -85,6 +85,11 @@
   "app/modules/extras.js": [
    "Tools"
   ],
+  "app/modules/gfx-memory.js": [
+   "CaspierGfx",
+   "__caspierAutoLite",
+   "__caspierAutoMid"
+  ],
   "app/modules/glass.js": [
    "LiquidGlass"
   ],

@@ -16,6 +16,7 @@
      GET  /setup              POST /api/telegram/setup     one-time bot setup page (needs SETUP_TOKEN)
      GET  /api/learn/state|home|progress|mistakes|exams|exam/{id}   POST /api/learn/question|answer|coach|exam/start|exam/submit|correct-mistake|profile/*
                                                    the real learning core (parts/57-learn.mjs): session + live access on every call
+     GET|POST /api/learn/ui                        the graphics memory (parts/63-ui.mjs): «خودکار/سبک» + each device's settled tier
      POST /api/learn/topup                         scheduled bank top-up (HMAC of APP_SECRET, no session)
      GET  /api/learn/curriculum|search|blueprint   POST /api/learn/report   GET|POST /api/learn/admin/reports|report-resolve
                                                    the textbook map, grounded search, error reports + admin queue (parts/57-curriculum.mjs)
@@ -248,6 +249,7 @@ const timeout = (ms) => { const c = new AbortController(); const t = setTimeout(
 //#include parts/62-privacy.mjs
 //#include ../../../cloudflare_workers/_work/tutor_core.js
 //#include parts/63-tutor.mjs
+//#include parts/63-ui.mjs
 
 /* =================================================================== the app */
 function createApp(deps = {}) {
@@ -940,6 +942,22 @@ function createApp(deps = {}) {
       const body = await readJson(request, 24 * 1024);
       return json(200, await aiChat(request, env, db, body));
     }
+    /* ---- v16 graphics memory (parts/63-ui.mjs): the «خودکار/سبک» pick + each device's settled graphics tier, kept in the learner state ---- */
+    if (path === '/api/learn/ui' && (method === 'GET' || method === 'POST')) {
+      const s = await requireAuth(request, env, db, url, method === 'POST'); await requireApproved(env, db, s);
+      if (method === 'GET') { const r = await db.rpc('learn_state_get', { user_id: s.user_id }); return json(200, { ok: true, ui: uiView(r && r.data && r.data.ui) }); }
+      const body = await readJson(request, 1024);
+      uiMerge(null, body, nowMs());                                  /* validate before touching the database */
+      await limit(db, 'learn:ui:' + s.user_id, 3600, 60);
+      for (let i = 0; i < 4; i++) {
+        const r = await db.rpc('learn_state_get', { user_id: s.user_id });
+        const S = learnState(r && r.data), ui = uiMerge(S.ui, body, nowMs());
+        S.ui = ui;
+        const w = await db.rpc('learn_state_put', { user_id: s.user_id, state: S, expected_version: (r && r.version) | 0 });
+        if (w && w.ok) return json(200, { ok: true, ui });
+      }
+      throw new HttpError(409, 'busy');
+    }
     /* ---- the learning core: every route needs a session AND live access (no access => 403 not_approved), mutating ones a CSRF token ---- */
     if (path.startsWith('/api/learn/')) {
       const mutating = method !== 'GET' && method !== 'HEAD';
@@ -1094,3 +1112,4 @@ export { tehranDayWindow, TEHRAN_DAY_WIN, LEARN_TOPICS, LEARN_SUBJECTS, LEARN_LE
   verifyInitData, sanitizePanel, mergePanel, panelBrief, planText, progressText, splitText, tgWebhookSecret, contactToPhone };
 export { curNorm, curCite, curTargetCite, curGroundingText, curGenerateBatch, curContext, createCurriculum, CUR_SUBJECT_FA, CUR_REPORT_REASONS, CUR_VERIFY_SCHEMA };
 export { tcNorm, tcCrisis, tcJustTell, tcDistress, tcPlaceNext, tcPlaceResult, tcPlaceTotal, tcWeekPlan, tcWeekAdjust, tcWeekStart, tcReviewQueue, tcInterleave, tcCoachPlan, tcPlanLines, tcLessonClean, tcLessonPrompt, TC_CRISIS_REPLY, TC_SOCRATIC_SYS, TC_REVEAL_SYS, TC_COUNSEL_SYS, tutorProfile, createTutor };
+export { uiView, uiMerge, UI_MAX_DEV };

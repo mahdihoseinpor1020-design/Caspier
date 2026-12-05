@@ -941,6 +941,7 @@ async function route(request, env, ctx, local = false) {
   if (request.method === "POST" && url.pathname === "/api/captcha/refresh") return handleCaptchaStart(request, env, true);
   if (request.method === "POST" && url.pathname === "/api/captcha/verify") return handleCaptchaVerify(request, env);
   if (request.method === "POST" && url.pathname === "/api/me") return handleMe(request, env, ctx);
+  if (request.method === "POST" && url.pathname === "/api/gfx") return handleGfxPrefs(request, env); // graphics memory (bot.pro.js)
   if (request.method === "POST" && url.pathname === "/api/invite") return handleInvite(request, env);
   if (request.method === "POST" && url.pathname === "/api/otp/send") return handleOtpSend(request, env);
   if (request.method === "POST" && url.pathname === "/api/otp/verify") return handleOtpVerify(request, env);
