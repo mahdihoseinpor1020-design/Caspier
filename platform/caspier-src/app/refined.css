@@ -93,7 +93,7 @@ html[data-theme="dark"] .atlas-button:not(.secondary){color:#092C29;}
 .profile-preferences{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;margin-block:22px;}
 .profile-preferences label{display:flex;flex-direction:column;gap:8px;}
 .profile-tools{display:flex;gap:10px;flex-wrap:wrap;}
-#dataExport{width:100%;padding:14px;border:1px solid var(--border);border-radius:12px;margin-block-start:12px;font-family:monospace;font-size:14px;background:var(--surface-2);color:var(--text);box-sizing:border-box;}
+#dataExport{width:100%;padding:14px;border:1px solid var(--border);border-radius:12px;margin-block-start:12px;font-family:ui-monospace,'Vazirmatn',monospace;font-size:14px;background:var(--surface-2);color:var(--text);box-sizing:border-box;}
 .saved-note{padding:16px;border-radius:16px;background:var(--surface-2);margin-block-end:12px;}
 .saved-note time{font-size:14px;color:var(--text-dim);}
 .saved-note p{font-size:16px;line-height:1.9;margin:8px 0 0;overflow-wrap:anywhere;white-space:pre-wrap;}

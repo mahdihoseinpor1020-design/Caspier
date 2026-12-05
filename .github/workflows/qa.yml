@@ -1,0 +1,106 @@
+name: QA
+
+# Quality gate for کاسپیر: bot tests, Persian lint (against its baseline), brand scan, site build and the
+# phone-sized Playwright e2e suite of the learning platform. Never deploys, never reads secrets.
+
+on:
+  # every push (any branch): a pull request with a merge conflict gets no pull_request runs, a push always does
+  push:
+  workflow_dispatch:
+
+concurrency:
+  group: qa-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  PLAYWRIGHT_VERSION: "1.65.2"
+
+jobs:
+  static:
+    name: Bot tests · Persian lint · brand scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Rebuild bot bundles and check they are committed
+        run: |
+          python3 cloudflare_workers/_work/build.py
+          git diff --exit-code -- cloudflare_workers/2_bot_worker cloudflare_workers/3_admin_worker \
+            || { echo "::error::Built bot files are out of date: run python3 cloudflare_workers/_work/build.py and commit."; exit 1; }
+
+      - name: Bot tests
+        run: |
+          node --test cloudflare_workers/_work/qa_commands.test.mjs
+          node --test cloudflare_workers/_work/worker.test.mjs
+          node --test cloudflare_workers/_work/pro.test.mjs
+          node --test cloudflare_workers/_work/stars.test.mjs
+
+      - name: Persian lint (fails only when a count goes above the baseline)
+        run: node tools/qa/persian-lint.mjs
+
+      - name: Brand scan (only «کاسپیر» reaches users)
+        run: node platform/caspier-server/tools/brand-scan.mjs
+
+      - name: AI eval question set (offline self-test)
+        run: node tools/eval/run-eval.mjs --self-test
+
+  e2e:
+    name: Site build · Playwright e2e (390x844 RTL)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Build the site (dist/)
+        run: node platform/caspier-server/tools/build-site.mjs
+
+      - name: Cache Playwright package and Chromium
+        id: pw-cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            /tmp/pwq
+            ~/.cache/ms-playwright
+          key: pw-${{ runner.os }}-${{ env.PLAYWRIGHT_VERSION }}-chromium
+
+      - name: Install Playwright + Chromium
+        run: |
+          if [ "${{ steps.pw-cache.outputs.cache-hit }}" != "true" ]; then
+            mkdir -p /tmp/pwq && cd /tmp/pwq
+            npm init -y >/dev/null
+            npm install --no-audit --no-fund "playwright@${PLAYWRIGHT_VERSION}"
+            /tmp/pwq/node_modules/.bin/playwright install --with-deps chromium
+          else
+            # browser comes from the cache; system libraries are not cached (Playwright calls sudo apt-get itself)
+            /tmp/pwq/node_modules/.bin/playwright install-deps chromium
+          fi
+
+      - name: Playwright e2e suite
+        env:
+          PLAYWRIGHT_DIR: /tmp/pwq
+          E2E_SHOTS: ${{ runner.temp }}/caspier-e2e
+        run: |
+          cd platform/caspier-server
+          node --test tests/e2e/platform-ui.browser.test.mjs 2>&1 | tee /tmp/e2e.log
+          test "${PIPESTATUS[0]}" -eq 0
+          # a missing browser or dist/ makes the suite skip: that is a failure here
+          grep -qE '^# skipped 0$' /tmp/e2e.log || { echo "::error::e2e suite was skipped"; exit 1; }
+
+      - name: Upload screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: caspier-e2e-screens
+          path: ${{ runner.temp }}/caspier-e2e
+          retention-days: 7
+          if-no-files-found: ignore

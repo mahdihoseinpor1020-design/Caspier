@@ -1679,12 +1679,12 @@ const bridged = (env) => !legacyStandalone(env);
 
 /* Exactly the live bot's MEDALS (cloudflare_workers/_work/bot.src.js) — ids, titles and hints. The unlock rule lives in SQL (caspier_member_medals). */
 const CASPIER_MEDALS = Object.freeze([
-  { id: 'member', title: 'عضو کاسپیر', icon: '🎖', hint: 'هویت و عضویت اولیه خود را در کاسپیر ثبت کنید' },
-  { id: 'pioneer', title: 'پیشگام نخستین', icon: '🚀', hint: 'جزو ۱۰۰ پرونده نخست ثبت‌شده در کاسپیر باشید' },
-  { id: 'explorer', title: 'کاشف', icon: '🧭', hint: 'رمز دعوت اختصاصی خود را بگشایید' },
-  { id: 'companion', title: 'هم‌مسیر', icon: '🤝', hint: 'نخستین همراه را با پیوند اختصاصی معرفی کنید' },
-  { id: 'bright', title: 'شاخص', icon: '💎', hint: '۵ عضو تاییدشده را از مسیر خود بیاورید' },
-  { id: 'star', title: 'ستاره', icon: '⭐', hint: '۱۰ عضو تاییدشده را به جمع کاسپیر معرفی کنید' },
+  { id: 'member', title: 'عضو کاسپیر', icon: '🎖', hint: 'عضویتت رو تو کاسپیر ثبت کن' },
+  { id: 'pioneer', title: 'پیش‌گام نخستین', icon: '🚀', hint: 'جزو ۱۰۰ نفر اولی باش که تو کاسپیر ثبت‌نام می‌کنن' },
+  { id: 'explorer', title: 'کاشف', icon: '🧭', hint: 'رمز دعوت اختصاصی‌ت رو باز کن' },
+  { id: 'companion', title: 'هم‌مسیر', icon: '🤝', hint: 'اولین دوستت رو با لینک اختصاصی‌ت بیار' },
+  { id: 'bright', title: 'شاخص', icon: '💎', hint: '۵ نفر از دوستات رو بیار که عضویتشون تأیید بشه' },
+  { id: 'star', title: 'ستاره', icon: '⭐', hint: '۱۰ نفر از دوستات رو بیار که عضویتشون تأیید بشه' },
 ]);
 function medalView(sqlMedals) {
   const got = new Map((Array.isArray(sqlMedals) ? sqlMedals : []).map((m) => [String(m && m.id), !!(m && m.unlocked)]));
@@ -4194,8 +4194,8 @@ function createApp(deps = {}) {
       await limit(db, 'stars:inv:' + s.tg_id, 600, 10);
       const k = STARS(env);
       const r = await tgCall(env, fetchImpl, sleep, 'createInvoiceLink', {
-        title: 'پرمیوم کاسپیر — ' + k.days + ' روز', description: 'دسترسی پرمیوم پلتفرم یادگیری کاسپیر برای ' + k.days + ' روز (روی اشتراک فعلی اضافه می‌شود). پشتیبانی پرداخت: /paysupport',
-        payload: premiumPayload(s.tg_id, k.days, k.price), provider_token: '', currency: 'XTR', prices: [{ label: 'پرمیوم ' + k.days + ' روزه', amount: k.price }] });
+        title: 'پرمیوم کاسپیر — ' + learnFa(k.days) + ' روز', description: 'دسترسی پرمیوم پلتفرم یادگیری کاسپیر برای ' + learnFa(k.days) + ' روز (روی اشتراک فعلیت اضافه می‌شه). پشتیبانی پرداخت: /paysupport',
+        payload: premiumPayload(s.tg_id, k.days, k.price), provider_token: '', currency: 'XTR', prices: [{ label: 'پرمیوم ' + learnFa(k.days) + ' روزه', amount: k.price }] });
       if (!r.ok || typeof r.result !== 'string') { log('stars_invoice_failed', { code: r.code }); throw new HttpError(502, 'invoice_failed', { message: 'ساخت صورتحساب انجام نشد. کمی بعد دوباره امتحان کن.' }); }
       await audit(db, 'stars_invoice', { uid8: String(s.user_id).slice(0, 8) });
       return json(200, { ok: true, link: r.result, slug: invoiceSlug(r.result), stars: k.price, days: k.days });

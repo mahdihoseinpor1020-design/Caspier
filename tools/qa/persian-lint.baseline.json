@@ -1,0 +1,21 @@
+{
+  "note": "Known Persian QA findings per file and rule. CI fails when a count goes UP. Lower these by rewriting the text, then run: node tools/qa/persian-lint.mjs --update",
+  "counts": {
+    "cloudflare_workers/_work/bot.src.js": {
+      "formal": 55
+    },
+    "cloudflare_workers/_work/coach.js": {
+      "formal": 2
+    },
+    "cloudflare_workers/_work/feedback.js": {
+      "formal": 1
+    },
+    "cloudflare_workers/_work/app2.html": {
+      "formal": 27
+    },
+    "platform/caspier-src/app/modules/caspier-brain.js": {
+      "zwnj-ha": 1,
+      "formal": 2
+    }
+  }
+}

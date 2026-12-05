@@ -79,7 +79,7 @@
     c.appendChild(box);
     var list = el('div', { class: 'ph-list' });
     var buy = el('button', { type: 'button', class: 'cs-primary', on: { click: function () { buyPremium(); } } },
-      el('span', null, el('span', { text: (prem.active ? 'تمدید پرمیوم' : 'خرید پرمیوم') + ' — ' + fa(d.price ? d.price.stars : 50) + ' ⭐' }), el('small', { text: fa(d.price ? d.price.days : 30) + ' روز، روی اشتراک فعلی اضافه می‌شود · پشتیبانی پرداخت در ربات: /paysupport' })),
+      el('span', null, el('span', { text: (prem.active ? 'تمدید پرمیوم' : 'خرید پرمیوم') + ' — ' + fa(d.price ? d.price.stars : 50) + ' ⭐' }), el('small', { text: fa(d.price ? d.price.days : 30) + ' روز، روی اشتراک فعلیت اضافه می‌شه · پشتیبانی پرداخت در ربات: \u2066/paysupport\u2069' })),
       el('i', { text: '‹', 'aria-hidden': 'true' }));
     list.appendChild(buy);
     c.appendChild(list);

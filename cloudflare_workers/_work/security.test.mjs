@@ -155,10 +155,10 @@ test("P2 a valid successful_payment is still applied exactly once (idempotent by
 test("D1 /deleteme asks first; confirming erases the member row, coach profile, chat memory and the linked platform account", async () => {
   await hook(msg(HOLDER, { text: "/deleteme" }));
   const ask = S.tg.filter((c) => c.method === "sendMessage" && String(c.chat_id) === HOLDER).pop();
-  assert.match(ask.text, /به‌طور کامل پاک کنید/); assert.equal(ask.reply_markup.inline_keyboard[0][0].callback_data, "casper_stop_confirm");
+  assert.match(ask.text, /کامل از کاسپیر پاک کنی/); assert.equal(ask.reply_markup.inline_keyboard[0][0].callback_data, "casper_stop_confirm");
   S.deletes = []; S.patches = [];
   await hook({ callback_query: { id: "cb1", from: { id: Number(HOLDER), is_bot: false, first_name: "T" }, data: "casper_stop_confirm", message: { message_id: 9, chat: { id: Number(HOLDER), type: "private" } } } });
-  assert.ok(S.tg.some((c) => c.method === "editMessageText" && /به‌طور کامل پاک شد/.test(c.text || "")), "member erased + told");
+  assert.ok(S.tg.some((c) => c.method === "editMessageText" && /کامل پاک شد/.test(c.text || "")), "member erased + told");
   assert.ok(S.deletes.some((p) => p.startsWith("coach_profiles") && p.includes(HOLDER)), "coach profile deleted");
   assert.ok(S.rpc.some((r) => r.fn === "account_delete" && r.body.p.user_id === "11111111-2222-3333-4444-555555555555"), "platform account deleted");
 });

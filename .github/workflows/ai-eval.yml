@@ -1,0 +1,74 @@
+name: AI eval (manual)
+
+# Asks the LIVE learning platform's AI the reference questions in tools/eval/questions.tsv and scores key-fact
+# coverage. Manual only: it spends real AI calls of the test account. Needs the repository secret
+# CASPIER_EVAL_SESSION = the __Host-sid session cookie of an approved (ideally premium) test account.
+
+on:
+  workflow_dispatch:
+    inputs:
+      subject:
+        description: "Subjects (comma separated; empty = all): biology,chemistry,physics,math,persian_lit,arabic,religion,english"
+        required: false
+        default: ""
+      grade:
+        description: "Grades (comma separated; empty = all): 10,11,12"
+        required: false
+        default: ""
+      limit:
+        description: "Max questions (200 = all; the test account's daily AI allowance must cover it)"
+        required: false
+        default: "200"
+      delay_ms:
+        description: "Pause between questions in ms (the platform allows ~30 AI calls per 10 min)"
+        required: false
+        default: "21000"
+      min_score:
+        description: "Fail when the average key-fact coverage is below this (0-1; 0 = never fail)"
+        required: false
+        default: "0.6"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ai-eval
+  cancel-in-progress: false
+
+jobs:
+  eval:
+    name: AI answer quality (key-fact coverage)
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Validate the question set
+        run: node tools/eval/run-eval.mjs --self-test
+      - name: Ask the live platform and score
+        env:
+          CASPIER_EVAL_SESSION: ${{ secrets.CASPIER_EVAL_SESSION }}
+          CASPIER_EVAL_URL: ${{ vars.CASPIER_EVAL_URL }}
+          IN_SUBJECT: ${{ inputs.subject }}
+          IN_GRADE: ${{ inputs.grade }}
+          IN_LIMIT: ${{ inputs.limit }}
+          IN_DELAY: ${{ inputs.delay_ms }}
+          IN_MIN: ${{ inputs.min_score }}
+        run: |
+          if [ -z "$CASPIER_EVAL_SESSION" ]; then
+            echo "::error::Add the repository secret CASPIER_EVAL_SESSION (session cookie of an approved test account)."; exit 1
+          fi
+          set -- --limit "${IN_LIMIT:-200}" --delay "${IN_DELAY:-21000}" --min-score "${IN_MIN:-0}" --out "$RUNNER_TEMP/eval"
+          [ -n "$IN_SUBJECT" ] && set -- "$@" --subject "$IN_SUBJECT"
+          [ -n "$IN_GRADE" ] && set -- "$@" --grade "$IN_GRADE"
+          node tools/eval/run-eval.mjs "$@"
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: caspier-ai-eval
+          path: ${{ runner.temp }}/eval
+          retention-days: 30
+          if-no-files-found: ignore

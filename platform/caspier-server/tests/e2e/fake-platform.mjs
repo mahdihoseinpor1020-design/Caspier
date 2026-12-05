@@ -1,0 +1,185 @@
+// A local stand-in for the learning platform Worker, for browser tests: it serves the REAL build (dist/_private/app.dat and
+// gate.dat, built by tools/build-site.mjs) and answers every /api/* call the pages make with an in-memory backend that uses the
+// Worker's OWN pure learning logic (learnState / learnApply / learnScoreExam / learnHomeView / medalView … exported by
+// worker/worker.mjs). Only the database, Telegram and the AI are fakes. Never touches a network, a real database or a secret.
+//   const p = await startFakePlatform({ user: 'approved' });  →  p.url, p.state, p.calls, p.close()
+import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+import * as W from '../../worker/worker.mjs';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const DIST = path.resolve(here, '../../dist');
+const LETTERS = W.LEARN_LETTERS;
+const SESSION = 'cs_e2e_session';
+const faNum = (n) => String(n).replace(/[0-9]/g, (d) => '۰۱۲۳۴۵۶۷۸۹'[d]);
+
+/* a small real-looking bank on two real chapters (ids/titles from LEARN_TOPICS) */
+function makeBank() {
+  const topics = W.LEARN_TOPICS.filter((t) => t.id === 'b10-2' || t.id === 'p10-1' || t.id === 'c10-1');
+  const use = topics.length ? topics : W.LEARN_TOPICS.slice(0, 2);
+  const out = [];
+  use.forEach((t, ti) => {
+    for (let i = 0; i < 8; i++) {
+      out.push({
+        id: crypto.randomUUID(), subject: t.subject, topic_id: t.id, topic: t.title, concept: `مفهوم ${faNum(i + 1)} از ${t.title}`,
+        difficulty: ['easy', 'medium', 'hard'][i % 3],
+        stem: `سؤال ${faNum(i + 1)} از فصل «${t.title}»: کدام گزینه درست است؟`,
+        options: ['گزینه‌ی اول درباره‌ی این مفهوم', 'گزینه‌ی دوم درباره‌ی این مفهوم', 'گزینه‌ی سوم درباره‌ی این مفهوم', 'گزینه‌ی چهارم درباره‌ی این مفهوم'],
+        correct_index: (i + ti) % 4, explanation: `پاسخ درست گزینه‌ی ${LETTERS[(i + ti) % 4]} است، چون این مفهوم پایه‌ی فصل «${t.title}» است.`,
+        why_tempting: 'گزینه‌ی غلط شبیه تعریف کتاب نوشته شده.', mistake_kind: 'conceptual',
+      });
+    }
+  });
+  return out;
+}
+
+function wavB64(secs = 0.6) {
+  const R = 24000, n = Math.round(R * secs), b = Buffer.alloc(44 + n * 2);
+  b.write('RIFF', 0); b.writeUInt32LE(36 + n * 2, 4); b.write('WAVE', 8); b.write('fmt ', 12); b.writeUInt32LE(16, 16); b.writeUInt16LE(1, 20); b.writeUInt16LE(1, 22);
+  b.writeUInt32LE(R, 24); b.writeUInt32LE(R * 2, 28); b.writeUInt16LE(2, 32); b.writeUInt16LE(16, 34); b.write('data', 36); b.writeUInt32LE(n * 2, 40);
+  for (let i = 0; i < n; i++) b.writeInt16LE(Math.round(Math.sin(2 * Math.PI * 300 * i / R) * 6000), 44 + i * 2);
+  return b.toString('base64');
+}
+
+export async function startFakePlatform(opts = {}) {
+  const state = {
+    user: opts.user || 'approved',         // approved | pending | unlinked | rejected
+    signedIn: !!opts.signedIn,
+    S: W.learnState(null),
+    version: 0,
+    bank: makeBank(),
+    served: new Map(), exams: new Map(),
+    premium: { active: false, until: null, paidCount: 0 },
+    medals: [{ id: 'member', unlocked: true }, { id: 'pioneer', unlocked: true }],
+    voiceTurns: [], coach: [], invoices: 0,
+    examDurationSec: opts.examDurationSec || null,
+    failExamSubmit: 0,
+  };
+  const calls = [];
+  const appHtml = () => fs.readFileSync(path.join(DIST, '_private/app.dat'));
+  const gateHtml = () => fs.readFileSync(path.join(DIST, '_private/gate.dat'));
+  const bankById = () => new Map(state.bank.map((q) => [q.id, q]));
+  const conf = (c) => (/خیلی|sure/.test(String(c || '')) ? 'sure' : /حدس|guess/.test(String(c || '')) ? 'guess' : 'think');
+  const userView = () => ({ phoneMask: '۰۹۱۲•••۴۵۶۷', status: state.user === 'approved' ? 'approved' : state.user, position: state.user === 'pending' ? 37 : null, tgLinked: true });
+
+  function api(method, p, body, cookie) {
+    const authed = state.signedIn && cookie.includes(SESSION);
+    const J = (status, obj, headers = {}) => ({ status, obj, headers });
+    if (p === '/api/config') return J(200, { ok: true, version: 'e2e', login: true, channels: { telegram: true, sms: false }, bot: 'CaspierTestBot', access: 'live', bridge: true, otpLength: 6, resendIn: 60, ai: true });
+    if (p === '/api/me') return J(200, authed ? { ok: true, user: userView(), csrf: 'csrf-e2e' } : { ok: true, user: null });
+    if (p === '/api/auth/tg/webapp') {
+      if (state.user === 'unlinked') return J(200, { ok: true, linked: false, bot: 'CaspierTestBot' });
+      if (state.user === 'rejected') return J(403, { ok: false, error: 'not_approved', status: 'rejected' });
+      state.signedIn = true;
+      return J(200, { ok: true, linked: true, user: userView(), csrf: 'csrf-e2e' }, { 'set-cookie': `${SESSION}=1; Path=/; HttpOnly; SameSite=Lax` });
+    }
+    if (p === '/api/auth/logout') { state.signedIn = false; return J(200, { ok: true }, { 'set-cookie': `${SESSION}=; Path=/; Max-Age=0` }); }
+    if (!authed) return J(401, { ok: false, error: 'unauthenticated' });
+    if (state.user !== 'approved') return J(403, { ok: false, error: 'not_approved', status: state.user });
+    if (method !== 'GET' && method !== 'HEAD' && body && body.__csrf !== 'csrf-e2e') return J(403, { ok: false, error: 'bad_csrf' });
+
+    const S = state.S;
+    switch (p) {
+      case '/api/learn/state':
+        return J(200, { ok: true, state: S, topics: W.LEARN_TOPICS.filter((t) => W.learnSubjectScope(S.subject).includes(t.subject)).map((t) => t.title),
+          allTopics: W.LEARN_TOPICS.map((t) => ({ id: t.id, subject: t.subject, grade: t.grade, title: t.title })), subjects: W.LEARN_SUBJECTS });
+      case '/api/learn/home': return J(200, { ok: true, ...W.learnHomeView(S), state: S });
+      case '/api/learn/progress': return J(200, { ok: true, subject: S.subject, trend: S.trend.slice(), mastery: { ...S.mastery } });
+      case '/api/learn/mistakes': return J(200, { ok: true, ...W.learnMistakesView(S, bankById()) });
+      case '/api/learn/question': {
+        const want = body && body.topic;
+        const pool = state.bank.filter((q) => !want || q.topic === want);
+        const q = (pool.length ? pool : state.bank)[state.served.size % (pool.length || state.bank.length)];
+        const sid = crypto.randomUUID();
+        state.served.set(sid, { q, at: Date.now(), result: null });
+        return J(200, { ok: true, questionId: sid, why: { engine: 'server', strategyFa: 'انتخاب از بانک سؤال کاسپیر', reasons: ['سختی سؤال با سطح فعلی‌ات جور است'], targetDifficulty: 'medium' }, question: W.learnPublicQ(q) });
+      }
+      case '/api/learn/answer': {
+        const sv = state.served.get(body && body.questionId);
+        if (!sv) return J(404, { ok: false, error: 'question_not_found', message: 'این سؤال دیگر در دسترس نیست.' });
+        if (sv.result) return J(200, { ok: true, ...sv.result, duplicate: true });
+        const q = sv.q, picked = LETTERS.indexOf(body.pickedLetter), correct = picked === q.correct_index, c = conf(body.confidence);
+        const info = W.learnApply(S, q, { correct, conf: c, elapsedMs: body.elapsedMs, picked, mode: 'practice' });
+        state.version++;
+        const result = { adaptive: null, diagnosis: W.learnDiagnose(q, correct, c, info && info.prior, info && info.missCount), correct, correctLetter: LETTERS[q.correct_index],
+          reasoning: q.explanation, whyTempting: q.why_tempting, insight: correct ? 'درست بود و اطمینانت هم متعادل — همین نقطه‌ی سالمِ یادگیری است.' : 'یک مرور کوتاه همین مفهوم احتمالاً کافی است.',
+          conceptTag: q.concept, topic: q.topic, mistakeKind: correct ? null : q.mistake_kind, bankId: q.id };
+        sv.result = result;
+        return J(200, { ok: true, ...result, state: S, question: { ...W.learnPublicQ(q), bankId: q.id, correctLetter: LETTERS[q.correct_index], reasoning: q.explanation, whyTempting: q.why_tempting } });
+      }
+      case '/api/learn/coach': {
+        state.coach.push(body);
+        const msg = String(body.message || '');
+        if (!msg) return J(200, { ok: true, reply: W.learnHomeView(S).nextAction.reasons[0], actions: ['تمرین هوشمند', 'برنامه‌ی من چیه؟'], source: 'data' });
+        return J(200, { ok: true, reply: 'بیا با هم ببینیمش: میتوکندری اندامکیه که انرژی سلول رو به شکل ATP می‌سازه. می‌خوای یه سؤال از همین مبحث بپرسم؟', actions: ['یه مثال بزن', 'ساده‌تر بگو', 'از همین مبحث سؤال بده'], source: 'gemini' });
+      }
+      case '/api/learn/exam/start': {
+        const n = Math.max(3, Math.min(40, body.count | 0 || 10)), qs = state.bank.slice(0, Math.min(n, state.bank.length));
+        const eid = crypto.randomUUID(), dur = state.examDurationSec || Math.max(60, Math.min(180, body.minutes | 0 || 20) * 60);
+        state.exams.set(eid, { qs, dur, startedAt: Date.now(), result: null });
+        return J(200, { ok: true, examId: eid, startedAt: new Date().toISOString(), durationSec: dur, questions: qs.map((q) => ({ id: q.id, bankId: q.id, ...W.learnPublicQ(q) })) });
+      }
+      case '/api/learn/exam/submit': {
+        const ex = state.exams.get(body.examId);
+        if (!ex) return J(404, { ok: false, error: 'exam_not_found', message: 'این آزمون پیدا نشد.' });
+        if (state.failExamSubmit > 0) { state.failExamSubmit--; return J(503, { ok: false, error: 'busy', message: 'الان ثبت نشد؛ دوباره «ثبت» رو بزن.' }); }
+        if (ex.result) return J(200, { ok: true, ...ex.result, duplicate: true });
+        const letters = ex.qs.map((_, i) => (Array.isArray(body.answers) ? body.answers[i] : null) || null);
+        const sc = W.learnScoreExam(ex.qs, letters), elapsedSec = Math.round((Date.now() - ex.startedAt) / 1000);
+        ex.qs.forEach((q, i) => W.learnApply(S, q, { correct: sc.items[i].correct, conf: 'think', picked: sc.items[i].pickedIndex, mode: 'exam', studySec: 10 }));
+        S.exams.count++; S.exams.lastPct = sc.pct; state.version++;
+        ex.result = { examId: body.examId, n: sc.n, correct: sc.correct, wrong: sc.wrong, blank: sc.blank, pct: sc.pct, konkurPct: sc.konkurPct, elapsedSec, durationSec: ex.dur,
+          overtime: false, strong: sc.strong, weak: sc.weak, kinds: sc.kinds, byTopic: sc.byTopic, items: sc.items };
+        return J(200, { ok: true, ...ex.result, state: S });
+      }
+      case '/api/learn/profile/name': S.name = String(body.name || '').slice(0, 40); return J(200, { ok: true, name: S.name });
+      case '/api/learn/profile/exam-goal': S.subject = body.subject || S.subject; S.examDateISO = body.examDateISO || null; return J(200, { ok: true, subject: S.subject, examDateISO: S.examDateISO });
+      case '/api/pulse': return J(200, { ok: true, rev: 'r' + state.version, premium: state.premium, streak: S.streak, attempts: S.attempts, correct: S.correct, studyMinutes: S.studyMinutes, exams: S.exams.count, medalCount: 2, learnVersion: state.version, limits: { chat: 30, voice: 10, tts: 20 }, ai: true, day: '1405-09-13', next: 60 });
+      case '/api/premium': return J(200, { ok: true, premium: state.premium, trial: { granted: true, days: 2, until: null, justGranted: false }, medals: W.medalView(state.medals), medalCount: 2,
+        price: { stars: 50, days: 30, currency: 'XTR' }, ai: { chat: true, voice: true, tts: true }, limits: { chat: 30, voice: 10, tts: 20 }, isAdmin: false });
+      case '/api/premium/invoice': state.invoices++; return J(200, { ok: true, link: 'https://t.me/$AbCdEfGhIjKl', slug: 'AbCdEfGhIjKl', stars: 50, days: 30 });
+      case '/api/ai/voice': {
+        state.voiceTurns.push({ bytes: String(body.audio || '').length, history: body.history || [], live: body.live });
+        const n = state.voiceTurns.length;
+        return J(200, { ok: true, transcript: 'جمله‌ی شماره‌ی ' + faNum(n), text: 'پاسخ کاسپیر به پرسش ' + faNum(n) });
+      }
+      case '/api/ai/tts': return J(200, { ok: true, mime: 'audio/wav', audio: wavB64(0.6) });
+      case '/api/ai/chat': return J(200, { ok: true, text: 'پاسخ کاسپیر', reply: 'پاسخ کاسپیر' });
+      case '/api/panel': return J(200, { ok: true, version: 0, doc: {}, owner: 'e2e' });
+      case '/api/sync': return J(200, { ok: true, version: 0, blob: null });
+      case '/api/sessions': return J(200, { ok: true, sessions: [{ id: crypto.randomUUID(), device: 'Telegram · Android', createdAt: new Date().toISOString(), lastSeenAt: new Date().toISOString(), current: true }] });
+      default: return J(404, { ok: false, error: 'not_found' });
+    }
+  }
+
+  const server = http.createServer((req, res) => {
+    const u = new URL(req.url, 'http://x'), p = u.pathname, cookie = String(req.headers.cookie || '');
+    let raw = '';
+    req.on('data', (d) => { raw += d; if (raw.length > 2e6) req.destroy(); });
+    req.on('end', () => {
+      if (p.startsWith('/api/')) {
+        let body = null; try { body = raw ? JSON.parse(raw) : null; } catch (e) { body = null; }
+        if (body && typeof body === 'object') body.__csrf = req.headers['x-csrf-token'];
+        const r = api(req.method, p, body, cookie);
+        calls.push({ method: req.method, path: p, status: r.status, body: body && { ...body, __csrf: undefined } });
+        res.writeHead(r.status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', ...r.headers }).end(JSON.stringify(r.obj));
+        return;
+      }
+      const pub = { '/sw.js': 'application/javascript', '/manifest.webmanifest': 'application/manifest+json', '/robots.txt': 'text/plain' };
+      if (pub[p] || p.startsWith('/icons/')) {
+        const f = path.join(DIST, p);
+        if (f.startsWith(DIST + path.sep) && fs.existsSync(f)) { res.writeHead(200, { 'content-type': pub[p] || 'image/png' }).end(fs.readFileSync(f)); return; }
+        res.writeHead(404).end(); return;
+      }
+      /* like the Worker: approved sessions get the app, everybody else the gate */
+      const app = state.signedIn && state.user === 'approved' && cookie.includes(SESSION);
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' }).end(app ? appHtml() : gateHtml());
+    });
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const url = 'http://127.0.0.1:' + server.address().port;
+  return { url, state, calls, SESSION, close: () => new Promise((r) => server.close(r)) };
+}

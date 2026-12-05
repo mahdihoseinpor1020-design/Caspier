@@ -141,7 +141,7 @@ test("home menu: signed buttons (≤ 64 bytes), platform Mini App button + chat 
   installLearning(w);
   await send(w, msg(UID, "/menu"));
   const m = lastOut(w);
-  assert.match(m.text, /دسترسی پلتفرم یادگیری شما فعال است/);
+  assert.match(m.text, /دسترسی پلتفرم یادگیری‌ت فعاله/);
   const cbs = buttons(m).filter((b) => b.callback_data);
   assert.ok(cbs.length >= 8);
   for (const b of cbs) {

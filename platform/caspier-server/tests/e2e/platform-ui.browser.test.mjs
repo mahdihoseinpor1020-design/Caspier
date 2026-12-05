@@ -1,0 +1,363 @@
+// Every screen of the learning platform in a REAL Chromium, phone-sized (390×844, touch, RTL), under the build's real CSP,
+// against tests/e2e/fake-platform.mjs (the real dist/ pages + the Worker's own learning logic over an in-memory store; the
+// database, Telegram and the AI are fakes). Live voice runs on a FAKE MICROPHONE (Chromium --use-file-for-fake-audio-capture).
+// Proves, screen by screen: it renders in Persian, right-to-left, with no horizontal scroll, no page errors / CSP violations,
+// Persian digits in what the student reads, one font family, and that each flow does what it says.
+// Needs dist/ (node tools/build-site.mjs) and Playwright (+ its Chromium). Run: node --test tests/e2e/platform-ui.browser.test.mjs
+// Screenshots of every screen go to $E2E_SHOTS (default: <tmp>/caspier-e2e).
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
+import { startFakePlatform } from './fake-platform.mjs';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+let chromium = null;
+for (const base of [import.meta.url, path.join(here, '../../') , (process.env.PLAYWRIGHT_DIR || '/tmp/pwq') + '/']) {
+  try { ({ chromium } = createRequire(base.startsWith('file:') ? base : base + 'x.js')('playwright')); break; } catch (e) { /* next */ }
+}
+const DIST_OK = fs.existsSync(path.join(here, '../../dist/_private/app.dat'));
+const skip = !chromium ? 'playwright not installed' : !DIST_OK ? 'dist/ not built (node tools/build-site.mjs)' : false;
+const SHOTS = process.env.E2E_SHOTS || path.join(os.tmpdir(), 'caspier-e2e');
+const PHONE = { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2, locale: 'fa-IR', serviceWorkers: 'block' };
+
+/* fake mic: 16 kHz WAV — room noise, phrase A (1.2 s · 600 ms pause · 1.0 s), 2.5 s silence, phrase B (1.4 s), then quiet */
+function micWav(file) {
+  const R = 16000, seg = []; let seed = 7; const rnd = () => ((seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648) * 2 - 1;
+  const quiet = (s) => { for (let i = 0; i < s * R; i++) seg.push(rnd() * 0.004); };
+  const talk = (s) => { for (let i = 0; i < s * R; i++) { const t = i / R, env = 0.35 + 0.65 * Math.abs(Math.sin(Math.PI * 4.5 * t)); seg.push(env * 0.45 * (0.6 * Math.sin(2 * Math.PI * 170 * t) + 0.25 * Math.sin(2 * Math.PI * 510 * t) + 0.15 * rnd())); } };
+  quiet(1.5); talk(1.2); quiet(0.6); talk(1.0); quiet(2.5); talk(1.4); quiet(40);
+  const b = Buffer.alloc(44 + seg.length * 2);
+  b.write('RIFF', 0); b.writeUInt32LE(36 + seg.length * 2, 4); b.write('WAVE', 8); b.write('fmt ', 12); b.writeUInt32LE(16, 16); b.writeUInt16LE(1, 20); b.writeUInt16LE(1, 22);
+  b.writeUInt32LE(R, 24); b.writeUInt32LE(R * 2, 28); b.writeUInt16LE(2, 32); b.writeUInt16LE(16, 34); b.write('data', 36); b.writeUInt32LE(seg.length * 2, 40);
+  seg.forEach((v, i) => b.writeInt16LE(Math.max(-32768, Math.min(32767, Math.round(v * 32767))), 44 + i * 2));
+  fs.writeFileSync(file, b);
+}
+
+let browser;
+test.before(async () => {
+  if (skip) return;
+  fs.mkdirSync(SHOTS, { recursive: true });
+  const wav = path.join(os.tmpdir(), 'caspier-e2e-mic.wav'); micWav(wav);
+  browser = await chromium.launch({ args: ['--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', '--use-file-for-fake-audio-capture=' + wav + '%noloop', '--autoplay-policy=no-user-gesture-required'] });
+});
+test.after(async () => { if (browser) await browser.close(); });
+
+/* ------------------------------------------------------------------ helpers */
+async function open(p, { signedIn = true, onboarded = true, hash = '', tg = false } = {}) {
+  const ctx = await browser.newContext({ ...PHONE, permissions: ['microphone'] });
+  if (signedIn) { p.state.signedIn = true; await ctx.addCookies([{ name: p.SESSION, value: '1', url: p.url }]); }
+  if (tg) await ctx.addInitScript(() => { window.__ev = []; window.TelegramWebviewProxy = { postEvent: (n, d) => window.__ev.push([n, d ? JSON.parse(d) : null]) }; });
+  const page = await ctx.newPage(), errors = [];
+  page.on('console', (m) => { if (m.type() === 'error' || /Content Security Policy|Trusted ?Type|violat/i.test(m.text())) errors.push(m.text()); });
+  page.on('pageerror', (e) => errors.push('pageerror: ' + e.message));
+  /* inside Telegram the Mini App is opened with its signed launch data in the URL hash */
+  if (tg && !hash) hash = '#tgWebAppData=' + encodeURIComponent('user=%7B%22id%22%3A4242%7D&hash=abc');
+  await page.goto(p.url + '/' + hash);
+  if (signedIn && onboarded) {     /* a returning student: the first-run guide was already seen (E4 tests the guide itself) */
+    await page.waitForSelector('#onboarding', { state: 'attached', timeout: 10000 });
+    await page.evaluate(() => { if (document.querySelector('#onboarding.open')) window.finishOnboarding(); });
+    await until(page, () => !document.querySelector('#onboarding.open'), 5000);
+  }
+  return { ctx, page, errors };
+}
+/* waitForFunction compiles its predicate with eval, which the app's CSP refuses: poll with evaluate instead */
+async function until(page, fn, ms = 10000, arg) {
+  const end = Date.now() + ms;
+  for (;;) {
+    let ok = false;
+    try { ok = await page.evaluate(fn, arg); } catch (e) { if (!/context was destroyed|navigation|Target closed/i.test(e.message)) throw e; }   /* the gate reloads into the app */
+    if (ok) return; if (Date.now() > end) throw new Error('timeout: ' + fn); await new Promise((r) => setTimeout(r, 60));
+  }
+}
+async function shot(page, name) { await page.screenshot({ path: path.join(SHOTS, name + '.png') }); }
+
+/* the screen checks every test runs: RTL, no horizontal scroll, Persian digits, one font family */
+async function screenChecks(page, label, { gate = false } = {}) {
+  const r = await page.evaluate(() => {
+    const vw = window.innerWidth, de = document.documentElement, out = { dir: de.dir || getComputedStyle(de).direction, lang: de.lang, docScroll: de.scrollWidth - de.clientWidth, overflow: [], digits: [], fonts: {} };
+    const visible = (el) => { const s = getComputedStyle(el); if (s.visibility === 'hidden' || s.display === 'none' || +s.opacity === 0) return false; const b = el.getBoundingClientRect(); return b.width > 0 && b.height > 0 && b.bottom > 0 && b.top < window.innerHeight; };
+    const clipped = (el) => { for (let a = el.parentElement; a && a !== document.body; a = a.parentElement) { const s = getComputedStyle(a); if (/(auto|scroll|hidden|clip)/.test(s.overflowX)) { const b = a.getBoundingClientRect(); if (b.right <= vw + 1 && b.left >= -1) return true; } } return false; };
+    for (const el of document.querySelectorAll('body *')) {
+      if (!visible(el) || el.closest('[aria-hidden="true"],svg,canvas,script,style')) continue;
+      const own = [...el.childNodes].filter((n) => n.nodeType === 3).map((n) => n.textContent).join('').trim();
+      if (!own) continue;
+      const b = el.getBoundingClientRect();
+      if ((b.right > vw + 2 || b.left < -2) && !clipped(el)) out.overflow.push(el.tagName + '.' + el.className + ' «' + own.slice(0, 30) + '» ' + Math.round(b.left) + '..' + Math.round(b.right));
+      const ltr = el.closest('[dir="ltr"],code,pre,input,textarea,.ltr');
+      if (!ltr && /[\u0600-\u06FF]/.test(own) && /[0-9]/.test(own.replace(/[A-Za-z_][\w.-]*\d[\w.-]*/g, ''))) out.digits.push(own.slice(0, 60));
+      if (/[\u0600-\u06FF]/.test(own)) { const f = getComputedStyle(el).fontFamily.split(',')[0].replace(/["']/g, '').trim(); out.fonts[f] = (out.fonts[f] || 0) + 1; }
+    }
+    return out;
+  });
+  assert.equal(r.dir, 'rtl', label + ': page direction');
+  assert.equal(r.lang, 'fa', label + ': page language');
+  assert.ok(r.docScroll <= 1, label + ': horizontal scroll of ' + r.docScroll + 'px');
+  assert.deepEqual(r.overflow, [], label + ': text outside the screen');
+  assert.deepEqual(r.digits, [], label + ': Latin digits in Persian text');
+  /* the app ships its own Persian faces; the gate is a tiny page (< 40 KB, no embedded font) and must at least use ONE family */
+  const families = Object.keys(r.fonts);
+  if (gate) assert.ok(families.length <= 1, label + ': mixed fonts on the gate: ' + JSON.stringify(r.fonts));
+  else assert.deepEqual(families.filter((f) => !/^(Vazirmatn|CaspierReading)$/.test(f)), [], label + ': Persian text in a font other than the bundled ones: ' + JSON.stringify(r.fonts));
+  return r;
+}
+
+/* ------------------------------------------------------------------ gate / login */
+test('E1 gate: a stranger outside Telegram gets the Persian gate (no app), with the bot link and no horizontal scroll', { skip, timeout: 30000 }, async () => {
+  const p = await startFakePlatform({ user: 'approved' });
+  const { ctx, page, errors } = await open(p, { signedIn: false });
+  await until(page, () => /ربات/.test(document.body.innerText), 8000);
+  assert.equal(await page.locator('#onboarding').count(), 0, 'the app document is never sent to a stranger');
+  assert.match(await page.locator('a.btn.main').getAttribute('href'), /^https:\/\/t\.me\/CaspierTestBot$/);
+  await screenChecks(page, 'gate', { gate: true });
+  await shot(page, '01-gate');
+  assert.deepEqual(errors, []);
+  await ctx.close(); await p.close();
+});
+
+test('E2 login inside the Telegram Mini App: signed initData → session cookie → the app opens (home)', { skip, timeout: 30000 }, async () => {
+  const p = await startFakePlatform({ user: 'approved' });
+  const { ctx, page, errors } = await open(p, { signedIn: false, tg: true, hash: '#tgWebAppData=' + encodeURIComponent('user=%7B%22id%22%3A4242%7D&hash=abc') });
+  await until(page, () => !!document.querySelector('[data-view="home"].active'), 15000);
+  assert.ok(p.calls.some((c) => c.path === '/api/auth/tg/webapp' && c.status === 200));
+  assert.ok((await ctx.cookies()).some((c) => c.name === p.SESSION));
+  assert.deepEqual(errors.filter((e) => !/401/.test(e)), []);
+  await ctx.close(); await p.close();
+});
+
+test('E3 gate states: waiting list (Persian position), not a member yet, rejected', { skip, timeout: 40000 }, async () => {
+  for (const [user, re, name] of [['pending', /هنوز دسترسی نداری[\s\S]*۳۷/, '02-gate-waiting'], ['unlinked', /اول در ربات عضو شو/, '03-gate-unlinked'], ['rejected', /./, '04-gate-ended']]) {
+    const p = await startFakePlatform({ user });
+    const { ctx, page, errors } = await open(p, { signedIn: false, tg: true, hash: '#tgWebAppData=' + encodeURIComponent('user=%7B%22id%22%3A1%7D&hash=abc') });
+    await until(page, (src) => new RegExp(src).test(document.body.innerText) && !/در حال ورود/.test(document.body.innerText), 10000, re.source);
+    await screenChecks(page, 'gate ' + user, { gate: true });
+    await shot(page, name);
+    assert.deepEqual(errors.filter((e) => !/403|401/.test(e)), [], user);
+    await ctx.close(); await p.close();
+  }
+});
+
+/* ------------------------------------------------------------------ onboarding */
+test('E4 onboarding: four steps, RTL progress dots, the name typed is saved on the server and greets on home', { skip, timeout: 30000 }, async () => {
+  const p = await startFakePlatform({ user: 'approved' });
+  const { ctx, page, errors } = await open(p, { onboarded: false });
+  await page.waitForSelector('#onboarding.open');
+  await screenChecks(page, 'onboarding');
+  await shot(page, '05-onboarding');
+  /* progress dots read right-to-left: the active (first) dot is the right-most one */
+  const dots = await page.evaluate(() => [...document.querySelectorAll('.onboarding-dot')].map((d) => ({ x: d.getBoundingClientRect().left, on: d.classList.contains('active') })));
+  const active = dots.find((d) => d.on), maxX = Math.max(...dots.map((d) => d.x));
+  assert.equal(active.x, maxX, 'first step = right-most dot (RTL)');
+  await page.fill('#onboardingNameInput', 'سارا');
+  for (let i = 0; i < 6 && await page.locator('#onboarding.open').count(); i++) await page.locator('#onboardingCard .btn-primary').click();
+  await until(page, () => !document.querySelector('#onboarding.open'), 5000);
+  await until(page, () => /سارا/.test(document.getElementById('homeGreeting').textContent), 8000);
+  assert.ok(p.calls.some((c) => c.path === '/api/learn/profile/name' && c.body && c.body.name === 'سارا'));
+  assert.deepEqual(errors, []);
+  await ctx.close(); await p.close();
+});
+
+/* ------------------------------------------------------------------ home + every tab */
+test('E5 home and every tab (practice, assistant, progress, profile): Persian, RTL, no horizontal scroll, Persian digits, one font', { skip, timeout: 40000 }, async () => {
+  const p = await startFakePlatform({ user: 'approved' });
+  const { ctx, page, errors } = await open(p);
+  await until(page, () => /سلام/.test((document.getElementById('homeGreeting') || {}).textContent || ''), 10000);
+  await screenChecks(page, 'home');
+  await shot(page, '06-home');
+  for (const v of ['practice', 'coach', 'progress', 'profile', 'home']) {
+    await page.evaluate((name) => window.goto(name), v);
+    await until(page, (name) => document.body.dataset.view === name, 5000, v);
+    await page.waitForTimeout(700);
+    await screenChecks(page, 'tab ' + v);
+    await shot(page, '07-tab-' + v);
+  }
+  assert.deepEqual(errors, []);
+  await ctx.close(); await p.close();
+});
+
+/* ------------------------------------------------------------------ subject / chapter picker + practice */
+test('E6 subject/chapter picker → practice question from THAT chapter → answer graded on the server → feedback → next', { skip, timeout: 40000 }, async () => {
+  const p = await startFakePlatform({ user: 'approved' });
+  const { ctx, page, errors } = await open(p);
+  await until(page, () => window.CaspierData && window.CaspierData.allTopics.length > 0, 10000);
+  await page.evaluate(() => window.goto('practice'));
+  await page.waitForSelector('#practicePick:not([hidden])');
+  const subjects = await page.locator('#pickSubject option').allInnerTexts();
+  for (const s of ['زیست‌شناسی', 'شیمی', 'فیزیک', 'ریاضی']) assert.ok(subjects.includes(s), 'subject ' + s + ' in ' + subjects);
+  await page.selectOption('#pickSubject', 'biology');
+  const chapters = await page.locator('#pickChapter option').allInnerTexts();
+  assert.ok(chapters.every((c, i) => i === 0 || /دهم|یازدهم|دوازدهم/.test(c)), 'chapters carry the grade');
+  assert.ok(chapters.some((c) => /گوارش و جذب مواد/.test(c)));
+  assert.ok(!chapters.some((c) => /حرکت بر خط راست|فیزیک/.test(c)), 'only biology chapters after picking biology');
+  await page.selectOption('#pickChapter', 'گوارش و جذب مواد');
+  await screenChecks(page, 'picker');
+  await shot(page, '08-picker');
+  await page.locator('[data-on-click="startPickedSession()"]').click();
+  await page.waitForSelector('#qModal.open #options .opt', { timeout: 10000 });
+  const q = p.calls.filter((c) => c.path === '/api/learn/question').at(-1);
+  assert.equal(q.body.topic, 'گوارش و جذب مواد', 'the chosen chapter is asked for');
+  assert.match(await page.locator('#qModal').innerText(), /گوارش و جذب مواد/);
+  await screenChecks(page, 'question');
+  await shot(page, '09-question');
+  await page.locator('#options .opt').first().click();
+  await page.locator('#submitBtn').click();                                     /* → «how sure were you?» */
+  await page.waitForSelector('#confidenceArea #confChips .chip', { state: 'visible', timeout: 5000 });
+  await screenChecks(page, 'confidence');
+  await page.locator('#confChips .chip').first().click();                      /* → graded on the server */
+  await page.waitForSelector('#feedback.show', { timeout: 8000 });
+  assert.ok(p.calls.some((c) => c.path === '/api/learn/answer' && c.status === 200));
+  assert.match(await page.locator('#feedback .result-tag').innerText(), /درست|نادرست/);
+  assert.equal(await page.locator('#options .opt.correct').count(), 1, 'the right answer is revealed');
+  await screenChecks(page, 'feedback');
+  await shot(page, '10-feedback');
+  const before = p.calls.filter((c) => c.path === '/api/learn/question').length;
+  await page.locator('#qModal [data-on-click="nextQuestion()"]').first().click();
+  await until(page, () => !document.getElementById('feedback').classList.contains('show'), 8000);
+  await until(page, () => document.querySelectorAll('#options .opt').length === 4, 8000);
+  assert.equal(p.calls.filter((c) => c.path === '/api/learn/question').length, before + 1);
+  assert.deepEqual(errors, []);
+  await ctx.close(); await p.close();
+});
+
+/* ------------------------------------------------------------------ exam + result reveal + timer */
+test('E7 exam: from the practice tab, live timer in Persian digits (wall clock, never double speed), answer, submit, result reveal', { skip, timeout: 45000 }, async () => {
+  const p = await startFakePlatform({ user: 'approved' });
+  const { ctx, page, errors } = await open(p);
+  await until(page, () => window.CaspierData && window.CaspierData.allTopics.length > 0, 10000);
+  await page.evaluate(() => window.goto('practice'));
+  await page.locator('#examSimCard').click();
+  await page.waitForSelector('#examScreen.open #examIntro.active');
+  await screenChecks(page, 'exam intro');
+  await shot(page, '11-exam-intro');
+  await page.locator('#startExamBtn').click();
+  await page.waitForSelector('#examLive.active #exOptions .opt', { timeout: 10000 });
+  /* the old timer added a second setInterval on every start: count the real seconds against the clock */
+  const t0 = await page.locator('#timerText').innerText();
+  assert.match(t0, /^[۰-۹]{2}:[۰-۹]{2}$/, 'timer in Persian digits: ' + t0);
+  const secs = (t) => { const d = t.replace(/[۰-۹]/g, (c) => '۰۱۲۳۴۵۶۷۸۹'.indexOf(c)); const [m, s] = d.split(':').map(Number); return m * 60 + s; };
+  await page.waitForTimeout(3200);
+  const drop = secs(t0) - secs(await page.locator('#timerText').innerText());
+  assert.ok(drop >= 2 && drop <= 4, 'the clock moved ' + drop + ' s in ~3 s');
+  await screenChecks(page, 'exam live');
+  await shot(page, '12-exam-live');
+  await page.locator('#exOptions .opt').nth(1).click();
+  await page.locator('[data-on-click="exStep(1)"]').click();
+  await page.locator('#exOptions .opt').nth(2).click();
+  await page.locator('[data-on-click="confirmSubmitExam()"]').click();
+  await page.locator('.kdlg .btn-primary, .kdlg button:has-text("ثبت کن")').first().click();
+  await page.waitForSelector('#examResults.active', { timeout: 10000 });
+  assert.match(await page.locator('#exResScore').innerText(), /^[۰-۹]+٪$/);
+  assert.equal(p.calls.filter((c) => c.path === '/api/learn/exam/submit').length, 1);
+  const tAfter = await page.locator('#timerText').innerText();
+  await page.waitForTimeout(1500);
+  assert.equal(await page.locator('#timerText').innerText(), tAfter, 'the timer stops with the result');
+  await screenChecks(page, 'exam result');
+  await shot(page, '13-exam-result');
+  assert.deepEqual(errors, []);
+  await ctx.close(); await p.close();
+});
+
+test('E8 exam timer: time up → exactly ONE automatic submit; a failed submit keeps the clock (no frozen timer, no retry loop)', { skip, timeout: 40000 }, async () => {
+  const p = await startFakePlatform({ user: 'approved', examDurationSec: 4 });
+  p.state.failExamSubmit = 1;
+  const { ctx, page, errors } = await open(p);
+  await until(page, () => window.CaspierData && window.CaspierData.allTopics.length > 0, 10000);
+  await page.evaluate(() => window.tryExamSim());
+  await page.locator('#startExamBtn').click();
+  await page.waitForSelector('#examLive.active', { timeout: 10000 });
+  assert.match(await page.locator('#timerText').innerText(), /^۰۰:۰[۳۴]$/, 'the server duration (4 s), not the local setting');
+  /* time up → auto submit → the server says busy → back to the live exam, clock at ۰۰:۰۰, no second automatic call */
+  await until(page, () => document.getElementById('examLive').classList.contains('active') && document.getElementById('timerText').textContent === '۰۰:۰۰' && !!document.querySelector('.toast.show'), 12000);
+  await page.waitForTimeout(2500);
+  assert.equal(p.calls.filter((c) => c.path === '/api/learn/exam/submit').length, 1, 'one automatic submit, no loop');
+  await page.locator('[data-on-click="confirmSubmitExam()"]').click();
+  await page.locator('.kdlg .btn-primary, .kdlg button:has-text("ثبت کن")').first().click();
+  await page.waitForSelector('#examResults.active', { timeout: 10000 });
+  assert.equal(p.calls.filter((c) => c.path === '/api/learn/exam/submit').length, 2);
+  assert.deepEqual(errors.filter((e) => !/503|Error: busy/.test(e)), [], 'only the expected «busy» error');
+  await ctx.close(); await p.close();
+});
+
+/* ------------------------------------------------------------------ chat */
+test('E9 chat with the assistant: the message reaches the server with history, the reply shows in Persian, no provider name', { skip, timeout: 30000 }, async () => {
+  const p = await startFakePlatform({ user: 'approved' });
+  const { ctx, page, errors } = await open(p);
+  await until(page, () => window.CaspierData && window.CaspierData.allTopics.length > 0, 10000);
+  await page.evaluate(() => window.goto('coach'));
+  await page.locator('#coachTextInput').fill('میتوکندری چیه؟');
+  await page.locator('[data-on-click="sendCoachMessage()"]').click();
+  await until(page, () => /ATP/.test(document.querySelector('section[data-view="coach"]').innerText), 15000);
+  const c = p.state.coach.at(-1);
+  assert.equal(c.message, 'میتوکندری چیه؟');
+  const text = await page.locator('section[data-view="coach"]').innerText();
+  assert.doesNotMatch(text, /gemini|google|جمینی|گوگل|openai/i);
+  await screenChecks(page, 'chat');
+  await shot(page, '14-chat');
+  assert.deepEqual(errors, []);
+  await ctx.close(); await p.close();
+});
+
+/* ------------------------------------------------------------------ live voice */
+test('E10 live voice (fake mic): orb listening → thinking → speaking → listening; a mid-sentence pause does not cut the turn; end closes', { skip, timeout: 60000 }, async () => {
+  const p = await startFakePlatform({ user: 'approved' });
+  const { ctx, page, errors } = await open(p, { tg: true });
+  await until(page, () => window.CaspierData && window.CaspierData.allTopics.length > 0, 10000);
+  await page.evaluate(() => window.goto('coach'));
+  /* every orb state change, recorded in the page itself (a poll from the test would miss a short «thinking») */
+  await page.evaluate(() => { window.__orb = []; new MutationObserver((ms) => { for (const m of ms) { const s = m.target.getAttribute && m.target.getAttribute('data-state'); if (m.target.classList && m.target.classList.contains('cvl') && s && (window.__orb.at(-1) || {}).s !== s) window.__orb.push({ s, t: performance.now() }); } }).observe(document.body, { subtree: true, attributes: true, attributeFilter: ['data-state'] }); });
+  await page.locator('[data-on-click="voiceLive()"]').first().click();
+  await page.waitForSelector('.cvl[data-state="listening"]', { timeout: 8000 });
+  await screenChecks(page, 'voice listening');
+  await shot(page, '15-voice-listening');
+  await until(page, () => document.querySelectorAll('.cvl-a').length >= 2, 30000);
+  await until(page, () => document.querySelector('.cvl').getAttribute('data-state') === 'listening', 10000);
+  const orb = await page.evaluate(() => window.__orb.slice()), seen = orb.map((x) => x.s);
+  /* no cut-off: each spoken reply (0.6 s of audio) plays to its end before the orb listens again */
+  const spoke = orb.map((x, i) => (x.s === 'speaking' && orb[i + 1] ? orb[i + 1].t - x.t : null)).filter((x) => x !== null);
+  assert.equal(spoke.length, 2, 'two spoken replies');
+  for (const ms of spoke) assert.ok(ms >= 450, 'a reply was cut after ' + Math.round(ms) + ' ms of 600');
+  assert.equal(p.state.voiceTurns.length, 2, 'two phrases → two turns (the 600 ms pause inside phrase A did not end the turn)');
+  assert.ok(p.state.voiceTurns[0].bytes > 2000, 'the whole first phrase was uploaded');
+  assert.equal(p.state.voiceTurns[0].live, true);
+  assert.equal(p.state.voiceTurns[1].history.length, 2, 'the previous turn goes along as context');
+  for (const st of ['thinking', 'speaking']) assert.ok(seen.includes(st), 'orb states ' + seen.join(' → '));
+  const order = seen.join(' ');
+  assert.match(order, /listening thinking (?:thinking )*speaking listening thinking (?:thinking )*speaking listening/, 'each turn: listening → thinking → speaking → listening: ' + seen.join(' → '));
+  assert.equal(seen.at(-1), 'listening', 'back to listening by itself (automatic end of speech)');
+  await shot(page, '16-voice-after');
+  await page.locator('.cvl-end').click();
+  await until(page, () => !document.querySelector('.cvl'), 5000);
+  assert.deepEqual(errors, []);
+  await ctx.close(); await p.close();
+});
+
+/* ------------------------------------------------------------------ premium */
+test('E11 premium page: status, the 6 medals with the same informal hints as the bot, Stars purchase opens the Telegram invoice', { skip, timeout: 30000 }, async () => {
+  const p = await startFakePlatform({ user: 'approved' });
+  const { ctx, page, errors } = await open(p, { tg: true });
+  await until(page, () => window.CaspierData && window.CaspierData.allTopics.length > 0, 10000);
+  await page.evaluate(() => window.goto('profile'));
+  await page.waitForSelector('#ph-premium:not([hidden]) .cs-medal', { timeout: 10000 });
+  assert.equal(await page.locator('#ph-premium .cs-medal').count(), 6);
+  const hints = await page.locator('#ph-premium .cs-medal').evaluateAll((els) => els.map((e) => e.getAttribute('title')));
+  for (const h of hints) assert.doesNotMatch(h, /کنید|باشید|بیاورید|بگشایید|خود را/, 'informal hint: ' + h);
+  assert.match(await page.locator('#ph-premium').innerText(), /نشان‌های تو: ۲ از ۶/);
+  await page.locator('#ph-premium').scrollIntoViewIfNeeded();
+  await screenChecks(page, 'premium card');
+  await shot(page, '17-premium');
+  await page.locator('#ph-premium button:has-text("خرید پرمیوم")').first().click();
+  await until(page, () => (window.__ev || []).some((e) => e[0] === 'web_app_open_invoice'), 8000);
+  const ev = await page.evaluate(() => window.__ev.find((e) => e[0] === 'web_app_open_invoice'));
+  assert.equal(ev[1].slug, 'AbCdEfGhIjKl');
+  assert.equal(p.state.invoices, 1);
+  /* the premium sheet from a locked card */
+  await page.evaluate(() => { window.goto('practice'); window.openPremium(null); });
+  await page.waitForSelector('#premiumModal.open');
+  await screenChecks(page, 'premium sheet');
+  await shot(page, '18-premium-sheet');
+  assert.deepEqual(errors, []);
+  await ctx.close(); await p.close();
+});
