@@ -50,7 +50,7 @@ const isGate = (r) => r.status === 200 && r.text.includes('GATE-DOCUMENT') && r.
 
 test('a visitor without a session gets the gate — and the database is not even asked', async () => {
   const w = await world(); const r = await w.get('/');
-  assert.ok(isGate(r)); assert.equal(w.calls.length, 0, 'no cookie → no database call');
+  assert.ok(isGate(r)); assert.equal(w.calls.filter(Boolean).length, 0, 'no cookie → no database call (only the cached maintenance-flag read, which is not an RPC)');
   assert.ok(!w.assetCalls.includes('/_private/app.dat'), 'the app file is never even read');
   await w.close();
 });

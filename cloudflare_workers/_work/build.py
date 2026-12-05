@@ -16,19 +16,23 @@ app = (
 )
 assert "`" not in app and "${" not in app, "backtick or ${ inside app2.html breaks String.raw embedding"
 
+captcha_html = (W / "captcha.html").read_text(encoding="utf-8")
+assert "`" not in captcha_html and "${" not in captcha_html, "backtick or ${ inside captcha.html breaks String.raw embedding"
+
 engine = (W / "bc_engine.js").read_text(encoding="utf-8").rstrip("\n") + "\n"
 BC_START = "// ==== BC_ENGINE (generated from _work/bc_engine.js; do not edit here) ===="
 BC_END = "// ==== /BC_ENGINE ===="
 
 bot_src = (W / "bot.src.js").read_text(encoding="utf-8")
-for extra in ("learn_port.js", "bot.pro.js", "coach.js", "curriculum_bot.js", "chatfx.js", "gemini_egress.js", "infra.js", "feedback.js", "rtl_text.js", "exams_bot.js"):
+for extra in ("learn_port.js", "bot.pro.js", "coach.js", "curriculum_bot.js", "chatfx.js", "gemini_egress.js", "infra.js", "feedback.js", "rtl_text.js", "maintenance.js", "captcha.js", "exams_bot.js"):
     bot_src = bot_src.rstrip("\n") + "\n\n" + (W / extra).read_text(encoding="utf-8")
 bot_out_dir = R / "2_bot_worker"
 bot_out_dir.mkdir(parents=True, exist_ok=True)
 # security guard (rate limits, AI prompt-injection guard, payment checks, account erase) — kept on its own line on purpose
 bot_src = bot_src.rstrip("\n") + "\n\n" + (W / "security_guard.js").read_text(encoding="utf-8")
 (bot_out_dir / "index.js").write_text(
-    bot_src + "\n" + BC_START + "\n" + engine + BC_END + "\n" + "\nconst APP_HTML = String.raw`" + app + "`;\n",
+    bot_src + "\n" + BC_START + "\n" + engine + BC_END + "\n" + "\nconst APP_HTML = String.raw`" + app + "`;\n"
+    + "\nconst CAPTCHA_HTML = String.raw`" + captcha_html + "`;\n",
     encoding="utf-8",
 )
 (bot_out_dir / "app.html").write_text(app, encoding="utf-8")

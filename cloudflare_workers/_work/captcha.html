@@ -1,0 +1,193 @@
+<!doctype html>
+<html lang="fa" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="robots" content="noindex">
+<title>کاسپیر · من ربات نیستم</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+:root{--bg:var(--tg-theme-bg-color,#f6f4ff);--fg:var(--tg-theme-text-color,#1d1b2c);--muted:var(--tg-theme-hint-color,#6d6a80);--card:var(--tg-theme-secondary-bg-color,#ffffff);--accent:var(--tg-theme-button-color,#6c4cf5);--accent-fg:var(--tg-theme-button-text-color,#ffffff);--ok:#1f9d63;--bad:#d94b4b}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--bg);color:var(--fg);font-family:Vazirmatn,"Segoe UI",Tahoma,system-ui,sans-serif;-webkit-text-size-adjust:100%}
+main{max-width:440px;margin:0 auto;padding:20px 16px calc(24px + env(safe-area-inset-bottom))}
+h1{font-size:1.25rem;margin:4px 0 6px;text-align:center}
+.sub{color:var(--muted);text-align:center;margin:0 0 16px;font-size:.95rem;line-height:1.7}
+.card{background:var(--card);border-radius:18px;padding:16px;box-shadow:0 6px 24px rgba(40,20,120,.08)}
+.prompt{font-weight:700;font-size:1.05rem;text-align:center;margin:0 0 14px;line-height:1.8}
+.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}
+.cell{aspect-ratio:1/1;border:2px solid transparent;border-radius:16px;background:var(--bg);font-size:2.4rem;display:flex;align-items:center;justify-content:center;cursor:pointer;transition:transform .08s,border-color .15s;min-height:72px;color:inherit;font-family:inherit}
+.cell:active{transform:scale(.95)}
+.cell[aria-pressed="true"]{border-color:var(--accent);background:color-mix(in srgb,var(--accent) 14%,var(--bg))}
+.cell:focus-visible,.btn:focus-visible,.link:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+.choices{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}
+.choices .cell{aspect-ratio:auto;min-height:64px;font-size:1.6rem;font-weight:700}
+.btn{display:block;width:100%;border:0;border-radius:14px;padding:15px;font-size:1.05rem;font-weight:700;background:var(--accent);color:var(--accent-fg);margin-top:16px;cursor:pointer;font-family:inherit}
+.btn[disabled]{opacity:.5}
+.btn.ghost{background:transparent;color:var(--accent);border:2px solid var(--accent)}
+.row{display:flex;justify-content:space-between;gap:8px;margin-top:12px;flex-wrap:wrap}
+.link{background:none;border:0;color:var(--accent);font-size:.92rem;padding:8px 4px;cursor:pointer;font-family:inherit;text-decoration:underline}
+.meta{display:flex;justify-content:space-between;color:var(--muted);font-size:.85rem;margin-bottom:12px}
+.msg{min-height:1.6em;text-align:center;margin-top:12px;font-weight:600;line-height:1.7}
+.msg.bad{color:var(--bad)}.msg.ok{color:var(--ok)}
+.big{font-size:3.6rem;text-align:center;margin:8px 0}
+#ts{display:flex;justify-content:center;margin-top:14px}
+.hide{display:none}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
+@media (prefers-reduced-motion:reduce){.cell{transition:none}}
+</style>
+</head>
+<body>
+<main>
+  <h1>🛡️ من ربات نیستم</h1>
+  <p class="sub" id="sub">یه بازی کوچیک تا مطمئن شیم آدمی، نه ربات. بعدش مستقیم عضو کانال کاسپیر می‌شی.</p>
+  <section class="card" id="card" aria-live="polite">
+    <p class="prompt" id="loading">یه لحظه صبر کن…</p>
+  </section>
+  <div class="msg" id="msg" role="status" aria-live="assertive"></div>
+</main>
+<script>
+(function(){
+  "use strict";
+  var tg = window.Telegram && window.Telegram.WebApp ? window.Telegram.WebApp : null;
+  try { if (tg) { tg.ready(); tg.expand(); } } catch (e) {}
+  var qs = new URLSearchParams(location.search);
+  var C = qs.get("c") || "", T = qs.get("t") || "";
+  var initData = (tg && tg.initData) || "";
+  if (!initData) { try { initData = new URLSearchParams(location.hash.slice(1)).get("tgWebAppData") || ""; } catch (e) {} }
+  var card = document.getElementById("card"), msgEl = document.getElementById("msg");
+  var state = { ch: null, sel: [], pick: null, taps: 0, ts: "", tsWidget: false, expAt: 0, busy: false, mode: "grid" };
+  var timer = null;
+  function fa(n) { return Number(n).toLocaleString("fa-IR"); }
+  function el(tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; }
+  function say(t, kind) { msgEl.textContent = t || ""; msgEl.className = "msg" + (kind ? " " + kind : ""); }
+  function haptic(kind) { try { if (tg && tg.HapticFeedback) tg.HapticFeedback.notificationOccurred(kind); } catch (e) {} }
+  document.addEventListener("pointerdown", function (e) { if (e.isTrusted) state.taps++; }, true);
+  document.addEventListener("keydown", function (e) { if (e.isTrusted && (e.key === "Enter" || e.key === " ")) state.taps++; }, true);
+
+  function post(path, extra) {
+    var body = { c: C, t: T, initData: initData };
+    for (var k in extra) body[k] = extra[k];
+    return fetch(path, { method: "POST", headers: { "Content-Type": "application/json", "X-Tg-InitData": initData }, body: JSON.stringify(body) })
+      .then(function (r) { return r.json().catch(function () { return { ok: false, message: "الان نشد؛ چند ثانیه بعد دوباره امتحان کن." }; }); })
+      .catch(function () { return { ok: false, state: "net", message: "اینترنتت قطع و وصل شد؛ دوباره امتحان کن." }; });
+  }
+
+  function tick() {
+    if (!state.expAt) return;
+    var left = Math.max(0, Math.round((state.expAt - Date.now()) / 1000));
+    var t = document.getElementById("left");
+    if (t) t.textContent = "⏳ " + fa(Math.floor(left / 60)) + ":" + (left % 60 < 10 ? "۰" : "") + fa(left % 60);
+    if (left <= 0) { clearInterval(timer); timer = null; final("⏰", "وقت تموم شد. دوباره از لینک کانال درخواست عضویت بده تا یه فرصت تازه داشته باشی.", null); }
+  }
+
+  function loadTurnstile(sitekey) {
+    if (!sitekey || state.tsWidget) return;
+    state.tsWidget = true;
+    if (window.turnstile && window.casperTs) { window.casperTs(); return; }
+    window.casperTs = function () {
+      try { window.turnstile.render("#ts", { sitekey: sitekey, language: "fa", callback: function (tok) { state.ts = tok; }, "expired-callback": function () { state.ts = ""; } }); } catch (e) {}
+    };
+    var s = document.createElement("script");
+    s.src = "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit&onload=casperTs";
+    s.async = true; document.head.appendChild(s);
+  }
+
+  function render(d) {
+    state.ch = d.challenge; state.sel = []; state.pick = null; state.mode = d.challenge.mode;
+    state.expAt = Date.now() + (d.expires_in || 0) * 1000;
+    card.innerHTML = "";
+    var meta = el("div", "meta");
+    meta.appendChild(el("span", "", "فرصت باقی‌مونده: " + fa(d.attempts_left)));
+    var lt = el("span", ""); lt.id = "left"; meta.appendChild(lt);
+    card.appendChild(meta);
+    var p = el("p", "prompt", d.challenge.prompt); p.id = "q"; card.appendChild(p);
+    if (d.challenge.mode === "grid") {
+      var g = el("div", "grid"); g.setAttribute("role", "group"); g.setAttribute("aria-labelledby", "q");
+      d.challenge.items.forEach(function (it, i) {
+        var b = el("button", "cell", it.e); b.type = "button"; b.setAttribute("aria-pressed", "false"); b.setAttribute("aria-label", it.n);
+        b.onclick = function () {
+          var at = state.sel.indexOf(i);
+          if (at >= 0) state.sel.splice(at, 1); else state.sel.push(i);
+          b.setAttribute("aria-pressed", at >= 0 ? "false" : "true");
+          sub.disabled = !state.sel.length;
+        };
+        g.appendChild(b);
+      });
+      card.appendChild(g);
+    } else {
+      var cs = el("div", "choices"); cs.setAttribute("role", "radiogroup"); cs.setAttribute("aria-labelledby", "q");
+      d.challenge.choices.forEach(function (it) {
+        var b = el("button", "cell", it.label); b.type = "button"; b.setAttribute("role", "radio"); b.setAttribute("aria-checked", "false"); b.setAttribute("aria-pressed", "false");
+        b.onclick = function () {
+          state.pick = it.n;
+          Array.prototype.forEach.call(cs.children, function (x) { x.setAttribute("aria-checked", "false"); x.setAttribute("aria-pressed", "false"); });
+          b.setAttribute("aria-checked", "true"); b.setAttribute("aria-pressed", "true");
+          sub.disabled = false;
+        };
+        cs.appendChild(b);
+      });
+      card.appendChild(cs);
+    }
+    var tsBox = el("div", ""); tsBox.id = "ts"; card.appendChild(tsBox);
+    if (d.turnstile) { state.tsWidget = false; loadTurnstile(d.turnstile); }
+    var sub = el("button", "btn", "تأیید"); sub.type = "button"; sub.disabled = true; sub.onclick = verify; card.appendChild(sub);
+    var row = el("div", "row");
+    if (d.refresh_left > 0) {
+      var rf = el("button", "link", "🔄 یه چالش دیگه"); rf.type = "button"; rf.onclick = function () { again(state.mode); }; row.appendChild(rf);
+    }
+    var sw = el("button", "link", state.mode === "grid" ? "🔢 به‌جاش یه سؤال عددی بده" : "🖼️ برگرد به تصویرها"); sw.type = "button";
+    sw.onclick = function () { again(state.mode === "grid" ? "math" : "grid"); };
+    row.appendChild(sw);
+    card.appendChild(row);
+    if (!timer) timer = setInterval(tick, 1000);
+    tick();
+  }
+
+  function final(icon, text, link) {
+    if (timer) { clearInterval(timer); timer = null; }
+    card.innerHTML = "";
+    card.appendChild(el("div", "big", icon));
+    card.appendChild(el("p", "prompt", text));
+    if (link) {
+      var go = el("button", "btn", "رفتن به کانال"); go.type = "button";
+      go.onclick = function () { try { if (tg) { tg.openTelegramLink(link); tg.close(); return; } } catch (e) {} location.href = link; };
+      card.appendChild(go);
+    }
+    var cl = el("button", "btn ghost", "بستن"); cl.type = "button"; cl.onclick = function () { try { if (tg) tg.close(); } catch (e) {} };
+    card.appendChild(cl);
+    say("");
+  }
+
+  function handle(d) {
+    state.busy = false;
+    if (d && (d.state === "passed")) { haptic("success"); final("🎉", d.message || "تأیید شدی!", d.link || null); return; }
+    if (d && d.state === "passed_retry") { say(d.message, "ok"); setTimeout(function () { post("/api/captcha/verify", { nonce: "" }).then(handle); }, 3000); return; }
+    if (d && d.challenge) { render(d); if (d.message) { say(d.message, d.ok ? "" : "bad"); haptic("error"); } else say(""); return; }
+    haptic("error");
+    if (d && (d.state === "failed" || d.state === "expired" || d.state === "invalid" || d.state === "not_you" || d.state === "auth")) {
+      final(d.state === "expired" ? "⏰" : "😕", d.message || "این لینک دیگه معتبر نیست.", null); return;
+    }
+    say((d && d.message) || "الان نشد؛ چند ثانیه بعد دوباره امتحان کن.", "bad");
+  }
+
+  function verify() {
+    if (state.busy || !state.ch) return;
+    if (document.getElementById("ts") && state.tsWidget && !state.ts) { say("اول تیک بررسی امنیتی رو بزن، بعد «تأیید».", "bad"); return; }
+    state.busy = true; say("در حال بررسی…");
+    var answer = state.mode === "grid" ? state.sel.slice() : state.pick;
+    post("/api/captcha/verify", { nonce: state.ch.nonce, answer: answer, ts: state.ts, tel: { taps: state.taps, wd: navigator.webdriver === true, touch: ("ontouchstart" in window) } })
+      .then(function (d) { state.ts = ""; try { if (window.turnstile) window.turnstile.reset("#ts"); } catch (e) {} handle(d); });
+  }
+  function again(mode) {
+    if (state.busy) return; state.busy = true; say("");
+    post("/api/captcha/refresh", { mode: mode }).then(handle);
+  }
+
+  if (!C || !T) { final("😕", "این لینک کامل نیست. دوباره از لینک کانال درخواست عضویت بده.", null); return; }
+  if (!initData) { final("📱", "این صفحه رو فقط از داخل تلگرام و با دکمه‌ی «من ربات نیستم ✅» باز کن.", null); return; }
+  post("/api/captcha/start", {}).then(handle);
+})();
+</script>
+</body>
+</html>
