@@ -66,7 +66,14 @@ test.before(async () => {
   await psql(`insert into public.learn_questions (subject, topic_id, topic, concept, difficulty, stem, options, correct_index, explanation, source, validated, stem_hash) values ${rows.join(',')} on conflict do nothing`);
   h = makeHarness(shim, { ...TG_ENV, CASPIER_LEGACY_STANDALONE: '', LEARN_GEN_DAILY: '0' }, { fetch: fakeFetch });
 });
-test.after(async () => { await shim.close(); });
+/* leave ks_test as the other test files expect it (they share the database): no extra bank rows, no exam_* objects */
+test.after(async () => {
+  await psql(`delete from public.learn_questions where stem_hash in (${Array.from({ length: 12 }, (_, i) => "'" + crypto.createHash('sha256').update('exam-phys-' + i).digest('hex') + "'").join(',')});
+    drop table if exists public.exam_weekly_log, public.exam_weekly_prefs, public.exam_finals, public.exam_mocks, public.exam_item_stats cascade;
+    do $$ declare r record; begin for r in select p.oid::regprocedure as sig from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+      where n.nspname = 'public' and p.proname like 'exam\\_%' loop execute 'drop function ' || r.sig; end loop; end $$;`);
+  await shim.close();
+});
 
 test('EX1 gate: no session → 401, no live access → 403 on every new route', async () => {
   const routes = [['GET', '/api/learn/analytics'], ['GET', '/api/learn/strategy'], ['GET', '/api/learn/adaptive/plan'], ['GET', '/api/learn/mock/plan'], ['GET', '/api/learn/final/books'],
