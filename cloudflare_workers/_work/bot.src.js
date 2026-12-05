@@ -2185,6 +2185,7 @@ async function handleUpdate(update, env, ctx = null) {
     return;
   }
 
+  await legalNoticeMaybe(env, message, text); // once per user when the privacy policy / terms version changes (never blocks)
   if (cmd(/^\/stop(?:@\w+)?(?:\s|$)/i)) return handleStop(message, env, text);
   if (cmd(/^\/deleteme(?:@\w+)?(?:\s|$)/i)) return handleStop(message, env, text);
   if (cmd(/^\/panel(?:@\w+)?(?:\s|$)/i)) return handlePanel(message, env);
@@ -2196,7 +2197,8 @@ async function handleUpdate(update, env, ctx = null) {
   }
   // Payments: Telegram requires /paysupport (and terms) to always answer.
   if (cmd(/^\/paysupport(?:@\w+)?(?:\s|$)/i)) return handlePaySupport(message, env);
-  if (cmd(/^\/terms(?:@\w+)?(?:\s|$)/i)) return sendMessage(env, message.chat.id, PREMIUM_TERMS_TEXT.replace("{days}", fa(premiumCfg(env).days)));
+  if (cmd(/^\/terms(?:@\w+)?(?:\s|$)/i)) return handleTermsCommand(message, env);
+  if (cmd(/^\/privacy(?:@\w+)?(?:\s|$)/i)) return handlePrivacyCommand(message, env);
   if (cmd(/^\/premium(?:@\w+)?(?:\s|$)/i)) return handlePremiumCommand(message, env);
   if (cmd(/^\/platform(?:@\w+)?(?:\s|$)/i)) return handlePlatformCommand(message, env);
   if (cmd(/^\/refund(?:@\w+)?(?:\s|$)/i)) return handleRefundCommand(message, env, text);
@@ -2936,6 +2938,8 @@ async function sendRulesCard(env, chatId, row) {
   if (base.startsWith("https://")) {
     buttons.push([{ text: "📜 مشاهده و امضا در برنامه کاسپیر", web_app: { url: `${base}/app` } }]);
   }
+  const legal = (await legalButtons(env)).reply_markup;
+  if (legal) buttons.push(...legal.inline_keyboard);
   return sendMessage(
     env,
     chatId,
@@ -3110,7 +3114,8 @@ async function sendHelpGuide(env, chatId, isAdmin = false) {
       "  می‌توانی کار هم بخواهی: «یه آزمون زیست ۱۰ سؤالی بگیر»، «پیشرفتم رو نشون بده»، «اپ رو باز کن»\n" +
       "• پلتفرم یادگیری: /platform · پرمیوم با ستاره‌ی تلگرام: /premium\n\n" +
       "• پیام به تیم: /support · نظر و پیشنهاد: /feedback\n" +
-      "• قوانین و حریم خصوصی: /rules · لغو عضویت و حذف اطلاعات: /stop\n" +
+      "• حریم خصوصی: /privacy · قوانین استفاده و خرید: /terms · منشور: /rules\n" +
+      "• حذف کامل حساب و اطلاعات: /deleteme\n" +
       `• 📱 اپلیکیشن اندروید: ${APP_SOON_TEXT}` +
       adminLines,
     { reply_markup: await kb(env, uid, [[{ t: "🏠 منوی اصلی", a: "h" }, { t: "💬 پشتیبانی", a: "sp" }]]) }
@@ -4471,7 +4476,56 @@ const PREMIUM_TERMS_TEXT =
   "۲. هر خرید {days} روز پرمیوم می‌دهد و روی اشتراک فعال قبلی اضافه می‌شود. تمدید خودکار وجود ندارد.\n" +
   "۳. خرید فقط برای اعضایی ممکن است که در ربات کاسپیر پذیرفته شده‌اند.\n" +
   "۴. اگر مشکلی در پرداخت یا فعال‌سازی داشتید، با /paysupport اطلاع دهید؛ درخواست بازگشت وجه بررسی و در صورت تأیید، ستاره‌ها از طریق خود تلگرام برگردانده می‌شود و روزهای همان خرید کم می‌شود.\n" +
-  "۵. پشتیبانی تلگرام و فروشگاه‌ها مسئول خریدهای داخل این ربات نیستند؛ پاسخ‌گوی پرداخت، پشتیبانی کاسپیر است.";
+  "۵. پشتیبانی تلگرام و فروشگاه‌ها مسئول خریدهای داخل این ربات نیستند؛ پاسخ‌گوی پرداخت، پشتیبانی کاسپیر است.\n" +
+  "۶. پرداختی که با صورتحساب جور نباشد (مبلغ، حساب یا سفارش) خودکار برگشت داده می‌شود.";
+
+// ---- Privacy policy + terms of use (full text: <platform>/privacy and /terms, platform/caspier-server/worker/parts/62-privacy.mjs).
+// LEGAL_VERSION must equal the platform page's; when it changes every user gets ONE short notice on their next message
+// (seen version kept per user in ustore "tv": actor storage, casper_kv fallback). TERMS_NOTICE=off turns the notice off.
+const LEGAL_VERSION = "2.0";
+const LEGAL_HEAD = "نسخه‌ی ۲٫۰ · آخرین به‌روزرسانی: ۱۴ آذر ۱۴۰۵";
+const LEGAL_SUMMARY_TEXT =
+  "• فقط چیزهایی رو نگه می‌داریم که کاسپیر برای کار لازم داره: حساب تلگرامت و پیشرفت درسیت.\n" +
+  "• سؤال‌هات از دستیار هوشمند (متن، صدا، عکس) برای ساختن جواب به یه سرویس هوش مصنوعی روی سرورهای خارج از ایران می‌ره.\n" +
+  "• جواب‌های هوش مصنوعی ممکنه اشتباه باشن و جای معلم رو نمی‌گیرن.\n" +
+  "• مشاور حال خوب درمان نیست؛ در بحران: اورژانس اجتماعی ۱۲۳ · صدای مشاور ۱۴۸۰\n" +
+  "• هر وقت خواستی با /deleteme همه‌چیز پاک می‌شه.";
+async function legalButtons(env, primaryOnly = false) {
+  const base = primaryOnly ? await platformUrlPrimary(env).catch(() => "") : await platformUrl(env).catch(() => "");
+  if (!base || !base.startsWith("https://")) return {};
+  return { reply_markup: { inline_keyboard: [[{ text: "🔒 حریم خصوصی", url: `${base}/privacy` }, { text: "📜 قوانین استفاده", url: `${base}/terms` }]] } };
+}
+async function handlePrivacyCommand(message, env) {
+  return sendMessage(env, message.chat.id, `🔒 حریم خصوصی و قوانین کاسپیر\n${LEGAL_HEAD}\n\n${LEGAL_SUMMARY_TEXT}\n\nمتن کامل رو از دکمه‌های زیر بخون. سؤال داشتی: /support`, {
+    disable_web_page_preview: true, ...(await legalButtons(env)),
+  });
+}
+async function handleTermsCommand(message, env) {
+  // Telegram requires /terms to always answer for bots that sell with Stars: the purchase terms first, then the full terms.
+  return sendMessage(env, message.chat.id, PREMIUM_TERMS_TEXT.replace("{days}", fa(premiumCfg(env).days)) + `\n\n📜 قوانین کامل استفاده از کاسپیر (${LEGAL_HEAD}) از دکمه‌ی زیر. حریم خصوصی: /privacy`, {
+    disable_web_page_preview: true, ...(await legalButtons(env)),
+  });
+}
+const LEGAL_SEEN = new Map(); // uid -> version already handled in this isolate (saves the storage read)
+async function legalNoticeMaybe(env, message, text) {
+  try {
+    if (String(env.TERMS_NOTICE || "").toLowerCase() === "off") return;
+    const uid = String(message.from.id);
+    if (LEGAL_SEEN.get(uid) === LEGAL_VERSION) return;
+    if (/^\/(?:stop|deleteme)(?:@\w+)?(?:\s|$)/i.test(text)) return; // never in the way of leaving
+    const store = ustore(env, uid);
+    const seen = await store.get("tv");
+    if (LEGAL_SEEN.size > 50000) LEGAL_SEEN.clear();
+    LEGAL_SEEN.set(uid, LEGAL_VERSION);
+    if (seen === LEGAL_VERSION) return;
+    await store.put("tv", LEGAL_VERSION); // written before sending: at most one notice per user, even if the send fails
+    await sendMessage(env, message.chat.id, `📜 حریم خصوصی و قوانین کاسپیر به‌روز شد (${LEGAL_HEAD})\n\nخلاصه:\n${LEGAL_SUMMARY_TEXT}\n\nبا ادامه‌ی استفاده یعنی قبولشون داری. متن کامل: /privacy`, {
+      disable_web_page_preview: true, ...(await legalButtons(env, true)),
+    });
+  } catch {
+    // the notice is a courtesy: a storage or network error never blocks the user's message
+  }
+}
 
 async function handlePaySupport(message, env) {
   const id = String(message.from.id);

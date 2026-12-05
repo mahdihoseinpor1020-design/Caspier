@@ -1430,7 +1430,8 @@ const BOT_COMMANDS = [
   { command: "feedback", description: "نظر و پیشنهادت رو بفرست" },
   { command: "help", description: "راهنمای ربات" },
   { command: "paysupport", description: "پشتیبانی پرداخت" },
-  { command: "terms", description: "شرایط خرید" },
+  { command: "terms", description: "قوانین استفاده و شرایط خرید" },
+  { command: "privacy", description: "حریم خصوصی" },
   { command: "stop", description: "لغو عضویت و حذف اطلاعات" },
   { command: "deleteme", description: "حذف کامل حساب و داده‌های من" },
 ];
