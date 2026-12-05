@@ -21,6 +21,7 @@
                                                    the textbook map, grounded search, error reports + admin queue (parts/57-curriculum.mjs)
      GET  /api/profile   POST /api/profile/onboarding|update|memory|memory/update|memory/delete|memory/clear|erase   GET /api/profile/admin/nightly
                                                    «پروندهٔ من»: grade/stream onboarding, the student's file and memory (parts/58-profile.mjs)
+     GET  /api/maintenance    POST /api/ops/maintenance   maintenance mode status / signed toggle (parts/58-maintenance.mjs)
 
    Secrets (Pages -> Settings -> Variables and Secrets), NAMES only here:
      SUPABASE_URL  SUPABASE_SECRET_KEY  APP_SECRET            (required for login / sync / quotas)
@@ -243,6 +244,7 @@ const timeout = (ms) => { const c = new AbortController(); const t = setTimeout(
 //#include parts/57-learn.mjs
 //#include parts/57-curriculum.mjs
 //#include parts/58-learner-model.mjs
+//#include parts/58-maintenance.mjs
 //#include parts/58-profile.mjs
 //#include parts/59-infra.mjs
 //#include parts/60-setup.mjs
@@ -678,6 +680,56 @@ function createApp(deps = {}) {
       'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', vary: 'Cookie', 'content-security-policy': "frame-ancestors 'none'",
       'x-caspier-doc': approved ? 'app' : 'gate', ...SEC } });
   }
+  /* ----- maintenance mode (parts/58-maintenance.mjs): while the team updates, only the allowlist (admins) gets through ----- */
+  const MTP_OPEN = new Set(['/api/health', '/api/config', '/api/maintenance', '/api/ops/maintenance', '/api/client-error', '/api/learn/topup', '/api/auth/logout', '/api/auth/logout-all']);
+  const mtpSeen = new Map();                                                 /* session token hash -> { tg, at }: one lookup per 30 s */
+  async function mtpCaller(request, env) {
+    const tok = parseCookies(request.headers.get('cookie'))[COOKIE];
+    if (!tok || tok.length < 20 || tok.length > 100) return '';
+    const th = await sha256Hex(tok), now = nowMs(), hit = mtpSeen.get(th);
+    if (hit && now - hit.at < 30000) return hit.tg;
+    let tg = '';
+    try { const s = await getSession(request, env, makeDb(env)); tg = s && s.tg_id ? String(s.tg_id) : ''; } catch (e) { tg = ''; }
+    if (mtpSeen.size > 5000) mtpSeen.clear();
+    mtpSeen.set(th, { tg, at: now });
+    return tg;
+  }
+  async function maintOps(request, env, method) {                           /* POST /api/ops/maintenance: deploy workflow / engineer only */
+    if (method !== 'POST') throw new HttpError(404, 'not_found');
+    const raw = await request.text(); if (raw.length > 2048) throw new HttpError(413, 'too_large');
+    let ok = infraEngineerOkP(request, env);
+    if (!ok) {
+      const key = await mtpOpsKey(env), m = /^(\d{9,11})\.([0-9a-f]{64})$/.exec(request.headers.get('x-caspier-ops') || '');
+      if (key && m && Math.abs(nowMs() / 1000 - Number(m[1])) <= 300) ok = safeEqual(await hmacHex(key, 'maint|' + m[1] + '|' + raw), m[2]);
+    }
+    if (!ok) throw new HttpError(404, 'not_found');
+    let b; try { b = JSON.parse(raw || '{}'); } catch (e) { throw new HttpError(400, 'bad_json'); }
+    const rec = await mtpSet(env, fetchImpl, { on: b.on === true, minutes: b.minutes, msg: b.msg, by: String(b.by || 'ops') }, nowMs()).catch(() => null);
+    if (!rec) throw new HttpError(503, 'db_unreachable');
+    mtpSeen.clear();
+    return json(200, { ok: true, on: rec.on, until: rec.on ? new Date(rec.until).toISOString() : null, allow_count: rec.allow.length });
+  }
+  async function maintGate(request, env, path, method) {
+    if (path === '/api/maintenance' && (method === 'GET' || method === 'HEAD')) {
+      const st = await mtpState(env, fetchImpl, nowMs());
+      const allowed = st.on && dbConfigured(env) ? mtpAllowed(env, st, await mtpCaller(request, env)) : false;
+      return json(200, { ok: true, on: st.on, until: st.on && st.rec ? new Date(st.rec.until).toISOString() : null, retryAfter: st.on ? MTP_RETRY : 0, ...(allowed ? { allowed: true } : {}) });
+    }
+    if (path === '/api/ops/maintenance') return maintOps(request, env, method);
+    const isDoc = path === '/' && (method === 'GET' || method === 'HEAD');
+    const isApi = path.startsWith('/api/') && !MTP_OPEN.has(path) && !path.startsWith('/api/telegram/');
+    if ((!isDoc && !isApi) || !dbConfigured(env)) return null;
+    const st = await mtpState(env, fetchImpl, nowMs());
+    if (!st.on) return null;
+    if (method === 'POST' && path === '/api/auth/tg/webapp') {            /* the Mini App sign-in: only an allowlisted Telegram account (signed initData) */
+      let id = '';
+      try { const b = await request.clone().json(); const v = await verifyInitData(b && b.initData, env.TELEGRAM_BOT_TOKEN); if (v.ok) id = String(v.user.id); } catch (e) { id = ''; }
+      return mtpAllowed(env, st, id) ? null : mtpJson(st);
+    }
+    if (mtpAllowed(env, st, await mtpCaller(request, env))) return null;
+    return isDoc ? mtpHtml(st, method) : mtpJson(st);
+  }
+
   async function handle(request, env, ctx) {
     const url = new URL(request.url);
     const path = url.pathname.replace(/\/+$/, '') || '/';
@@ -689,6 +741,8 @@ function createApp(deps = {}) {
         : guardIpLimited(request, 'api', Number(env.IP_RATE_PER_MIN) > 0 ? Number(env.IP_RATE_PER_MIN) : 600))) {
       throw new HttpError(429, 'rate_limited', { retryAfter: 60, message: 'درخواست‌ها زیاد بود؛ یه دقیقه صبر کن و دوباره امتحان کن.' });
     }
+
+    { const mt = await maintGate(request, env, path, method); if (mt) return mt; }
 
     /* Bridged platform: the live bot owns the ONLY webhook and the sign-up. These doors of the standalone product stay shut. */
     if (bridged(env) && (path === '/setup' || path === '/api/telegram/webhook' || path === '/api/telegram/bc-tick' || path === '/api/telegram/setup'

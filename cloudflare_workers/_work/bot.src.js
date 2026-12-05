@@ -184,6 +184,8 @@ export default {
       ctx.waitUntil(infraRunWatchdog(env).catch((e) => console.error("watchdog error:", String(e?.message || "unknown").slice(0, 160))));
     }
     infraAfter(env, ctx);
+    // maintenance mode: tell the admins about a change made elsewhere (admin panel, platform) or an automatic end
+    ctx.waitUntil(mtAnnounce(env).catch(() => null));
     ctx.waitUntil(
       runScheduledCycleV2(env, ctx).catch(async (e) => {
         const msg = String(e?.message || "scheduled_unknown").slice(0, 220);
@@ -254,6 +256,7 @@ function updateUserId(update) {
     update?.callback_query?.from?.id ??
     update?.pre_checkout_query?.from?.id ??
     update?.inline_query?.from?.id ??
+    update?.chat_join_request?.from?.id ??
     update?.edited_message?.from?.id ??
     update?.message?.chat?.id;
   return id === undefined || id === null ? "" : String(id);
@@ -290,6 +293,9 @@ const ACTOR_API_PATHS = new Set([
   "/api/workspace/notes",
   "/api/workspace/relay",
   "/api/workspace/analyze",
+  "/api/captcha/start",
+  "/api/captcha/refresh",
+  "/api/captcha/verify",
 ]);
 function isActorApiPath(pathname) {
   return ACTOR_API_PATHS.has(pathname) || /^\/api\/workspace\/notes\/\d+$/.test(pathname);
@@ -378,7 +384,8 @@ async function dispatcherStats(env) {
 let webhookOkUntil = 0;
 // pre_checkout_query is required for Telegram Stars (premium); Telegram must deliver it to this webhook.
 // inline_query: only delivered when inline mode is enabled in BotFather (/setinline); harmless otherwise.
-const BOT_ALLOWED_UPDATES = ["message", "callback_query", "pre_checkout_query", "inline_query"];
+// chat_join_request drives the join captcha (captcha.js); the bot must be a channel admin with the «invite users» right to get it.
+const BOT_ALLOWED_UPDATES = ["message", "callback_query", "pre_checkout_query", "inline_query", "chat_join_request"];
 const TG_SECRET_RE = /^[A-Za-z0-9_-]{1,256}$/;
 
 async function webhookLocked(env) {
@@ -428,6 +435,7 @@ async function runScheduledCycleV2(env, ctx) {
   const wh = await ensureWebhook(env).catch((e) => ({ ok: false, reason: e?.message || "wh_error" }));
   await retryPendingStarPayments(env).catch(() => 0); // parked Stars payments (database was down when they arrived)
   await applyBotProfile(env).catch(() => null); // commands / descriptions, once per BOT_PROFILE_VERSION
+  await captchaSweep(env).catch(() => null); // join captcha: expire unfinished pages, retry approvals (captcha.js)
   if (wh.ok) {
     await Promise.all([
       kickOutbox(env, null, 30, 3),
@@ -889,6 +897,13 @@ async function route(request, env, ctx, local = false) {
     return new Response(JSON.stringify({ error: RETRY }), { status: 429, headers: { "Content-Type": "application/json", "Retry-After": "60" } });
   }
 
+  // maintenance mode (maintenance.js): the Mini App page and the user API answer "updating" to everyone outside the allowlist
+  if (!local && url.pathname === "/ops/maintenance") return mtOpsEndpoint(request, env);
+  if (!local) {
+    const mt = await mtHttpGate(request, env, url);
+    if (mt) return mt;
+  }
+
   if (!local && env.USER_ACTOR && isActorApiPath(url.pathname)) {
     const uid = peekRequestUserId(request);
     if (uid) {
@@ -906,6 +921,8 @@ async function route(request, env, ctx, local = false) {
 
   if (request.method === "GET") {
     if (url.pathname === "/health/egress") return handleGeminiEgressHealth(env);
+    if (url.pathname === "/captcha") return handleCaptchaPage(env); // join captcha Mini App (captcha.js)
+    if (url.pathname === "/health/captcha") return handleCaptchaHealth(env);
     if (url.pathname === "/health/ai") return handleGeminiProbe(request, env);
     if (url.pathname === "/app") {
       return new Response(APP_HTML, {
@@ -924,6 +941,9 @@ async function route(request, env, ctx, local = false) {
     return new Response("ok", { status: 200 });
   }
 
+  if (request.method === "POST" && url.pathname === "/api/captcha/start") return handleCaptchaStart(request, env, false);
+  if (request.method === "POST" && url.pathname === "/api/captcha/refresh") return handleCaptchaStart(request, env, true);
+  if (request.method === "POST" && url.pathname === "/api/captcha/verify") return handleCaptchaVerify(request, env);
   if (request.method === "POST" && url.pathname === "/api/me") return handleMe(request, env, ctx);
   if (request.method === "POST" && url.pathname === "/api/invite") return handleInvite(request, env);
   if (request.method === "POST" && url.pathname === "/api/otp/send") return handleOtpSend(request, env);
@@ -2165,9 +2185,14 @@ async function resolveAccessContext(env, row) {
 // ============================================================================
 
 async function handleUpdate(update, env, ctx = null) {
+  if (update.chat_join_request) return captchaOnJoinRequest(update.chat_join_request, env); // join captcha (captcha.js)
+  // a paid update is always recorded first — maintenance mode or not (maintenance.js)
+  if (update.message?.successful_payment && update.message.chat?.id && update.message.from) return handleSuccessfulPayment(update.message, env);
+  if (await mtGateUpdate(update, env)) return; // maintenance: only the allowlist (admins) gets past this line
   if (update.pre_checkout_query) return handlePreCheckout(update.pre_checkout_query, env);
   if (update.inline_query) return handleInlineQuery(update.inline_query, env);
   if (update.callback_query) {
+    if (String(update.callback_query.data || "").startsWith("mt:")) return mtCallback(update.callback_query, env); // maintenance buttons (admins)
     if (String(update.callback_query.data || "").startsWith("x.")) return handleProCallback(update.callback_query, env, ctx);
     return handleCallback(update.callback_query, env, ctx);
   }
@@ -2192,6 +2217,11 @@ async function handleUpdate(update, env, ctx = null) {
   if (cmd(/^\/stop(?:@\w+)?(?:\s|$)/i)) return handleStop(message, env, text);
   if (cmd(/^\/deleteme(?:@\w+)?(?:\s|$)/i)) return handleStop(message, env, text);
   if (cmd(/^\/panel(?:@\w+)?(?:\s|$)/i)) return handlePanel(message, env);
+  if (cmd(/^\/captcha(?:@\w+)?(?:\s|$)/i)) return handleCaptchaCommand(message, env, text);
+  if (cmd(/^\/maintenance(?:_on|_off)?(?:@\w+)?(?:\s|$)/i)) {
+    const r = await mtCommand(message, env, text);
+    if (r !== undefined) return r;
+  }
   if (cmd(/^\/selftest(?:@\w+)?(?:\s|$)/i)) return handleBotSelfTest(message, env);
   if (cmd(/^\/start(?:@\w+)?(?:\s|$)/i) && !/^\/start(?:@\w+)?\s+(?:practice|exam|menu|progress|coach)$/i.test(text)) {
     // a fresh start re-reads the platform account link and premium from the database (no stale per-user cache survives /start)
@@ -3237,7 +3267,8 @@ async function handlePanel(message, env) {
     return sendMessage(
       env,
       message.chat.id,
-      "\u200f⚠️ ADMIN_URL یا ADMIN_SESSION_SECRET (حداقل ۳۲ نویسه) تنظیم نشده است."
+      "\u200f⚠️ ADMIN_URL یا ADMIN_SESSION_SECRET (حداقل ۳۲ نویسه) تنظیم نشده است.\n\n🛠 حالت به‌روزرسانی: دکمه‌های زیر",
+      { reply_markup: mtKeyboard() }
     );
   }
   const token = await signToken(env.ADMIN_SESSION_SECRET, {
@@ -3254,8 +3285,8 @@ async function handlePanel(message, env) {
     {
       disable_web_page_preview: true,
       ...(base.startsWith("https://")
-        ? { reply_markup: { inline_keyboard: [[{ text: "🛡 باز کردن پنل مدیریت کاسپیر", web_app: { url: base } }]] } }
-        : {}),
+        ? { reply_markup: { inline_keyboard: [[{ text: "🛡 باز کردن پنل مدیریت کاسپیر", web_app: { url: base } }], ...mtKeyboard().inline_keyboard] } }
+        : { reply_markup: mtKeyboard() }),
     }
   );
 }
