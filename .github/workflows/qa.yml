@@ -41,6 +41,8 @@ jobs:
           node --test cloudflare_workers/_work/worker.test.mjs
           node --test cloudflare_workers/_work/pro.test.mjs
           node --test cloudflare_workers/_work/stars.test.mjs
+          node --test cloudflare_workers/_work/maintenance.test.mjs
+          node --test cloudflare_workers/_work/captcha.test.mjs
           node --test cloudflare_workers/_work/admin_pro.test.mjs
 
       - name: Persian lint (fails only when a count goes above the baseline)
