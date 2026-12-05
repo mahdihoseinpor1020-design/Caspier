@@ -2988,7 +2988,7 @@ function mtpParse(raw) {
   let o = raw;
   if (typeof raw === 'string') { try { o = JSON.parse(raw); } catch (e) { return null; } }
   if (!o || typeof o !== 'object') return null;
-  return { on: o.on === true, until: Number(o.until) || 0, at: Number(o.at) || 0, msg: typeof o.msg === 'string' ? o.msg.slice(0, 300) : '', by: typeof o.by === 'string' ? o.by.slice(0, 40) : '', allow: mtpIds(o.allow) };
+  return { on: o.on === true, until: Number(o.until) || 0, at: Number(o.at) || 0, since: Number(o.since) || Number(o.at) || 0, msg: typeof o.msg === 'string' ? o.msg.slice(0, 300) : '', by: typeof o.by === 'string' ? o.by.slice(0, 40) : '', allow: mtpIds(o.allow) };
 }
 function mtpActive(rec, now = Date.now()) {
   return !!(rec && rec.on && rec.until > now && rec.until - (rec.at || now) <= MTP_MAX_MIN * 60000 + 60000);
@@ -3039,7 +3039,8 @@ async function mtpSet(env, fetchImpl, { on, minutes, msg, by } = {}, now = Date.
   const prev = mtpParse((await kv.getMany([MTP_KEY]).catch(() => ({})))[MTP_KEY]);
   const min = Math.min(MTP_MAX_MIN, Math.max(1, Math.round(Number(minutes) || MTP_DEFAULT_MIN)));
   const allow = [...new Set([...mtpAdminIds(env), ...mtpIds(env.MAINTENANCE_ALLOW_IDS), ...(prev ? prev.allow : [])])].slice(0, 50);
-  const rec = on ? { on: true, at: now, until: now + min * 60000, msg: typeof msg === 'string' ? msg.slice(0, 300) : '', by: String(by || '').slice(0, 40), allow }
+  const since = on && mtpActive(prev, now) ? prev.since || prev.at : now;   /* on while on = extend (back-to-back deploys) */
+  const rec = on ? { on: true, at: now, since, until: now + min * 60000, msg: typeof msg === 'string' ? msg.slice(0, 300) : '', by: String(by || '').slice(0, 40), allow }
     : { on: false, at: now, until: 0, msg: '', by: String(by || '').slice(0, 40), allow };
   await kv.set(MTP_KEY, JSON.stringify(rec));
   mtpCache = { at: 0, okAt: 0, v: null };
