@@ -885,6 +885,13 @@ async function route(request, env, ctx, local = false) {
     return new Response(JSON.stringify({ error: RETRY }), { status: 429, headers: { "Content-Type": "application/json", "Retry-After": "60" } });
   }
 
+  // maintenance mode (maintenance.js): the Mini App page and the user API answer "updating" to everyone outside the allowlist
+  if (!local && url.pathname === "/ops/maintenance") return mtOpsEndpoint(request, env);
+  if (!local) {
+    const mt = await mtHttpGate(request, env, url);
+    if (mt) return mt;
+  }
+
   if (!local && env.USER_ACTOR && isActorApiPath(url.pathname)) {
     const uid = peekRequestUserId(request);
     if (uid) {
@@ -2160,6 +2167,9 @@ async function resolveAccessContext(env, row) {
 // ============================================================================
 
 async function handleUpdate(update, env, ctx = null) {
+  // a paid update is always recorded first — maintenance mode or not (maintenance.js)
+  if (update.message?.successful_payment && update.message.chat?.id && update.message.from) return handleSuccessfulPayment(update.message, env);
+  if (await mtGateUpdate(update, env)) return; // maintenance: only the allowlist (admins) gets past this line
   if (update.pre_checkout_query) return handlePreCheckout(update.pre_checkout_query, env);
   if (update.inline_query) return handleInlineQuery(update.inline_query, env);
   if (update.callback_query) {
@@ -2187,6 +2197,10 @@ async function handleUpdate(update, env, ctx = null) {
   if (cmd(/^\/stop(?:@\w+)?(?:\s|$)/i)) return handleStop(message, env, text);
   if (cmd(/^\/deleteme(?:@\w+)?(?:\s|$)/i)) return handleStop(message, env, text);
   if (cmd(/^\/panel(?:@\w+)?(?:\s|$)/i)) return handlePanel(message, env);
+  if (cmd(/^\/maintenance(?:_on|_off)?(?:@\w+)?(?:\s|$)/i)) {
+    const r = await mtCommand(message, env, text);
+    if (r !== undefined) return r;
+  }
   if (cmd(/^\/selftest(?:@\w+)?(?:\s|$)/i)) return handleBotSelfTest(message, env);
   if (cmd(/^\/start(?:@\w+)?(?:\s|$)/i) && !/^\/start(?:@\w+)?\s+(?:practice|exam|menu|progress|coach)$/i.test(text)) {
     // a fresh start re-reads the platform account link and premium from the database (no stale per-user cache survives /start)

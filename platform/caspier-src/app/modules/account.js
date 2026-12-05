@@ -195,13 +195,18 @@
   function clock(secs) { secs = Math.max(0, Math.ceil(secs)); var m = Math.floor(secs / 60), s = secs % 60; return fa((m < 10 ? '0' : '') + m + ':' + (s < 10 ? '0' : '') + s); }
 
   /* ------------------------------------------------------------------ server talk */
-  var csrf = '';
+  var csrf = '', maintReload = false;
+  /* maintenance mode: the server answers "updating" (503 + x-caspier-maintenance: 1); one reload shows its updating page, which comes back by itself */
+  function maintenanceCheck(r) {
+    try { if (!maintReload && r && r.status === 503 && r.headers && r.headers.get('x-caspier-maintenance') === '1') { maintReload = true; setTimeout(function () { root.location.reload(); }, 400); } } catch (e) { /* never break a request */ }
+  }
   function api(method, path, body, timeoutMs) {
     var ac = new root.AbortController(), to = setTimeout(function () { ac.abort(); }, timeoutMs || 15000);
     var init = { method: method, credentials: 'same-origin', cache: 'no-store', referrerPolicy: 'no-referrer', signal: ac.signal, headers: {} };
     if (body !== undefined) { init.headers['Content-Type'] = 'application/json'; init.body = JSON.stringify(body); }
     if (method !== 'GET' && csrf) init.headers['x-csrf-token'] = csrf;
     return root.fetch(path, init).then(function (r) {
+      maintenanceCheck(r);
       return r.json().catch(function () { return null; }).then(function (j) { return { status: r.status, ok: !!(r.ok && j && j.ok !== false), body: j || {} }; });
     }).catch(function () { return { status: 0, ok: false, body: {} }; }).then(function (x) { clearTimeout(to); return x; });
   }
@@ -839,6 +844,7 @@
   if (D.readyState === 'loading') D.addEventListener('DOMContentLoaded', start); else start();
 
   root.CaspierAccount = Object.freeze({
+    maintenanceCheck: maintenanceCheck,                    // agent.js: its own /api/ai/chat call gets the same "updating" reload
     open: function (name, params) { if (SCREENS[name]) openSheet(name, params); },
     get phase() { return S.phase; },
     get phoneMask() { return S.me ? S.me.phoneMask : null; },
