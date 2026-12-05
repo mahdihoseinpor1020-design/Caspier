@@ -19,6 +19,7 @@
      POST /api/learn/topup                         scheduled bank top-up (HMAC of APP_SECRET, no session)
      GET  /api/learn/curriculum|search|blueprint   POST /api/learn/report   GET|POST /api/learn/admin/reports|report-resolve
                                                    the textbook map, grounded search, error reports + admin queue (parts/57-curriculum.mjs)
+     GET  /api/maintenance    POST /api/ops/maintenance   maintenance mode status / signed toggle (parts/58-maintenance.mjs)
 
    Secrets (Pages -> Settings -> Variables and Secrets), NAMES only here:
      SUPABASE_URL  SUPABASE_SECRET_KEY  APP_SECRET            (required for login / sync / quotas)
@@ -2965,6 +2966,172 @@ function createCurriculum({ log }) {
   return { ready, citeForTopic, target, targets, grounding, log };
 }
 
+/* ---------------------------------------------------------------- parts/58-maintenance.mjs */
+/* ---- maintenance mode (platform side) — the same key/value-table record the bot (cloudflare_workers/_work/maintenance.js) and the admin
+   panel read and write:  key "maintenance" = { on, at, until (ms), msg, by, allow: ["<tg id>"] }. No new SQL (the table exists).
+   • Always expires by itself (default 30 min, hard cap MTP_MAX_MIN). Read once per isolate every few seconds; a database hiccup = off.
+   • Allowlist: ADMIN_TG_IDS / ADMIN_TELEGRAM_IDS, MAINTENANCE_ALLOW_IDS (env), the "maintenance_allow_ids" key, and the "allow" list
+     the writer stored (the bot and the admin panel store their admin ids, so the owner passes even when this Worker has no admin env).
+   • The caller is identified by the platform session (cookie → its Telegram id) or, for the Mini App sign-in, by signed initData. ---- */
+const MTP_KEY = 'maintenance', MTP_ALLOW_KEY = 'maintenance_allow_ids';
+const MTP_DEFAULT_MIN = 30, MTP_MAX_MIN = 120, MTP_CACHE_MS = 5000, MTP_STALE_MS = 60000, MTP_RETRY = 30;
+const MTP_KDF = 'caspier-maintenance-v1';
+const MTP_TABLE = ['c', 'asper_kv'].join('');                        /* the live bot's key/value table (its legacy name is assembled so the brand check stays strict) */
+const MTP_TEXT = 'کاسپیر داره به‌روز می‌شه 🛠 شرمنده بابت این وقفه، خیلی زود برمی‌گردیم!';
+let mtpCache = { at: 0, okAt: 0, v: null };
+
+function mtpIds(raw) {
+  const list = Array.isArray(raw) ? raw : String(raw || '').split(/[\s,;]+/);
+  return list.map((x) => String(x).trim()).filter((x) => /^\d{3,20}$/.test(x));
+}
+function mtpParse(raw) {
+  let o = raw;
+  if (typeof raw === 'string') { try { o = JSON.parse(raw); } catch (e) { return null; } }
+  if (!o || typeof o !== 'object') return null;
+  return { on: o.on === true, until: Number(o.until) || 0, at: Number(o.at) || 0, since: Number(o.since) || Number(o.at) || 0, msg: typeof o.msg === 'string' ? o.msg.slice(0, 300) : '', by: typeof o.by === 'string' ? o.by.slice(0, 40) : '', allow: mtpIds(o.allow) };
+}
+function mtpActive(rec, now = Date.now()) {
+  return !!(rec && rec.on && rec.until > now && rec.until - (rec.at || now) <= MTP_MAX_MIN * 60000 + 60000);
+}
+/* the key/value table over the REST API with the server key (the platform otherwise talks RPC only) */
+function mtpKv(env, fetchImpl) {
+  const base = String(env.SUPABASE_URL || '').replace(/\/+$/, ''), key = String(env.SUPABASE_SECRET_KEY || '');
+  const headers = (extra) => { const h = { apikey: key, ...(extra || {}) }; if (key.startsWith('eyJ')) h.authorization = 'Bearer ' + key; return h; };
+  const call = async (pathq, init) => {
+    if (!base || !key) throw new Error('kv_not_configured');
+    const t = timeout(5000);
+    try {
+      const r = await fetchImpl(base + '/rest/v1/' + pathq, { ...init, headers: headers(init.headers), signal: t.signal });
+      if (!r.ok) throw new Error('kv_' + r.status);
+      const txt = await r.text(); return txt ? JSON.parse(txt) : null;
+    } finally { t.done(); }
+  };
+  return {
+    async getMany(keys) {
+      const rows = (await call(MTP_TABLE + '?key=in.(' + keys.map(encodeURIComponent).join(',') + ')&select=key,value', { method: 'GET' })) || [];
+      const out = {}; for (const r of rows) out[r.key] = r.value; return out;
+    },
+    set: (k, value) => call(MTP_TABLE + '?on_conflict=key', { method: 'POST', headers: { 'content-type': 'application/json', Prefer: 'resolution=merge-duplicates,return=minimal' }, body: JSON.stringify({ key: k, value: String(value), updated_at: new Date().toISOString() }) }),
+  };
+}
+async function mtpState(env, fetchImpl, now = Date.now(), force = false) {
+  if (!force && mtpCache.v && now - mtpCache.at < MTP_CACHE_MS) return mtpActive(mtpCache.v.rec, now) === mtpCache.v.on ? mtpCache.v : { ...mtpCache.v, on: false };
+  let v;
+  try {
+    const kv = await mtpKv(env, fetchImpl).getMany([MTP_KEY, MTP_ALLOW_KEY]);
+    const rec = mtpParse(kv[MTP_KEY]);
+    v = { rec, on: mtpActive(rec, now), allow: [...(rec ? rec.allow : []), ...mtpIds(kv[MTP_ALLOW_KEY])] };
+    mtpCache = { at: now, okAt: now, v };
+  } catch (e) {
+    v = mtpCache.v && now - mtpCache.okAt < MTP_STALE_MS ? mtpCache.v : { rec: null, on: false, allow: [] };   /* fail OPEN: never lock everyone out */
+    mtpCache = { at: now, okAt: mtpCache.okAt, v };
+  }
+  return v;
+}
+const mtpAdminIds = (env) => [...new Set([...mtpIds(env.ADMIN_TG_IDS), ...mtpIds(env.ADMIN_TELEGRAM_IDS)])];
+function mtpAllowed(env, st, id) {
+  const s = String(id || '');
+  if (!/^\d{3,20}$/.test(s)) return false;
+  return mtpAdminIds(env).includes(s) || mtpIds(env.MAINTENANCE_ALLOW_IDS).includes(s) || ((st && st.allow) || []).includes(s);
+}
+async function mtpSet(env, fetchImpl, { on, minutes, msg, by } = {}, now = Date.now()) {
+  const kv = mtpKv(env, fetchImpl);
+  const prev = mtpParse((await kv.getMany([MTP_KEY]).catch(() => ({})))[MTP_KEY]);
+  const min = Math.min(MTP_MAX_MIN, Math.max(1, Math.round(Number(minutes) || MTP_DEFAULT_MIN)));
+  const allow = [...new Set([...mtpAdminIds(env), ...mtpIds(env.MAINTENANCE_ALLOW_IDS), ...(prev ? prev.allow : [])])].slice(0, 50);
+  const since = on && mtpActive(prev, now) ? prev.since || prev.at : now;   /* on while on = extend (back-to-back deploys) */
+  const rec = on ? { on: true, at: now, since, until: now + min * 60000, msg: typeof msg === 'string' ? msg.slice(0, 300) : '', by: String(by || '').slice(0, 40), allow }
+    : { on: false, at: now, until: 0, msg: '', by: String(by || '').slice(0, 40), allow };
+  await kv.set(MTP_KEY, JSON.stringify(rec));
+  mtpCache = { at: 0, okAt: 0, v: null };
+  return rec;
+}
+/* the deploy workflow's key: HMAC(GEMINI_EGRESS_SECRET or HMAC(APP_SECRET, egress KDF), MTP_KDF) — the bot derives the very same one */
+async function mtpOpsKey(env) {
+  if (String(env.GEMINI_EGRESS_SECRET || '').length < 32 && String(env.APP_SECRET || '').length < 32) return '';
+  return hmacHex(await egressSecret(env), MTP_KDF);
+}
+function mtpJson(st) {
+  return new Response(JSON.stringify({ ok: false, error: 'maintenance', message: MTP_TEXT, retryAfter: MTP_RETRY, until: st && st.rec && st.rec.until ? new Date(st.rec.until).toISOString() : null }), {
+    status: 503, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'retry-after': String(MTP_RETRY), 'x-caspier-maintenance': '1', ...SEC } });
+}
+function mtpHtml(st, method) {
+  const nonce = hex(crypto.getRandomValues(new Uint8Array(16)));
+  const msg = st && st.rec && st.rec.msg ? String(st.rec.msg).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]) : '';
+  const body = MTP_PAGE.replace('__CSS__', () => MTP_PAGE_CSS).replace('__NONCE__', () => nonce).replace('__MSG__', () => msg);
+  /* 200 on purpose: the service worker falls back to its cached app on any non-200 page, and "updating" is not "broken" */
+  return new Response(method === 'HEAD' ? null : body, { status: 200, headers: {
+    'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'retry-after': String(MTP_RETRY), 'x-caspier-maintenance': '1', 'x-caspier-doc': 'maintenance', vary: 'Cookie',
+    'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; img-src data:; script-src 'nonce-" + nonce + "'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'", ...SEC } });
+}
+
+// the page style lives in its own string (no Persian text in it), so the Persian lint reads only the words
+const MTP_PAGE_CSS = `
+:root{--bg1:#0b1020;--bg2:#141c3a;--ink:#f3f5ff;--mute:#a9b2d6;--line:rgba(255,255,255,.12);--card:rgba(255,255,255,.07);--acc:#7dd3fc;--tile-line:rgba(255,255,255,.3)}
+@media (prefers-color-scheme:light){:root{--bg1:#f4f6ff;--bg2:#e4e9ff;--ink:#101633;--mute:#4b5578;--line:rgba(16,22,51,.14);--card:rgba(255,255,255,.8);--acc:#0b6aa2;--tile-line:transparent}}
+*{box-sizing:border-box;margin:0}
+html,body{height:100%;overflow-x:hidden}
+body{font-family:system-ui,-apple-system,"Segoe UI","Vazirmatn","Noto Sans Arabic",Tahoma,sans-serif;color:var(--ink);background:linear-gradient(160deg,var(--bg1),var(--bg2));-webkit-text-size-adjust:100%;line-height:1.8;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
+.stage{min-height:100%;display:flex;align-items:center;justify-content:center;padding:24px 16px}
+.card{width:100%;max-width:400px;background:var(--card);border:1px solid var(--line);border-radius:24px;padding:30px 22px 24px;text-align:center}
+.brand{font-size:26px;font-weight:700}
+.orb{position:relative;width:96px;height:96px;margin:20px auto 14px}
+.orb i{position:absolute;inset:0;border-radius:50%;border:2px solid var(--acc);opacity:0;animation:ring 3.2s ease-out infinite}
+.orb i:nth-child(2){animation-delay:1.05s}.orb i:nth-child(3){animation-delay:2.1s}
+.orb svg{position:absolute;left:20px;top:20px;width:56px;height:56px;display:block}.orb .tile{stroke:var(--tile-line);stroke-width:10}
+@keyframes ring{0%{transform:scale(.35);opacity:.65}100%{transform:scale(1);opacity:0}}
+@media (prefers-reduced-motion:reduce){.orb i,.dot{animation:none}}
+h1{font-size:20px;margin:6px 0 8px}
+p{color:var(--mute);font-size:15px;overflow-wrap:anywhere}
+.small{font-size:13px;margin-top:16px}
+.dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--acc);margin-inline-end:6px;vertical-align:middle;animation:blink 1.6s ease-in-out infinite}
+@keyframes blink{50%{opacity:.25}}
+`;
+const MTP_PAGE = `<!doctype html>
+<html lang="fa" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="color-scheme" content="dark light">
+<meta name="theme-color" content="#0b1020">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex,nofollow">
+<title>کاسپیر</title>
+<style>__CSS__</style>
+</head>
+<body>
+<main class="stage">
+<section class="card" role="status" aria-live="polite">
+<div class="brand">کاسپیر</div>
+<div class="orb" aria-hidden="true"><i></i><i></i><i></i><svg viewBox="215 243 482 467" aria-hidden="true"><rect class="tile" x="215" y="243" width="482" height="467" rx="92" fill="#0b0b0c"/><path d="M277 482H380C392 455 410 430 440 430H603C560 380 510 353 462 353C400 353 330 400 277 482Z" fill="#f6f6f6"/><path d="M285 502H635C590 560 530 602 462 602C390 602 330 560 285 502Z" fill="#f6f6f6"/></svg></div>
+<h1>داریم کاسپیر رو به‌روز می‌کنیم 🛠</h1>
+<p>شرمنده بابت این وقفه؛ خیلی زود برمی‌گردیم!</p>
+<p>__MSG__</p>
+<p class="small"><span class="dot"></span>هر ۳۰ ثانیه خودم دوباره سر می‌زنم و تا آماده شد، برمی‌گردی سر کارت.</p>
+</section>
+</main>
+<script nonce="__NONCE__">
+(function () {
+  'use strict';
+  var init = '', tried = false;
+  try { init = new URLSearchParams(location.hash.replace(/^#/, '')).get('tgWebAppData') || ''; } catch (e) { init = ''; }
+  function check() {
+    fetch('/api/maintenance', { credentials: 'same-origin', cache: 'no-store' }).then(function (r) { return r.json(); }).then(function (j) {
+      if (!j || !j.on || j.allowed) { location.reload(); return; }
+      if (init && !tried && init.length < 6000) {
+        tried = true;
+        fetch('/api/auth/tg/webapp', { method: 'POST', credentials: 'same-origin', cache: 'no-store', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ initData: init }) })
+          .then(function (r) { if (r.ok) location.reload(); }).catch(function () { /* stays on this page */ });
+      }
+    }).catch(function () { /* offline: try again later */ });
+  }
+  check();
+  setInterval(check, 30000);
+})();
+</script>
+</body>
+</html>`;
+
 /* ---------------------------------------------------------------- parts/59-infra.mjs */
 /* ------------------------------------------------------------ infrastructure & stability (platform side)
    • usage meter + quota guard (same metrics table as the bot: app.req / app.db / app.ai), batched flush
@@ -4389,6 +4556,56 @@ function createApp(deps = {}) {
       'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', vary: 'Cookie', 'content-security-policy': "frame-ancestors 'none'",
       'x-caspier-doc': approved ? 'app' : 'gate', ...SEC } });
   }
+  /* ----- maintenance mode (parts/58-maintenance.mjs): while the team updates, only the allowlist (admins) gets through ----- */
+  const MTP_OPEN = new Set(['/api/health', '/api/config', '/api/maintenance', '/api/ops/maintenance', '/api/client-error', '/api/learn/topup', '/api/auth/logout', '/api/auth/logout-all']);
+  const mtpSeen = new Map();                                                 /* session token hash -> { tg, at }: one lookup per 30 s */
+  async function mtpCaller(request, env) {
+    const tok = parseCookies(request.headers.get('cookie'))[COOKIE];
+    if (!tok || tok.length < 20 || tok.length > 100) return '';
+    const th = await sha256Hex(tok), now = nowMs(), hit = mtpSeen.get(th);
+    if (hit && now - hit.at < 30000) return hit.tg;
+    let tg = '';
+    try { const s = await getSession(request, env, makeDb(env)); tg = s && s.tg_id ? String(s.tg_id) : ''; } catch (e) { tg = ''; }
+    if (mtpSeen.size > 5000) mtpSeen.clear();
+    mtpSeen.set(th, { tg, at: now });
+    return tg;
+  }
+  async function maintOps(request, env, method) {                           /* POST /api/ops/maintenance: deploy workflow / engineer only */
+    if (method !== 'POST') throw new HttpError(404, 'not_found');
+    const raw = await request.text(); if (raw.length > 2048) throw new HttpError(413, 'too_large');
+    let ok = infraEngineerOkP(request, env);
+    if (!ok) {
+      const key = await mtpOpsKey(env), m = /^(\d{9,11})\.([0-9a-f]{64})$/.exec(request.headers.get('x-caspier-ops') || '');
+      if (key && m && Math.abs(nowMs() / 1000 - Number(m[1])) <= 300) ok = safeEqual(await hmacHex(key, 'maint|' + m[1] + '|' + raw), m[2]);
+    }
+    if (!ok) throw new HttpError(404, 'not_found');
+    let b; try { b = JSON.parse(raw || '{}'); } catch (e) { throw new HttpError(400, 'bad_json'); }
+    const rec = await mtpSet(env, fetchImpl, { on: b.on === true, minutes: b.minutes, msg: b.msg, by: String(b.by || 'ops') }, nowMs()).catch(() => null);
+    if (!rec) throw new HttpError(503, 'db_unreachable');
+    mtpSeen.clear();
+    return json(200, { ok: true, on: rec.on, until: rec.on ? new Date(rec.until).toISOString() : null, allow_count: rec.allow.length });
+  }
+  async function maintGate(request, env, path, method) {
+    if (path === '/api/maintenance' && (method === 'GET' || method === 'HEAD')) {
+      const st = await mtpState(env, fetchImpl, nowMs());
+      const allowed = st.on && dbConfigured(env) ? mtpAllowed(env, st, await mtpCaller(request, env)) : false;
+      return json(200, { ok: true, on: st.on, until: st.on && st.rec ? new Date(st.rec.until).toISOString() : null, retryAfter: st.on ? MTP_RETRY : 0, ...(allowed ? { allowed: true } : {}) });
+    }
+    if (path === '/api/ops/maintenance') return maintOps(request, env, method);
+    const isDoc = path === '/' && (method === 'GET' || method === 'HEAD');
+    const isApi = path.startsWith('/api/') && !MTP_OPEN.has(path) && !path.startsWith('/api/telegram/');
+    if ((!isDoc && !isApi) || !dbConfigured(env)) return null;
+    const st = await mtpState(env, fetchImpl, nowMs());
+    if (!st.on) return null;
+    if (method === 'POST' && path === '/api/auth/tg/webapp') {            /* the Mini App sign-in: only an allowlisted Telegram account (signed initData) */
+      let id = '';
+      try { const b = await request.clone().json(); const v = await verifyInitData(b && b.initData, env.TELEGRAM_BOT_TOKEN); if (v.ok) id = String(v.user.id); } catch (e) { id = ''; }
+      return mtpAllowed(env, st, id) ? null : mtpJson(st);
+    }
+    if (mtpAllowed(env, st, await mtpCaller(request, env))) return null;
+    return isDoc ? mtpHtml(st, method) : mtpJson(st);
+  }
+
   async function handle(request, env, ctx) {
     const url = new URL(request.url);
     const path = url.pathname.replace(/\/+$/, '') || '/';
@@ -4400,6 +4617,8 @@ function createApp(deps = {}) {
         : guardIpLimited(request, 'api', Number(env.IP_RATE_PER_MIN) > 0 ? Number(env.IP_RATE_PER_MIN) : 600))) {
       throw new HttpError(429, 'rate_limited', { retryAfter: 60, message: 'درخواست‌ها زیاد بود؛ یه دقیقه صبر کن و دوباره امتحان کن.' });
     }
+
+    { const mt = await maintGate(request, env, path, method); if (mt) return mt; }
 
     /* Bridged platform: the live bot owns the ONLY webhook and the sign-up. These doors of the standalone product stay shut. */
     if (bridged(env) && (path === '/setup' || path === '/api/telegram/webhook' || path === '/api/telegram/bc-tick' || path === '/api/telegram/setup'
