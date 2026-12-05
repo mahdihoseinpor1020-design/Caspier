@@ -252,6 +252,7 @@ function updateUserId(update) {
     update?.callback_query?.from?.id ??
     update?.pre_checkout_query?.from?.id ??
     update?.inline_query?.from?.id ??
+    update?.chat_join_request?.from?.id ??
     update?.edited_message?.from?.id ??
     update?.message?.chat?.id;
   return id === undefined || id === null ? "" : String(id);
@@ -288,6 +289,9 @@ const ACTOR_API_PATHS = new Set([
   "/api/workspace/notes",
   "/api/workspace/relay",
   "/api/workspace/analyze",
+  "/api/captcha/start",
+  "/api/captcha/refresh",
+  "/api/captcha/verify",
 ]);
 function isActorApiPath(pathname) {
   return ACTOR_API_PATHS.has(pathname) || /^\/api\/workspace\/notes\/\d+$/.test(pathname);
@@ -376,7 +380,8 @@ async function dispatcherStats(env) {
 let webhookOkUntil = 0;
 // pre_checkout_query is required for Telegram Stars (premium); Telegram must deliver it to this webhook.
 // inline_query: only delivered when inline mode is enabled in BotFather (/setinline); harmless otherwise.
-const BOT_ALLOWED_UPDATES = ["message", "callback_query", "pre_checkout_query", "inline_query"];
+// chat_join_request drives the join captcha (captcha.js); the bot must be a channel admin with the «invite users» right to get it.
+const BOT_ALLOWED_UPDATES = ["message", "callback_query", "pre_checkout_query", "inline_query", "chat_join_request"];
 const TG_SECRET_RE = /^[A-Za-z0-9_-]{1,256}$/;
 
 async function webhookLocked(env) {
@@ -426,6 +431,7 @@ async function runScheduledCycleV2(env, ctx) {
   const wh = await ensureWebhook(env).catch((e) => ({ ok: false, reason: e?.message || "wh_error" }));
   await retryPendingStarPayments(env).catch(() => 0); // parked Stars payments (database was down when they arrived)
   await applyBotProfile(env).catch(() => null); // commands / descriptions, once per BOT_PROFILE_VERSION
+  await captchaSweep(env).catch(() => null); // join captcha: expire unfinished pages, retry approvals (captcha.js)
   if (wh.ok) {
     await Promise.all([
       kickOutbox(env, null, 30, 3),
@@ -911,6 +917,8 @@ async function route(request, env, ctx, local = false) {
 
   if (request.method === "GET") {
     if (url.pathname === "/health/egress") return handleGeminiEgressHealth(env);
+    if (url.pathname === "/captcha") return handleCaptchaPage(env); // join captcha Mini App (captcha.js)
+    if (url.pathname === "/health/captcha") return handleCaptchaHealth(env);
     if (url.pathname === "/health/ai") return handleGeminiProbe(request, env);
     if (url.pathname === "/app") {
       return new Response(APP_HTML, {
@@ -929,6 +937,9 @@ async function route(request, env, ctx, local = false) {
     return new Response("ok", { status: 200 });
   }
 
+  if (request.method === "POST" && url.pathname === "/api/captcha/start") return handleCaptchaStart(request, env, false);
+  if (request.method === "POST" && url.pathname === "/api/captcha/refresh") return handleCaptchaStart(request, env, true);
+  if (request.method === "POST" && url.pathname === "/api/captcha/verify") return handleCaptchaVerify(request, env);
   if (request.method === "POST" && url.pathname === "/api/me") return handleMe(request, env, ctx);
   if (request.method === "POST" && url.pathname === "/api/invite") return handleInvite(request, env);
   if (request.method === "POST" && url.pathname === "/api/otp/send") return handleOtpSend(request, env);
@@ -2170,6 +2181,7 @@ async function resolveAccessContext(env, row) {
 // ============================================================================
 
 async function handleUpdate(update, env, ctx = null) {
+  if (update.chat_join_request) return captchaOnJoinRequest(update.chat_join_request, env); // join captcha (captcha.js)
   // a paid update is always recorded first — maintenance mode or not (maintenance.js)
   if (update.message?.successful_payment && update.message.chat?.id && update.message.from) return handleSuccessfulPayment(update.message, env);
   if (await mtGateUpdate(update, env)) return; // maintenance: only the allowlist (admins) gets past this line
@@ -2201,6 +2213,7 @@ async function handleUpdate(update, env, ctx = null) {
   if (cmd(/^\/stop(?:@\w+)?(?:\s|$)/i)) return handleStop(message, env, text);
   if (cmd(/^\/deleteme(?:@\w+)?(?:\s|$)/i)) return handleStop(message, env, text);
   if (cmd(/^\/panel(?:@\w+)?(?:\s|$)/i)) return handlePanel(message, env);
+  if (cmd(/^\/captcha(?:@\w+)?(?:\s|$)/i)) return handleCaptchaCommand(message, env, text);
   if (cmd(/^\/maintenance(?:_on|_off)?(?:@\w+)?(?:\s|$)/i)) {
     const r = await mtCommand(message, env, text);
     if (r !== undefined) return r;
@@ -9337,6 +9350,7 @@ function mtParse(raw) {
     on: o.on === true,
     until: Number(o.until) || 0,
     at: Number(o.at) || 0,
+    since: Number(o.since) || Number(o.at) || 0,
     msg: typeof o.msg === "string" ? o.msg.slice(0, 300) : "",
     by: typeof o.by === "string" ? o.by.slice(0, 40) : "",
     allow: mtIds(o.allow),
@@ -9369,6 +9383,11 @@ function mtAdminIds(env) {
   return [...new Set([...mtIds(env.ADMIN_TELEGRAM_IDS), ...mtIds(env.ADMIN_TG_IDS)])];
 }
 
+// the owner controls: ADMIN_TELEGRAM_IDS (the bot's admin list, also what /panel uses) or ADMIN_TG_IDS
+function mtIsAdmin(env, uid) {
+  return mtAdminIds(env).includes(String(uid || ""));
+}
+
 function mtAllowed(env, st, uid) {
   const id = String(uid || "");
   if (!/^\d{3,20}$/.test(id)) return false;
@@ -9379,8 +9398,10 @@ async function mtSet(env, { on, minutes, msg, by } = {}, now = Date.now()) {
   const prev = mtParse(await kvGet(env, MT_KEY).catch(() => null));
   const min = Math.min(MT_MAX_MIN, Math.max(1, Math.round(Number(minutes) || MT_DEFAULT_MIN)));
   const allow = [...new Set([...mtAdminIds(env), ...mtIds(env.MAINTENANCE_ALLOW_IDS), ...(prev ? prev.allow : [])])].slice(0, 50);
+  // switching on while it is already on EXTENDS it (back-to-back deploys): "since" keeps the original start, so admins are told once
+  const since = on && mtActive(prev, now) ? prev.since || prev.at : now;
   const rec = on
-    ? { on: true, at: now, until: now + min * 60000, msg: typeof msg === "string" ? msg.slice(0, 300) : "", by: String(by || "").slice(0, 40), allow }
+    ? { on: true, at: now, since, until: now + min * 60000, msg: typeof msg === "string" ? msg.slice(0, 300) : "", by: String(by || "").slice(0, 40), allow }
     : { on: false, at: now, until: 0, msg: "", by: String(by || "").slice(0, 40), allow };
   await kvSet(env, MT_KEY, JSON.stringify(rec));
   mtCache = { at: 0, okAt: 0, v: null };
@@ -9441,7 +9462,7 @@ function mtStatusText(st, now = Date.now()) {
     : `✅ حالت به‌روزرسانی خاموشه؛ کاسپیر برای همه بازه.\n\nدکمهٔ «🛠 روشن» اون رو ${fa(MT_DEFAULT_MIN)} دقیقه روشن می‌کنه (با /maintenance_on و یه عدد، زمان دلخواه هم می‌شه؛ حداکثر ${fa(MT_MAX_MIN)} دقیقه).`;
 }
 function mtSig(rec, now = Date.now()) {
-  if (mtActive(rec, now)) return `on:${rec.at}`;
+  if (mtActive(rec, now)) return `on:${rec.since || rec.at}`;
   if (rec && rec.on) return `off:exp:${rec.at}`;
   return rec ? `off:${rec.at}` : "off:0";
 }
@@ -9498,7 +9519,7 @@ async function mtCommand(message, env, text) {
   const m = /^\/maintenance(?:_(on|off))?(?:@\w+)?(?:\s+(\d{1,3}))?\s*$/i.exec(text || "");
   if (!m) return undefined;
   const uid = String(message.from?.id || "");
-  if (!isAdminUser(env, uid)) return null;
+  if (!mtIsAdmin(env, uid)) return null;
   const now = Date.now();
   const act = m[1] ? m[1].toLowerCase() : "";
   if (act) {
@@ -9522,7 +9543,7 @@ async function mtCommand(message, env, text) {
 // the 🛠 روشن / ✅ خاموش buttons (callback data "mt:on" / "mt:off")
 async function mtCallback(cq, env) {
   const uid = String(cq.from?.id || "");
-  if (!isAdminUser(env, uid)) return answerCallback(env, cq.id, "این دکمه فقط برای مدیرهاست.", false);
+  if (!mtIsAdmin(env, uid)) return answerCallback(env, cq.id, "این دکمه فقط برای مدیرهاست.", false);
   const act = String(cq.data || "").slice(3);
   const now = Date.now();
   if (act !== "on" && act !== "off") return answerCallback(env, cq.id, "", false);
@@ -9535,7 +9556,9 @@ async function mtCallback(cq, env) {
 }
 
 // ---- HTTP side (the bot's own Mini App /app and its /api/*) -------------------------------------------------------------
-const MT_OPEN_API = new Set(["/api/maintenance", "/api/poll-now", "/api/bc/kick", "/api/bot/profile", "/api/admin/self-test"]);
+// the join captcha (captcha.js) stays open during maintenance: a channel join request can't wait, and approving it touches
+// nothing an update protects (its page /captcha is not gated either — only /app is)
+const MT_OPEN_API = new Set(["/api/maintenance", "/api/poll-now", "/api/bc/kick", "/api/bot/profile", "/api/admin/self-test", "/api/captcha/start", "/api/captcha/refresh", "/api/captcha/verify"]);
 
 function mtHex(u8) {
   return [...u8].map((b) => b.toString(16).padStart(2, "0")).join("");
@@ -9718,6 +9741,598 @@ const MT_PAGE_HTML = String.raw`<!doctype html>
 </script>
 </body>
 </html>`;
+
+// ============================================================================
+// Join captcha — «من ربات نیستم ✅» for the channel's join requests
+// ----------------------------------------------------------------------------
+//  Flow (Bot API: chat_join_request, approveChatJoinRequest, declineChatJoinRequest):
+//   1. The channel is joined through an invite link with «Request admin approval» (creates_join_request). Telegram then
+//      sends the bot a chat_join_request update (the bot must be a channel admin with the «Add/invite users» right and the
+//      webhook's allowed_updates must include chat_join_request — BOT_ALLOWED_UPDATES does).
+//   2. The bot DMs the person at once through user_chat_id (allowed for 5 minutes, until the request is processed) with a
+//      web_app button that opens /captcha?c=<chat id>&t=<one-time token> on this Worker.
+//   3. The page sends Telegram's initData with every call; the server checks its HMAC, that the Telegram user is the one
+//      who asked to join, the token (only its SHA-256 is stored), the expiry and the attempt budget. Every challenge has
+//      its own nonce, used once. A human-speed floor (server-measured), interaction telemetry and an optional Cloudflare
+//      Turnstile layer (TURNSTILE_SITEKEY + TURNSTILE_SECRET, free) sit on top; the self-made captcha works alone.
+//   4. Pass → approveChatJoinRequest (a welcome DM goes out first, while the DM window is still open).
+//      Too many wrong answers / timeout → declineChatJoinRequest (or left for a manual decision: captcha_fail_action=keep).
+//  Storage: one casper_kv row per pending request («cap:c:<chat>:<user>», deleted when finished) — works before any SQL;
+//  an in-memory copy keeps a session alive through a short database hiccup. Counts (sent / passed / failed / expired)
+//  go to casper_kv daily counters and, after RUN_THIS_CAPTCHA_IN_SUPABASE.sql, to public.casper_captcha_events as well.
+//  The captcha API runs inside the user's actor (ACTOR_API_PATHS), so one person's calls are strictly ordered: a token or a
+//  nonce can never be spent twice by two racing requests.
+//  Maintenance mode never stops this flow: a join request that is not answered within minutes is lost for good, and
+//  approving someone into the channel touches nothing that maintenance protects.
+//  Settings (casper_kv, editable in the admin panel; env as the default):
+//   captcha_enabled "1"/"0" (CAPTCHA_ENABLED, default on) · captcha_channel_ids "-100…,@name" (CAPTCHA_CHANNEL_IDS,
+//   empty = every chat the bot receives join requests for) · captcha_fail_action decline|keep (CAPTCHA_FAIL_ACTION) ·
+//   captcha_when_off approve|manual (CAPTCHA_WHEN_OFF) · CAPTCHA_TTL_MIN 5…10 (default 5) · CAPTCHA_MAX_ATTEMPTS 1…5 (3).
+// ============================================================================
+
+const CAP_KEY_PREFIX = "cap:c:";
+const CAP_MIN_SOLVE_MS = 1200;
+const CAP_MAX_REFRESH = 4;
+const CAP_JOIN_PER_HOUR = 6;
+const CAP_SWEEP_BATCH = 6;
+const CAP_APPROVE_TRIES = 5;
+const CAP_CFG_KEYS = ["captcha_enabled", "captcha_channel_ids", "captcha_fail_action", "captcha_when_off"];
+const capMem = new Map(); // key -> record (in-memory fallback / hot copy)
+let capCfgCache = null;
+let capCfgAt = 0;
+let capSweepAt = 0;
+let capEventsMissingUntil = 0;
+
+const CAP_TEXT = {
+  dm: (name, title, min) =>
+    `سلام ${name}! 👋\nبرای عضویت تو کانال «${title}» فقط یه قدم کوچیک مونده: روی دکمه‌ی پایین بزن و نشون بده ربات نیستی. کمتر از یه دقیقه طول می‌کشه.\n\n⏳ تا ${fa(min)} دقیقه وقت داری.`,
+  button: "من ربات نیستم ✅",
+  welcome: (title) => `🎉 آفرین، تأیید شدی! خوش اومدی به کانال «${title}».\nاز این به بعد تازه‌ترین خبرها و نکته‌های کاسپیر رو اونجا می‌بینی. 💜`,
+  failed: "😕 این بار نشد تأییدت کنیم. اشکالی نداره! هر وقت خواستی دوباره از لینک کانال درخواست عضویت بده و از اول امتحان کن.",
+  expired: "⏰ وقت تأیید تموم شد. هر وقت خواستی دوباره از لینک کانال درخواست عضویت بده؛ این بار سریع‌تر روی «من ربات نیستم ✅» بزن.",
+  invalid: "این لینک دیگه معتبر نیست. دوباره از لینک کانال درخواست عضویت بده تا یه لینک تازه برات بفرستیم.",
+  notYou: "این صفحه مال یه حساب دیگه‌ست. از همون حسابی که درخواست عضویت دادی بازش کن.",
+  wrong: "نه، این نبود 🙂 یه بار دیگه با دقت نگاه کن.",
+  tooFast: "یه کم آروم‌تر! با دقت انتخاب کن و بعد بزن «تأیید».",
+  passed: "تأیید شدی! الان عضو کانالی. 🎉",
+  passedRetry: "تأیید شدی! عضویتت داره ثبت می‌شه؛ چند ثانیه دیگه دوباره بزن.",
+  gone: "درخواست عضویتت دیگه فعال نیست (شاید قبلاً عضو شدی یا درخواست لغو شده).",
+  turnstile: "اول تیک بررسی امنیتی رو بزن، بعد «تأیید».",
+  busy: "الان نشد؛ چند ثانیه بعد دوباره امتحان کن.",
+};
+
+// ---- the challenge pool (Persian names double as accessible labels)
+const CAP_CATS = [
+  { id: "fruit", label: "میوه‌ها", items: [["🍎", "سیب"], ["🍌", "موز"], ["🍇", "انگور"], ["🍉", "هندونه"], ["🍓", "توت‌فرنگی"], ["🍒", "گیلاس"], ["🍍", "آناناس"], ["🥝", "کیوی"], ["🍑", "هلو"], ["🍐", "گلابی"]] },
+  { id: "animal", label: "حیوون‌ها", items: [["🐶", "سگ"], ["🐱", "گربه"], ["🐭", "موش"], ["🐰", "خرگوش"], ["🦊", "روباه"], ["🐻", "خرس"], ["🐼", "پاندا"], ["🐨", "کوآلا"], ["🦁", "شیر"], ["🐸", "قورباغه"]] },
+  { id: "vehicle", label: "وسیله‌های نقلیه", items: [["🚗", "ماشین"], ["🚌", "اتوبوس"], ["🚲", "دوچرخه"], ["🚀", "موشک"], ["✈️", "هواپیما"], ["🚂", "قطار"], ["🚕", "تاکسی"], ["🛵", "موتور"], ["🚁", "هلی‌کوپتر"], ["⛵", "قایق"]] },
+  { id: "ball", label: "توپ‌ها", items: [["⚽", "توپ فوتبال"], ["🏀", "توپ بسکتبال"], ["🏈", "توپ راگبی"], ["⚾", "توپ بیسبال"], ["🎾", "توپ تنیس"], ["🏐", "توپ والیبال"], ["🎱", "توپ بیلیارد"]] },
+  { id: "weather", label: "نمادهای آب‌وهوا", items: [["☀️", "آفتاب"], ["🌧️", "بارون"], ["⛄", "آدم‌برفی"], ["🌈", "رنگین‌کمون"], ["⚡", "رعد و برق"], ["❄️", "دونه‌ی برف"], ["☁️", "ابر"], ["🌪️", "گردباد"]] },
+];
+const CAP_NUM_WORDS = ["صفر", "یک", "دو", "سه", "چهار", "پنج", "شش", "هفت", "هشت", "نه", "ده", "یازده", "دوازده", "سیزده", "چهارده", "پونزده", "شونزده", "هفده", "هجده", "نوزده", "بیست"];
+
+function capRandInt(n) {
+  const b = new Uint32Array(1);
+  const lim = Math.floor(0xffffffff / n) * n;
+  do crypto.getRandomValues(b);
+  while (b[0] >= lim);
+  return b[0] % n;
+}
+function capShuffle(a) {
+  const out = [...a];
+  for (let i = out.length - 1; i > 0; i--) {
+    const j = capRandInt(i + 1);
+    [out[i], out[j]] = [out[j], out[i]];
+  }
+  return out;
+}
+function capRandomToken(bytes = 24) {
+  const u = new Uint8Array(bytes);
+  crypto.getRandomValues(u);
+  return b64u(u);
+}
+
+// Build one challenge. "grid": tap every picture of one kind (2–4 of 9). "math": a sum in Persian words, pick the number.
+// Returns { pub (sent to the page), answer (canonical string, never sent) }.
+function capMakeChallenge(mode) {
+  if (mode === "math") {
+    const a = 1 + capRandInt(9);
+    const b = 1 + capRandInt(9);
+    const sum = a + b;
+    const opts = new Set([sum]);
+    while (opts.size < 6) {
+      const d = sum + (capRandInt(2) ? 1 : -1) * (1 + capRandInt(4));
+      if (d >= 0 && d <= 20) opts.add(d);
+    }
+    const choices = capShuffle([...opts]);
+    return {
+      pub: { mode: "math", prompt: `${CAP_NUM_WORDS[a]} به‌علاوه‌ی ${CAP_NUM_WORDS[b]} چند می‌شه؟`, choices: choices.map((n) => ({ n, label: fa(n) })) },
+      answer: String(sum),
+    };
+  }
+  const cat = CAP_CATS[capRandInt(CAP_CATS.length)];
+  const k = 2 + capRandInt(3);
+  const targets = capShuffle(cat.items).slice(0, k);
+  const others = capShuffle(CAP_CATS.filter((c) => c.id !== cat.id).flatMap((c) => c.items)).slice(0, 9 - k);
+  const cells = capShuffle([...targets.map((x) => ({ x, hit: true })), ...others.map((x) => ({ x, hit: false }))]);
+  const answer = cells
+    .map((c, i) => (c.hit ? i : -1))
+    .filter((i) => i >= 0)
+    .join(",");
+  return {
+    pub: { mode: "grid", prompt: `همه‌ی ${cat.label} رو انتخاب کن`, items: cells.map((c) => ({ e: c.x[0], n: c.x[1] })) },
+    answer,
+  };
+}
+function capCanonAnswer(mode, raw) {
+  if (mode === "math") {
+    const n = Number(raw);
+    return Number.isInteger(n) && n >= 0 && n <= 40 ? String(n) : "";
+  }
+  if (!Array.isArray(raw) || raw.length > 9) return "";
+  const s = [...new Set(raw.map(Number).filter((i) => Number.isInteger(i) && i >= 0 && i < 9))].sort((a, b) => a - b);
+  return s.join(",");
+}
+
+// ---- settings
+function capInt(v, def, lo, hi) {
+  const n = Number(v);
+  return Number.isFinite(n) ? Math.min(hi, Math.max(lo, Math.floor(n))) : def;
+}
+async function captchaConfig(env, fresh = false) {
+  if (!fresh && capCfgCache && Date.now() - capCfgAt < 30_000) return capCfgCache;
+  const kv = await kvGetMany(env, CAP_CFG_KEYS).catch(() => ({}));
+  const pick = (k, e) => (kv[k] !== undefined && kv[k] !== null && String(kv[k]).trim() !== "" ? String(kv[k]).trim() : String(env[e] ?? "").trim());
+  const en = pick("captcha_enabled", "CAPTCHA_ENABLED");
+  const cfg = {
+    enabled: !/^(0|off|false|no)$/i.test(en),
+    channels: pick("captcha_channel_ids", "CAPTCHA_CHANNEL_IDS")
+      .split(/[\s,]+/)
+      .map((x) => x.trim())
+      .filter((x) => /^-?\d{5,20}$/.test(x) || /^@[A-Za-z0-9_]{4,64}$/.test(x)),
+    failAction: pick("captcha_fail_action", "CAPTCHA_FAIL_ACTION") === "keep" ? "keep" : "decline",
+    whenOff: pick("captcha_when_off", "CAPTCHA_WHEN_OFF") === "manual" ? "manual" : "approve",
+    ttlMs: capInt(env.CAPTCHA_TTL_MIN, 5, 5, 10) * 60_000,
+    maxAttempts: capInt(env.CAPTCHA_MAX_ATTEMPTS, 3, 1, 5),
+    turnstile: !!(env.TURNSTILE_SITEKEY && env.TURNSTILE_SECRET),
+  };
+  capCfgCache = cfg;
+  capCfgAt = Date.now();
+  return cfg;
+}
+function captchaChatAllowed(cfg, chat) {
+  if (!cfg.channels.length) return true;
+  const id = String(chat?.id ?? "");
+  const un = chat?.username ? `@${String(chat.username).toLowerCase()}` : "";
+  return cfg.channels.some((c) => c === id || (un && c.toLowerCase() === un));
+}
+
+// ---- records
+const capKey = (chatId, uid) => `${CAP_KEY_PREFIX}${chatId}:${uid}`;
+async function capLoad(env, key) {
+  try {
+    const raw = await kvGet(env, key);
+    if (raw === null || raw === undefined || raw === "") {
+      capMem.delete(key);
+      return null;
+    }
+    const rec = JSON.parse(raw);
+    capMem.set(key, rec);
+    return rec;
+  } catch {
+    return capMem.has(key) ? structuredClone(capMem.get(key)) : null;
+  }
+}
+async function capSave(env, key, rec) {
+  capMem.set(key, structuredClone(rec));
+  if (capMem.size > 5000) capMem.clear();
+  await kvSet(env, key, JSON.stringify(rec)).catch(() => {});
+}
+async function capDrop(env, key) {
+  capMem.delete(key);
+  await dbRequest(env, `casper_kv?key=eq.${encodeURIComponent(key)}`, { method: "DELETE" }).catch(() => {});
+}
+
+// ---- counts (passed / failed / expired / sent …) for the admin panel
+function capDay(ms = Date.now()) {
+  return new Date(ms + 3.5 * 3600_000).toISOString().slice(0, 10); // Tehran calendar day (UTC+3:30, no DST)
+}
+async function captchaLog(env, outcome, rec, detail = "") {
+  const key = `captcha_stats:${capDay()}`;
+  try {
+    const cur = JSON.parse((await kvGet(env, key)) || "{}") || {};
+    cur[outcome] = Number(cur[outcome] || 0) + 1;
+    await kvSet(env, key, JSON.stringify(cur));
+  } catch {}
+  if (Date.now() < capEventsMissingUntil) return;
+  try {
+    await dbRequest(env, "casper_captcha_events", {
+      method: "POST",
+      headers: { Prefer: "return=minimal" },
+      body: JSON.stringify({
+        chat_id: Number(rec?.chat) || null,
+        telegram_user_id: Number(rec?.uid) || null,
+        outcome,
+        detail: String(detail || "").slice(0, 120) || null,
+      }),
+    });
+  } catch (e) {
+    if (e?.missingTable) capEventsMissingUntil = Date.now() + 10 * 60_000; // before RUN_THIS_CAPTCHA_IN_SUPABASE.sql
+  }
+}
+async function captchaStats(env, days = 7) {
+  const keys = [];
+  for (let i = 0; i < days; i++) keys.push(`captcha_stats:${capDay(Date.now() - i * 86400_000)}`);
+  const kv = await kvGetMany(env, keys).catch(() => ({}));
+  const sum = {};
+  let today = {};
+  keys.forEach((k, i) => {
+    let o = {};
+    try {
+      o = JSON.parse(kv[k] || "{}") || {};
+    } catch {}
+    if (i === 0) today = o;
+    for (const [n, v] of Object.entries(o)) sum[n] = Number(sum[n] || 0) + Number(v || 0);
+  });
+  return { today, week: sum };
+}
+
+// ---- Telegram calls (raw: their refusals are expected answers, not errors)
+async function capTg(env, method, payload) {
+  return tgRaw(env, method, payload, 8000).catch((e) => ({ ok: false, code: 0, desc: String(e?.message || e) }));
+}
+function capRequestGone(res) {
+  return /HIDE_REQUESTER_MISSING|USER_ALREADY_PARTICIPANT|request.*not found|INVITE_REQUEST_SENT/i.test(String(res?.desc || ""));
+}
+async function capApprove(env, rec) {
+  const res = await capTg(env, "approveChatJoinRequest", { chat_id: Number(rec.chat), user_id: Number(rec.uid) });
+  if (res.ok || /USER_ALREADY_PARTICIPANT/i.test(String(res.desc || ""))) return "ok";
+  if (capRequestGone(res)) return "gone";
+  return "retry";
+}
+async function capDecline(env, rec) {
+  const res = await capTg(env, "declineChatJoinRequest", { chat_id: Number(rec.chat), user_id: Number(rec.uid) });
+  return res.ok || capRequestGone(res);
+}
+async function capNotify(env, rec, text, extra = {}) {
+  const to = rec.ucid || rec.uid;
+  const res = await capTg(env, "sendMessage", { chat_id: to, text, ...extra });
+  return !!res.ok;
+}
+
+// ---- 1) the join request
+async function captchaOnJoinRequest(req, env) {
+  const chat = req?.chat;
+  const from = req?.from;
+  if (!chat?.id || !from?.id || from.is_bot) return;
+  const cfg = await captchaConfig(env);
+  if (!captchaChatAllowed(cfg, chat)) return;
+  const base = { chat: String(chat.id), uid: String(from.id), ucid: String(req.user_chat_id || from.id) };
+  if (!cfg.enabled) {
+    if (cfg.whenOff === "approve") {
+      const r = await capApprove(env, base);
+      await captchaLog(env, r === "ok" ? "auto_approved" : "auto_approve_failed", base);
+    }
+    return;
+  }
+  if (await isRateLimitedPersistent(env, `capj:${from.id}`, CAP_JOIN_PER_HOUR, 3600_000)) {
+    await captchaLog(env, "rate_limited", base);
+    if (cfg.failAction === "decline") await capDecline(env, base);
+    return;
+  }
+  const site = await publicUrl(env).catch(() => "");
+  if (!site || !site.startsWith("https://")) {
+    console.error("captcha: no public https url; join request left for a manual decision");
+    await captchaLog(env, "no_public_url", base);
+    return;
+  }
+  const token = capRandomToken();
+  const key = capKey(base.chat, base.uid);
+  const now = Date.now();
+  const rec = {
+    v: 1,
+    ...base,
+    title: String(chat.title || "کاسپیر").slice(0, 80),
+    un: chat.username ? String(chat.username) : "",
+    th: await sha256Hex(`cap|${token}`),
+    t0: now,
+    exp: now + cfg.ttlMs,
+    att: 0,
+    ref: 0,
+    st: "pending",
+    ch: null,
+  };
+  await capSave(env, key, rec);
+  const url = `${site}/captcha?c=${encodeURIComponent(base.chat)}&t=${encodeURIComponent(token)}`;
+  const name = String(from.first_name || "دوست عزیز").replace(/[<>]/g, "").slice(0, 40);
+  const ok = await capNotify(env, rec, CAP_TEXT.dm(name, rec.title, cfg.ttlMs / 60_000), {
+    reply_markup: { inline_keyboard: [[{ text: CAP_TEXT.button, web_app: { url } }]] },
+  });
+  await captchaLog(env, ok ? "sent" : "dm_failed", rec);
+}
+
+// ---- 2) the page's API
+function capPub(rec, cfg, ch) {
+  return {
+    ok: true,
+    state: "challenge",
+    title: rec.title,
+    challenge: { nonce: rec.ch.n, ...ch },
+    attempts_left: Math.max(0, cfg.maxAttempts - rec.att),
+    refresh_left: Math.max(0, CAP_MAX_REFRESH - rec.ref),
+    expires_in: Math.max(0, Math.floor((rec.exp - Date.now()) / 1000)),
+    turnstile: cfg.turnstile ? String(cfg.__sitekey || "") : null,
+  };
+}
+async function capIssue(env, key, rec, mode) {
+  const c = capMakeChallenge(mode === "math" ? "math" : "grid");
+  const n = capRandomToken(12);
+  rec.ch = { n, m: c.pub.mode, ah: await sha256Hex(`ans|${n}|${c.answer}`), at: Date.now(), p: c.pub };
+  await capSave(env, key, rec);
+  return c.pub;
+}
+
+async function capAuth(request, env) {
+  let body = null;
+  try {
+    const raw = await readBoundedText(request, 16384);
+    body = raw ? JSON.parse(raw) : null;
+  } catch {}
+  if (!body || typeof body !== "object") return { err: J({ ok: false, state: "invalid", message: CAP_TEXT.invalid }, 400) };
+  const chat = String(body.c || "");
+  const token = String(body.t || "");
+  if (!/^-?\d{5,20}$/.test(chat) || !/^[A-Za-z0-9_-]{20,64}$/.test(token)) return { err: J({ ok: false, state: "invalid", message: CAP_TEXT.invalid }, 400) };
+  const user = await verifyInitData(env, String(body.initData || request.headers.get("X-Tg-InitData") || ""));
+  if (!user?.id) return { err: J({ ok: false, state: "auth", message: CAP_TEXT.invalid }, 401) };
+  const key = capKey(chat, String(user.id));
+  const rec = await capLoad(env, key);
+  if (!rec) {
+    // a different Telegram account opening someone else's link gets a clear note instead of a generic error
+    return { err: J({ ok: false, state: "invalid", message: CAP_TEXT.invalid }, 404) };
+  }
+  if (String(rec.uid) !== String(user.id)) return { err: J({ ok: false, state: "not_you", message: CAP_TEXT.notYou }, 403) };
+  if (!constantTimeEqual(await sha256Hex(`cap|${token}`), String(rec.th || ""))) return { err: J({ ok: false, state: "invalid", message: CAP_TEXT.invalid }, 403) };
+  const cfg = { ...(await captchaConfig(env)), __sitekey: env.TURNSTILE_SITEKEY || "" };
+  return { body, key, rec, cfg, user };
+}
+
+// a record whose time is up is finished here and now (and by the cron sweep for pages that were never opened)
+async function capExpire(env, key, rec, cfg) {
+  rec.st = "expired";
+  await capSave(env, key, rec);
+  await capNotify(env, rec, CAP_TEXT.expired);
+  if (cfg.failAction === "decline") await capDecline(env, rec);
+  await captchaLog(env, "expired", rec);
+  await capDrop(env, key);
+}
+async function capFinishPassed(env, key, rec) {
+  if (!rec.wl) {
+    rec.wl = 1;
+    await capSave(env, key, rec);
+    await capNotify(env, rec, CAP_TEXT.welcome(rec.title)); // while the DM window is still open (it closes on approval)
+  }
+  const r = await capApprove(env, rec);
+  if (r === "retry") {
+    rec.apt = Number(rec.apt || 0) + 1;
+    await capSave(env, key, rec);
+    return "retry";
+  }
+  await captchaLog(env, r === "ok" ? "passed" : "passed_gone", rec);
+  await capDrop(env, key);
+  return r;
+}
+function capDone(rec, extra = {}) {
+  const link = rec.un ? `https://t.me/${rec.un}` : "";
+  return J({ ok: true, state: "passed", message: CAP_TEXT.passed, link, ...extra });
+}
+
+async function handleCaptchaStart(request, env, refresh = false) {
+  const a = await capAuth(request, env);
+  if (a.err) return a.err;
+  const { key, rec, cfg, body } = a;
+  if (rec.st === "passed") {
+    const r = await capFinishPassed(env, key, rec);
+    return r === "retry" ? J({ ok: true, state: "passed_retry", message: CAP_TEXT.passedRetry }) : capDone(rec);
+  }
+  if (rec.st !== "pending") return J({ ok: false, state: rec.st, message: rec.st === "expired" ? CAP_TEXT.expired : CAP_TEXT.failed });
+  if (Date.now() > rec.exp) {
+    await capExpire(env, key, rec, cfg);
+    return J({ ok: false, state: "expired", message: CAP_TEXT.expired });
+  }
+  let pub;
+  if (refresh) {
+    if (rec.ref >= CAP_MAX_REFRESH) return J({ ...capPub(rec, cfg, rec.ch?.p || {}), ok: false, state: "challenge", message: CAP_TEXT.busy });
+    rec.ref++;
+    pub = await capIssue(env, key, rec, body.mode);
+  } else if (rec.ch && rec.ch.p && (!body.mode || body.mode === rec.ch.m)) {
+    pub = rec.ch.p; // reopening the page shows the same challenge (no free re-rolls by reloading)
+  } else {
+    pub = await capIssue(env, key, rec, body.mode);
+  }
+  return J(capPub(rec, cfg, pub));
+}
+
+async function capTurnstileOk(env, token, request) {
+  if (!token || String(token).length > 2048) return false;
+  try {
+    const form = new FormData();
+    form.append("secret", env.TURNSTILE_SECRET);
+    form.append("response", String(token));
+    const ip = request.headers.get("CF-Connecting-IP");
+    if (ip) form.append("remoteip", ip);
+    const r = await fetch("https://challenges.cloudflare.com/turnstile/v0/siteverify", { method: "POST", body: form });
+    const d = await r.json().catch(() => ({}));
+    return d && d.success === true;
+  } catch {
+    return false;
+  }
+}
+
+async function handleCaptchaVerify(request, env) {
+  const a = await capAuth(request, env);
+  if (a.err) return a.err;
+  const { key, rec, cfg, body } = a;
+  if (rec.st === "passed") {
+    const r = await capFinishPassed(env, key, rec);
+    return r === "retry" ? J({ ok: true, state: "passed_retry", message: CAP_TEXT.passedRetry }) : capDone(rec);
+  }
+  if (rec.st !== "pending") return J({ ok: false, state: rec.st, message: CAP_TEXT.failed });
+  if (Date.now() > rec.exp) {
+    await capExpire(env, key, rec, cfg);
+    return J({ ok: false, state: "expired", message: CAP_TEXT.expired });
+  }
+  const ch = rec.ch;
+  // the nonce must be the challenge on screen, and it is spent by this very call (no replays)
+  if (!ch || !constantTimeEqual(String(body.nonce || ""), String(ch.n || ""))) {
+    return J({ ...(ch ? capPub(rec, cfg, ch.p) : {}), ok: false, state: "stale", message: CAP_TEXT.busy }, 409);
+  }
+  if (cfg.turnstile && !(await capTurnstileOk(env, body.ts, request))) {
+    return J({ ...capPub(rec, cfg, ch.p), ok: false, state: "turnstile", message: CAP_TEXT.turnstile }, 400);
+  }
+  const tel = body.tel && typeof body.tel === "object" ? body.tel : {};
+  const elapsed = Date.now() - Number(ch.at || 0);
+  const answer = capCanonAnswer(ch.m, body.answer);
+  const right = !!answer && constantTimeEqual(await sha256Hex(`ans|${ch.n}|${answer}`), ch.ah);
+  const human = elapsed >= CAP_MIN_SOLVE_MS && tel.wd !== true && Number(tel.taps || 0) >= 1;
+  if (right && human) {
+    rec.st = "passed";
+    rec.ch = null;
+    await capSave(env, key, rec);
+    const r = await capFinishPassed(env, key, rec);
+    return r === "retry" ? J({ ok: true, state: "passed_retry", message: CAP_TEXT.passedRetry }) : capDone(rec);
+  }
+  rec.att++;
+  const reason = !right ? "wrong" : elapsed < CAP_MIN_SOLVE_MS ? "too_fast" : tel.wd === true ? "automation" : "no_interaction";
+  if (rec.att >= cfg.maxAttempts) {
+    rec.st = "failed";
+    rec.ch = null;
+    await capSave(env, key, rec);
+    await capNotify(env, rec, CAP_TEXT.failed);
+    if (cfg.failAction === "decline") await capDecline(env, rec);
+    await captchaLog(env, "failed", rec, reason);
+    await capDrop(env, key);
+    return J({ ok: false, state: "failed", message: CAP_TEXT.failed });
+  }
+  const pub = await capIssue(env, key, rec, ch.m);
+  return J({ ...capPub(rec, cfg, pub), ok: false, state: "retry", message: reason === "too_fast" ? CAP_TEXT.tooFast : CAP_TEXT.wrong });
+}
+
+function handleCaptchaPage(env) {
+  const ts = !!(env.TURNSTILE_SITEKEY && env.TURNSTILE_SECRET);
+  const scripts = `'unsafe-inline' https://telegram.org${ts ? " https://challenges.cloudflare.com" : ""}`;
+  return new Response(CAPTCHA_HTML, {
+    headers: {
+      "Content-Type": "text/html; charset=utf-8",
+      "Cache-Control": "no-store",
+      "Content-Security-Policy":
+        `default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src ${scripts}; connect-src 'self'; ` +
+        `${ts ? "frame-src https://challenges.cloudflare.com; " : ""}base-uri 'none'; form-action 'none'; frame-ancestors https://web.telegram.org https://telegram.org`,
+    },
+  });
+}
+
+// ---- 3) the cron sweep: expire pages that were never finished, retry approvals that hit a hiccup
+async function captchaSweep(env, force = false) {
+  if (!force && Date.now() - capSweepAt < 55_000) return { swept: 0 };
+  capSweepAt = Date.now();
+  let rows = [];
+  try {
+    rows = (await dbRequest(env, `casper_kv?key=like.${encodeURIComponent(CAP_KEY_PREFIX)}*&select=key,value&limit=${CAP_SWEEP_BATCH * 3}`, { method: "GET" })) || [];
+  } catch {
+    return { swept: 0 };
+  }
+  const cfg = await captchaConfig(env);
+  const now = Date.now();
+  let done = 0;
+  for (const row of rows) {
+    if (done >= CAP_SWEEP_BATCH) break;
+    let rec = null;
+    try {
+      rec = JSON.parse(row.value || "null");
+    } catch {}
+    if (!rec || !rec.chat) {
+      await capDrop(env, row.key);
+      continue;
+    }
+    if (rec.st === "pending" && now > Number(rec.exp || 0)) {
+      done++;
+      await capExpire(env, row.key, rec, cfg);
+    } else if (rec.st === "passed") {
+      done++;
+      if (Number(rec.apt || 0) >= CAP_APPROVE_TRIES) {
+        await captchaLog(env, "approve_failed", rec);
+        await capDrop(env, row.key);
+      } else await capFinishPassed(env, row.key, rec);
+    } else if (rec.st !== "pending" && now > Number(rec.exp || 0) + 3600_000) {
+      await capDrop(env, row.key);
+    }
+  }
+  return { swept: done };
+}
+
+// ---- 4) admin: «/captcha» in the bot (status, on/off, a join-request link for a channel)
+async function captchaWebhookAllows(env) {
+  const info = await capTg(env, "getWebhookInfo", {});
+  if (!info.ok) return null;
+  const list = Array.isArray(info.result?.allowed_updates) ? info.result.allowed_updates : [];
+  return !list.length || list.includes("chat_join_request");
+}
+async function handleCaptchaHealth(env) {
+  const cfg = await captchaConfig(env).catch(() => null);
+  const allows = await captchaWebhookAllows(env).catch(() => null);
+  return J({
+    ok: true,
+    enabled: !!cfg?.enabled,
+    channels: cfg?.channels?.length || 0,
+    fail_action: cfg?.failAction || "decline",
+    webhook_join_requests: allows,
+    bot_allowed_updates_has_join: BOT_ALLOWED_UPDATES.includes("chat_join_request"),
+    turnstile: !!cfg?.turnstile,
+  });
+}
+
+async function captchaCreateLink(env, chatRef) {
+  const ref = String(chatRef || "").trim();
+  if (!/^-?\d{5,20}$/.test(ref) && !/^@[A-Za-z0-9_]{4,64}$/.test(ref)) return { ok: false, error: "bad_chat" };
+  const res = await capTg(env, "createChatInviteLink", { chat_id: ref, name: "کاسپیر ✅", creates_join_request: true });
+  if (!res.ok) return { ok: false, error: String(res.desc || res.code || "failed").slice(0, 160) };
+  const link = res.result?.invite_link || "";
+  if (link) await kvSet(env, `captcha_link:${ref}`, link).catch(() => {});
+  return { ok: true, link };
+}
+
+async function handleCaptchaCommand(message, env, text) {
+  if (!isAdminUser(env, message.from.id)) return sendMessage(env, message.chat.id, "⛔️ این دستور فقط برای مدیرهاست.");
+  const arg = text.replace(/^\/captcha(?:@\w+)?\s*/i, "").trim();
+  if (/^(on|off)$/i.test(arg)) {
+    await kvSet(env, "captcha_enabled", /^on$/i.test(arg) ? "1" : "0");
+    capCfgCache = null;
+    return sendMessage(env, message.chat.id, /^on$/i.test(arg) ? "✅ کپچای عضویت روشن شد." : "⏸️ کپچای عضویت خاموش شد.");
+  }
+  const lm = arg.match(/^link\s+(\S+)$/i);
+  if (lm) {
+    const r = await captchaCreateLink(env, lm[1]);
+    if (!r.ok) {
+      return sendMessage(env, message.chat.id, `😕 نشد لینک بسازم. مطمئن شو ربات تو کانال مدیره و اجازه‌ی «دعوت کاربران» داره.\n(${r.error})`);
+    }
+    return sendMessage(env, message.chat.id, `🔗 لینک عضویت با کپچا آماده‌ست؛ همین رو همه‌جا تبلیغ کن:\n${r.link}`);
+  }
+  const cfg = await captchaConfig(env, true);
+  const [st, allows] = await Promise.all([captchaStats(env), captchaWebhookAllows(env).catch(() => null)]);
+  const n = (o, k) => fa(Number(o?.[k] || 0));
+  const lines = [
+    `🛡️ کپچای عضویت: ${cfg.enabled ? "روشن ✅" : "خاموش ⏸️"}`,
+    `کانال‌ها: ${cfg.channels.length ? cfg.channels.join("، ") : "همه‌ی کانال‌هایی که ربات توشون مدیره"}`,
+    `رد خودکار بعد از شکست یا تموم شدن وقت: ${cfg.failAction === "decline" ? "بله" : "نه (دستی)"}`,
+    `دریافت درخواست‌های عضویت: ${allows === null ? "نامعلوم" : allows ? "فعاله ✅" : "هنوز فعال نشده ⚠️"}`,
+    "",
+    `امروز — ارسال: ${n(st.today, "sent")} · قبول: ${n(st.today, "passed")} · رد: ${n(st.today, "failed")} · وقت تموم‌شده: ${n(st.today, "expired")}`,
+    `هفت روز — ارسال: ${n(st.week, "sent")} · قبول: ${n(st.week, "passed")} · رد: ${n(st.week, "failed")} · وقت تموم‌شده: ${n(st.week, "expired")}`,
+    "",
+    "دستورها: «/captcha on» · «/captcha off» · «/captcha link @کانال»",
+  ];
+  return sendMessage(env, message.chat.id, lines.join("\n"));
+}
 
 // ============================================================================
 // Security guard (generated into 2_bot_worker/index.js by build.py)
@@ -11716,6 +12331,201 @@ function load(check, onFailBtn) {
 load(false);
 var startHero = function () { setTimeout(hero, 40); };
 if (typeof requestAnimationFrame === "function") requestAnimationFrame(startHero); else startHero();
+})();
+</script>
+</body>
+</html>
+`;
+
+const CAPTCHA_HTML = String.raw`<!doctype html>
+<html lang="fa" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="robots" content="noindex">
+<title>کاسپیر · من ربات نیستم</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+:root{--bg:var(--tg-theme-bg-color,#f6f4ff);--fg:var(--tg-theme-text-color,#1d1b2c);--muted:var(--tg-theme-hint-color,#6d6a80);--card:var(--tg-theme-secondary-bg-color,#ffffff);--accent:var(--tg-theme-button-color,#6c4cf5);--accent-fg:var(--tg-theme-button-text-color,#ffffff);--ok:#1f9d63;--bad:#d94b4b}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--bg);color:var(--fg);font-family:Vazirmatn,"Segoe UI",Tahoma,system-ui,sans-serif;-webkit-text-size-adjust:100%}
+main{max-width:440px;margin:0 auto;padding:20px 16px calc(24px + env(safe-area-inset-bottom))}
+h1{font-size:1.25rem;margin:4px 0 6px;text-align:center}
+.sub{color:var(--muted);text-align:center;margin:0 0 16px;font-size:.95rem;line-height:1.7}
+.card{background:var(--card);border-radius:18px;padding:16px;box-shadow:0 6px 24px rgba(40,20,120,.08)}
+.prompt{font-weight:700;font-size:1.05rem;text-align:center;margin:0 0 14px;line-height:1.8}
+.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}
+.cell{aspect-ratio:1/1;border:2px solid transparent;border-radius:16px;background:var(--bg);font-size:2.4rem;display:flex;align-items:center;justify-content:center;cursor:pointer;transition:transform .08s,border-color .15s;min-height:72px;color:inherit;font-family:inherit}
+.cell:active{transform:scale(.95)}
+.cell[aria-pressed="true"]{border-color:var(--accent);background:color-mix(in srgb,var(--accent) 14%,var(--bg))}
+.cell:focus-visible,.btn:focus-visible,.link:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+.choices{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}
+.choices .cell{aspect-ratio:auto;min-height:64px;font-size:1.6rem;font-weight:700}
+.btn{display:block;width:100%;border:0;border-radius:14px;padding:15px;font-size:1.05rem;font-weight:700;background:var(--accent);color:var(--accent-fg);margin-top:16px;cursor:pointer;font-family:inherit}
+.btn[disabled]{opacity:.5}
+.btn.ghost{background:transparent;color:var(--accent);border:2px solid var(--accent)}
+.row{display:flex;justify-content:space-between;gap:8px;margin-top:12px;flex-wrap:wrap}
+.link{background:none;border:0;color:var(--accent);font-size:.92rem;padding:8px 4px;cursor:pointer;font-family:inherit;text-decoration:underline}
+.meta{display:flex;justify-content:space-between;color:var(--muted);font-size:.85rem;margin-bottom:12px}
+.msg{min-height:1.6em;text-align:center;margin-top:12px;font-weight:600;line-height:1.7}
+.msg.bad{color:var(--bad)}.msg.ok{color:var(--ok)}
+.big{font-size:3.6rem;text-align:center;margin:8px 0}
+#ts{display:flex;justify-content:center;margin-top:14px}
+.hide{display:none}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
+@media (prefers-reduced-motion:reduce){.cell{transition:none}}
+</style>
+</head>
+<body>
+<main>
+  <h1>🛡️ من ربات نیستم</h1>
+  <p class="sub" id="sub">یه بازی کوچیک تا مطمئن شیم آدمی، نه ربات. بعدش مستقیم عضو کانال کاسپیر می‌شی.</p>
+  <section class="card" id="card" aria-live="polite">
+    <p class="prompt" id="loading">یه لحظه صبر کن…</p>
+  </section>
+  <div class="msg" id="msg" role="status" aria-live="assertive"></div>
+</main>
+<script>
+(function(){
+  "use strict";
+  var tg = window.Telegram && window.Telegram.WebApp ? window.Telegram.WebApp : null;
+  try { if (tg) { tg.ready(); tg.expand(); } } catch (e) {}
+  var qs = new URLSearchParams(location.search);
+  var C = qs.get("c") || "", T = qs.get("t") || "";
+  var initData = (tg && tg.initData) || "";
+  if (!initData) { try { initData = new URLSearchParams(location.hash.slice(1)).get("tgWebAppData") || ""; } catch (e) {} }
+  var card = document.getElementById("card"), msgEl = document.getElementById("msg");
+  var state = { ch: null, sel: [], pick: null, taps: 0, ts: "", tsWidget: false, expAt: 0, busy: false, mode: "grid" };
+  var timer = null;
+  function fa(n) { return Number(n).toLocaleString("fa-IR"); }
+  function el(tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; }
+  function say(t, kind) { msgEl.textContent = t || ""; msgEl.className = "msg" + (kind ? " " + kind : ""); }
+  function haptic(kind) { try { if (tg && tg.HapticFeedback) tg.HapticFeedback.notificationOccurred(kind); } catch (e) {} }
+  document.addEventListener("pointerdown", function (e) { if (e.isTrusted) state.taps++; }, true);
+  document.addEventListener("keydown", function (e) { if (e.isTrusted && (e.key === "Enter" || e.key === " ")) state.taps++; }, true);
+
+  function post(path, extra) {
+    var body = { c: C, t: T, initData: initData };
+    for (var k in extra) body[k] = extra[k];
+    return fetch(path, { method: "POST", headers: { "Content-Type": "application/json", "X-Tg-InitData": initData }, body: JSON.stringify(body) })
+      .then(function (r) { return r.json().catch(function () { return { ok: false, message: "الان نشد؛ چند ثانیه بعد دوباره امتحان کن." }; }); })
+      .catch(function () { return { ok: false, state: "net", message: "اینترنتت قطع و وصل شد؛ دوباره امتحان کن." }; });
+  }
+
+  function tick() {
+    if (!state.expAt) return;
+    var left = Math.max(0, Math.round((state.expAt - Date.now()) / 1000));
+    var t = document.getElementById("left");
+    if (t) t.textContent = "⏳ " + fa(Math.floor(left / 60)) + ":" + (left % 60 < 10 ? "۰" : "") + fa(left % 60);
+    if (left <= 0) { clearInterval(timer); timer = null; final("⏰", "وقت تموم شد. دوباره از لینک کانال درخواست عضویت بده تا یه فرصت تازه داشته باشی.", null); }
+  }
+
+  function loadTurnstile(sitekey) {
+    if (!sitekey || state.tsWidget) return;
+    state.tsWidget = true;
+    if (window.turnstile && window.casperTs) { window.casperTs(); return; }
+    window.casperTs = function () {
+      try { window.turnstile.render("#ts", { sitekey: sitekey, language: "fa", callback: function (tok) { state.ts = tok; }, "expired-callback": function () { state.ts = ""; } }); } catch (e) {}
+    };
+    var s = document.createElement("script");
+    s.src = "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit&onload=casperTs";
+    s.async = true; document.head.appendChild(s);
+  }
+
+  function render(d) {
+    state.ch = d.challenge; state.sel = []; state.pick = null; state.mode = d.challenge.mode;
+    state.expAt = Date.now() + (d.expires_in || 0) * 1000;
+    card.innerHTML = "";
+    var meta = el("div", "meta");
+    meta.appendChild(el("span", "", "فرصت باقی‌مونده: " + fa(d.attempts_left)));
+    var lt = el("span", ""); lt.id = "left"; meta.appendChild(lt);
+    card.appendChild(meta);
+    var p = el("p", "prompt", d.challenge.prompt); p.id = "q"; card.appendChild(p);
+    if (d.challenge.mode === "grid") {
+      var g = el("div", "grid"); g.setAttribute("role", "group"); g.setAttribute("aria-labelledby", "q");
+      d.challenge.items.forEach(function (it, i) {
+        var b = el("button", "cell", it.e); b.type = "button"; b.setAttribute("aria-pressed", "false"); b.setAttribute("aria-label", it.n);
+        b.onclick = function () {
+          var at = state.sel.indexOf(i);
+          if (at >= 0) state.sel.splice(at, 1); else state.sel.push(i);
+          b.setAttribute("aria-pressed", at >= 0 ? "false" : "true");
+          sub.disabled = !state.sel.length;
+        };
+        g.appendChild(b);
+      });
+      card.appendChild(g);
+    } else {
+      var cs = el("div", "choices"); cs.setAttribute("role", "radiogroup"); cs.setAttribute("aria-labelledby", "q");
+      d.challenge.choices.forEach(function (it) {
+        var b = el("button", "cell", it.label); b.type = "button"; b.setAttribute("role", "radio"); b.setAttribute("aria-checked", "false"); b.setAttribute("aria-pressed", "false");
+        b.onclick = function () {
+          state.pick = it.n;
+          Array.prototype.forEach.call(cs.children, function (x) { x.setAttribute("aria-checked", "false"); x.setAttribute("aria-pressed", "false"); });
+          b.setAttribute("aria-checked", "true"); b.setAttribute("aria-pressed", "true");
+          sub.disabled = false;
+        };
+        cs.appendChild(b);
+      });
+      card.appendChild(cs);
+    }
+    var tsBox = el("div", ""); tsBox.id = "ts"; card.appendChild(tsBox);
+    if (d.turnstile) { state.tsWidget = false; loadTurnstile(d.turnstile); }
+    var sub = el("button", "btn", "تأیید"); sub.type = "button"; sub.disabled = true; sub.onclick = verify; card.appendChild(sub);
+    var row = el("div", "row");
+    if (d.refresh_left > 0) {
+      var rf = el("button", "link", "🔄 یه چالش دیگه"); rf.type = "button"; rf.onclick = function () { again(state.mode); }; row.appendChild(rf);
+    }
+    var sw = el("button", "link", state.mode === "grid" ? "🔢 به‌جاش یه سؤال عددی بده" : "🖼️ برگرد به تصویرها"); sw.type = "button";
+    sw.onclick = function () { again(state.mode === "grid" ? "math" : "grid"); };
+    row.appendChild(sw);
+    card.appendChild(row);
+    if (!timer) timer = setInterval(tick, 1000);
+    tick();
+  }
+
+  function final(icon, text, link) {
+    if (timer) { clearInterval(timer); timer = null; }
+    card.innerHTML = "";
+    card.appendChild(el("div", "big", icon));
+    card.appendChild(el("p", "prompt", text));
+    if (link) {
+      var go = el("button", "btn", "رفتن به کانال"); go.type = "button";
+      go.onclick = function () { try { if (tg) { tg.openTelegramLink(link); tg.close(); return; } } catch (e) {} location.href = link; };
+      card.appendChild(go);
+    }
+    var cl = el("button", "btn ghost", "بستن"); cl.type = "button"; cl.onclick = function () { try { if (tg) tg.close(); } catch (e) {} };
+    card.appendChild(cl);
+    say("");
+  }
+
+  function handle(d) {
+    state.busy = false;
+    if (d && (d.state === "passed")) { haptic("success"); final("🎉", d.message || "تأیید شدی!", d.link || null); return; }
+    if (d && d.state === "passed_retry") { say(d.message, "ok"); setTimeout(function () { post("/api/captcha/verify", { nonce: "" }).then(handle); }, 3000); return; }
+    if (d && d.challenge) { render(d); if (d.message) { say(d.message, d.ok ? "" : "bad"); haptic("error"); } else say(""); return; }
+    haptic("error");
+    if (d && (d.state === "failed" || d.state === "expired" || d.state === "invalid" || d.state === "not_you" || d.state === "auth")) {
+      final(d.state === "expired" ? "⏰" : "😕", d.message || "این لینک دیگه معتبر نیست.", null); return;
+    }
+    say((d && d.message) || "الان نشد؛ چند ثانیه بعد دوباره امتحان کن.", "bad");
+  }
+
+  function verify() {
+    if (state.busy || !state.ch) return;
+    if (document.getElementById("ts") && state.tsWidget && !state.ts) { say("اول تیک بررسی امنیتی رو بزن، بعد «تأیید».", "bad"); return; }
+    state.busy = true; say("در حال بررسی…");
+    var answer = state.mode === "grid" ? state.sel.slice() : state.pick;
+    post("/api/captcha/verify", { nonce: state.ch.nonce, answer: answer, ts: state.ts, tel: { taps: state.taps, wd: navigator.webdriver === true, touch: ("ontouchstart" in window) } })
+      .then(function (d) { state.ts = ""; try { if (window.turnstile) window.turnstile.reset("#ts"); } catch (e) {} handle(d); });
+  }
+  function again(mode) {
+    if (state.busy) return; state.busy = true; say("");
+    post("/api/captcha/refresh", { mode: mode }).then(handle);
+  }
+
+  if (!C || !T) { final("😕", "این لینک کامل نیست. دوباره از لینک کانال درخواست عضویت بده.", null); return; }
+  if (!initData) { final("📱", "این صفحه رو فقط از داخل تلگرام و با دکمه‌ی «من ربات نیستم ✅» باز کن.", null); return; }
+  post("/api/captcha/start", {}).then(handle);
 })();
 </script>
 </body>

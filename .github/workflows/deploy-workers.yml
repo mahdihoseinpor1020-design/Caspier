@@ -16,6 +16,9 @@ jobs:
   build-and-deploy:
     name: Build & Deploy Bot + Mini App + Admin Workers
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read   # maintenance OFF looks for a newer queued deploy (back-to-back merges keep the update page on)
 
     steps:
       - name: Checkout repository
@@ -46,6 +49,7 @@ jobs:
           node --test cloudflare_workers/_work/infra.test.mjs
           node --test cloudflare_workers/_work/curriculum_bot.test.mjs
           node --test cloudflare_workers/_work/maintenance.test.mjs
+          node --test cloudflare_workers/_work/captcha.test.mjs
           # free plan: keep each Worker far below the 3 MB (gzip) script limit
           for f in cloudflare_workers/2_bot_worker/index.js cloudflare_workers/3_admin_worker/admin.js; do
             sz=$(gzip -c "$f" | wc -c); echo "$f gzip=$sz"; test "$sz" -lt 1500000
@@ -65,6 +69,8 @@ jobs:
           bash cloudflare_workers/_work/coach_sql_check.sh
           # the infrastructure SQL (usage meter, client errors, admin stats): applied twice, behaviour + grants
           bash cloudflare_workers/_work/infra_sql_check.sh
+          # the optional join captcha log: refuses without casper_kv, applies twice, RLS deny
+          bash cloudflare_workers/_work/captcha_sql_check.sh
           # backup → restore round trip (pg_dump + REST modes), encryption, refusal of a wrong passphrase / tampered file
           bash ops/backup/selftest.sh
           # the deployable site: dist/ (app served only to sessions with access, gate page, _worker.js)
@@ -310,7 +316,7 @@ jobs:
           ENGINEER_TOKEN: ${{ secrets.ENGINEER_TOKEN }}
           BOT_URL: ${{ secrets.CASPER_WORKER_URL }}
         run: |
-          export APP_URL="${PLATFORM_APP_URL:-}"
+          export APP_URL="${PLATFORM_APP_URL:-}" MAINT_SKIP_IF_NEWER=1 GITHUB_TOKEN="${{ github.token }}"
           bash ops/maintenance.sh off deploy
           bash ops/maintenance.sh status
 
@@ -413,6 +419,6 @@ jobs:
           ENGINEER_TOKEN: ${{ secrets.ENGINEER_TOKEN }}
           BOT_URL: ${{ secrets.CASPER_WORKER_URL }}
         run: |
-          export APP_URL="${PLATFORM_APP_URL:-}"
+          export APP_URL="${PLATFORM_APP_URL:-}" MAINT_SKIP_IF_NEWER=1 GITHUB_TOKEN="${{ github.token }}"
           bash ops/maintenance.sh off deploy
           bash ops/maintenance.sh status

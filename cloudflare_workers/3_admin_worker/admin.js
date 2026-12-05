@@ -196,6 +196,9 @@ async function handleRequest(request, env, ctx) {
     if (method === "POST" && path === "/api/bot/commands") return await apiBotCommands(env, admin);
     if (method === "POST" && path === "/api/bot/texts") return await apiBotTexts(env, admin);
     if (method === "POST" && path === "/api/bot/test-channel") return await admAudited(env, ctx, admin, "bot_test_channel", null, apiBotTestChannel(env));
+    if (method === "GET" && path === "/api/captcha") return await apiCaptchaGet(env);
+    if (method === "POST" && path === "/api/captcha") return await apiCaptchaSave(request, env, admin);
+    if (method === "POST" && path === "/api/captcha/link") return await admAudited(env, ctx, admin, "captcha_link", null, apiCaptchaLink(request, env));
     if (method === "GET" && path === "/api/audit") return await apiAudit(env);
     if (method === "GET" && path === "/api/maintenance") return await apiMaintenanceGet(env);
     if (method === "POST" && path === "/api/maintenance") return await admAudited(env, ctx, admin, "maintenance_toggle", null, apiMaintenanceSet(request, env, admin));
@@ -2402,6 +2405,84 @@ async function apiSettingsSave(request, env, admin) {
   return J({ ok: true });
 }
 
+// ============================================================================
+// Join captcha settings + counts (the flow itself lives in the bot: _work/captcha.js)
+// ============================================================================
+const CAPTCHA_KEYS = ["captcha_enabled", "captcha_channel_ids", "captcha_fail_action", "captcha_when_off"];
+function captchaTehranDay(ms) {
+  return new Date(ms + 3.5 * 3600_000).toISOString().slice(0, 10);
+}
+function captchaCleanChannels(raw) {
+  return String(raw || "")
+    .split(/[\s,،]+/)
+    .map((x) => x.trim())
+    .filter(Boolean)
+    .map((x) => (/^-?\d{5,20}$/.test(x) ? x : normalizeChannelRef(x)))
+    .filter((x) => /^-?\d{5,20}$/.test(x) || /^@[A-Za-z0-9_]{4,64}$/.test(x));
+}
+async function apiCaptchaGet(env) {
+  const now = Date.now();
+  const days = Array.from({ length: 7 }, (_, i) => `captcha_stats:${captchaTehranDay(now - i * 86400_000)}`);
+  const kv = await kvGetMany(env, [...CAPTCHA_KEYS, "required_channel", ...days]).catch(() => ({}));
+  const pick = (k, e) => (kv[k] !== undefined && kv[k] !== null && String(kv[k]).trim() !== "" ? String(kv[k]).trim() : String(env[e] ?? "").trim());
+  const week = {};
+  let today = {};
+  days.forEach((k, i) => {
+    let o = {};
+    try {
+      o = JSON.parse(kv[k] || "{}") || {};
+    } catch {}
+    if (i === 0) today = o;
+    for (const [n, v] of Object.entries(o)) week[n] = Number(week[n] || 0) + Number(v || 0);
+  });
+  const channels = captchaCleanChannels(pick("captcha_channel_ids", "CAPTCHA_CHANNEL_IDS"));
+  const linkKeys = (channels.length ? channels : [channelHandle(env, kv.required_channel)]).map((c) => `captcha_link:${c}`);
+  const links = await kvGetMany(env, linkKeys).catch(() => ({}));
+  return J({
+    enabled: !/^(0|off|false|no)$/i.test(pick("captcha_enabled", "CAPTCHA_ENABLED")),
+    channel_ids: channels,
+    fail_action: pick("captcha_fail_action", "CAPTCHA_FAIL_ACTION") === "keep" ? "keep" : "decline",
+    when_off: pick("captcha_when_off", "CAPTCHA_WHEN_OFF") === "manual" ? "manual" : "approve",
+    required_channel: channelHandle(env, kv.required_channel),
+    turnstile: !!(env.TURNSTILE_SITEKEY && env.TURNSTILE_SECRET),
+    links: Object.entries(links).map(([k, v]) => ({ channel: k.slice("captcha_link:".length), link: v })),
+    stats: { today, week },
+  });
+}
+async function apiCaptchaSave(request, env, admin) {
+  const parsed = await readJsonBounded(request, 8192);
+  if (!parsed.ok) return jsonErr(parsed.error, parsed.status);
+  const b = parsed.data || {};
+  const out = {};
+  if (b.enabled !== undefined) out.captcha_enabled = b.enabled ? "1" : "0";
+  if (b.channel_ids !== undefined) {
+    const raw = Array.isArray(b.channel_ids) ? b.channel_ids.join(",") : String(b.channel_ids || "");
+    const list = captchaCleanChannels(raw);
+    if (raw.trim() && !list.length) return jsonErr("شناسه‌ی کانال معتبر نیست (مثلاً @CaspierChannel یا شناسه‌ی عددی).", 400);
+    out.captcha_channel_ids = list.join(",");
+  }
+  if (b.fail_action !== undefined) out.captcha_fail_action = b.fail_action === "keep" ? "keep" : "decline";
+  if (b.when_off !== undefined) out.captcha_when_off = b.when_off === "manual" ? "manual" : "approve";
+  for (const [k, v] of Object.entries(out)) await kvSet(env, k, v);
+  await writeAudit(env, admin.label, "save_captcha", null, out).catch(() => {});
+  return J({ ok: true });
+}
+async function apiCaptchaLink(request, env) {
+  const parsed = await readJsonBounded(request, 4096);
+  if (!parsed.ok) return jsonErr(parsed.error, parsed.status);
+  const kv = await kvGetMany(env, ["required_channel"]).catch(() => ({}));
+  const raw = String(parsed.data?.channel || "").trim();
+  const ref = raw ? captchaCleanChannels(raw)[0] : channelHandle(env, kv.required_channel);
+  if (!ref) return jsonErr("شناسه‌ی کانال معتبر نیست.", 400);
+  const res = await telegramRaw(env, "createChatInviteLink", { chat_id: ref, name: "کاسپیر ✅", creates_join_request: true });
+  if (!res.ok) {
+    return jsonErr(`نشد لینک بسازم؛ ربات باید تو کانال ${ref} مدیر باشه و اجازه‌ی «دعوت کاربران» داشته باشه. (${res.desc || res.code})`, 400);
+  }
+  const link = res.result?.invite_link || "";
+  if (link) await kvSet(env, `captcha_link:${ref}`, link);
+  return J({ ok: true, channel: ref, link });
+}
+
 async function apiBotTestChannel(env) {
   const kv = await kvGetMany(env, ["required_channel", "admin_chat"]).catch(() => ({}));
   const ch = channelHandle(env, kv.required_channel);
@@ -3479,6 +3560,18 @@ details{margin:8px 0}summary{cursor:pointer;color:var(--mu)}
  </div>
 
  <div class="card">
+  <h2>کپچای عضویت کانال «من ربات نیستم ✅»</h2>
+  <p class="mu" style="margin:0 0 10px">وقتی کسی با لینک «درخواست عضویت» می‌خواد عضو کانال بشه، ربات براش یه مینی‌اپ کوچیک می‌فرسته. اگه نشون بده ربات نیست، درخواستش خودکار تأیید می‌شه. ربات باید تو کانال مدیر باشه و اجازه‌ی «دعوت کاربران» داشته باشه.</p>
+  <div class="row" style="margin-bottom:8px"><label style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="cpen"> کپچا روشن باشه</label>
+   <select id="cpfa"><option value="decline">شکست یا تموم شدن وقت: رد خودکار</option><option value="keep">شکست یا تموم شدن وقت: بمونه برای تصمیم دستی</option></select>
+   <select id="cpwo"><option value="approve">وقتی کپچا خاموشه: تأیید خودکار</option><option value="manual">وقتی کپچا خاموشه: تأیید دستی</option></select></div>
+  <div class="row"><input id="cpch" class="mono" dir="ltr" placeholder="@CaspierChannel" style="flex:1 1 220px"><button id="cps" class="p">ذخیره</button><button id="cpl">ساخت لینک عضویت با کپچا</button></div>
+  <p class="mu" style="margin:6px 0 0">خالی بذاری یعنی همه‌ی کانال‌هایی که ربات توشون مدیره.</p>
+  <p class="mu" id="cpm" style="margin:8px 0 0"></p>
+  <div class="mu" id="cpst" style="margin-top:6px"></div>
+ </div>
+
+ <div class="card">
   <h2>اپلیکیشن اندروید <span class="badge needs_evidence">به‌زودی</span></h2>
   <p class="mu" style="margin:0 0 10px">اپلیکیشن هنوز آماده نیست؛ به‌زودی. دکمه‌ها و دستور دریافت اپ در ربات و مینی‌اپ فعلاً خاموش است و به کاربر پیام «اپلیکیشن هنوز آماده نیست؛ به‌زودی.» نشان داده می‌شود.</p>
   <div class="row" style="margin-bottom:8px"><input id="ghrepo" class="mono" dir="ltr" placeholder="owner/repo" style="flex:1 1 200px" disabled><button id="ghfill" disabled>به‌زودی</button></div>
@@ -4217,6 +4310,7 @@ function mtSave(on){
 $("#mt-on").onclick=function(){mtSave(true)};
 $("#mt-off").onclick=function(){mtSave(false)};
 function settings(){
+ captchaPanel();
  mtLoad();
  api("/api/settings").then(function(d){
   var s=$("#bs");s.textContent="";function L2(t){s.appendChild(el("div","",t))}
@@ -4228,6 +4322,18 @@ function settings(){
   $("#ac").value=d.admin_chat||"";$("#appu").value=d.app_download_url||"";$("#rch").value=d.required_channel||"@CaspierChannel";if(d.github_repo)$("#ghrepo").value=d.github_repo;
  }).catch(fail);
 }
+function captchaPanel(){
+ api("/api/captcha").then(function(d){
+  $("#cpen").checked=!!d.enabled;$("#cpfa").value=d.fail_action||"decline";$("#cpwo").value=d.when_off||"approve";$("#cpch").value=(d.channel_ids||[]).join(", ");
+  var t=d.stats&&d.stats.today||{},w=d.stats&&d.stats.week||{},n=function(o,k){return fa(Number(o[k]||0))};
+  var s=$("#cpst");s.textContent="";
+  s.appendChild(el("div","","امروز — ارسال: "+n(t,"sent")+" · قبول: "+n(t,"passed")+" · رد: "+n(t,"failed")+" · وقت تموم‌شده: "+n(t,"expired")));
+  s.appendChild(el("div","","هفت روز اخیر — ارسال: "+n(w,"sent")+" · قبول: "+n(w,"passed")+" · رد: "+n(w,"failed")+" · وقت تموم‌شده: "+n(w,"expired")));
+  (d.links||[]).forEach(function(x){if(x.link)s.appendChild(el("div","mono","🔗 "+x.channel+" → "+x.link))});
+ }).catch(function(){});
+}
+$("#cps").onclick=function(){api("/api/captcha",{json:{enabled:$("#cpen").checked,fail_action:$("#cpfa").value,when_off:$("#cpwo").value,channel_ids:$("#cpch").value.trim()}}).then(function(){toast("تنظیمات کپچا ذخیره شد ✓");captchaPanel()}).catch(fail)};
+$("#cpl").onclick=function(){var b=this,m=$("#cpm");b.disabled=true;m.textContent="در حال ساخت لینک…";api("/api/captcha/link",{json:{channel:($("#cpch").value.split(/[\s,،]+/)[0]||"").trim()}}).then(function(d){m.textContent="لینک آماده‌ست؛ همین رو همه‌جا تبلیغ کن: "+d.link;m.style.color="var(--ok)";captchaPanel()}).catch(function(e){m.textContent=e.message||"نشد لینک بسازم";m.style.color="var(--bad)"}).then(function(){b.disabled=false})};
 function act(path,body,ok){return api(path,{json:body||{}}).then(function(d){toast(typeof ok==="function"?ok(d):(ok||"انجام شد ✓"));settings();return d}).catch(fail)}
 $("#b1").onclick=function(){act("/api/bot/polling",{},function(d){return d.synced?"بدون وب‌هوک فعال و همگام شد ("+fa(d.processed)+" پیام بررسی شد) ✓":"حالت بدون وب‌هوک فعال شد ✓"})};
 $("#b2").onclick=function(){
