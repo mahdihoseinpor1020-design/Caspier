@@ -74,6 +74,8 @@ function learnState(raw) {
       since: r.provenance && typeof r.provenance.since === 'string' ? r.provenance.since : null },
     exams: { count: learnNum(r.exams && r.exams.count, 0, 1e6, 0) | 0, lastPct: r.exams && Number.isFinite(r.exams.lastPct) ? r.exams.lastPct : null },
     adaptive: null,
+    /* grade / stream / goal («پروندهٔ من», parts/58-profile.mjs): whitelisted keys only, normalised again by lmProfile where it is read */
+    personal: learnObj(r.personal) ? ((j) => (j.length <= 12000 ? JSON.parse(j) : null))(JSON.stringify(r.personal, ['grade', 'stream', 'target', 'examDateISO', 'examDateAuto', 'prefs', 'style', 'pace', 'onboardedAt', 'skippedAt', 'nudgedAt', 'memo', 'id', 'kind', 'text', 'source', 'at'])) : null,
   };
 }
 function learnSchedule(h, correct, conf, now) {

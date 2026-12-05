@@ -361,3 +361,68 @@ test('E11 premium page: status, the 6 medals with the same informal hints as the
   assert.deepEqual(errors, []);
   await ctx.close(); await p.close();
 });
+
+test('E12 grade/stream onboarding: first open asks پایه + رشته with big buttons, then هدف; saved on the server; «بعداً» skips', { skip, timeout: 40000 }, async () => {
+  const p = await startFakePlatform({ user: 'approved', profile: null });
+  const { ctx, page, errors } = await open(p, { tg: true });
+  await page.waitForSelector('.sp-onb .sp-choice', { timeout: 10000 });
+  await screenChecks(page, 'onboarding step 1');
+  await shot(page, '19-profile-onboarding');
+  assert.equal(await page.locator('.sp-onb .sp-primary').isDisabled(), true, 'needs grade and stream');
+  await page.locator('.sp-onb .sp-choice', { hasText: 'یازدهم' }).click();
+  await page.locator('.sp-onb .sp-choice', { hasText: 'ریاضی' }).click();
+  const box = await page.locator('.sp-onb .sp-choice').first().boundingBox();
+  assert.ok(box.height >= 44, 'big touch targets');
+  await page.locator('.sp-onb .sp-primary').click();
+  await page.waitForSelector('.sp-onb h2:has-text("هدف")', { timeout: 5000 });
+  await page.locator('.sp-onb').getByRole('button', { name: 'امتحان نهایی', exact: true }).click();
+  await until(page, () => /۱۴|۱۴۰|تقریبی|آزمونت/.test(document.querySelector('.sp-onb') ? document.querySelector('.sp-onb').innerText : ''), 5000);
+  await screenChecks(page, 'onboarding step 2');
+  await page.locator('.sp-onb .sp-primary').click();
+  await until(page, () => !document.querySelector('.sp-onb'), 5000);
+  assert.equal(p.state.profile.grade, 11);
+  assert.equal(p.state.profile.stream, 'riazi');
+  assert.equal(p.state.profile.target, 'final');
+  assert.deepEqual(errors, []);
+  await ctx.close(); await p.close();
+  /* «بعداً»: closes, the home card nudges */
+  const q = await startFakePlatform({ user: 'approved', profile: null });
+  const o2 = await open(q, { tg: true });
+  await o2.page.waitForSelector('.sp-onb .sp-link', { timeout: 10000 });
+  await o2.page.locator('.sp-onb .sp-link').click();
+  await until(o2.page, () => !document.querySelector('.sp-onb'), 5000);
+  assert.ok(q.state.profile.skippedAt);
+  await o2.page.waitForSelector('.sp-home:not([hidden])', { timeout: 5000 });
+  await screenChecks(o2.page, 'home nudge');
+  assert.deepEqual(o2.errors, []);
+  await o2.ctx.close(); await q.close();
+});
+
+test('E13 «پروندهٔ من»: profile card shows grade/stream, stats, preferences; memory add → edit → delete on the server', { skip, timeout: 40000 }, async () => {
+  const p = await startFakePlatform({ user: 'approved' });
+  const { ctx, page, errors } = await open(p, { tg: true });
+  await until(page, () => window.CaspierData && window.CaspierData.allTopics.length > 0, 10000);
+  await page.evaluate(() => window.goto('profile'));
+  await page.waitForSelector('#sp-file:not([hidden])', { timeout: 10000 });
+  const text = await page.locator('#sp-file').innerText();
+  assert.match(text, /پروندهٔ من/);
+  assert.match(text, /پایهٔ دوازدهم · تجربی · کنکور/);
+  await page.locator('#sp-file .sp-chip', { hasText: 'ساده و قدم‌به‌قدم' }).click();
+  await until(page, () => !!document.querySelector('#sp-file .sp-chip.on'), 5000);
+  assert.equal(p.state.profile.prefs.style, 'simple');
+  await page.locator('#sp-file .sp-input').fill('شب‌ها بهتر درس می‌خونم');
+  await page.locator('#sp-file .sp-add .sp-chip').click();
+  await page.waitForSelector('#sp-file .sp-mem-t:has-text("شب‌ها بهتر")', { timeout: 5000 });
+  assert.equal(p.state.memory.length, 1);
+  page.once('dialog', (d) => d.accept('عصرها بهتر درس می‌خونم'));
+  await page.locator('#sp-file .sp-icon[aria-label="ویرایش"]').click();
+  await page.waitForSelector('#sp-file .sp-mem-t:has-text("عصرها")', { timeout: 5000 });
+  await page.locator('#sp-file').scrollIntoViewIfNeeded();
+  await screenChecks(page, 'my file');
+  await shot(page, '20-my-file');
+  await page.locator('#sp-file .sp-icon[aria-label="پاک کردن"]').click();
+  await until(page, () => !document.querySelector('#sp-file .sp-mem-t'), 5000);
+  assert.equal(p.state.memory.length, 0);
+  assert.deepEqual(errors, []);
+  await ctx.close(); await p.close();
+});

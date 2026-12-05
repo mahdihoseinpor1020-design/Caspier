@@ -175,6 +175,10 @@ export default {
       );
       return;
     }
+    // «پروندهٔ من» nightly learning: Tehran 02:00–05:00 only, a small batch every few minutes on this same trigger (personal.js)
+    ctx.waitUntil(
+      personalNightTick(env, event?.scheduledTime).catch((e) => console.error("personal night error:", String(e?.message || "unknown").slice(0, 160)))
+    );
     // infrastructure watchdog: every 15 minutes on this same every-minute trigger (no extra cron)
     if (infraIsWatchdogMinute(event?.scheduledTime)) {
       ctx.waitUntil(infraRunWatchdog(env).catch((e) => console.error("watchdog error:", String(e?.message || "unknown").slice(0, 160))));

@@ -36,7 +36,7 @@ const pub = (q) => ({ id: q.id, subject: q.subject, topic_id: q.topic_id, topic:
 function installLearning(w, { conflictOnce = false, linked = true } = {}) {
   const Q = bank();
   const byId = new Map(Q.map((q) => [q.id, q]));
-  const L = { state: { version: 0, data: {} }, served: new Map(), exams: new Map(), commits: [], examCommits: [], rate: new Map(), conflict: conflictOnce };
+  const L = { state: { version: 0, data: { personal: { grade: 12, stream: "tajrobi" } } }, served: new Map(), exams: new Map(), commits: [], examCommits: [], rate: new Map(), conflict: conflictOnce };
   const ok = (J, v) => J(v);
   const P = (b) => b.p || {};
   Object.assign(w.db.rpc, {
