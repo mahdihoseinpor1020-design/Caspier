@@ -180,6 +180,8 @@ export default {
       ctx.waitUntil(infraRunWatchdog(env).catch((e) => console.error("watchdog error:", String(e?.message || "unknown").slice(0, 160))));
     }
     infraAfter(env, ctx);
+    // maintenance mode: tell the admins about a change made elsewhere (admin panel, platform) or an automatic end
+    ctx.waitUntil(mtAnnounce(env).catch(() => null));
     ctx.waitUntil(
       runScheduledCycleV2(env, ctx).catch(async (e) => {
         const msg = String(e?.message || "scheduled_unknown").slice(0, 220);
@@ -2174,6 +2176,7 @@ async function handleUpdate(update, env, ctx = null) {
   if (update.pre_checkout_query) return handlePreCheckout(update.pre_checkout_query, env);
   if (update.inline_query) return handleInlineQuery(update.inline_query, env);
   if (update.callback_query) {
+    if (String(update.callback_query.data || "").startsWith("mt:")) return mtCallback(update.callback_query, env); // maintenance buttons (admins)
     if (String(update.callback_query.data || "").startsWith("x.")) return handleProCallback(update.callback_query, env, ctx);
     return handleCallback(update.callback_query, env, ctx);
   }
@@ -3247,7 +3250,8 @@ async function handlePanel(message, env) {
     return sendMessage(
       env,
       message.chat.id,
-      "\u200f⚠️ ADMIN_URL یا ADMIN_SESSION_SECRET (حداقل ۳۲ نویسه) تنظیم نشده است."
+      "\u200f⚠️ ADMIN_URL یا ADMIN_SESSION_SECRET (حداقل ۳۲ نویسه) تنظیم نشده است.\n\n🛠 حالت به‌روزرسانی: دکمه‌های زیر",
+      { reply_markup: mtKeyboard() }
     );
   }
   const token = await signToken(env.ADMIN_SESSION_SECRET, {
@@ -3264,8 +3268,8 @@ async function handlePanel(message, env) {
     {
       disable_web_page_preview: true,
       ...(base.startsWith("https://")
-        ? { reply_markup: { inline_keyboard: [[{ text: "🛡 باز کردن پنل مدیریت کاسپیر", web_app: { url: base } }]] } }
-        : {}),
+        ? { reply_markup: { inline_keyboard: [[{ text: "🛡 باز کردن پنل مدیریت کاسپیر", web_app: { url: base } }], ...mtKeyboard().inline_keyboard] } }
+        : { reply_markup: mtKeyboard() }),
     }
   );
 }

@@ -10,19 +10,23 @@
 //  • While on, everyone else gets ONE friendly message per 10 minutes; callbacks are answered (no spinning buttons); inline
 //    queries get an empty answer; pre_checkout_query is answered (politely declined, nothing is charged); successful_payment is
 //    ALWAYS processed (handled before this gate in handleUpdate).
-//  • Toggle: /maintenance_on [minutes] · /maintenance_off · /maintenance (admins only), the admin panel, and the deploy workflow
+//  • Admins are told on Telegram when it turns on and when it turns off (also when it simply runs out): the bot's own toggles
+//    announce at once, anything else (admin panel, platform, expiry) within a minute through the every-minute cron (mtAnnounce).
+//  • Toggle: /maintenance_on [minutes] · /maintenance_off · /maintenance (with 🛠 روشن / ✅ خاموش buttons, also under /panel),
+//    the admin panel, the GitHub "maintenance" workflow, and the deploy workflow
 //    through POST /ops/maintenance (HMAC of a key derived from GEMINI_EGRESS_SECRET = HMAC(APP_SECRET, ...), or ENGINEER_TOKEN).
 // ============================================================================
 
 const MT_KEY = "maintenance";
 const MT_ALLOW_KEY = "maintenance_allow_ids";
+const MT_SEEN_KEY = "maintenance_seen"; // the last state the admins were told about ("on:<at>" / "off:<at>" / "off:exp:<at>")
 const MT_DEFAULT_MIN = 30;
 const MT_MAX_MIN = 120;
 const MT_CACHE_MS = 5000;
 const MT_STALE_MS = 60000;
 const MT_NOTICE_MS = 600000;
 const MT_KDF = "caspier-maintenance-v1";
-const MT_TEXT = "کاسپیر داره به‌روز می‌شه 🛠\nببخشید بابت این وقفه، خیلی زود برمی‌گردیم!";
+const MT_TEXT = "کاسپیر داره به‌روز می‌شه 🛠\nشرمنده بابت این وقفه، خیلی زود برمی‌گردیم!";
 const MT_SHORT = "کاسپیر داره به‌روز می‌شه 🛠 خیلی زود برمی‌گردیم!";
 const MT_PAY_TEXT = "کاسپیر چند دقیقه داره به‌روز می‌شه؛ چیزی ازت کم نشد. چند دقیقه دیگه دوباره امتحان کن 🙏";
 let mtCache = { at: 0, okAt: 0, v: null };
@@ -142,36 +146,107 @@ async function mtGateUpdate(update, env) {
   return true; // groups, channels and everything else: silently skipped while updating
 }
 
-// /maintenance_on [minutes] · /maintenance_off · /maintenance — admins only. Returns undefined when the text is not one of them.
+// ---- the owner's controls: buttons, status text and the admin announcements -------------------------------------------
+function mtKeyboard() {
+  return { inline_keyboard: [[{ text: "🛠 روشن", callback_data: "mt:on" }, { text: "✅ خاموش", callback_data: "mt:off" }]] };
+}
+function mtStatusText(st, now = Date.now()) {
+  return st.on
+    ? `🛠 حالت به‌روزرسانی روشنه؛ حدود ${fa(mtMinutesLeft(st, now))} دقیقهٔ دیگه خودش خاموش می‌شه.\n👤 الان فقط مدیرها کاسپیر رو می‌بینن؛ بقیه پیام «داریم به‌روز می‌کنیم» می‌گیرن.\n\nبرای خاموش کردن، دکمهٔ «✅ خاموش» رو بزن.`
+    : `✅ حالت به‌روزرسانی خاموشه؛ کاسپیر برای همه بازه.\n\nدکمهٔ «🛠 روشن» اون رو ${fa(MT_DEFAULT_MIN)} دقیقه روشن می‌کنه (با /maintenance_on و یه عدد، زمان دلخواه هم می‌شه؛ حداکثر ${fa(MT_MAX_MIN)} دقیقه).`;
+}
+function mtSig(rec, now = Date.now()) {
+  if (mtActive(rec, now)) return `on:${rec.at}`;
+  if (rec && rec.on) return `off:exp:${rec.at}`;
+  return rec ? `off:${rec.at}` : "off:0";
+}
+function mtSource(by) {
+  const b = String(by || "");
+  if (b.startsWith("deploy")) return " برای انتشار نسخهٔ تازه";
+  if (b.startsWith("github")) return " از گیت‌هاب";
+  if (b.startsWith("tg:")) return " توسط مدیر";
+  return "";
+}
+// Tells every admin (ADMIN_TELEGRAM_IDS / ADMIN_TG_IDS) about a change they have not heard of yet. `skip` = the admin who just
+// pressed the button (they already got the answer). Safe to call often: one casper_kv read; it speaks only on a change.
+async function mtAnnounce(env, { skip = "", now = Date.now() } = {}) {
+  let kv;
+  try {
+    kv = (await kvGetMany(env, [MT_KEY, MT_SEEN_KEY])) || {};
+  } catch {
+    return false;
+  }
+  const rec = mtParse(kv[MT_KEY]);
+  const sig = mtSig(rec, now);
+  const last = String(kv[MT_SEEN_KEY] || "");
+  if (sig === last) return false;
+  try {
+    await kvSet(env, MT_SEEN_KEY, sig);
+  } catch {
+    return false; // could not remember it: say nothing rather than repeat it every minute
+  }
+  let text;
+  if (sig.startsWith("on:")) {
+    const mins = Math.max(1, Math.round((rec.until - now) / 60000));
+    text = `🛠 حالت به‌روزرسانی کاسپیر${mtSource(rec.by)} روشن شد.\n⏳ حدود ${fa(mins)} دقیقهٔ دیگه خودش خاموش می‌شه.\n👤 الان فقط مدیرها کاسپیر رو می‌بینن؛ بقیه پیام «داریم به‌روز می‌کنیم» می‌گیرن.`;
+  } else if (last.startsWith("on:")) {
+    text = sig.startsWith("off:exp:")
+      ? "✅ زمان حالت به‌روزرسانی تموم شد و خودش خاموش شد؛ کاسپیر دوباره برای همه بازه."
+      : `✅ حالت به‌روزرسانی${mtSource(rec?.by)} خاموش شد؛ کاسپیر دوباره برای همه بازه.`;
+  } else {
+    return false; // nobody was told it was on (first run, or on and off within one minute): nothing to say
+  }
+  const ids = mtAdminIds(env).filter((id) => id !== String(skip || ""));
+  await Promise.all(ids.map((id) => sendMessage(env, id, text, { reply_markup: mtKeyboard() }).catch(() => null)));
+  return true;
+}
+
+async function mtToggle(env, on, minutes, uid, now) {
+  const rec = await mtSet(env, { on, minutes, by: `tg:${uid}` }, now).catch(() => null);
+  if (rec) await mtAnnounce(env, { skip: uid, now }).catch(() => null);
+  return rec;
+}
+
+// /maintenance_on [minutes] · /maintenance_off · /maintenance — admins only (others: silently ignored, like /panel).
+// Returns undefined when the text is not one of them.
 async function mtCommand(message, env, text) {
   const m = /^\/maintenance(?:_(on|off))?(?:@\w+)?(?:\s+(\d{1,3}))?\s*$/i.exec(text || "");
   if (!m) return undefined;
   const uid = String(message.from?.id || "");
-  if (!isAdminUser(env, uid)) return sendMessage(env, message.chat.id, "⛔️ این دستور فقط برای مدیرهاست.");
+  if (!isAdminUser(env, uid)) return null;
   const now = Date.now();
-  if (m[1] && m[1].toLowerCase() === "on") {
-    const rec = await mtSet(env, { on: true, minutes: m[2] ? Number(m[2]) : MT_DEFAULT_MIN, by: `tg:${uid}` }, now).catch(() => null);
+  const act = m[1] ? m[1].toLowerCase() : "";
+  if (act) {
+    const rec = await mtToggle(env, act === "on", m[2] ? Number(m[2]) : MT_DEFAULT_MIN, uid, now);
     if (!rec) return sendMessage(env, message.chat.id, "⚠️ ذخیره نشد؛ چند ثانیه بعد دوباره بزن.");
-    const mins = Math.round((rec.until - now) / 60000);
-    return sendMessage(
-      env,
-      message.chat.id,
-      `🛠 حالت به‌روزرسانی روشن شد.\n\n⏳ خودکار بعد از ${fa(mins)} دقیقه خاموش می‌شه.\n👤 فقط مدیرها (${fa(rec.allow.length)} نفر) ربات و پلتفرم رو می‌بینن؛ بقیه پیام «داریم به‌روز می‌کنیم» می‌گیرن.\n\nخاموش کردن: /maintenance_off`
-    );
-  }
-  if (m[1] && m[1].toLowerCase() === "off") {
-    const rec = await mtSet(env, { on: false, by: `tg:${uid}` }, now).catch(() => null);
-    if (!rec) return sendMessage(env, message.chat.id, "⚠️ ذخیره نشد؛ چند ثانیه بعد دوباره بزن.");
-    return sendMessage(env, message.chat.id, "✅ حالت به‌روزرسانی خاموش شد؛ کاسپیر برای همه باز است.");
+    if (act === "on") {
+      const mins = Math.round((rec.until - now) / 60000);
+      return sendMessage(
+        env,
+        message.chat.id,
+        `🛠 حالت به‌روزرسانی روشن شد.\n\n⏳ خودکار بعد از ${fa(mins)} دقیقه خاموش می‌شه.\n👤 فقط مدیرها (${fa(rec.allow.length)} نفر) ربات و پلتفرم رو می‌بینن؛ بقیه پیام «داریم به‌روز می‌کنیم» می‌گیرن.\n\nخاموش کردن: دکمهٔ «✅ خاموش» یا /maintenance_off`,
+        { reply_markup: mtKeyboard() }
+      );
+    }
+    return sendMessage(env, message.chat.id, "✅ حالت به‌روزرسانی خاموش شد؛ کاسپیر برای همه بازه.", { reply_markup: mtKeyboard() });
   }
   const st = await mtState(env, true, now);
-  return sendMessage(
-    env,
-    message.chat.id,
-    st.on
-      ? `🛠 حالت به‌روزرسانی روشنه؛ حدود ${fa(mtMinutesLeft(st, now))} دقیقهٔ دیگه خودکار خاموش می‌شه.\n\nخاموش کردن: /maintenance_off`
-      : "✅ حالت به‌روزرسانی خاموشه.\n\nروشن کردن (۳۰ دقیقه): /maintenance_on\nبا زمان دلخواه: /maintenance_on 45"
-  );
+  return sendMessage(env, message.chat.id, mtStatusText(st, now), { reply_markup: mtKeyboard() });
+}
+
+// the 🛠 روشن / ✅ خاموش buttons (callback data "mt:on" / "mt:off")
+async function mtCallback(cq, env) {
+  const uid = String(cq.from?.id || "");
+  if (!isAdminUser(env, uid)) return answerCallback(env, cq.id, "این دکمه فقط برای مدیرهاست.", false);
+  const act = String(cq.data || "").slice(3);
+  const now = Date.now();
+  if (act !== "on" && act !== "off") return answerCallback(env, cq.id, "", false);
+  const rec = await mtToggle(env, act === "on", MT_DEFAULT_MIN, uid, now);
+  if (!rec) return answerCallback(env, cq.id, "⚠️ ذخیره نشد؛ چند ثانیه بعد دوباره بزن.", true);
+  await answerCallback(env, cq.id, rec.on ? "🛠 روشن شد" : "✅ خاموش شد", false);
+  const chatId = cq.message?.chat?.id;
+  if (chatId) await sendMessage(env, chatId, mtStatusText(await mtState(env, true, now), now), { reply_markup: mtKeyboard() }).catch(() => null);
+  return null;
 }
 
 // ---- HTTP side (the bot's own Mini App /app and its /api/*) -------------------------------------------------------------
@@ -209,7 +284,7 @@ function mtJson(st, now = Date.now()) {
 
 function mtPage(nonce, st) {
   const msg = st?.rec?.msg ? String(st.rec.msg).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]) : "";
-  return MT_PAGE_HTML.replace("__NONCE__", nonce).replace("__MSG__", msg);
+  return MT_PAGE_HTML.replace("__CSS__", () => MT_PAGE_HTML_CSS).replace("__NONCE__", () => nonce).replace("__MSG__", () => msg);
 }
 function mtHtml(st) {
   const nonce = mtHex(crypto.getRandomValues(new Uint8Array(16)));
@@ -269,6 +344,7 @@ async function mtOpsEndpoint(request, env) {
   }
   const rec = await mtSet(env, { on: body.on === true, minutes: body.minutes, msg: body.msg, by: String(body.by || "ops") }).catch(() => null);
   if (!rec) return J({ ok: false, error: "db_unreachable" }, 503);
+  await mtAnnounce(env).catch(() => null); // the admins hear about a deploy / GitHub toggle at once
   return J({ ok: true, on: rec.on, until: rec.on ? new Date(rec.until).toISOString() : null, allow_count: rec.allow.length });
 }
 
@@ -293,16 +369,8 @@ async function mtHttpGate(request, env, url) {
   return mtJson(st);
 }
 
-const MT_PAGE_HTML = String.raw`<!doctype html>
-<html lang="fa" dir="rtl">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta name="color-scheme" content="dark light">
-<meta name="theme-color" content="#0b1020">
-<meta name="robots" content="noindex,nofollow">
-<title>کاسپیر</title>
-<style>
+// the page style lives in its own string (no Persian text in it), so the Persian lint reads only the words
+const MT_PAGE_HTML_CSS = String.raw`
 :root{--bg1:#0b1020;--bg2:#141c3a;--ink:#f3f5ff;--mute:#a9b2d6;--line:rgba(255,255,255,.12);--card:rgba(255,255,255,.07);--acc:#7dd3fc;--tile-line:rgba(255,255,255,.3)}
 @media (prefers-color-scheme:light){:root{--bg1:#f4f6ff;--bg2:#e4e9ff;--ink:#101633;--mute:#4b5578;--line:rgba(16,22,51,.14);--card:rgba(255,255,255,.8);--acc:#0b6aa2;--tile-line:transparent}}
 *{box-sizing:border-box;margin:0}
@@ -322,7 +390,17 @@ p{color:var(--mute);font-size:15px;overflow-wrap:anywhere}
 .small{font-size:13px;margin-top:16px}
 .dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--acc);margin-inline-end:6px;vertical-align:middle;animation:blink 1.6s ease-in-out infinite}
 @keyframes blink{50%{opacity:.25}}
-</style>
+`;
+const MT_PAGE_HTML = String.raw`<!doctype html>
+<html lang="fa" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="color-scheme" content="dark light">
+<meta name="theme-color" content="#0b1020">
+<meta name="robots" content="noindex,nofollow">
+<title>کاسپیر</title>
+<style>__CSS__</style>
 </head>
 <body>
 <main class="stage">
@@ -330,7 +408,7 @@ p{color:var(--mute);font-size:15px;overflow-wrap:anywhere}
 <div class="brand">کاسپیر</div>
 <div class="orb" aria-hidden="true"><i></i><i></i><i></i><svg viewBox="215 243 482 467" aria-hidden="true"><rect class="tile" x="215" y="243" width="482" height="467" rx="92" fill="#0b0b0c"/><path d="M277 482H380C392 455 410 430 440 430H603C560 380 510 353 462 353C400 353 330 400 277 482Z" fill="#f6f6f6"/><path d="M285 502H635C590 560 530 602 462 602C390 602 330 560 285 502Z" fill="#f6f6f6"/></svg></div>
 <h1>داریم کاسپیر رو به‌روز می‌کنیم 🛠</h1>
-<p>ببخشید بابت این وقفه؛ خیلی زود برمی‌گردیم!</p>
+<p>شرمنده بابت این وقفه؛ خیلی زود برمی‌گردیم!</p>
 <p>__MSG__</p>
 <p class="small"><span class="dot"></span>هر ۳۰ ثانیه خودم دوباره سر می‌زنم و تا آماده شد، برمی‌گردی سر کارت.</p>
 </section>

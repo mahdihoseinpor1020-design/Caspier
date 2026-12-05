@@ -230,3 +230,77 @@ test("M11 admin panel toggle: admins only; writes the same record (with the admi
   assert.equal((await (await call(ADMIN, "POST", { on: false })).json()).on, false);
   assert.equal((await (await call(ADMIN)).json()).on, false);
 });
+
+// ---- the owner's manual controls and the admin announcements ----------------------------------------------------------
+const ADMIN2 = "500003";
+const kbOf = (c) => JSON.stringify(c?.reply_markup || {});
+const lastTo = (id) => S.tg.filter((c) => c.method === "sendMessage" && String(c.chat_id) === String(id)).pop();
+async function tick() {
+  const jobs = [];
+  await bot.scheduled({ cron: "* * * * *", scheduledTime: Date.now() }, env, { waitUntil: (p) => jobs.push(p) });
+  await Promise.allSettled(jobs);
+}
+
+test("M12 /maintenance shows the state with the 🛠 روشن / ✅ خاموش buttons; strangers are ignored", async () => {
+  S.kv.delete("maintenance"); later(6000);
+  const n = S.tg.length;
+  await hook(msg(STRANGER, { text: "/maintenance" }));
+  assert.ok(!textsTo(STRANGER).slice(-1).some((t) => /حالت به‌روزرسانی/.test(t || "")) || S.tg.length === n);
+  await hook(msg(ADMIN, { text: "/maintenance" }));
+  const c = lastTo(ADMIN);
+  assert.match(c.text, /خاموشه/); assert.match(kbOf(c), /mt:on/); assert.match(kbOf(c), /mt:off/); assert.match(kbOf(c), /🛠 روشن/); assert.match(kbOf(c), /✅ خاموش/);
+});
+
+test("M13 the buttons: admins switch it on and off; a stranger's press changes nothing", async () => {
+  await hook({ callback_query: { id: "mtx", from: { id: Number(HOLDER) }, data: "mt:on", message: { message_id: 1, chat: { id: Number(HOLDER), type: "private" } } } });
+  assert.ok(!S.kv.has("maintenance") || JSON.parse(S.kv.get("maintenance")).on === false, "a non-admin press does nothing");
+  await hook({ callback_query: { id: "mt1", from: { id: Number(ADMIN) }, data: "mt:on", message: { message_id: 1, chat: { id: Number(ADMIN), type: "private" } } } });
+  let rec = JSON.parse(S.kv.get("maintenance"));
+  assert.equal(rec.on, true); assert.ok(Math.abs(rec.until - rec.at - 30 * 60000) < 1000); assert.equal(rec.by, `tg:${ADMIN}`);
+  assert.equal(S.tg.filter((c) => c.method === "answerCallbackQuery").pop().callback_query_id, "mt1");
+  assert.match(lastTo(ADMIN).text, /روشنه/);
+  await hook({ callback_query: { id: "mt2", from: { id: Number(ADMIN) }, data: "mt:off", message: { message_id: 1, chat: { id: Number(ADMIN), type: "private" } } } });
+  rec = JSON.parse(S.kv.get("maintenance")); assert.equal(rec.on, false);
+  assert.match(lastTo(ADMIN).text, /خاموشه/);
+});
+
+test("M14 /panel carries the maintenance buttons too", async () => {
+  await hook(msg(ADMIN, { text: "/panel" }));
+  const c = lastTo(ADMIN); assert.match(kbOf(c), /mt:on/); assert.match(kbOf(c), /mt:off/);
+});
+
+test("M15 every admin is told when it turns on and off — by a deploy, by another admin, and when it simply runs out", async () => {
+  env.ADMIN_TELEGRAM_IDS = `${ADMIN},${ADMIN2}`;
+  try {
+    S.kv.delete("maintenance_seen");
+    // a deploy turns it on → both admins hear at once
+    const a0 = textsTo(ADMIN).length, b0 = textsTo(ADMIN2).length;
+    assert.equal((await ops({ on: true, minutes: 20, by: "deploy" })).status, 200);
+    assert.match(textsTo(ADMIN).slice(a0).join("\n"), /برای انتشار نسخهٔ تازه روشن شد/);
+    assert.match(textsTo(ADMIN2).slice(b0).join("\n"), /روشن شد/);
+    assert.match(kbOf(lastTo(ADMIN2)), /mt:off/);
+    // the cron does not repeat it
+    const a1 = textsTo(ADMIN).length; await tick(); assert.equal(textsTo(ADMIN).length, a1);
+    // the deploy turns it off → both hear "off"
+    assert.equal((await ops({ on: false, by: "deploy" })).status, 200);
+    assert.match(textsTo(ADMIN).slice(a1).join("\n"), /خاموش شد/);
+    // one admin uses the command → only the OTHER admin gets the announcement (the first gets the command's own answer)
+    const b2 = textsTo(ADMIN2).length, a2 = textsTo(ADMIN).length;
+    await hook(msg(ADMIN, { text: "/maintenance_on 1" }));
+    assert.equal(textsTo(ADMIN).slice(a2).length, 1);
+    assert.match(textsTo(ADMIN2).slice(b2).join("\n"), /توسط مدیر روشن شد/);
+    // it runs out by itself → the cron tells both admins once
+    later(2 * 60000);
+    const a3 = textsTo(ADMIN).length, b3 = textsTo(ADMIN2).length;
+    await tick(); await tick();
+    assert.equal(textsTo(ADMIN).slice(a3).filter((t) => /خودش خاموش شد/.test(t)).length, 1);
+    assert.equal(textsTo(ADMIN2).slice(b3).filter((t) => /خودش خاموش شد/.test(t)).length, 1);
+    // a change made elsewhere (admin panel / platform writes the record) is announced by the cron
+    S.kv.set("maintenance", JSON.stringify({ on: true, at: Date.now(), until: Date.now() + 10 * 60000, by: `tg:${ADMIN}`, allow: [ADMIN] }));
+    const a4 = textsTo(ADMIN2).length; await tick();
+    assert.match(textsTo(ADMIN2).slice(a4).join("\n"), /روشن شد/);
+  } finally {
+    env.ADMIN_TELEGRAM_IDS = ADMIN;
+    S.kv.set("maintenance", JSON.stringify({ on: false, at: Date.now(), until: 0, allow: [] }));
+  }
+});

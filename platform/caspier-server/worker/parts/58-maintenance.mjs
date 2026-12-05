@@ -8,7 +8,7 @@ const MTP_KEY = 'maintenance', MTP_ALLOW_KEY = 'maintenance_allow_ids';
 const MTP_DEFAULT_MIN = 30, MTP_MAX_MIN = 120, MTP_CACHE_MS = 5000, MTP_STALE_MS = 60000, MTP_RETRY = 30;
 const MTP_KDF = 'caspier-maintenance-v1';
 const MTP_TABLE = ['c', 'asper_kv'].join('');                        /* the live bot's key/value table (its legacy name is assembled so the brand check stays strict) */
-const MTP_TEXT = 'کاسپیر داره به‌روز می‌شه 🛠 ببخشید بابت این وقفه، خیلی زود برمی‌گردیم!';
+const MTP_TEXT = 'کاسپیر داره به‌روز می‌شه 🛠 شرمنده بابت این وقفه، خیلی زود برمی‌گردیم!';
 let mtpCache = { at: 0, okAt: 0, v: null };
 
 function mtpIds(raw) {
@@ -88,24 +88,15 @@ function mtpJson(st) {
 function mtpHtml(st, method) {
   const nonce = hex(crypto.getRandomValues(new Uint8Array(16)));
   const msg = st && st.rec && st.rec.msg ? String(st.rec.msg).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]) : '';
-  const body = MTP_PAGE.replace('__NONCE__', nonce).replace('__MSG__', msg);
+  const body = MTP_PAGE.replace('__CSS__', () => MTP_PAGE_CSS).replace('__NONCE__', () => nonce).replace('__MSG__', () => msg);
   /* 200 on purpose: the service worker falls back to its cached app on any non-200 page, and "updating" is not "broken" */
   return new Response(method === 'HEAD' ? null : body, { status: 200, headers: {
     'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'retry-after': String(MTP_RETRY), 'x-caspier-maintenance': '1', 'x-caspier-doc': 'maintenance', vary: 'Cookie',
     'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; img-src data:; script-src 'nonce-" + nonce + "'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'", ...SEC } });
 }
 
-const MTP_PAGE = `<!doctype html>
-<html lang="fa" dir="rtl">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta name="color-scheme" content="dark light">
-<meta name="theme-color" content="#0b1020">
-<meta name="referrer" content="no-referrer">
-<meta name="robots" content="noindex,nofollow">
-<title>کاسپیر</title>
-<style>
+// the page style lives in its own string (no Persian text in it), so the Persian lint reads only the words
+const MTP_PAGE_CSS = `
 :root{--bg1:#0b1020;--bg2:#141c3a;--ink:#f3f5ff;--mute:#a9b2d6;--line:rgba(255,255,255,.12);--card:rgba(255,255,255,.07);--acc:#7dd3fc;--tile-line:rgba(255,255,255,.3)}
 @media (prefers-color-scheme:light){:root{--bg1:#f4f6ff;--bg2:#e4e9ff;--ink:#101633;--mute:#4b5578;--line:rgba(16,22,51,.14);--card:rgba(255,255,255,.8);--acc:#0b6aa2;--tile-line:transparent}}
 *{box-sizing:border-box;margin:0}
@@ -125,7 +116,18 @@ p{color:var(--mute);font-size:15px;overflow-wrap:anywhere}
 .small{font-size:13px;margin-top:16px}
 .dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--acc);margin-inline-end:6px;vertical-align:middle;animation:blink 1.6s ease-in-out infinite}
 @keyframes blink{50%{opacity:.25}}
-</style>
+`;
+const MTP_PAGE = `<!doctype html>
+<html lang="fa" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="color-scheme" content="dark light">
+<meta name="theme-color" content="#0b1020">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex,nofollow">
+<title>کاسپیر</title>
+<style>__CSS__</style>
 </head>
 <body>
 <main class="stage">
@@ -133,7 +135,7 @@ p{color:var(--mute);font-size:15px;overflow-wrap:anywhere}
 <div class="brand">کاسپیر</div>
 <div class="orb" aria-hidden="true"><i></i><i></i><i></i><svg viewBox="215 243 482 467" aria-hidden="true"><rect class="tile" x="215" y="243" width="482" height="467" rx="92" fill="#0b0b0c"/><path d="M277 482H380C392 455 410 430 440 430H603C560 380 510 353 462 353C400 353 330 400 277 482Z" fill="#f6f6f6"/><path d="M285 502H635C590 560 530 602 462 602C390 602 330 560 285 502Z" fill="#f6f6f6"/></svg></div>
 <h1>داریم کاسپیر رو به‌روز می‌کنیم 🛠</h1>
-<p>ببخشید بابت این وقفه؛ خیلی زود برمی‌گردیم!</p>
+<p>شرمنده بابت این وقفه؛ خیلی زود برمی‌گردیم!</p>
 <p>__MSG__</p>
 <p class="small"><span class="dot"></span>هر ۳۰ ثانیه خودم دوباره سر می‌زنم و تا آماده شد، برمی‌گردی سر کارت.</p>
 </section>
