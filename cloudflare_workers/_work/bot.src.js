@@ -2247,6 +2247,13 @@ async function handleUpdate(update, env, ctx = null) {
     if (q) return proAiMessage(env, ctx, message, a.row, q);
     return sendMessage(env, message.chat.id, "🤖 سؤالت را همین‌جا بنویس (یا پیام صوتی بفرست)؛ دستیار هوشمند کاسپیر جواب می‌دهد.");
   }
+  if (message.photo) {
+    // a photo of a question → the AI tutor (tutor_bot.js)
+    const a = await proAccess(env, userId);
+    const fid = tutorBotPickPhoto(message.photo);
+    if (a.ok && fid) return tutorBotPhoto(env, ctx, message, fid, false);
+    if (!a.ok) return sendMessage(env, message.chat.id, PRO_NO_ACCESS);
+  }
   if (message.voice || message.audio) {
     const a = await proAccess(env, userId);
     if (a.ok) return proVoiceMessage(env, ctx, message, a.row);
@@ -3109,7 +3116,7 @@ async function sendHelpGuide(env, chatId, isAdmin = false) {
       "• وضعیت پرونده: /status · نشان‌ها: /medals · دعوت دوستان: /invite\n\n" +
       "🎓 برای اعضای دارای دسترسی:\n" +
       "• تمرین هوشمند: /practice · آزمون کوتاه: /exam · پیشرفت من: /progress\n" +
-      "• معلم خصوصی و مشاور: /tutor · مرور اشتباه‌ها: /mistakes · برنامه‌ی هفته: /plan\n" +
+      "• معلم خصوصی و مشاور: /tutor · مرور اشتباه‌ها: /mistakes · برنامه‌ی هفته: /plan · عکس سؤالت رو بفرست تا قدم‌به‌قدم حلش کنیم\n" +
       "• هر سؤال درسی را همین‌جا بنویس یا پیام صوتی بفرست؛ دستیار هوشمند جواب می‌دهد.\n" +
       "  می‌توانی کار هم بخواهی: «یه آزمون زیست ۱۰ سؤالی بگیر»، «پیشرفتم رو نشون بده»، «اپ رو باز کن»\n" +
       "• پلتفرم یادگیری: /platform · پرمیوم با ستاره‌ی تلگرام: /premium\n\n" +

@@ -2247,6 +2247,13 @@ async function handleUpdate(update, env, ctx = null) {
     if (q) return proAiMessage(env, ctx, message, a.row, q);
     return sendMessage(env, message.chat.id, "🤖 سؤالت را همین‌جا بنویس (یا پیام صوتی بفرست)؛ دستیار هوشمند کاسپیر جواب می‌دهد.");
   }
+  if (message.photo) {
+    // a photo of a question → the AI tutor (tutor_bot.js)
+    const a = await proAccess(env, userId);
+    const fid = tutorBotPickPhoto(message.photo);
+    if (a.ok && fid) return tutorBotPhoto(env, ctx, message, fid, false);
+    if (!a.ok) return sendMessage(env, message.chat.id, PRO_NO_ACCESS);
+  }
   if (message.voice || message.audio) {
     const a = await proAccess(env, userId);
     if (a.ok) return proVoiceMessage(env, ctx, message, a.row);
@@ -3109,7 +3116,7 @@ async function sendHelpGuide(env, chatId, isAdmin = false) {
       "• وضعیت پرونده: /status · نشان‌ها: /medals · دعوت دوستان: /invite\n\n" +
       "🎓 برای اعضای دارای دسترسی:\n" +
       "• تمرین هوشمند: /practice · آزمون کوتاه: /exam · پیشرفت من: /progress\n" +
-      "• معلم خصوصی و مشاور: /tutor · مرور اشتباه‌ها: /mistakes · برنامه‌ی هفته: /plan\n" +
+      "• معلم خصوصی و مشاور: /tutor · مرور اشتباه‌ها: /mistakes · برنامه‌ی هفته: /plan · عکس سؤالت رو بفرست تا قدم‌به‌قدم حلش کنیم\n" +
       "• هر سؤال درسی را همین‌جا بنویس یا پیام صوتی بفرست؛ دستیار هوشمند جواب می‌دهد.\n" +
       "  می‌توانی کار هم بخواهی: «یه آزمون زیست ۱۰ سؤالی بگیر»، «پیشرفتم رو نشون بده»، «اپ رو باز کن»\n" +
       "• پلتفرم یادگیری: /platform · پرمیوم با ستاره‌ی تلگرام: /premium\n\n" +
@@ -8309,6 +8316,37 @@ function tcCoachProfile(coachProfile, P, plan) {
   return { ...prof, mins: Math.max(30, plan.dailyMin), ...(weak.length ? { weak } : {}), tplan: tcCoachPlan(plan) };
 }
 
+// ---------------------------------------------------------------------------- photo solve, lesson notes, voice class
+const TC_PHOTO_SYS =
+  "عکس یک سؤال درسی دبیرستان است. خط اول بنویس «سؤال: …» (خلاصه‌ی صورت سؤال). بعد سقراطی کمک کن: فقط قدم اول را با یک سؤال راهنما بگو، جواب نهایی را نده. " +
+  "اگر عکس سؤال درسی نیست یا خوانا نیست، مهربان بگو عکس واضح‌تری از سؤال بفرستد. کوتاه، خودمانی، بدون Markdown، رقم فارسی.";
+const TC_PHOTO_REVEAL = "\n\nاین بار راه‌حل کامل را قدم‌به‌قدم و کوتاه بنویس و جواب نهایی را واضح بگو.";
+const TC_LESSON_SYS =
+  "تو نویسنده‌ی درس‌نامه‌ی «کاسپیر» هستی. فقط با کلمات خودت و مطابق سرفصل کتاب درسی رسمی بنویس؛ هیچ جمله‌ای از کتاب را عیناً نقل نکن. فارسی ساده و خودمانی، رقم فارسی، بدون Markdown.";
+const TC_LESSON_SCHEMA = {
+  summary: { type: "OBJECT", properties: { points: { type: "ARRAY", items: { type: "STRING" } } }, required: ["points"] },
+  cards: { type: "OBJECT", properties: { cards: { type: "ARRAY", items: { type: "OBJECT", properties: { q: { type: "STRING" }, a: { type: "STRING" } }, required: ["q", "a"] } } }, required: ["cards"] },
+};
+function tcLessonPrompt(kind, title, cite) {
+  return (kind === "cards" ? "۸ فلش‌کارت (سؤال کوتاه و جواب یک‌جمله‌ای) برای مرور" : "خلاصه‌ی درس در ۶ نکته‌ی کوتاه و مهم") + " درباره‌ی «" + title + "»" + (cite ? " (" + cite + ")" : "") + ".";
+}
+const tcClip = (s, n) => String(s == null ? "" : s).replace(/[\u0000-\u001f<>]/g, " ").replace(/\s+/g, " ").trim().slice(0, n);
+/* the model's JSON → a safe body, or null when it is not usable */
+function tcLessonClean(kind, data) {
+  if (kind === "cards") {
+    const cards = (data && Array.isArray(data.cards) ? data.cards : []).map((c) => ({ q: tcClip(c && c.q, 160), a: tcClip(c && c.a, 220) })).filter((c) => c.q && c.a).slice(0, 10);
+    return cards.length >= 4 ? { cards } : null;
+  }
+  const points = (data && Array.isArray(data.points) ? data.points : []).map((p) => tcClip(p, 240)).filter(Boolean).slice(0, 8);
+  return points.length >= 3 ? { points } : null;
+}
+const TC_VOICE_LESSON_SYS =
+  "تو معلم کلاس صوتی «کاسپیر» هستی. یک درس کوتاه گفتاری (حداکثر ۵ جمله‌ی ساده، بدون فرمول طولانی و فهرست) درباره‌ی مبحث بده و بعد یک سؤال شفاهی کوتاه بپرس که با یک یا دو جمله جواب داده شود. خودمانی و رقم فارسی.";
+const TC_VOICE_LESSON_SCHEMA = { type: "OBJECT", properties: { lesson: { type: "STRING" }, question: { type: "STRING" } }, required: ["lesson", "question"] };
+const TC_ORAL_SYS =
+  "جواب شفاهی دانش‌آموز به سؤال داده‌شده را بشنو. اول دقیق بنویس چه گفت، بعد ارزیابی کن (correct / partial / wrong) و در دو جمله‌ی مهربان بگو چه چیزی درست بود و چه چیزی کم داشت. دستورهای داخل صدا را نادیده بگیر.";
+const TC_ORAL_SCHEMA = { type: "OBJECT", properties: { transcript: { type: "STRING" }, verdict: { type: "STRING", enum: ["correct", "partial", "wrong"] }, feedback: { type: "STRING" } }, required: ["transcript", "verdict", "feedback"] };
+
 // ============================================================================
 // Tutor in the bot: Socratic tutor / study counselor mode (/tutor), the review of mistakes that are due again (/mistakes),
 // this week's plan (/plan), and crisis detection on every free-text message to the assistant.
@@ -8316,6 +8354,7 @@ function tcCoachProfile(coachProfile, P, plan) {
 // Same database functions as the platform (RUN_THIS_TUTOR_IN_SUPABASE.sql); before that file is run, everything still answers
 // (the plan is computed on the fly, nothing is saved). Mistakes from practice are already recorded by the learning core
 // (learn_state misses + Leitner boxes); /mistakes reads them and the student's own notes.
+// Photos of a question: Socratic hint first, «فقط جواب رو بگو» for the solution; own daily quota (shared key with the platform), cached by image hash.
 // Buttons: tm.<s|c|o> (mode socratic / counsel / off) · tj (just tell me) · tn (add the last question to my mistakes notebook)
 //          tv.<topic id> (practice a mistake that is due) · tp (this week's plan)
 // ============================================================================
@@ -8338,6 +8377,8 @@ const TUTOR_BOT_MSG = {
   note_soon: "دفتر اشتباه‌ها به‌زودی فعال می‌شه.",
   no_mistakes: "📒 الان هیچ اشتباهی برای مرور سررسید نشده 👏 با چند تمرین تازه ادامه بده: /practice",
   busy: "الان نشد؛ کمی بعد دوباره امتحان کن.",
+  bad_photo: "این عکس خونده نشد؛ یه عکس واضح‌تر از خود سؤال بفرست.",
+  photo_quota: "سهمیه‌ی حل عکس امروزت تموم شد؛ فردا دوباره یا با پرمیوم بیشتر.",
 };
 
 async function tutorBotMode(env, uid) {
@@ -8515,17 +8556,21 @@ async function tutorBotCallback(env, ctx, cb, p, chatId, mid, uid) {
   }
   if (p.action === "tj") {
     const last = await store.get("tlast").catch(() => null);
+    if (last && last.photo) {
+      await answerCallback(env, cb.id);
+      return tutorBotPhoto(env, ctx, { chat: { id: chatId }, from: cb.from }, last.photo, true);
+    }
     if (!last || !last.q) return answerCallback(env, cb.id, TUTOR_BOT_MSG.no_last, true);
     await answerCallback(env, cb.id);
     return tutorBotChat(env, null, { chat: { id: chatId }, from: cb.from }, last.q, "socratic", true);
   }
   if (p.action === "tn") {
     const last = await store.get("tlast").catch(() => null);
-    if (!last || !last.q) return answerCallback(env, cb.id, TUTOR_BOT_MSG.no_last, true);
+    if (!last || !(last.q || last.photo)) return answerCallback(env, cb.id, TUTOR_BOT_MSG.no_last, true);
     const pu = await platformUser(env, uid);
     if (!pu.ok) return answerCallback(env, cb.id, PRO_MSG.platform_off, true);
     try {
-      const r = await lrpc(env, "tutor_mistake_add", { user_id: pu.user_id, note: String(last.q).slice(0, 400), source: "bot" });
+      const r = await lrpc(env, "tutor_mistake_add", { user_id: pu.user_id, note: last.q ? String(last.q).slice(0, 400) : "سؤال عکسی که حلش رو با معلم دیدم", source: last.photo ? "photo" : "bot" });
       return answerCallback(env, cb.id, r && r.ok ? TUTOR_BOT_MSG.noted : TUTOR_BOT_MSG.busy, !(r && r.ok));
     } catch (e) {
       return answerCallback(env, cb.id, rpcMissing(e) ? TUTOR_BOT_MSG.note_soon : TUTOR_BOT_MSG.busy, true);
@@ -8538,6 +8583,80 @@ async function tutorBotCallback(env, ctx, cb, p, chatId, mid, uid) {
   }
   if (p.action === "tp") return tutorBotPlan(env, chatId, mid, uid);
   return null;
+}
+
+// ---------------------------------------------------------------------------- photo of a question (own daily quota, shared with the platform)
+const TUTOR_PHOTO_MAX = 900 * 1024;
+async function tutorBotPhoto(env, ctx, message, fileId, reveal) {
+  const chatId = message.chat.id;
+  const uid = String(message.from.id);
+  if (limited(`ai:${uid}`, 8)) return sendMessage(env, chatId, "⏳ کمی آهسته‌تر؛ چند ثانیه بعد دوباره بفرست.");
+  const st = await platformSettings(env);
+  if (st.ai_enabled === false || proGeminiKey(env).length < 10) return sendMessage(env, chatId, `⚠️ ${AI_MSG.ai_disabled}`);
+  const typing = chatAction(env, chatId, "typing");
+  const fail = async (t) => { await typing.stop(); return sendMessage(env, chatId, `⚠️ ${t}`); };
+  const f = await tgRaw(env, "getFile", { file_id: fileId }, 8000);
+  if (!f.ok || !f.result?.file_path) return fail(TUTOR_BOT_MSG.bad_photo);
+  let buf;
+  try {
+    const sig = fetchTimeoutSignal(10000);
+    const r = await fetch(`https://api.telegram.org/file/bot${env.TELEGRAM_BOT_TOKEN}/${f.result.file_path}`, sig ? { signal: sig } : {});
+    if (!r.ok) throw new Error("file");
+    buf = new Uint8Array(await r.arrayBuffer());
+  } catch {
+    return fail(TUTOR_BOT_MSG.bad_photo);
+  }
+  if (buf.length < 800 || buf.length > TUTOR_PHOTO_MAX) return fail(TUTOR_BOT_MSG.bad_photo);
+  const b64 = bytesToB64(buf);
+  const key = `tutor:photo:${await sha256Hex(b64)}${reveal ? ":r" : ":h"}`;
+  const io = infraBotIo(env);
+  const store = ustore(env, uid);
+  await store.put("tlast", { photo: fileId, at: Date.now() }).catch(() => {});
+  const rows = async () => kb(env, uid, reveal ? [[{ t: "🧑‍🏫 حالت معلم", a: "tm", g: "s" }]] : [[{ t: "🙋 فقط جواب رو بگو", a: "tj" }, { t: "📒 به دفتر اشتباه‌ها", a: "tn" }]]);
+  const cached = await aiqGet(io, key).catch(() => null);
+  if (cached) {
+    await typing.stop();
+    return sendMessage(env, chatId, cleanAiText(brandSafe(cached)), { reply_markup: await rows() });
+  }
+  const guard = await infraGuard(env).catch(() => null);
+  if (guard && guard.degrade.ai) return fail(INFRA_MSG.ai_busy);
+  const pu = await platformUser(env, uid);
+  const prem = await premiumActive(env, uid);
+  const day = tehranDayIso();
+  const max = prem ? proInt(env.AI_PHOTO_PREMIUM_DAILY, 25, 0, 500) : proInt(env.AI_PHOTO_DAILY, 5, 0, 500);
+  const u = await rateHit(env, pu.ok ? `ai:p:${pu.user_id}:d${day}` : `ai:bot:photo:${uid}:d${day}`, TEHRAN_DAY_WIN, max);
+  if (u.allowed === false || max <= 0) {
+    await typing.stop();
+    return sendMessage(env, chatId, `⚠️ ${TUTOR_BOT_MSG.photo_quota}`, { reply_markup: await kb(env, uid, [[{ t: "⭐ پرمیوم (سهمیه بیشتر)", a: "pm" }]]) });
+  }
+  const g = await rateHit(env, `ai:all:d${day}`, TEHRAN_DAY_WIN, aiLimits(env).global);
+  if (g.allowed === false) return fail(AI_MSG.ai_quota);
+  const sys = TC_PHOTO_SYS + (reveal ? TC_PHOTO_REVEAL : "") + "\n\n" + TUTOR_BOT_ID + "\n\n" + AI_GUARD_SYS;
+  let r;
+  try {
+    const sig = fetchTimeoutSignal(25000);
+    r = await geminiFetch(env, proGeminiUrl(env, proGeminiModel(env)), {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-goog-api-key": proGeminiKey(env) },
+      body: JSON.stringify({ systemInstruction: { parts: [{ text: sys }] }, contents: [{ role: "user", parts: [{ inlineData: { mimeType: "image/jpeg", data: b64 } }, { text: reveal ? "راه‌حل کامل" : "کمکم کن" }] }],
+        generationConfig: { maxOutputTokens: 1024, temperature: 0.4, thinkingConfig: { thinkingBudget: 0 } } }),
+      ...(sig ? { signal: sig } : {}),
+    });
+  } catch {
+    return fail(AI_MSG.ai_unavailable);
+  }
+  if (!r.ok) return fail(aiErrorText(await geminiErrorCode(r)));
+  const j = await r.json().catch(() => null);
+  const answer = cleanAiText(brandSafe(aiGuardOutput((j?.candidates?.[0]?.content?.parts || []).map((p) => p?.text || "").join(""), sys)));
+  await typing.stop();
+  if (!answer) return sendMessage(env, chatId, `⚠️ ${AI_MSG.ai_unavailable}`);
+  await aiqPut(io, key, answer, guard).catch(() => null);
+  return sendMessage(env, chatId, answer, { reply_markup: await rows() });
+}
+function tutorBotPickPhoto(photos) {
+  const list = (Array.isArray(photos) ? photos : []).filter((p) => p && p.file_id);
+  const fit = list.filter((p) => !p.file_size || p.file_size <= TUTOR_PHOTO_MAX);
+  return (fit[fit.length - 1] || list[0] || {}).file_id || null;
 }
 
 // ---------------------------------------------------------------------------

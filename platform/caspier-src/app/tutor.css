@@ -66,6 +66,16 @@
 .tt-day{min-height:36px; padding:0 10px; border-radius:999px; border:1px solid var(--border); background:var(--surface); color:var(--text-dim); cursor:pointer; font-size:var(--t-caption, 13px);}
 .tt-day.on{background:var(--accent); border-color:var(--accent); color:#fff;}
 
+/* photo, lesson notes, voice class */
+.tt-file{position:absolute; width:1px; height:1px; opacity:0; pointer-events:none;}
+.tt-cam{flex:none !important; min-height:44px; min-width:44px; display:inline-flex; align-items:center; justify-content:center; padding:0 10px; cursor:pointer;}
+.tt-notes, .tt-voice{display:flex; flex-direction:column; gap:8px;}
+.tt-flash{display:flex; flex-direction:column; gap:6px; text-align:start; padding:12px 14px; border-radius:14px; border:1px solid var(--border); background:var(--surface); color:var(--text); cursor:pointer; line-height:1.8;}
+.tt-fq{font-weight:700;}
+.tt-fa{display:none; color:var(--text-dim);}
+.tt-flash.on .tt-fa{display:block;}
+.tt-lesson{color:var(--text);}
+
 /* entry points */
 .tt-icon{font-size:22px; line-height:1; display:flex; align-items:center; justify-content:center;}
 .tt-tool-i{font-size:18px; line-height:1;}

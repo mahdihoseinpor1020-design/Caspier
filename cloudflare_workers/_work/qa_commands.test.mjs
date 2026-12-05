@@ -288,3 +288,23 @@ test("Q10 /mistakes lists due mistakes interleaved and starts a review; /plan sh
   const n = await run(w, msg(NOACCESS, "/plan"));
   assert.match(texts(n).join("\n"), /دسترسی پلتفرم/);
 });
+
+test("Q11 photo of a question: Socratic hint with the image, cached by hash, «فقط جواب رو بگو» reveals, own daily quota", async () => {
+  const w = await world({ env: { GEMINI_API_KEY: "k".repeat(30), AI_PHOTO_DAILY: "2" } });
+  const seen = []; w.setGemini(geminiText("سؤال: شتاب جسم. قدم اول: کدوم قانون؟", seen));
+  for (let i = 1; i <= 3; i++) w.T.files[`p${i}.ogg`] = new Uint8Array(5000).fill(i);
+  const photo = (fid) => msg(ACCESS, "", { photo: [{ file_id: "tiny", file_size: 100 }, { file_id: fid, file_size: 5000 }] });
+  let out = await run(w, photo("p1"));
+  assert.match(texts(out).join("\n"), /قدم اول/);
+  assert.equal(seen.at(-1).contents[0].parts[0].inlineData.mimeType, "image/jpeg");
+  assert.match(seen.at(-1).systemInstruction.parts[0].text, /سقراطی/);
+  await run(w, photo("p1"));
+  assert.equal(seen.length, 1, "the same image is answered from the cache");
+  await run(w, press(ACCESS, button(out, /فقط جواب رو بگو/)));
+  assert.match(seen.at(-1).systemInstruction.parts[0].text, /راه‌حل کامل/);
+  out = await run(w, photo("p2"));
+  out = await run(w, photo("p3"));
+  assert.match(texts(out).join("\n"), /سهمیه‌ی حل عکس/);
+  const n = await run(w, msg(NOACCESS, "", { photo: [{ file_id: "p1", file_size: 5000 }] }));
+  assert.match(texts(n).join("\n"), /دسترسی پلتفرم/);
+});

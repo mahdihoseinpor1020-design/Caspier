@@ -29,7 +29,7 @@
   var LETTERS = ['الف', 'ب', 'ج', 'د'];
   var SUBJECTS = [['biology', 'زیست‌شناسی'], ['chemistry', 'شیمی'], ['physics', 'فیزیک'], ['math', 'ریاضی']];
   var WEEK = ['شنبه', 'یکشنبه', 'دوشنبه', 'سه‌شنبه', 'چهارشنبه', 'پنجشنبه', 'جمعه'];
-  var TABS = [['tutor', 'معلم'], ['counsel', 'مشاور'], ['place', 'تعیین سطح'], ['plan', 'برنامه'], ['mistakes', 'اشتباه‌ها']];
+  var TABS = [['tutor', 'معلم'], ['counsel', 'مشاور'], ['place', 'تعیین سطح'], ['plan', 'برنامه'], ['mistakes', 'اشتباه‌ها'], ['notes', 'درس‌نامه'], ['voice', 'کلاس صوتی']];
 
   /* ------------------------------------------------------------------ the sheet */
   var S = { host: null, body: null, tabs: {}, tab: 'tutor', chat: { tutor: [], counsel: [] }, busy: false, place: null, review: null };
@@ -52,7 +52,7 @@
     if (!allowed()) { toast('معلم خصوصی بعد از فعال‌شدن دسترسی‌ات در ربات کاسپیر باز می‌شه.', 3600); return; }
     sheet(); S.host.classList.add('open'); show(tab || S.tab);
   }
-  function hide() { if (S.host) S.host.classList.remove('open'); }
+  function hide() { vcStop(true); if (S.host) S.host.classList.remove('open'); }
   function show(tab) {
     S.tab = tab;
     Object.keys(S.tabs).forEach(function (k) { S.tabs[k].setAttribute('aria-selected', k === tab ? 'true' : 'false'); S.tabs[k].classList.toggle('on', k === tab); });
@@ -60,6 +60,8 @@
     if (tab === 'tutor' || tab === 'counsel') renderChat(tab);
     else if (tab === 'place') renderPlace();
     else if (tab === 'plan') renderPlan();
+    else if (tab === 'notes') renderNotes();
+    else if (tab === 'voice') renderVoice();
     else renderMistakes();
   }
   function note(text, cls) { return el('p', { class: 'tt-note' + (cls ? ' ' + cls : ''), text: text }); }
@@ -85,7 +87,14 @@
     if (last && last.role === 'assistant' && last.actions) last.actions.forEach(function (a) { acts.appendChild(chip(mode, a)); });
     S.body.appendChild(log);
     S.body.appendChild(acts);
-    S.body.appendChild(el('div', { class: 'tt-compose' }, input, btn('بفرست', 'btn-primary tt-send', function () { send(mode, input.value, false); })));
+    var compose = el('div', { class: 'tt-compose' }, input, btn('بفرست', 'btn-primary tt-send', function () { send(mode, input.value, false); }));
+    if (mode === 'tutor') {
+      var file = el('input', { type: 'file', accept: 'image/*', capture: 'environment', class: 'tt-file', id: 'ttPhoto', 'aria-label': 'عکس سؤال' });
+      file.addEventListener('change', function () { if (file.files && file.files[0]) photoSend(file.files[0]); file.value = ''; });
+      compose.insertBefore(el('label', { class: 'btn btn-ghost tt-cam', for: 'ttPhoto', role: 'button', 'aria-label': 'فرستادن عکس سؤال' }, '📷'), input);
+      S.body.appendChild(file);
+    }
+    S.body.appendChild(compose);
     log.scrollTop = log.scrollHeight;
   }
   function bubble(m) {
@@ -96,6 +105,7 @@
   }
   function chip(mode, label) {
     return el('button', { type: 'button', class: 'tt-chip', on: { click: function () {
+      if (label === 'جواب عکس رو بگو') { photoSend(null, true); return; }
       if (label === 'فقط جواب رو بگو') { var q = lastUser(mode); if (q) send(mode, q, true); return; }
       if (label === 'به دفتر اشتباه‌ها اضافه کن') { saveNote(lastUser(mode)); return; }
       send(mode, label, false);
@@ -126,6 +136,148 @@
       show(mode);
       if (b.suggest === 'counsel') toast('اگه دلت خواست، بخش «مشاور» هم هست 💬', 3200);
     });
+  }
+
+  /* photo of a question: downsized to 1280 px JPEG on the device, then a Socratic hint; «فقط جواب رو بگو» sends the same image again */
+  var PHOTO = { b64: null };
+  function shrink(fileObj) {
+    return new Promise(function (resolve, reject) {
+      var url = root.URL.createObjectURL(fileObj), img = new root.Image();
+      img.onload = function () {
+        var k = Math.min(1, 1280 / Math.max(img.naturalWidth, img.naturalHeight)), c = D.createElement('canvas');
+        c.width = Math.max(1, Math.round(img.naturalWidth * k)); c.height = Math.max(1, Math.round(img.naturalHeight * k));
+        c.getContext('2d').drawImage(img, 0, 0, c.width, c.height); root.URL.revokeObjectURL(url);
+        resolve(String(c.toDataURL('image/jpeg', 0.8)).split(',')[1] || '');
+      };
+      img.onerror = function () { root.URL.revokeObjectURL(url); reject(new Error('img')); };
+      img.src = url;
+    });
+  }
+  function photoSend(fileObj, reveal) {
+    if (S.busy) return;
+    var go = function (b64) {
+      if (!b64 || b64.length > 1100 * 1024) { toast('این عکس خیلی بزرگه یا خونده نشد.', 2600); return; }
+      PHOTO.b64 = b64; S.busy = true;
+      var hist = S.chat.tutor;
+      if (!reveal) hist.push({ role: 'user', content: '📷 عکس سؤال' });
+      show('tutor');
+      var log = D.getElementById('ttLog'); if (log) log.appendChild(note('دارم عکس رو می‌خونم…', 'tt-wait'));
+      ACC.request('POST', '/api/tutor/photo', { mime: 'image/jpeg', image: b64, reveal: !!reveal }, 45000).then(function (r) {
+        S.busy = false;
+        if (!r.ok) { show('tutor'); var lg = D.getElementById('ttLog'); if (lg) lg.appendChild(err(r, 'عکس بررسی نشد؛ دوباره امتحان کن.')); return; }
+        hist.push({ role: 'assistant', content: String(r.body.reply || ''), photo: true, actions: r.body.revealed ? ['به دفتر اشتباه‌ها اضافه کن'] : ['جواب عکس رو بگو', 'به دفتر اشتباه‌ها اضافه کن'] });
+        show('tutor');
+      });
+    };
+    if (fileObj) shrink(fileObj).then(go, function () { toast('این عکس خونده نشد.', 2600); }); else go(PHOTO.b64);
+  }
+
+  /* ------------------------------------------------------------------ lesson notes (summary / flashcards) */
+  function topicPicker(id) {
+    var sel = el('select', { class: 'tt-select', id: id, 'aria-label': 'مبحث' });
+    var all = (root.CaspierData && root.CaspierData.allTopics) || [];
+    SUBJECTS.forEach(function (sj) {
+      var g = el('optgroup', { label: sj[1] });
+      all.filter(function (t) { return t.subject === sj[0]; }).forEach(function (t) { g.appendChild(el('option', { value: t.id, text: t.title })); });
+      if (g.firstChild) sel.appendChild(g);
+    });
+    return sel;
+  }
+  function renderNotes() {
+    var sel = topicPicker('ttNoteTopic'), out = el('div', { class: 'tt-notes' });
+    var go = function (kind) {
+      clear(out); out.appendChild(note('در حال آماده کردن…', 'tt-wait'));
+      ACC.request('POST', '/api/tutor/lesson', { topicId: sel.value, kind: kind }, 40000).then(function (r) {
+        clear(out);
+        if (!r.ok) { out.appendChild(err(r)); return; }
+        var b = r.body.body || {};
+        out.appendChild(el('h3', { class: 'tt-h', text: r.body.title + (kind === 'cards' ? ' · فلش‌کارت' : ' · خلاصه') }));
+        if (kind === 'cards') (b.cards || []).forEach(function (c) {
+          var card = el('button', { type: 'button', class: 'tt-flash', 'aria-pressed': 'false' }, el('span', { class: 'tt-fq', text: c.q }), el('span', { class: 'tt-fa', text: c.a }));
+          card.addEventListener('click', function () { var on = card.classList.toggle('on'); card.setAttribute('aria-pressed', on ? 'true' : 'false'); });
+          out.appendChild(card);
+        });
+        else { var ul = el('ul', { class: 'tt-list' }); (b.points || []).forEach(function (pt) { ul.appendChild(el('li', { text: pt })); }); out.appendChild(ul); }
+        if (r.body.cite) out.appendChild(el('small', { class: 'tt-src', text: 'منبع: ' + r.body.cite }));
+        out.appendChild(note('نوشته‌ی خود کاسپیر برای مرور است، نه متن کتاب.', 'quiet'));
+      });
+    };
+    S.body.appendChild(el('label', { class: 'tt-lab', for: 'ttNoteTopic', text: 'کدوم مبحث؟' }));
+    S.body.appendChild(sel);
+    S.body.appendChild(el('div', { class: 'btn-row' }, btn('خلاصه‌ی درس', 'btn-primary', function () { go('summary'); }), btn('فلش‌کارت', 'btn-ghost', function () { go('cards'); })));
+    S.body.appendChild(out);
+  }
+
+  /* ------------------------------------------------------------------ voice class: a spoken mini-lesson, then an oral question graded */
+  var VC = { rec: null, stream: null, chunks: [], timer: 0, q: null };
+  function speakText(text) {
+    return ACC.request('POST', '/api/ai/tts', { text: text.slice(0, 900) }, 30000).then(function (r) {
+      if (r.ok && r.body.audio) {
+        try {
+          var bin = root.atob(r.body.audio), u8 = new Uint8Array(bin.length); for (var i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+          var url = root.URL.createObjectURL(new root.Blob([u8], { type: 'audio/wav' })), a = new root.Audio(url);
+          a.addEventListener('ended', function () { root.URL.revokeObjectURL(url); }); a.play().catch(function () {}); return;
+        } catch (e) {}
+      }
+      try { var u = new root.SpeechSynthesisUtterance(text); u.lang = 'fa-IR'; root.speechSynthesis.cancel(); root.speechSynthesis.speak(u); } catch (e) {}
+    });
+  }
+  function vcStop(discard) {
+    clearTimeout(VC.timer);
+    if (VC.rec && VC.rec.state !== 'inactive') { VC.discard = !!discard; try { VC.rec.stop(); } catch (e) {} }
+    if (VC.stream) { try { VC.stream.getTracks().forEach(function (t) { t.stop(); }); } catch (e) {} VC.stream = null; }
+  }
+  function renderVoice() {
+    var sel = topicPicker('ttVoiceTopic'), out = el('div', { class: 'tt-voice', 'aria-live': 'polite' });
+    S.body.appendChild(note('یه درس کوتاه صوتی می‌شنوی، بعد یه سؤال شفاهی؛ جوابت رو با صدا بگو تا بررسیش کنم.'));
+    S.body.appendChild(el('label', { class: 'tt-lab', for: 'ttVoiceTopic', text: 'کدوم مبحث؟' }));
+    S.body.appendChild(sel);
+    S.body.appendChild(el('div', { class: 'btn-row' }, btn('شروع کلاس', 'btn-primary', function () {
+      clear(out); out.appendChild(note('در حال آماده کردن درس…', 'tt-wait'));
+      ACC.request('POST', '/api/tutor/voice-class', { topicId: sel.value }, 40000).then(function (r) {
+        clear(out);
+        if (!r.ok) { out.appendChild(err(r)); return; }
+        VC.q = r.body.question;
+        out.appendChild(el('p', { class: 'tt-note tt-lesson', text: r.body.lesson }));
+        out.appendChild(el('p', { class: 'tt-h', text: '❓ ' + r.body.question }));
+        out.appendChild(el('div', { class: 'btn-row' }, btn('🔊 پخش درس', 'btn-ghost', function () { speakText(r.body.lesson + ' ' + r.body.question); }), btn('🎙 جواب بده', 'btn-primary', function () { vcRecord(out); })));
+      });
+    })));
+    S.body.appendChild(out);
+  }
+  function vcRecord(out) {
+    var md = root.navigator.mediaDevices;
+    if (!md || !md.getUserMedia || !root.MediaRecorder) { toast('این دستگاه ضبط صدا را پشتیبانی نمی‌کند.', 3000); return; }
+    var types = ['audio/webm;codecs=opus', 'audio/ogg;codecs=opus', 'audio/mp4', 'audio/webm'], mime = '';
+    for (var i = 0; i < types.length; i++) { try { if (root.MediaRecorder.isTypeSupported(types[i])) { mime = types[i]; break; } } catch (e) {} }
+    md.getUserMedia({ audio: true }).then(function (stream) {
+      VC.stream = stream; VC.chunks = []; VC.discard = false;
+      var rec = new root.MediaRecorder(stream, mime ? { mimeType: mime, audioBitsPerSecond: 32000 } : undefined); VC.rec = rec;
+      rec.ondataavailable = function (e) { if (e.data && e.data.size) VC.chunks.push(e.data); };
+      rec.onstop = function () {
+        var type = rec.mimeType || mime || 'audio/webm', blob = new root.Blob(VC.chunks, { type: type }); VC.rec = null;
+        if (VC.discard || blob.size < 300) return;
+        var fr = new root.FileReader();
+        fr.onload = function () {
+          var b64 = String(fr.result || '').split(',')[1] || '';
+          clear(out); out.appendChild(note('دارم جوابت رو بررسی می‌کنم…', 'tt-wait'));
+          ACC.request('POST', '/api/tutor/voice-class', { step: 'grade', question: VC.q, mime: type, audio: b64 }, 40000).then(function (r) {
+            clear(out);
+            if (!r.ok) { out.appendChild(err(r)); return; }
+            var v = r.body.verdict;
+            out.appendChild(el('p', { class: 'tt-note quiet', text: 'تو گفتی: ' + (r.body.transcript || '—') }));
+            out.appendChild(el('p', { class: 'tt-verdict ' + (v === 'correct' ? 'ok' : v === 'wrong' ? 'no' : ''), text: v === 'correct' ? 'درسته ✅' : v === 'wrong' ? 'هنوز نه' : 'نصفه‌نیمه درست' }));
+            out.appendChild(el('p', { class: 'tt-note', text: r.body.feedback || '' }));
+          });
+        };
+        fr.readAsDataURL(blob);
+      };
+      rec.start();
+      clear(out);
+      out.appendChild(note('🎙 در حال ضبط… جوابت رو بگو (حداکثر ۳۰ ثانیه).'));
+      out.appendChild(el('div', { class: 'btn-row' }, btn('ارسال جواب', 'btn-primary', function () { vcStop(false); }), btn('لغو', 'btn-ghost', function () { vcStop(true); clear(out); })));
+      VC.timer = setTimeout(function () { vcStop(false); }, 30000);
+    }, function () { toast('اجازهٔ میکروفون داده نشد.', 3000); });
   }
 
   /* ------------------------------------------------------------------ adaptive placement */

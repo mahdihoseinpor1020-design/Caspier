@@ -23,7 +23,7 @@ function bank() {
 }
 
 function world({ tutorSql = true, tgId = '42424', status = 'approved', premium = false, state = {} } = {}) {
-  const W = { rpc: [], ai: [], profile: null, notes: [], flags: 0, coach: null, state: { version: 1, data: state }, served: new Map(), rate: new Map(), bank: bank() };
+  const W = { rpc: [], ai: [], gem: [], cache: new Map(), lessons: new Map(), profile: null, notes: [], flags: 0, coach: null, state: { version: 1, data: state }, served: new Map(), rate: new Map(), bank: bank() };
   const tutorMissing = () => new Response(JSON.stringify({ code: 'PGRST202', message: 'not found' }), { status: 404 });
   const J = (o) => new Response(JSON.stringify(o), { status: 200, headers: { 'content-type': 'application/json' } });
   const H = {
@@ -54,9 +54,21 @@ function world({ tutorSql = true, tgId = '42424', status = 'approved', premium =
     coach_get: () => (W.coach ? { found: true, profile: W.coach } : { found: false }),
     coach_save: (p) => { W.coach = p.profile; return { found: true, profile: p.profile }; },
     audit: () => ({ ok: true }),
+    ai_cache_get: (p) => (W.cache.has(p.key) ? { answer: W.cache.get(p.key) } : null),
+    ai_cache_put: (p) => { W.cache.set(p.key, p.answer); return { ok: true }; },
+    tutor_lesson_get: (p) => { const x = W.lessons.get(p.lesson_key + '|' + p.kind); return x ? { found: true, body: x.body, cite: x.cite } : { found: false }; },
+    tutor_lesson_put: (p) => { if (!W.lessons.has(p.lesson_key + '|' + p.kind)) W.lessons.set(p.lesson_key + '|' + p.kind, p); return { ok: true }; },
   };
   const fetch = async (url, init) => {
     const m = String(url).match(/^https:\/\/db\.test\/rest\/v1\/rpc\/([a-z_]+)$/);
+    if (/generativelanguage\.googleapis\.com/.test(String(url))) {
+      const b = JSON.parse(init.body); W.gem.push(b);
+      const props = b.generationConfig.responseSchema && b.generationConfig.responseSchema.properties;
+      const data = !props ? 'سؤال: شتاب جسم. قدم اول: کدوم قانون نیوتن؟ (Gemini)' : props.points ? { points: ['نکته‌ی یک', 'نکته‌ی دو', 'نکته‌ی سه', ''] }
+        : props.cards ? { cards: Array.from({ length: 5 }, (_, i) => ({ q: 'سؤال ' + i, a: 'جواب ' + i })) } : props.lesson ? { lesson: 'سلول واحد زندگی است.', question: 'سلول چیست؟' }
+          : { transcript: 'واحد زندگی', verdict: 'correct', feedback: 'آفرین، درست گفتی.' };
+      return J({ candidates: [{ content: { parts: [{ text: typeof data === 'string' ? data : JSON.stringify(data) }] } }] });
+    }
     if (!m) return new Response('not mocked', { status: 500 });
     const p = JSON.parse(init.body).p; W.rpc.push({ name: m[1], p });
     if (!tutorSql && /^tutor_/.test(m[1])) return tutorMissing();
@@ -65,7 +77,7 @@ function world({ tutorSql = true, tgId = '42424', status = 'approved', premium =
   };
   const ai = { fake: { missing: () => [], model: () => 'fake', async chat({ system, messages }) { W.ai.push({ system, messages }); return { ok: true, text: W.aiText || 'خب، قدم اول چیه؟ نیروهای وارد بر جسم رو بنویس.' }; } } };
   const app = createApp({ fetch, ai });
-  const env = { SUPABASE_URL: 'https://db.test', SUPABASE_SECRET_KEY: 'sb_secret_test', APP_SECRET: SECRET, AI_PROVIDER: 'fake', ADMIN_TG_IDS: '42424', ASSETS: { fetch: async () => new Response('x') } };
+  const env = { SUPABASE_URL: 'https://db.test', SUPABASE_SECRET_KEY: 'sb_secret_test', APP_SECRET: SECRET, AI_PROVIDER: 'fake', ADMIN_TG_IDS: '42424', GEMINI_API_KEY: 'k-test', GEMINI_EGRESS_OFF: '1', ASSETS: { fetch: async () => new Response('x') } };
   async function call(method, path, { body, csrf = true, cookie = true } = {}) {
     const h = { origin: 'https://app.test', 'cf-connecting-ip': '203.0.113.9' };
     if (cookie) h.cookie = '__Host-sid=' + TOKEN;
@@ -247,4 +259,41 @@ test('TU11 crisis count: admins only, day + count only', async () => {
   const r = await w.call('GET', '/api/tutor/admin/flags');
   assert.equal(r.status, 200); assert.deepEqual(r.body.days, [{ day: '2026-12-05', count: 1 }]);
   assert.deepEqual(Object.keys(r.body.days[0]).sort(), ['count', 'day']);
+});
+
+test('TU12 photo solve: image checks, hint first then reveal, guards + identity, cached by image hash, own daily quota', async () => {
+  const { W, call } = world();
+  const img = (n) => Buffer.alloc(3000, n).toString('base64');
+  assert.equal((await call('POST', '/api/tutor/photo', { body: { mime: 'image/gif', image: img(1) } })).status, 400);
+  assert.equal((await call('POST', '/api/tutor/photo', { body: { mime: 'image/jpeg', image: 'abc' } })).status, 400);
+  let r = await call('POST', '/api/tutor/photo', { body: { mime: 'image/jpeg', image: img(1) } });
+  assert.equal(r.status, 200); assert.equal(r.body.cached, false); assert.doesNotMatch(r.body.reply, /gemini/i);
+  const g = W.gem.at(-1);
+  assert.equal(g.contents[0].parts[0].inlineData.mimeType, 'image/jpeg');
+  assert.match(g.systemInstruction.parts[0].text, /سقراطی/); assert.match(g.systemInstruction.parts[0].text, /دستیار هوشمند کاسپیر/); assert.match(g.systemInstruction.parts[0].text, /قانون امنیتی/);
+  r = await call('POST', '/api/tutor/photo', { body: { mime: 'image/jpeg', image: img(1) } });
+  assert.equal(r.body.cached, true); assert.equal(W.gem.length, 1, 'same image: no second model call');
+  r = await call('POST', '/api/tutor/photo', { body: { mime: 'image/jpeg', image: img(1), reveal: true } });
+  assert.equal(r.body.revealed, true); assert.match(W.gem.at(-1).systemInstruction.parts[0].text, /راه‌حل کامل/);
+  for (let i = 2; i <= 4; i++) assert.equal((await call('POST', '/api/tutor/photo', { body: { mime: 'image/png', image: img(i) } })).status, 200);
+  assert.equal((await call('POST', '/api/tutor/photo', { body: { mime: 'image/png', image: img(9) } })).status, 429, 'free: 5 photos a day');
+  assert.ok([...W.rate.keys()].some((k) => k.startsWith('ai:p:' + UID + ':d')), 'Tehran-day photo counter');
+});
+
+test('TU13 lesson notes: summary/cards in own words, cleaned, cited from the map, cached per lesson; voice class lesson + oral grading', async () => {
+  const { W, call } = world();
+  let r = await call('POST', '/api/tutor/lesson', { body: { topicId: 'b10-2', kind: 'summary' } });
+  assert.equal(r.status, 200); assert.equal(r.body.title, 'گوارش و جذب مواد'); assert.deepEqual(r.body.body.points, ['نکته‌ی یک', 'نکته‌ی دو', 'نکته‌ی سه']);
+  assert.match(W.gem.at(-1).systemInstruction.parts[0].text, /عیناً نقل نکن/);
+  r = await call('POST', '/api/tutor/lesson', { body: { topicId: 'b10-2', kind: 'summary' } });
+  assert.equal(r.body.cached, true); assert.equal(W.gem.length, 1);
+  r = await call('POST', '/api/tutor/lesson', { body: { topicId: 'b10-2', kind: 'cards' } });
+  assert.equal(r.body.body.cards.length, 5);
+  assert.equal((await call('POST', '/api/tutor/lesson', { body: { topicId: 'zzz' } })).status, 400);
+  r = await call('POST', '/api/tutor/voice-class', { body: { topicId: 'b10-1' } });
+  assert.equal(r.status, 200); assert.equal(r.body.question, 'سلول چیست؟');
+  r = await call('POST', '/api/tutor/voice-class', { body: { step: 'grade', question: 'سلول چیست؟', mime: 'audio/webm;codecs=opus', audio: Buffer.alloc(600, 3).toString('base64') } });
+  assert.equal(r.body.verdict, 'correct'); assert.equal(W.gem.at(-1).contents[0].parts[1].inlineData.mimeType, 'audio/webm');
+  assert.ok([...W.rate.keys()].some((k) => k.startsWith('ai:v:' + UID)), 'voice allowance');
+  assert.equal((await call('POST', '/api/tutor/voice-class', { body: { step: 'grade', question: 'x', mime: 'text/plain', audio: 'AAAA' } })).status, 400);
 });

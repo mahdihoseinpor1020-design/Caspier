@@ -164,6 +164,10 @@ export async function startFakePlatform(opts = {}) {
         const plan = W.tcWeekPlan({ topics: W.LEARN_TOPICS.filter((t) => t.subject === 'biology'), mastery: S.mastery, misses: S.misses, history: S.history, dailyMin: state.tutorPlan.dailyMin, offDays: state.tutorPlan.offDays, now: Date.now() });
         return J(200, { ok: true, plan, adjust: null, persisted: true, coachSynced: true, settings: { ...state.tutorPlan, subjects: [] }, placement: null });
       }
+      case '/api/tutor/photo': state.tutor.push({ photo: true, reveal: !!body.reveal, bytes: String(body.image || '').length }); return J(200, { ok: true, revealed: !!body.reveal, cached: false, reply: body.reveal ? 'راه‌حل کامل عکس: جواب ۵ است.' : 'سؤال: شتاب جسم. قدم اول: کدوم قانون؟' });
+      case '/api/tutor/lesson': return J(200, { ok: true, kind: body.kind, title: 'گوارش و جذب مواد', cite: 'کتاب زیست‌شناسی (۱)، فصل ۲، صفحهٔ ۱۷ تا ۳۰', cached: false,
+        body: body.kind === 'cards' ? { cards: [{ q: 'آنزیم چیست؟', a: 'پروتئینی که واکنش را سریع می‌کند.' }, { q: 'جذب کجاست؟', a: 'بیشتر در روده‌ی باریک.' }] } : { points: ['گوارش یعنی خرد کردن غذا.', 'آنزیم‌ها واکنش را سریع می‌کنند.', 'جذب در روده‌ی باریک است.'] } });
+      case '/api/tutor/voice-class': return J(200, body.step === 'grade' ? { ok: true, transcript: 'واحد زندگی', verdict: 'correct', feedback: 'آفرین، درست گفتی.' } : { ok: true, topic: 'دنیای زنده', lesson: 'سلول کوچک‌ترین واحد زندگی است.', question: 'سلول چیست؟' });
       case '/api/tutor/mistakes': return J(200, { ok: true, queue: W.tcReviewQueue(S, Date.now(), 20), notes: [], persisted: true });
       case '/api/panel': return J(200, { ok: true, version: 0, doc: {}, owner: 'e2e' });
       case '/api/sync': return J(200, { ok: true, version: 0, blob: null });
