@@ -26,6 +26,11 @@ crons = ["* * * * *", "*/15 * * * *"]   # every minute: webhook watchdog + outbo
 # - APP_SESSION_SECRET (minimum 32 chars — used to sign revocable Android session tokens)
 # - CASPER_OTP_PEPPER (minimum 24 chars — server-side salt for OTP SHA-256 hashes)
 # - GEMINI_API_KEY (optional — enables AI screening analysis & Member Studio assistant)
+#
+# Join captcha (_work/captcha.js, owner guide: cloudflare_workers/CAPTCHA_SETUP_FA.md) — all optional, set in the Dashboard:
+# CAPTCHA_ENABLED ("0" = off) · CAPTCHA_CHANNEL_IDS ("-100…,@name"; empty = every chat) · CAPTCHA_FAIL_ACTION (decline|keep)
+# CAPTCHA_WHEN_OFF (approve|manual) · CAPTCHA_TTL_MIN (5-10) · CAPTCHA_MAX_ATTEMPTS (1-5)
+# TURNSTILE_SITEKEY (var) + TURNSTILE_SECRET (secret): optional free Cloudflare Turnstile layer on top of the self-made captcha
 
 
 # ---------------------------------------------------------------------------
