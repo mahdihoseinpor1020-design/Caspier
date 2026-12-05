@@ -145,3 +145,25 @@ test('L9 the seed = the app\'s own 33 hand-written biology questions, valid, map
   assert.match(run, /enable row level security/); assert.doesNotMatch(run.split('\n').filter((l) => !/^\s*--/.test(l)).join('\n'), /telegram_user_id|casper_members/, 'the learning SQL never touches the bot\'s Telegram id column');
   assert.doesNotMatch(run, /\b(drop table|truncate|alter table public\.(users|casper_))/i, 'additive only');
 });
+
+/* ---- v16 graphics memory (parts/63-ui.mjs) ---- */
+test('graphics memory: uiMerge validates, keeps one record per device (newest first), caps devices and the retry time; learnState keeps ui', async () => {
+  const W = await import('../worker/worker.mjs');
+  const now = 1_800_000_000_000;
+  assert.deepEqual(W.uiView(null), { gfx: { pick: 'auto', pickAt: 0, dev: [] } });
+  for (const bad of [{}, { pick: 'ultra' }, { fp: 'x', t: 'lite' }, { fp: 'abcdef123456', t: 'turbo' }, { fp: 'ABCDEF123456', t: 'lite' }, null, []])
+    assert.throws(() => W.uiMerge(null, bad, now), (e) => e.status === 400, JSON.stringify(bad));
+  let ui = W.uiMerge(null, { pick: 'lite' }, now);
+  assert.equal(ui.gfx.pick, 'lite'); assert.equal(ui.gfx.pickAt, now);
+  ui = W.uiMerge(ui, { fp: 'abcdef123456', t: 'mid', up: now + 999 * 86400000, src: 'fps<script>' }, now);
+  assert.deepEqual(ui.gfx.dev, [{ fp: 'abcdef123456', t: 'mid', at: now, up: now + 60 * 86400000, src: 'fpsscrip' }]);
+  ui = W.uiMerge(ui, { fp: 'abcdef123456', t: 'lite', up: now - 5 }, now + 1);
+  assert.equal(ui.gfx.dev.length, 1); assert.equal(ui.gfx.dev[0].t, 'lite'); assert.equal(ui.gfx.dev[0].up, 0);
+  for (let i = 0; i < 9; i++) ui = W.uiMerge(ui, { fp: 'dev' + String(i).padStart(6, '0'), t: 'full' }, now + 10 + i);
+  assert.equal(ui.gfx.dev.length, W.UI_MAX_DEV); assert.equal(ui.gfx.dev[0].fp, 'dev000008');
+  assert.equal(ui.gfx.pick, 'lite', 'a device record leaves the pick alone');
+  /* the learner state carries it untouched (the bot's verbatim copy does the same), so a bot answer never wipes it */
+  const S = W.learnState({ ui });
+  assert.deepEqual(S.ui, ui);
+  assert.deepEqual(W.learnState(null).ui, {});
+});

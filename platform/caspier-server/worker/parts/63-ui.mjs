@@ -1,0 +1,38 @@
+/* ---- v16 graphics memory: the student's «خودکار/سبک» pick and the graphics tier each of their devices settled on --------------
+   Kept inside the learner state (learn_state.data.ui) — no new table, no new SQL. The platform reads/writes it through
+   GET/POST /api/learn/ui (session + live access, CSRF on POST, rate limited); the bot's Mini App reads it (POST /api/gfx there).
+   Shape:  ui = { gfx: { pick: 'auto'|'lite'|'full', pickAt: ms, dev: [{ fp, t: 'full'|'mid'|'lite', at: ms, up: ms, src }] } }
+     fp   a 6–16 char [a-z0-9] device hash made by the app (user agent without versions, screen, pixel ratio, cores, memory)
+     up   the earliest time the app may try a higher tier on that device again (0 = any time); never more than 60 days ahead
+   Newest device first, at most UI_MAX_DEV devices. Pure functions: the route below and the e2e fake use the same code. */
+const UI_TIERS = new Set(['full', 'mid', 'lite']);
+const UI_PICKS = new Set(['auto', 'lite', 'full']);
+const UI_MAX_DEV = 6;
+const UI_UP_MAX = 60 * 86400000;
+const UI_FP = /^[a-z0-9]{6,16}$/;
+const uiNum = (v) => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? Math.round(v) : 0);
+const uiSrc = (v) => (typeof v === 'string' ? v.replace(/[^a-z]/g, '').slice(0, 8) : '');
+function uiView(raw) {
+  const g = raw && typeof raw === 'object' && raw.gfx && typeof raw.gfx === 'object' && !Array.isArray(raw.gfx) ? raw.gfx : {};
+  const seen = new Set();
+  const dev = (Array.isArray(g.dev) ? g.dev : [])
+    .filter((d) => d && typeof d === 'object' && typeof d.fp === 'string' && UI_FP.test(d.fp) && UI_TIERS.has(d.t) && !seen.has(d.fp) && seen.add(d.fp))
+    .slice(0, UI_MAX_DEV)
+    .map((d) => ({ fp: d.fp, t: d.t, at: uiNum(d.at), up: uiNum(d.up), src: uiSrc(d.src) }));
+  return { gfx: { pick: UI_PICKS.has(g.pick) ? g.pick : 'auto', pickAt: uiNum(g.pickAt), dev } };
+}
+/* body = { pick? } and/or { fp, t, up?, src? }; anything else is a 400. Returns the new ui object. */
+function uiMerge(raw, body, now) {
+  const b = body && typeof body === 'object' && !Array.isArray(body) ? body : {};
+  const hasPick = b.pick !== undefined, hasDev = b.fp !== undefined || b.t !== undefined;
+  if (!hasPick && !hasDev) throw new HttpError(400, 'validation');
+  if (hasPick && !UI_PICKS.has(b.pick)) throw new HttpError(400, 'validation');
+  if (hasDev && (typeof b.fp !== 'string' || !UI_FP.test(b.fp) || !UI_TIERS.has(b.t))) throw new HttpError(400, 'validation');
+  const v = uiView(raw), g = v.gfx;
+  if (hasPick) { g.pick = b.pick; g.pickAt = now; }
+  if (hasDev) {
+    const up = Math.min(uiNum(b.up), now + UI_UP_MAX);
+    g.dev = [{ fp: b.fp, t: b.t, at: now, up: up > now ? up : 0, src: uiSrc(b.src) }, ...g.dev.filter((d) => d.fp !== b.fp)].slice(0, UI_MAX_DEV);
+  }
+  return v;
+}
