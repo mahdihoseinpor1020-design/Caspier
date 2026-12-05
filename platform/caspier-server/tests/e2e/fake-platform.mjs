@@ -57,6 +57,7 @@ export async function startFakePlatform(opts = {}) {
     voiceTurns: [], coach: [], invoices: 0,
     examDurationSec: opts.examDurationSec || null,
     failExamSubmit: 0,
+    uiCalls: [],
   };
   const calls = [];
   const appHtml = () => fs.readFileSync(path.join(DIST, '_private/app.dat'));
@@ -134,6 +135,12 @@ export async function startFakePlatform(opts = {}) {
         ex.result = { examId: body.examId, n: sc.n, correct: sc.correct, wrong: sc.wrong, blank: sc.blank, pct: sc.pct, konkurPct: sc.konkurPct, elapsedSec, durationSec: ex.dur,
           overtime: false, strong: sc.strong, weak: sc.weak, kinds: sc.kinds, byTopic: sc.byTopic, items: sc.items };
         return J(200, { ok: true, ...ex.result, state: S });
+      }
+      case '/api/learn/ui': {                                     /* graphics memory: the Worker's own pure merge (parts/63-ui.mjs) */
+        state.uiCalls.push({ method, body: body && { ...body, __csrf: undefined } });
+        if (method === 'GET') return J(200, { ok: true, ui: W.uiView(S.ui) });
+        try { S.ui = W.uiMerge(S.ui, body, Date.now()); } catch (e) { return J(e.status || 400, { ok: false, error: e.code || 'validation' }); }
+        return J(200, { ok: true, ui: S.ui });
       }
       case '/api/learn/profile/name': S.name = String(body.name || '').slice(0, 40); return J(200, { ok: true, name: S.name });
       case '/api/learn/profile/exam-goal': S.subject = body.subject || S.subject; S.examDateISO = body.examDateISO || null; return J(200, { ok: true, subject: S.subject, examDateISO: S.examDateISO });
