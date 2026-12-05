@@ -13,6 +13,7 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { startFakePlatform } from './fake-platform.mjs';
+import * as W from '../../worker/worker.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 let chromium = null;
@@ -360,4 +361,72 @@ test('E11 premium page: status, the 6 medals with the same informal hints as the
   await shot(page, '18-premium-sheet');
   assert.deepEqual(errors, []);
   await ctx.close(); await p.close();
+});
+
+/* ------------------------------------------------------------------ simple settings + graphics memory */
+test('E12 settings: ONE simple card (exam goal, theme, text size, graphics خودکار/سبک, notifications), big tap targets, no nested menus; «سبک» is saved on the server', { skip, timeout: 40000 }, async () => {
+  const p = await startFakePlatform({ user: 'approved' });
+  const { ctx, page, errors } = await open(p);
+  await until(page, () => window.CaspierData && window.CaspierData.allTopics.length > 0, 10000);
+  await page.evaluate(() => window.goto('profile'));
+  await page.waitForSelector('#ph-settings');
+  const labels = await page.locator('#ph-settings .ph-label').allInnerTexts();
+  assert.deepEqual(labels, ['هدف آزمون', 'ظاهر', 'اندازه‌ی نوشته', 'گرافیک', 'اعلان‌ها']);
+  assert.deepEqual(await page.locator('#ph-settings [data-seg="performance"] button').allInnerTexts(), ['خودکار', 'سبک']);
+  const view = await page.locator('section[data-view="profile"]').innerText();
+  for (const gone of ['سبک پاسخ کاسپیر', 'رنگ اصلی', 'چیدمان', 'کنتراست', 'حرکت‌ها', 'صدای محیط', 'بُر زدن گزینه‌ها', 'بازگردانی همه‌ی تنظیمات', 'زمان‌سنج سؤال'])
+    assert.ok(!view.includes(gone), 'removed setting still shown: ' + gone);
+  assert.equal(await page.locator('section[data-view="profile"] details, section[data-view="profile"] summary').count(), 0, 'no nested menus');
+  const small = await page.evaluate(() => [...document.querySelectorAll('#ph-settings button')].filter((b) => b.offsetParent && b.getBoundingClientRect().height + (b.classList.contains('ph-switch') ? 18 : 0) < 44)   /* a switch's hit area is 9px larger on each side (::before) */.map((b) => b.textContent.trim() || b.className));
+  assert.deepEqual(small, [], 'tap targets under 44px');
+  await page.locator('#ph-settings').scrollIntoViewIfNeeded();
+  await screenChecks(page, 'settings');
+  await shot(page, '19-settings');
+  /* «سبک»: light at once, remembered on the server for the next open */
+  await page.locator('#ph-settings [data-seg="performance"] button[data-v="lite"]').click();
+  assert.equal(await page.evaluate(() => document.documentElement.getAttribute('data-perf')), 'lite');
+  const end = Date.now() + 8000;
+  while (!(p.state.S.ui && p.state.S.ui.gfx && p.state.S.ui.gfx.pick === 'lite') && Date.now() < end) await new Promise((r) => setTimeout(r, 100));
+  assert.equal(p.state.S.ui.gfx.pick, 'lite', 'the pick reached the server');
+  /* the old gear / «g» entry now opens this card instead of a second settings screen */
+  await page.evaluate(() => { window.goto('home'); window.Tools.open('set'); });
+  await until(page, () => document.body.dataset.view === 'profile' && !document.querySelector('#toolsScreen.open'), 5000);
+  assert.deepEqual(errors, []);
+  await ctx.close(); await p.close();
+});
+
+test('E13 graphics memory: the tier saved for this device opens before the first paint after a reload, and a fresh device gets it from the account', { skip, timeout: 60000 }, async () => {
+  const p = await startFakePlatform({ user: 'approved' });
+  const dcl = () => document.addEventListener('DOMContentLoaded', () => { window.__perfAtDcl = document.documentElement.getAttribute('data-perf'); }, { once: true });
+  /* this browser's device id */
+  const first = await open(p);
+  const fp = await first.page.evaluate(() => window.CaspierGfx.id);
+  assert.match(fp, /^[a-z0-9]{12}$/);
+  await first.ctx.close();
+  /* the account remembers «mid» for this device (another session measured it) → a fresh browser adopts it */
+  p.state.S.ui = W.uiMerge(null, { fp, t: 'mid', up: Date.now() + 7 * 86400000, src: 'fps' }, Date.now());
+  const a = await open(p);
+  await until(a.page, () => { const k = window.CaspierGfx.known(); return !!k && k.t === 'mid' && document.documentElement.getAttribute('data-perf') === 'mid'; }, 10000);
+  assert.ok(p.state.uiCalls.some((c) => c.method === 'GET'), 'read from the account');
+  /* reload: the local copy paints «mid» before anything else runs */
+  await a.ctx.addInitScript(dcl);
+  await a.page.reload();
+  await until(a.page, () => window.__perfAtDcl !== undefined, 10000);
+  assert.equal(await a.page.evaluate(() => window.__perfAtDcl), 'mid', 'first paint after reload uses the saved tier');
+  assert.equal(await a.page.evaluate(() => document.documentElement.getAttribute('data-gfx-saved')), 'mid');
+  assert.deepEqual(a.errors, []);
+  await a.ctx.close();
+  /* the student picked «سبک» on another phone → this one follows, and keeps it on reload */
+  p.state.S.ui = W.uiMerge(p.state.S.ui, { pick: 'lite' }, Date.now());
+  const b = await open(p);
+  await until(b.page, () => window.Settings.get('performance') === 'lite' && document.documentElement.getAttribute('data-perf') === 'lite', 10000);
+  await b.ctx.addInitScript(dcl);
+  await b.page.reload();
+  await until(b.page, () => window.__perfAtDcl !== undefined, 10000);
+  assert.equal(await b.page.evaluate(() => window.__perfAtDcl), 'lite');
+  await b.page.evaluate(() => window.goto('profile'));
+  await b.page.waitForSelector('#ph-settings [data-seg="performance"] button[data-v="lite"][aria-checked="true"]');
+  await screenChecks(b.page, 'settings (light)');
+  assert.deepEqual(b.errors, []);
+  await b.ctx.close(); await p.close();
 });

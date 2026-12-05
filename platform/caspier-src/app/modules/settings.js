@@ -126,12 +126,18 @@
     }
     return typeof value === 'string' && /^[a-z0-9_-]{1,24}$/i.test(value) ? value : undefined;
   }
+  /* v16 «simple settings»: only these keys are still the student's to change (the settings card, the home goal ring, the account sync).
+     Everything else was removed from the screens and now always starts from its default, so an old hidden choice (a compact layout,
+     a switched-off option) can never get stuck with no switch left to undo it. In-session changes (e.g. asked for in chat) still apply. */
+  var USER_KEYS = { theme: 1, fontSize: 1, performance: 1, notifyGoalMet: 1, dailyGoal: 1 };
   try {
     var saved = window.CaspierStore && CaspierStore.load('settings');
-    if (saved && typeof saved === 'object') Object.keys(DEFAULTS).forEach(function(k) {
+    if (saved && typeof saved === 'object') Object.keys(USER_KEYS).forEach(function(k) {
       var v = checked(k, saved[k]); if (v !== undefined) S[k] = v;
     });
   } catch(e) {}
+  /* the graphics choice (خودکار/سبک) lives in the graphics memory, which also follows the account across devices */
+  try { var gp = window.CaspierGfx && CaspierGfx.pick; if (gp && checked('performance', gp) !== undefined) S.performance = gp; } catch (e) {}
   function persist() { if (window.CaspierStore) CaspierStore.save('settings', S); }
 
   var listeners = [];
@@ -170,6 +176,8 @@
     var weak = (navigator.deviceMemory && navigator.deviceMemory <= 4) ||
       (navigator.hardwareConcurrency && navigator.hardwareConcurrency <= 4) ||
       (navigator.connection && navigator.connection.saveData);
+    /* with the graphics memory loaded, the hardware guess is ITS first guess (it sets __caspierAutoLite) and may be lifted by measuring */
+    if (window.CaspierGfx) weak = false;
     var lite = S.performance === 'lite' || (S.performance === 'auto' && (weak || window.__caspierAutoLite));
     /* v13.1: three tiers. `mid` is only ever set by the governor (measured 24–48 fps) and only while the setting is `auto`. */
     var mid = !lite && S.performance === 'auto' && !!window.__caspierAutoMid;
