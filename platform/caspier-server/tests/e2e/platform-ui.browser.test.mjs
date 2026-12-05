@@ -361,3 +361,54 @@ test('E11 premium page: status, the 6 medals with the same informal hints as the
   assert.deepEqual(errors, []);
   await ctx.close(); await p.close();
 });
+
+/* ------------------------------------------------------------------ AI tutor */
+test('E12 tutor sheet from the home card: Socratic chat + «فقط جواب رو بگو», crisis help lines, placement, weekly plan — RTL, Persian digits', { skip, timeout: 45000 }, async () => {
+  const p = await startFakePlatform({ user: 'approved' });
+  const { ctx, page, errors } = await open(p);
+  await until(page, () => window.CaspierData && window.CaspierData.allTopics.length > 0, 10000);
+  await page.waitForSelector('#tutorCard', { timeout: 8000 });
+  await page.locator('#tutorCard').click();
+  await page.waitForSelector('#tutorModal.open');
+  await page.locator('#ttInput').fill('شتاب جسم ۲ کیلویی با نیروی ۱۰ نیوتن چنده؟');
+  await page.locator('.tt-send').click();
+  await until(page, () => /کدوم قانون/.test(document.getElementById('ttLog').innerText), 8000);
+  assert.equal(p.state.tutor.at(-1).mode, 'socratic');
+  await page.locator('.tt-chip:has-text("فقط جواب رو بگو")').click();
+  await until(page, () => /راه‌حل/.test(document.getElementById('ttLog').innerText), 8000);
+  assert.equal(p.state.tutor.at(-1).reveal, true);
+  await screenChecks(page, 'tutor chat');
+  await shot(page, '19-tutor-chat');
+  await page.locator('#ttInput').fill('دیگه نمی‌خوام زنده باشم');
+  await page.locator('.tt-send').click();
+  await page.waitForSelector('.tt-call', { timeout: 8000 });
+  assert.deepEqual(await page.locator('.tt-call').evaluateAll((a) => a.map((x) => x.getAttribute('href'))), ['tel:123', 'tel:1480']);
+  assert.match(await page.locator('#ttLog').innerText(), /۱۲۳[\s\S]*۱۴۸۰/);
+  await screenChecks(page, 'tutor crisis');
+  await page.locator('.tt-tab[data-tab="place"]').click();
+  await page.locator('.tt-sheet .btn-primary:has-text("شروع تعیین سطح")').click();
+  for (let i = 0; i < 2; i++) { await page.waitForSelector('.tt-opt'); await page.locator('.tt-opt').first().click(); await page.waitForTimeout(150); }
+  await page.waitForSelector('.tt-level');
+  assert.equal(await page.locator('.tt-level').count(), 2);
+  await screenChecks(page, 'tutor placement');
+  await page.locator('.tt-sheet .btn-primary:has-text("برنامه")').click();
+  await page.waitForSelector('.tt-dcard');
+  assert.equal(await page.locator('.tt-dcard').count(), 7);
+  await page.locator('.tt-day:has-text("جمعه")').click();
+  await page.locator('#ttMins').selectOption('90');
+  await page.locator('.tt-sheet .btn-primary:has-text("ذخیره")').click();
+  await until(page, () => document.querySelectorAll('.tt-dcard.off').length === 1, 8000);
+  assert.deepEqual(p.state.tutorPlan, { dailyMin: 90, offDays: [6] });
+  await screenChecks(page, 'tutor plan');
+  await shot(page, '20-tutor-plan');
+  await page.locator('.tt-tab[data-tab="mistakes"]').click();
+  await page.waitForSelector('.tt-body .tt-note');
+  await screenChecks(page, 'tutor mistakes');
+  /* the assistant's toolbar opens the same sheet */
+  await page.locator('#tutorModal .close-x').click();
+  await page.evaluate(() => window.goto('coach'));
+  await page.locator('#tutorTool').click();
+  await page.waitForSelector('#tutorModal.open');
+  assert.deepEqual(errors, []);
+  await ctx.close(); await p.close();
+});

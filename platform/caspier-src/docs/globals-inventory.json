@@ -112,6 +112,9 @@
   "app/modules/state-sync.js": [
    "CaspierSync"
   ],
+  "app/modules/tutor.js": [
+   "CaspierTutor"
+  ],
   "app/modules/premium.js": [
    "CaspierPremium",
    "CaspierVoice",

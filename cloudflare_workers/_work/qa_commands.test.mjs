@@ -79,7 +79,7 @@ async function world(opts = {}) {
   w.db.members.set(ACCESS, member(ACCESS, { first_name: "سارا", screening_stage: "admitted", app_access_granted: true }));
   w.db.members.set(NOACCESS, member(NOACCESS, { first_name: "نوید" }));
   w.db.members.set(ADMIN, member(ADMIN, { first_name: "مدیر", screening_stage: "admitted", app_access_granted: true }));
-  install(w, opts);
+  w.L = install(w, opts).L;
   return w;
 }
 let seq = 1;
@@ -100,7 +100,7 @@ async function run(w, update) {
 }
 
 const COMMANDS = ["/start", "/menu", "/platform", "/premium", "/practice", "/exam", "/progress", "/coach", "/coachadmin", "/ask", "/ask قانون دوم نیوتن چیه؟",
-  "/help", "/status", "/medals", "/invite", "/notes", "/support", "/terms", "/paysupport", "/stop", "/channel", "/site", "/rules", "/feedback", "/app", "/feedbacks", "/selftest", "/panel", "/refund", "/doesnotexist"];
+  "/help", "/status", "/medals", "/invite", "/notes", "/support", "/terms", "/paysupport", "/stop", "/channel", "/site", "/rules", "/feedback", "/app", "/feedbacks", "/selftest", "/panel", "/refund", "/tutor", "/mistakes", "/plan", "/doesnotexist"];
 // commands that are silent on purpose for some users (Telegram-side admin tools ignore everyone else)
 const SILENT_OK = { "/panel": [ACCESS, NOACCESS, STRANGER], "/selftest": [ACCESS, NOACCESS, STRANGER, ADMIN] };
 
@@ -221,4 +221,70 @@ test("Q9 RTL: a /command inside Persian text gets a left-to-right mark before it
   for (const c of ch) assert.doesNotMatch(JSON.stringify(c.body), /https:\\u200e|\u200e\/\//, "URLs keep their slashes");
   const en = await run(w, msg(ADMIN, "/coachadmin help"));
   assert.ok(en.length >= 1);
+});
+
+/* ------------------------------------------------------------------ the AI tutor (tutor_bot.js + tutor_core.js) */
+const geminiText = (text, seen) => (body, J) => { seen.push(body); return J({ candidates: [{ content: { parts: [{ text }] } }] }); };
+const button = (calls, re) => { for (const c of calls.slice().reverse()) for (const row of (c.body.reply_markup && c.body.reply_markup.inline_keyboard) || []) for (const b of row) if (re.test(b.text) && b.callback_data) return b.callback_data; return null; };
+const press = (from, data) => ({ update_id: ++seq, callback_query: { id: `cb${seq}`, from: { id: Number(from), first_name: "T" }, data, message: { message_id: 77, chat: { id: Number(from), type: "private" } } } });
+
+test("Q8 crisis: a self-harm message gets the help lines (۱۲۳ · ۱۴۸۰), never reaches the model, no quota spent", async () => {
+  const w = await world({ env: { GEMINI_API_KEY: "k".repeat(30) } });
+  const seen = []; w.setGemini(geminiText("نباید صدا زده شود", seen));
+  for (const t of ["دیگه نمی‌خوام زنده باشم", "میخوام خودمو بکشم"]) {
+    const out = await run(w, msg(ACCESS, t));
+    const all = texts(out).join("\n");
+    assert.match(all, /اورژانس اجتماعی: ۱۲۳/); assert.match(all, /صدای مشاور: ۱۴۸۰/);
+    assert.doesNotMatch(all, LEAK);
+  }
+  assert.equal(seen.length, 0, "the model is never called for a crisis message");
+  assert.ok(![...w.L.rate.keys()].some((k) => /^ai:u:/.test(k)), "no AI allowance spent");
+  const normal = await run(w, msg(ACCESS, "امتحان فردا منو کشت، کمکم کن"));
+  assert.doesNotMatch(texts(normal).join("\n"), /۱۲۳/, "an everyday figure of speech is not a crisis");
+});
+
+test("Q9 /tutor: Socratic mode → guiding prompt without tools; «فقط جواب رو بگو» → the worked solution; counselor; off", async () => {
+  const w = await world({ env: { GEMINI_API_KEY: "k".repeat(30) } });
+  const seen = []; w.setGemini(geminiText("خودت بگو قدم اول چیه؟ اول نیروها رو روی شکل بکش.", seen));
+  let out = await run(w, msg(ACCESS, "/tutor"));
+  assert.match(texts(out).join("\n"), /معلم خصوصی کاسپیر/);
+  out = await run(w, press(ACCESS, button(out, /حالت معلم/)));
+  assert.match(texts(out).join("\n"), /حالت معلم روشن شد/);
+  out = await run(w, msg(ACCESS, "شتاب جسم ۲ کیلویی با نیروی ۱۰ نیوتن چنده؟"));
+  const s1 = seen.at(-1);
+  assert.match(s1.systemInstruction.parts[0].text, /سقراطی/); assert.doesNotMatch(s1.systemInstruction.parts[0].text, /راه‌حل کامل را قدم‌به‌قدم/);
+  assert.equal(s1.tools, undefined, "tutor mode never offers the action tools");
+  assert.match(texts(out).join("\n"), /قدم اول/);
+  out = await run(w, press(ACCESS, button(out, /فقط جواب رو بگو/)));
+  assert.match(seen.at(-1).systemInstruction.parts[0].text, /راه‌حل کامل را قدم‌به‌قدم/);
+  assert.match(seen.at(-1).contents.at(-1).parts[0].text, /شتاب جسم/);
+  out = await run(w, msg(ACCESS, "/tutor"));
+  out = await run(w, press(ACCESS, button(out, /حالت مشاور/)));
+  await run(w, msg(ACCESS, "خیلی استرس دارم"));
+  assert.match(seen.at(-1).systemInstruction.parts[0].text, /مشاور تحصیلی کاسپیر/);
+  assert.match(seen.at(-1).systemInstruction.parts[0].text, /تشخیص پزشکی/);
+  out = await run(w, msg(ACCESS, "/tutor"));
+  out = await run(w, press(ACCESS, button(out, /خروج/)));
+  assert.match(texts(out).join("\n"), /بیرون اومدی/);
+  for (const t of texts(out)) assert.doesNotMatch(t, LEAK);
+});
+
+test("Q10 /mistakes lists due mistakes interleaved and starts a review; /plan shows the week (works before the tutor SQL)", async () => {
+  const w = await world({ env: { GEMINI_API_KEY: "k".repeat(30) } });
+  const now = Date.now();
+  w.L.state = { version: 1, data: { mastery: { "گوارش و جذب مواد": 42 }, activity: {},
+    misses: { "آنزیم": { miss: 2, topic: "گوارش و جذب مواد", kinds: {} }, "سیناپس": { miss: 1, topic: "تنظیم عصبی", kinds: {} }, "حل شده": { miss: 1, resolved: true, topic: "تنظیم عصبی", kinds: {} } },
+    history: { "آنزیم": { box: 0, dueAt: now - 1000 }, "سیناپس": { box: 1, dueAt: now - 1000 }, "حل شده": { box: 2, dueAt: now - 1000 } } } };
+  let out = await run(w, msg(ACCESS, "/mistakes"));
+  const t = texts(out).join("\n");
+  assert.match(t, /«آنزیم»/); assert.match(t, /«سیناپس»/); assert.doesNotMatch(t, /حل شده/);
+  out = await run(w, press(ACCESS, button(out, /شروع مرور/)));
+  assert.match(texts(out).join("\n"), /تمرین · گوارش و جذب مواد/, "the review starts on the first due chapter");
+  out = await run(w, msg(ACCESS, "/plan"));
+  const p = texts(out).join("\n");
+  assert.match(p, /برنامه‌ی این هفته/); for (const d of ["شنبه", "جمعه"]) assert.match(p, new RegExp(d));
+  assert.match(p, /یادگیری «گوارش و جذب مواد»/, "the weakest chapter leads the week");
+  assert.doesNotMatch(p, LEAK);
+  const n = await run(w, msg(NOACCESS, "/plan"));
+  assert.match(texts(n).join("\n"), /دسترسی پلتفرم/);
 });
