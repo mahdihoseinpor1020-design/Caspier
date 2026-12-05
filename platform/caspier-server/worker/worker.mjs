@@ -16,6 +16,7 @@
      GET  /setup              POST /api/telegram/setup     one-time bot setup page (needs SETUP_TOKEN)
      GET  /api/learn/state|home|progress|mistakes|exams|exam/{id}   POST /api/learn/question|answer|coach|exam/start|exam/submit|correct-mistake|profile/*
                                                    the real learning core (parts/57-learn.mjs): session + live access on every call
+     GET|POST /api/learn/ui                        the graphics memory (parts/63-ui.mjs): «خودکار/سبک» + each device's settled tier
      POST /api/learn/topup                         scheduled bank top-up (HMAC of APP_SECRET, no session)
      GET  /api/learn/analytics|strategy|adaptive/plan|mock/plan|final/books|weekly   POST /api/learn/mock/start|mock/submit|final/start|final/submit|weekly
                                                    exams & analytics (parts/64-exams.mjs): mock Konkur, school finals, adaptive practice, dashboard
@@ -2249,6 +2250,7 @@ function learnState(raw) {
     exams: { count: learnNum(r.exams && r.exams.count, 0, 1e6, 0) | 0, lastPct: r.exams && Number.isFinite(r.exams.lastPct) ? r.exams.lastPct : null },
     adaptive: null,
     stats: learnStatsOf(r.stats), ability: learnAbilityOf(r.ability),
+    ui: learnObj(r.ui) ? r.ui : {},                                                          // graphics memory (parts/63-ui.mjs), validated where it is written
   };
 }
 /* Elo / one-parameter IRT: the student's ability per chapter (and overall) against the question's rating */
@@ -3530,6 +3532,46 @@ function privacyResponse(method) {
     'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'", ...SEC } });
 }
 
+/* ---------------------------------------------------------------- parts/63-ui.mjs */
+/* ---- v16 graphics memory: the student's «خودکار/سبک» pick and the graphics tier each of their devices settled on --------------
+   Kept inside the learner state (learn_state.data.ui) — no new table, no new SQL. The platform reads/writes it through
+   GET/POST /api/learn/ui (session + live access, CSRF on POST, rate limited); the bot's Mini App reads it (POST /api/gfx there).
+   Shape:  ui = { gfx: { pick: 'auto'|'lite'|'full', pickAt: ms, dev: [{ fp, t: 'full'|'mid'|'lite', at: ms, up: ms, src }] } }
+     fp   a 6–16 char [a-z0-9] device hash made by the app (user agent without versions, screen, pixel ratio, cores, memory)
+     up   the earliest time the app may try a higher tier on that device again (0 = any time); never more than 60 days ahead
+   Newest device first, at most UI_MAX_DEV devices. Pure functions: the route below and the e2e fake use the same code. */
+const UI_TIERS = new Set(['full', 'mid', 'lite']);
+const UI_PICKS = new Set(['auto', 'lite', 'full']);
+const UI_MAX_DEV = 6;
+const UI_UP_MAX = 60 * 86400000;
+const UI_FP = /^[a-z0-9]{6,16}$/;
+const uiNum = (v) => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? Math.round(v) : 0);
+const uiSrc = (v) => (typeof v === 'string' ? v.replace(/[^a-z]/g, '').slice(0, 8) : '');
+function uiView(raw) {
+  const g = raw && typeof raw === 'object' && raw.gfx && typeof raw.gfx === 'object' && !Array.isArray(raw.gfx) ? raw.gfx : {};
+  const seen = new Set();
+  const dev = (Array.isArray(g.dev) ? g.dev : [])
+    .filter((d) => d && typeof d === 'object' && typeof d.fp === 'string' && UI_FP.test(d.fp) && UI_TIERS.has(d.t) && !seen.has(d.fp) && seen.add(d.fp))
+    .slice(0, UI_MAX_DEV)
+    .map((d) => ({ fp: d.fp, t: d.t, at: uiNum(d.at), up: uiNum(d.up), src: uiSrc(d.src) }));
+  return { gfx: { pick: UI_PICKS.has(g.pick) ? g.pick : 'auto', pickAt: uiNum(g.pickAt), dev } };
+}
+/* body = { pick? } and/or { fp, t, up?, src? }; anything else is a 400. Returns the new ui object. */
+function uiMerge(raw, body, now) {
+  const b = body && typeof body === 'object' && !Array.isArray(body) ? body : {};
+  const hasPick = b.pick !== undefined, hasDev = b.fp !== undefined || b.t !== undefined;
+  if (!hasPick && !hasDev) throw new HttpError(400, 'validation');
+  if (hasPick && !UI_PICKS.has(b.pick)) throw new HttpError(400, 'validation');
+  if (hasDev && (typeof b.fp !== 'string' || !UI_FP.test(b.fp) || !UI_TIERS.has(b.t))) throw new HttpError(400, 'validation');
+  const v = uiView(raw), g = v.gfx;
+  if (hasPick) { g.pick = b.pick; g.pickAt = now; }
+  if (hasDev) {
+    const up = Math.min(uiNum(b.up), now + UI_UP_MAX);
+    g.dev = [{ fp: b.fp, t: b.t, at: now, up: up > now ? up : 0, src: uiSrc(b.src) }, ...g.dev.filter((d) => d.fp !== b.fp)].slice(0, UI_MAX_DEV);
+  }
+  return v;
+}
+
 /* ---------------------------------------------------------------- parts/64-exams-data.mjs */
 /* GENERATED from data/curriculum/blueprints-1404-1405.json + books-1405.json + toc-1405.txt — do not edit by hand.
    tests/exams-unit.test.mjs fails when it drifts from those files. Rows: [chapter, marks, note?]; chapters: [n, title, lessons]. */
@@ -4800,6 +4842,22 @@ function createApp(deps = {}) {
       const body = await readJson(request, 24 * 1024);
       return json(200, await aiChat(request, env, db, body));
     }
+    /* ---- v16 graphics memory (parts/63-ui.mjs): the «خودکار/سبک» pick + each device's settled graphics tier, kept in the learner state ---- */
+    if (path === '/api/learn/ui' && (method === 'GET' || method === 'POST')) {
+      const s = await requireAuth(request, env, db, url, method === 'POST'); await requireApproved(env, db, s);
+      if (method === 'GET') { const r = await db.rpc('learn_state_get', { user_id: s.user_id }); return json(200, { ok: true, ui: uiView(r && r.data && r.data.ui) }); }
+      const body = await readJson(request, 1024);
+      uiMerge(null, body, nowMs());                                  /* validate before touching the database */
+      await limit(db, 'learn:ui:' + s.user_id, 3600, 60);
+      for (let i = 0; i < 4; i++) {
+        const r = await db.rpc('learn_state_get', { user_id: s.user_id });
+        const S = learnState(r && r.data), ui = uiMerge(S.ui, body, nowMs());
+        S.ui = ui;
+        const w = await db.rpc('learn_state_put', { user_id: s.user_id, state: S, expected_version: (r && r.version) | 0 });
+        if (w && w.ok) return json(200, { ok: true, ui });
+      }
+      throw new HttpError(409, 'busy');
+    }
     /* ---- the learning core: every route needs a session AND live access (no access => 403 not_approved), mutating ones a CSRF token ---- */
     if (path.startsWith('/api/learn/')) {
       const mutating = method !== 'GET' && method !== 'HEAD';
@@ -4945,3 +5003,4 @@ export { tehranDayWindow, TEHRAN_DAY_WIN, LEARN_TOPICS, LEARN_SUBJECTS, LEARN_LE
   verifyInitData, sanitizePanel, mergePanel, panelBrief, planText, progressText, splitText, tgWebhookSecret, contactToPhone };
 export { EX_KONKUR, EX_FINALS, exMockPlan, exSign, exVerify, exMockScore, exTaraz, exRankBand, exStrategy, exStrategyFromState, exCauses, exBestHour, exWeekCompare, exAnalytics, exAbilityLabel, exTarget, exDueConcept, exReviewPlan, exFinalPlan, exFinalValidate, exFinalScore, exSeal, exOpen, learnElo, learnStatsAdd, learnStatsOf, LEARN_ELO_DIFF };
 export { curNorm, curCite, curTargetCite, curGroundingText, curGenerateBatch, curContext, createCurriculum, CUR_SUBJECT_FA, CUR_REPORT_REASONS, CUR_VERIFY_SCHEMA };
+export { uiView, uiMerge, UI_MAX_DEV };

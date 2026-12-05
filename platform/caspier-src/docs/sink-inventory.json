@@ -11,7 +11,7 @@
   },
   "app/modules/extras.js": {
    "A": 5,
-   "C": 11
+   "C": 10
   },
   "app/modules/island.js": {
    "A": 0,
@@ -23,7 +23,7 @@
   },
   "app/modules/profile-hub.js": {
    "A": 1,
-   "C": 3
+   "C": 2
   },
   "app/modules/refined.js": {
    "A": 1,
@@ -38,6 +38,7 @@
   "app/modules/account.js": 7,
   "app/modules/caspier-store.js": 1,
   "app/modules/context-fabric.js": 3,
+  "app/modules/gfx-memory.js": 2,
   "app/modules/security.js": 3
  }
 }

@@ -1524,3 +1524,35 @@ async function handleBotProfileApply(request, env) {
   if (!(await verifyAdminInternal(request, env, "admin_bc"))) return J({ error: "دسترسی مجاز نیست." }, 401);
   return J(await applyBotProfile(env, true));
 }
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Graphics memory for the bot's own Mini App (POST /api/gfx, signed initData). READ ONLY: it never links an account.
+// The learning platform remembers the student's «خودکار/سبک» pick and the graphics tier each device settled on, inside the
+// learner state (learn_state.data.ui, see platform/caspier-server/worker/parts/63-ui.mjs). The Mini App on the same phone
+// computes the same device id and opens with the same tier. Unlinked / no platform → { gfx: null } and the page keeps its default.
+async function handleGfxPrefs(request, env) {
+  try {
+    const bodyText = await readBoundedText(request, 8192);
+    if (bodyText === null) return J({ ok: false }, 400);
+    const user = await verifyInitData(env, extractInitData(request, bodyText));
+    if (!user?.id) return J({ error: EXPIRED }, 401);
+    if (limited(user.id)) return J({ error: RETRY }, 429);
+    const store = ustore(env, user.id);
+    let uid = puFromCache(await store.get("pu").catch(() => null));
+    if (!uid) {
+      const r = await lrpc(env, "tg_user_by_tg", { tg_id: String(user.id) }).catch(() => null);
+      if (!(r && r.linked && UUID_RE.test(String(r.user_id)))) return J({ ok: true, gfx: null });
+      uid = String(r.user_id);
+      await store.put("pu", { id: uid, at: Date.now() }).catch(() => {});
+    }
+    const ls = await lrpc(env, "learn_state_get", { user_id: uid }).catch(() => null);
+    const g = ls && ls.data && ls.data.ui && ls.data.ui.gfx;
+    if (!g || typeof g !== "object") return J({ ok: true, gfx: null });
+    const TIERS = { full: 1, mid: 1, lite: 1 };
+    const dev = (Array.isArray(g.dev) ? g.dev : []).filter((d) => d && /^[a-z0-9]{6,16}$/.test(String(d.fp)) && TIERS[d.t] === 1).slice(0, 6).map((d) => ({ fp: d.fp, t: d.t }));
+    return J({ ok: true, gfx: { pick: g.pick === "lite" || g.pick === "full" ? g.pick : "auto", dev } });
+  } catch (e) {
+    console.error("gfx prefs error:", String(e?.message || e).slice(0, 120));
+    return J({ ok: true, gfx: null });
+  }
+}

@@ -225,6 +225,7 @@ function learnState(raw) {
     exams: { count: learnNum(r.exams && r.exams.count, 0, 1e6, 0) | 0, lastPct: r.exams && Number.isFinite(r.exams.lastPct) ? r.exams.lastPct : null },
     adaptive: null,
     stats: learnStatsOf(r.stats), ability: learnAbilityOf(r.ability),
+    ui: learnObj(r.ui) ? r.ui : {},                                                          // graphics memory (parts/63-ui.mjs), validated where it is written
   };
 }
 /* Elo / one-parameter IRT: the student's ability per chapter (and overall) against the question's rating */
