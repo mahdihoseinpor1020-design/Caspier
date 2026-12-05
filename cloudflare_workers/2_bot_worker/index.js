@@ -9384,6 +9384,7 @@ function mtParse(raw) {
     on: o.on === true,
     until: Number(o.until) || 0,
     at: Number(o.at) || 0,
+    since: Number(o.since) || Number(o.at) || 0,
     msg: typeof o.msg === "string" ? o.msg.slice(0, 300) : "",
     by: typeof o.by === "string" ? o.by.slice(0, 40) : "",
     allow: mtIds(o.allow),
@@ -9416,6 +9417,11 @@ function mtAdminIds(env) {
   return [...new Set([...mtIds(env.ADMIN_TELEGRAM_IDS), ...mtIds(env.ADMIN_TG_IDS)])];
 }
 
+// the owner controls: ADMIN_TELEGRAM_IDS (the bot's admin list, also what /panel uses) or ADMIN_TG_IDS
+function mtIsAdmin(env, uid) {
+  return mtAdminIds(env).includes(String(uid || ""));
+}
+
 function mtAllowed(env, st, uid) {
   const id = String(uid || "");
   if (!/^\d{3,20}$/.test(id)) return false;
@@ -9426,8 +9432,10 @@ async function mtSet(env, { on, minutes, msg, by } = {}, now = Date.now()) {
   const prev = mtParse(await kvGet(env, MT_KEY).catch(() => null));
   const min = Math.min(MT_MAX_MIN, Math.max(1, Math.round(Number(minutes) || MT_DEFAULT_MIN)));
   const allow = [...new Set([...mtAdminIds(env), ...mtIds(env.MAINTENANCE_ALLOW_IDS), ...(prev ? prev.allow : [])])].slice(0, 50);
+  // switching on while it is already on EXTENDS it (back-to-back deploys): "since" keeps the original start, so admins are told once
+  const since = on && mtActive(prev, now) ? prev.since || prev.at : now;
   const rec = on
-    ? { on: true, at: now, until: now + min * 60000, msg: typeof msg === "string" ? msg.slice(0, 300) : "", by: String(by || "").slice(0, 40), allow }
+    ? { on: true, at: now, since, until: now + min * 60000, msg: typeof msg === "string" ? msg.slice(0, 300) : "", by: String(by || "").slice(0, 40), allow }
     : { on: false, at: now, until: 0, msg: "", by: String(by || "").slice(0, 40), allow };
   await kvSet(env, MT_KEY, JSON.stringify(rec));
   mtCache = { at: 0, okAt: 0, v: null };
@@ -9488,7 +9496,7 @@ function mtStatusText(st, now = Date.now()) {
     : `✅ حالت به‌روزرسانی خاموشه؛ کاسپیر برای همه بازه.\n\nدکمهٔ «🛠 روشن» اون رو ${fa(MT_DEFAULT_MIN)} دقیقه روشن می‌کنه (با /maintenance_on و یه عدد، زمان دلخواه هم می‌شه؛ حداکثر ${fa(MT_MAX_MIN)} دقیقه).`;
 }
 function mtSig(rec, now = Date.now()) {
-  if (mtActive(rec, now)) return `on:${rec.at}`;
+  if (mtActive(rec, now)) return `on:${rec.since || rec.at}`;
   if (rec && rec.on) return `off:exp:${rec.at}`;
   return rec ? `off:${rec.at}` : "off:0";
 }
@@ -9545,7 +9553,7 @@ async function mtCommand(message, env, text) {
   const m = /^\/maintenance(?:_(on|off))?(?:@\w+)?(?:\s+(\d{1,3}))?\s*$/i.exec(text || "");
   if (!m) return undefined;
   const uid = String(message.from?.id || "");
-  if (!isAdminUser(env, uid)) return null;
+  if (!mtIsAdmin(env, uid)) return null;
   const now = Date.now();
   const act = m[1] ? m[1].toLowerCase() : "";
   if (act) {
@@ -9569,7 +9577,7 @@ async function mtCommand(message, env, text) {
 // the 🛠 روشن / ✅ خاموش buttons (callback data "mt:on" / "mt:off")
 async function mtCallback(cq, env) {
   const uid = String(cq.from?.id || "");
-  if (!isAdminUser(env, uid)) return answerCallback(env, cq.id, "این دکمه فقط برای مدیرهاست.", false);
+  if (!mtIsAdmin(env, uid)) return answerCallback(env, cq.id, "این دکمه فقط برای مدیرهاست.", false);
   const act = String(cq.data || "").slice(3);
   const now = Date.now();
   if (act !== "on" && act !== "off") return answerCallback(env, cq.id, "", false);
