@@ -252,6 +252,7 @@ function updateUserId(update) {
     update?.callback_query?.from?.id ??
     update?.pre_checkout_query?.from?.id ??
     update?.inline_query?.from?.id ??
+    update?.chat_join_request?.from?.id ??
     update?.edited_message?.from?.id ??
     update?.message?.chat?.id;
   return id === undefined || id === null ? "" : String(id);
@@ -288,6 +289,9 @@ const ACTOR_API_PATHS = new Set([
   "/api/workspace/notes",
   "/api/workspace/relay",
   "/api/workspace/analyze",
+  "/api/captcha/start",
+  "/api/captcha/refresh",
+  "/api/captcha/verify",
 ]);
 function isActorApiPath(pathname) {
   return ACTOR_API_PATHS.has(pathname) || /^\/api\/workspace\/notes\/\d+$/.test(pathname);
@@ -376,7 +380,8 @@ async function dispatcherStats(env) {
 let webhookOkUntil = 0;
 // pre_checkout_query is required for Telegram Stars (premium); Telegram must deliver it to this webhook.
 // inline_query: only delivered when inline mode is enabled in BotFather (/setinline); harmless otherwise.
-const BOT_ALLOWED_UPDATES = ["message", "callback_query", "pre_checkout_query", "inline_query"];
+// chat_join_request drives the join captcha (captcha.js); the bot must be a channel admin with the «invite users» right to get it.
+const BOT_ALLOWED_UPDATES = ["message", "callback_query", "pre_checkout_query", "inline_query", "chat_join_request"];
 const TG_SECRET_RE = /^[A-Za-z0-9_-]{1,256}$/;
 
 async function webhookLocked(env) {
@@ -426,6 +431,7 @@ async function runScheduledCycleV2(env, ctx) {
   const wh = await ensureWebhook(env).catch((e) => ({ ok: false, reason: e?.message || "wh_error" }));
   await retryPendingStarPayments(env).catch(() => 0); // parked Stars payments (database was down when they arrived)
   await applyBotProfile(env).catch(() => null); // commands / descriptions, once per BOT_PROFILE_VERSION
+  await captchaSweep(env).catch(() => null); // join captcha: expire unfinished pages, retry approvals (captcha.js)
   if (wh.ok) {
     await Promise.all([
       kickOutbox(env, null, 30, 3),
@@ -911,6 +917,8 @@ async function route(request, env, ctx, local = false) {
 
   if (request.method === "GET") {
     if (url.pathname === "/health/egress") return handleGeminiEgressHealth(env);
+    if (url.pathname === "/captcha") return handleCaptchaPage(env); // join captcha Mini App (captcha.js)
+    if (url.pathname === "/health/captcha") return handleCaptchaHealth(env);
     if (url.pathname === "/health/ai") return handleGeminiProbe(request, env);
     if (url.pathname === "/app") {
       return new Response(APP_HTML, {
@@ -929,6 +937,9 @@ async function route(request, env, ctx, local = false) {
     return new Response("ok", { status: 200 });
   }
 
+  if (request.method === "POST" && url.pathname === "/api/captcha/start") return handleCaptchaStart(request, env, false);
+  if (request.method === "POST" && url.pathname === "/api/captcha/refresh") return handleCaptchaStart(request, env, true);
+  if (request.method === "POST" && url.pathname === "/api/captcha/verify") return handleCaptchaVerify(request, env);
   if (request.method === "POST" && url.pathname === "/api/me") return handleMe(request, env, ctx);
   if (request.method === "POST" && url.pathname === "/api/gfx") return handleGfxPrefs(request, env); // graphics memory (bot.pro.js)
   if (request.method === "POST" && url.pathname === "/api/invite") return handleInvite(request, env);
@@ -2171,6 +2182,7 @@ async function resolveAccessContext(env, row) {
 // ============================================================================
 
 async function handleUpdate(update, env, ctx = null) {
+  if (update.chat_join_request) return captchaOnJoinRequest(update.chat_join_request, env); // join captcha (captcha.js)
   // a paid update is always recorded first — maintenance mode or not (maintenance.js)
   if (update.message?.successful_payment && update.message.chat?.id && update.message.from) return handleSuccessfulPayment(update.message, env);
   if (await mtGateUpdate(update, env)) return; // maintenance: only the allowlist (admins) gets past this line
@@ -2202,6 +2214,7 @@ async function handleUpdate(update, env, ctx = null) {
   if (cmd(/^\/stop(?:@\w+)?(?:\s|$)/i)) return handleStop(message, env, text);
   if (cmd(/^\/deleteme(?:@\w+)?(?:\s|$)/i)) return handleStop(message, env, text);
   if (cmd(/^\/panel(?:@\w+)?(?:\s|$)/i)) return handlePanel(message, env);
+  if (cmd(/^\/captcha(?:@\w+)?(?:\s|$)/i)) return handleCaptchaCommand(message, env, text);
   if (cmd(/^\/maintenance(?:_on|_off)?(?:@\w+)?(?:\s|$)/i)) {
     const r = await mtCommand(message, env, text);
     if (r !== undefined) return r;

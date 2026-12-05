@@ -250,7 +250,9 @@ async function mtCallback(cq, env) {
 }
 
 // ---- HTTP side (the bot's own Mini App /app and its /api/*) -------------------------------------------------------------
-const MT_OPEN_API = new Set(["/api/maintenance", "/api/poll-now", "/api/bc/kick", "/api/bot/profile", "/api/admin/self-test"]);
+// the join captcha (captcha.js) stays open during maintenance: a channel join request can't wait, and approving it touches
+// nothing an update protects (its page /captcha is not gated either — only /app is)
+const MT_OPEN_API = new Set(["/api/maintenance", "/api/poll-now", "/api/bc/kick", "/api/bot/profile", "/api/admin/self-test", "/api/captcha/start", "/api/captcha/refresh", "/api/captcha/verify"]);
 
 function mtHex(u8) {
   return [...u8].map((b) => b.toString(16).padStart(2, "0")).join("");
