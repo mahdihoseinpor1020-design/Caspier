@@ -16,6 +16,7 @@ const env = {
   SUPABASE_URL: "https://mock.supabase.co",
   SUPABASE_SECRET_KEY: "sb_secret_mock",
   WEBHOOK_SECRET: "w".repeat(40),
+  TERMS_NOTICE: "off", // the one-time terms notice is tested in stars.test.mjs (L1)
   ADMIN_TELEGRAM_IDS: ADMIN,
   PUBLIC_URL: "https://bot.caspier.test",
   PLATFORM_URL: "https://platform.caspier.test",

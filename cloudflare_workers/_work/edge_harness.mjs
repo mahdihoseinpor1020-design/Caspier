@@ -103,6 +103,7 @@ export function makeWorld({ tgMs = 60, sbMs = 90, jitter = 0, edge = true, botMo
     SUPABASE_URL: "https://mock.supabase.co",
     SUPABASE_SECRET_KEY: "sb_secret_mock",
     WEBHOOK_SECRET: "w".repeat(40),
+    TERMS_NOTICE: "off", // the one-time terms notice is tested in stars.test.mjs (L1)
     ADMIN_SESSION_SECRET: "b".repeat(40),
     APP_SESSION_SECRET: "c".repeat(40),
     CASPER_OTP_PEPPER: "d".repeat(32),

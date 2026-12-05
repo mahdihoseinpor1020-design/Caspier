@@ -1,6 +1,7 @@
 // Telegram Stars premium in the LIVE bot worker (the only webhook): pre_checkout_query gate, successful_payment recording,
 // /premium /paysupport /terms /refund, allowed_updates. Everything external (Telegram, Supabase) is an in-memory fake.
 import assert from "node:assert/strict";
+import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -163,4 +164,27 @@ test("S10 /platform opens the learning platform only for access holders", async 
   await hook(msg(WAITING, { text: "/platform" }));
   const w = S.tg.filter((c) => c.method === "sendMessage" && String(c.chat_id) === WAITING).pop();
   assert.ok(!w.reply_markup, "no platform button without access");
+});
+
+test("L1 privacy/terms: /privacy and /terms link the full pages; a changed terms version is announced once per user, never on /deleteme", async () => {
+  const NEWBIE = "500077", LEAVER = "500078";
+  const sends = (id) => S.tg.filter((c) => c.method === "sendMessage" && String(c.chat_id) === String(id));
+  await hook(msg(NEWBIE, { text: "/terms" }));
+  let out = sends(NEWBIE);
+  assert.equal(out.length, 2, "one notice, then the answer");
+  assert.match(out[0].text, /حریم خصوصی و قوانین کاسپیر به‌روز شد/); assert.match(out[0].text, /۱۴ آذر ۱۴۰۵/); assert.match(out[0].text, /۱۲۳/);
+  assert.match(out[1].text, /۳۰ روز پرمیوم/); assert.match(out[1].text, /\/privacy/);
+  const urls = (m) => (m.reply_markup?.inline_keyboard || []).flat().map((b) => b.url);
+  assert.deepEqual(urls(out[1]), [env.PLATFORM_URL + "/privacy", env.PLATFORM_URL + "/terms"]);
+  assert.equal(S.kv.get(`px:${NEWBIE}:tv`), JSON.stringify("2.0"));
+  await hook(msg(NEWBIE, { text: "/privacy" }));
+  out = sends(NEWBIE);
+  assert.equal(out.length, 3, "no second notice");
+  assert.match(out[2].text, /اورژانس اجتماعی ۱۲۳/); assert.deepEqual(urls(out[2]), [env.PLATFORM_URL + "/privacy", env.PLATFORM_URL + "/terms"]);
+  await hook(msg(LEAVER, { text: "/deleteme" }));
+  assert.ok(!sends(LEAVER).some((m) => /به‌روز شد/.test(m.text)), "no notice in the way of /deleteme");
+  // the bot and the public pages carry the same version
+  const page = fs.readFileSync(path.join(__dirname, "..", "..", "platform", "caspier-server", "worker", "parts", "62-privacy.mjs"), "utf8");
+  const src = fs.readFileSync(path.join(__dirname, "bot.src.js"), "utf8");
+  assert.equal(/const LEGAL_VERSION = '([^']+)'/.exec(page)[1], /const LEGAL_VERSION = "([^"]+)"/.exec(src)[1]);
 });

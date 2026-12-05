@@ -752,7 +752,7 @@ function createApp(deps = {}) {
          rejected, suspended — and anyone when the database is unreachable) gets the tiny gate page and nothing else of the product. ---- */
       let dp; try { dp = decodeURIComponent(path).replace(/[\\/]{2,}/g, '/'); } catch (e) { throw new HttpError(400, 'bad_request'); }   /* decoded + slashes collapsed: the static layer may do the same, so we judge the path the way it would */
       if (/(^|\/)_private(\/|$)/i.test(dp)) throw new HttpError(404, 'not_found');
-      if ((dp === '/privacy' || dp === '/terms') && (method === 'GET' || method === 'HEAD')) return privacyResponse(method);
+      if ((dp === '/privacy' || dp === '/terms') && (method === 'GET' || method === 'HEAD')) return privacyResponse(method, dp.slice(1));
       if (dp === '/index.html' || dp === '/app' || dp === '/app.html') return new Response(null, { status: 308, headers: { location: '/' + url.search, 'cache-control': 'no-store', ...SEC } });
       if (dp === '/') {
         if (method !== 'GET' && method !== 'HEAD') throw new HttpError(405, 'method_not_allowed');

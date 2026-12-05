@@ -135,7 +135,7 @@ async function eraseExtendedUserData(env, userId) {
   }
   try {
     const store = ustore(env, uid);
-    for (const k of ["chat", "pu", "ex", "pr"]) jobs.push(store.del(k).catch(() => null));
+    for (const k of ["chat", "pu", "ex", "pr", "tv"]) jobs.push(store.del(k).catch(() => null));
   } catch {}
   jobs.push(
     (async () => {

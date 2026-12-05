@@ -51,13 +51,23 @@ test('SEC4 per-IP limit on the public API (429 with a Persian message), other IP
   assert.equal(other.status, 200);
 });
 
-test('SEC5 /privacy and /terms: public Persian page, strict CSP, says how to delete everything', async () => {
+test('SEC5 /privacy and /terms: two public Persian pages (version, date, 5-line summary), strict CSP, no script, no provider names', async () => {
   const w = world();
-  for (const p of ['/privacy', '/terms']) {
+  const want = {
+    '/privacy': [/<title>حریم خصوصی کاسپیر<\/title>/, /\/deleteme/, /حذف حساب/, /سرویس هوش مصنوعی/, /خارج از ایران/, /شمارش بی‌نام روزانه/, /کپچا/, /سطح گرافیک/, /رمزشده/, /زیر ۱۸ سال/, /href="\/terms"/],
+    '/terms': [/<title>قوانین استفاده از کاسپیر<\/title>/, /۵۰ ستاره/, /۳۰ روز/, /کمش ۱ و بیشترش ۵ روز/, /خودکار برگشت/, /تقلب/, /دسترسی خودکار/, /شماره‌ی صفحه/, /محدودیت مسئولیت/, /تعمیر/, /\/deleteme/, /href="\/privacy"/],
+  };
+  for (const [p, res] of Object.entries(want)) {
     const r = await w.app.fetch(new Request('https://app.test' + p), w.env);
     assert.equal(r.status, 200); assert.match(r.headers.get('content-security-policy'), /default-src 'none'/);
     const html = await r.text();
-    assert.match(html, /حریم خصوصی و قوانین کاسپیر/); assert.match(html, /\/deleteme/); assert.match(html, /حذف حساب/);
-    assert.doesNotMatch(html, /<script/i);
+    assert.match(html, /<html lang="fa" dir="rtl">/); assert.match(html, /آخرین به‌روزرسانی: ۱۴ آذر ۱۴۰۵/); assert.match(html, /نسخه‌ی ۲٫۰/);
+    assert.match(html, /خلاصه در ۵ خط<\/h2><ol>(?:<li>(?:(?!<\/li>).)+<\/li>){5}<\/ol>/);
+    assert.match(html, /اورژانس اجتماعی ۱۲۳/); assert.match(html, /صدای مشاور ۱۴۸۰/); assert.match(html, /تیم کاسپیر/);
+    for (const re of res) assert.match(html, re, p + ' ' + re);
+    assert.doesNotMatch(html, /<script/i); assert.doesNotMatch(html, /gemini|google|openai|gpt|claude/i);
+    assert.match(html, /overflow-wrap:anywhere/);                                   // long words never push a horizontal scroll on mobile
+    const text = html.replace(/<style>[\s\S]*?<\/style>/, '').replace(/<[^>]+>/g, ' ');
+    assert.doesNotMatch(text, /[0-9]/, 'Persian digits only in the visible text');
   }
 });
