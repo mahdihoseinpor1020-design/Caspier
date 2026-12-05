@@ -23,6 +23,10 @@
 
 📱 اپلیکیشن اندروید فعلاً «به‌زودی» است: ربات، مینی‌اپ و پنل هیچ لینک دانلودی نشان نمی‌دهند و به کاربر «اپلیکیشن هنوز آماده نیست؛ به‌زودی.» گفته می‌شود. (برای فعال‌سازی دوباره در آینده: متغیر `APP_DOWNLOAD_ENABLED=1` روی ورکر ربات.)
 
+## کپچای عضویت کانال («من ربات نیستم ✅»)
+
+راهنمای قدم‌به‌قدم برای صاحب کانال: [`CAPTCHA_SETUP_FA.md`](CAPTCHA_SETUP_FA.md). متغیرهای اختیاری ورکر ربات: `CAPTCHA_ENABLED`، `CAPTCHA_CHANNEL_IDS`، `CAPTCHA_FAIL_ACTION` (`decline`/`keep`)، `CAPTCHA_WHEN_OFF` (`approve`/`manual`)، `CAPTCHA_TTL_MIN` (۵ تا ۱۰)، `CAPTCHA_MAX_ATTEMPTS` (۱ تا ۵)، `TURNSTILE_SITEKEY` + `TURNSTILE_SECRET` (لایه‌ی اضافه‌ی رایگان). SQL اختیاری: `RUN_THIS_CAPTCHA_IN_SUPABASE.sql`.
+
 ## ۳. بیلد و استقرار دستی (Wrangler CLI)
 
 ```bash
