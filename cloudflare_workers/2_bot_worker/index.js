@@ -179,6 +179,8 @@ export default {
     if (infraIsWatchdogMinute(event?.scheduledTime)) {
       ctx.waitUntil(infraRunWatchdog(env).catch((e) => console.error("watchdog error:", String(e?.message || "unknown").slice(0, 160))));
     }
+    // weekly report (exams_bot.js): Friday 10:00–21:59 Tehran only, a small batch per minute, never on the watchdog minute
+    ctx.waitUntil(exwTick(env, ctx, Date.now(), event?.scheduledTime).catch((e) => console.error("weekly report error:", String(e?.message || "unknown").slice(0, 160))));
     infraAfter(env, ctx);
     ctx.waitUntil(
       runScheduledCycleV2(env, ctx).catch(async (e) => {
@@ -2227,6 +2229,11 @@ async function handleUpdate(update, env, ctx = null) {
   }
   if (cmd(/^\/coachadmin(?:@\w+)?(?:\s|$)/i)) return coachAdminCommand(env, message.chat.id, userId, text);
   if (cmd(/^\/reports(?:@\w+)?(?:\s|$)/i)) return curbReviewShow(env, message.chat.id, null, userId);
+  if (cmd(/^\/weekly(?:@\w+)?(?:\s|$)/i)) {
+    const a = await proAccess(env, userId);
+    if (!a.ok) return sendMessage(env, message.chat.id, PRO_NO_ACCESS);
+    return exwCommand(env, message.chat.id, userId);
+  }
   const deep = text.match(/^\/start(?:@\w+)?\s+(practice|exam|menu|progress|coach)$/i);
   const proCmd = deep ? deep[1].toLowerCase() : (text.match(/^\/(practice|exam|progress|ask|coach)(?:@\w+)?(?:\s|$)/i) || [])[1]?.toLowerCase();
   if (proCmd) {
@@ -5236,6 +5243,20 @@ const learnNum = (v, lo, hi, d) => { const x = typeof v === 'number' ? v : Numbe
 const learnTehran = (now) => new Date(now + 210 * 60000);                                   // Iran: UTC+03:30, no DST
 const learnDayIso = (now) => learnTehran(now).toISOString().slice(0, 10);                     // streak day, 2026-12-02
 const learnDayKey = (now) => { const d = learnTehran(now); return d.getUTCFullYear() + '-' + (d.getUTCMonth() + 1) + '-' + d.getUTCDate(); };   // the app's LearningEngine.dayKey
+const LEARN_ELO_DIFF = Object.freeze({ easy: 1350, medium: 1500, hard: 1650 });
+function learnStatsOf(raw) {
+  const r = learnObj(raw) ? raw : {}, row = (a, n) => { const x = Array.isArray(a) ? a : [], out = []; for (let i = 0; i < n; i++) out.push(Math.round(learnNum(x[i], 0, 1e9, 0))); return out; };
+  const d = {}; if (learnObj(r.d)) Object.keys(r.d).filter((k) => /^\d{4}-\d{2}-\d{2}$/.test(k)).sort().slice(-70).forEach((k) => { d[k] = row(r.d[k], 4); });
+  const h = []; for (let i = 0; i < 24; i++) h.push(row(Array.isArray(r.h) ? r.h[i] : null, 2));
+  const s = {}; if (learnObj(r.s)) Object.keys(r.s).filter((k) => /^[a-z]{2,20}$/.test(k)).slice(0, 16).forEach((k) => { s[k] = row(r.s[k], 4); });
+  const e = learnObj(r.e) ? r.e : {};
+  return { d, h, s, e: { careless: learnNum(e.careless, 0, 1e7, 0) | 0, gap: learnNum(e.gap, 0, 1e7, 0) | 0, blank: learnNum(e.blank, 0, 1e7, 0) | 0 } };
+}
+function learnAbilityOf(raw) {
+  const r = learnObj(raw) ? raw : {}, pair = (a) => [Math.round(learnNum(Array.isArray(a) ? a[0] : null, 600, 2400, 1500)), learnNum(Array.isArray(a) ? a[1] : null, 0, 1e6, 0) | 0];
+  const t = {}; if (learnObj(r.t)) Object.keys(r.t).slice(0, 250).forEach((k) => { if (k && k.length <= 80) t[k] = pair(r.t[k]); });
+  return { all: pair(r.all), t };
+}
 function learnState(raw) {
   const r = learnObj(raw) ? raw : {};
   const calib = {};
@@ -5255,7 +5276,36 @@ function learnState(raw) {
       since: r.provenance && typeof r.provenance.since === 'string' ? r.provenance.since : null },
     exams: { count: learnNum(r.exams && r.exams.count, 0, 1e6, 0) | 0, lastPct: r.exams && Number.isFinite(r.exams.lastPct) ? r.exams.lastPct : null },
     adaptive: null,
+    stats: learnStatsOf(r.stats), ability: learnAbilityOf(r.ability),
   };
+}
+function learnElo(S, q, correct, now) {
+  const b = Number.isFinite(q.rating) ? q.rating : LEARN_ELO_DIFF[q.difficulty] || 1500;
+  const t = S.ability.t[q.topic] ? S.ability.t[q.topic].slice() : [S.ability.all[0], 0], all = S.ability.all;
+  const exp = (r) => 1 / (1 + Math.pow(10, (b - r) / 400)), k = (n) => Math.max(24, Math.round(96 / Math.sqrt(1 + n / 3)));
+  const p = exp(t[0]), pa = exp(all[0]), y = correct ? 1 : 0;
+  t[0] = Math.round(Math.min(2400, Math.max(600, t[0] + k(t[1]) * (y - p)))); t[1] = Math.min(1e6, t[1] + 1);
+  all[0] = Math.round(Math.min(2400, Math.max(600, all[0] + k(all[1]) * (y - pa)))); all[1] = Math.min(1e6, all[1] + 1);
+  delete S.ability.t[q.topic]; S.ability.t[q.topic] = t;
+  const keys = Object.keys(S.ability.t); if (keys.length > 250) keys.slice(0, keys.length - 250).forEach((x) => { delete S.ability.t[x]; });
+  return { p, b, theta: t[0], at: now };
+}
+function learnStatsAdd(S, q, o) {
+  const st = S.stats, now = o.now, picked = o.picked !== null && o.picked !== undefined;
+  if (!picked) { st.e.blank++; return null; }
+  const day = learnDayIso(now), hour = learnTehran(now).getUTCHours(), ok = o.correct ? 1 : 0;
+  let sec = Number(o.qSec) > 0 ? Number(o.qSec) : Number(o.elapsedMs) > 0 ? Number(o.elapsedMs) / 1000 : 0;
+  sec = sec >= 1 && sec <= 1800 ? Math.round(sec) : 0;
+  const d = st.d[day] || (st.d[day] = [0, 0, 0, 0]); d[0]++; d[1] += ok; if (sec) { d[2] += sec; d[3]++; }
+  const dk = Object.keys(st.d).sort(); if (dk.length > 70) dk.slice(0, dk.length - 70).forEach((k) => { delete st.d[k]; });
+  st.h[hour][0]++; st.h[hour][1] += ok;
+  const t = LEARN_TOPIC_BY_TITLE.get(q.topic), subj = /^[a-z]{2,20}$/.test(String(q.subject || '')) ? q.subject : t ? t.subject : null;
+  if (subj) { const s = st.s[subj] || (st.s[subj] = [0, 0, 0, 0]); s[0]++; s[1] += ok; if (sec) { s[2] += sec; s[3]++; } }
+  if (ok) return null;
+  const h = o.prior, acc = h && h.attempts >= 2 ? h.correct / h.attempts : null;
+  const careless = (acc !== null && acc >= 0.7) || (o.conf === 'sure' && (q.mistake_kind === 'careless' || q.mistake_kind === 'calculation'));
+  if (careless) st.e.careless++; else st.e.gap++;
+  return careless ? 'careless' : 'gap';
 }
 function learnSchedule(h, correct, conf, now) {
   h = learnObj(h) ? { ...h } : { attempts: 0, correct: 0, box: 0, recent: [] };
@@ -5306,6 +5356,8 @@ function learnApply(S, q, o) {
   if (a !== null) { if (fresh || !S.trend.length) S.trend.push(a); else S.trend[S.trend.length - 1] = a; if (S.trend.length > 14) S.trend.shift(); }
   /* mistakes, per concept */
   const prior = S.history[q.concept] ? { ...S.history[q.concept] } : null;
+  const cause = learnStatsAdd(S, q, { ...o, now, correct, prior });
+  const elo = o.picked !== null && o.picked !== undefined ? learnElo(S, q, correct, now) : null;
   let m = S.misses[q.concept];
   if (!correct && (o.picked !== null && o.picked !== undefined)) {
     m = m || (S.misses[q.concept] = { miss: 0, lastWrongDay: 0, kinds: {}, sampleId: q.id, topic: q.topic });
@@ -5315,7 +5367,7 @@ function learnApply(S, q, o) {
   const mk = Object.keys(S.misses); if (mk.length > 300) mk.sort((x, y) => (S.misses[x].lastAt || 0) - (S.misses[y].lastAt || 0)).slice(0, mk.length - 300).forEach((k) => { delete S.misses[k]; });
   S.history[q.concept] = { ...learnSchedule(S.history[q.concept], correct, conf, now), topic: q.topic };
   const hk = Object.keys(S.history); if (hk.length > 400) hk.sort((x, y) => (S.history[x].lastAt || 0) - (S.history[y].lastAt || 0)).slice(0, hk.length - 400).forEach((k) => { delete S.history[k]; });
-  return { prior, missCount: correct ? 0 : (S.misses[q.concept] ? S.misses[q.concept].miss : 0) };
+  return { prior, missCount: correct ? 0 : (S.misses[q.concept] ? S.misses[q.concept].miss : 0), cause, elo };
 }
 function learnInsightLine(S) {
   const c = S.calib.sure, sureAcc = c.total ? Math.round(c.correct / c.total * 100) : null, overall = learnAcc(S);
@@ -6101,6 +6153,7 @@ async function proProgress(env, chatId, messageId, uid) {
       (w.length ? `\n🔻 ضعیف‌ترین مباحث:\n${w.slice(0, 3).map(([t, m]) => `• ${t} — ${fa(m)}٪`).join("\n")}\n` : "") +
       (strong.length > 1 ? `\n🔺 قوی‌ترین:\n${strong.map(([t, m]) => `• ${t} — ${fa(m)}٪`).join("\n")}\n` : "") +
       (v.recurringMistakes ? `\n⚠️ ${fa(v.recurringMistakes)} الگوی اشتباه تکراری\n` : "") +
+      `\n${exwProgressLines(S, Date.now())}\n` +
       `\n💡 ${v.insight}`;
   const plat = await platformUrl(env).catch(() => "");
   return showView(
@@ -6651,6 +6704,13 @@ async function handleProCallback(cb, env, ctx) {
     const a = await proAccess(env, uid);
     if (!a.ok) return answerCallback(env, cb.id, PRO_NO_ACCESS.slice(0, 190), true);
     return coachCallback(env, ctx, cb, p, chatId, mid, uid);
+  }
+
+  if (EXW_ACTIONS.has(p.action)) {
+    // weekly report on / off (exams_bot.js)
+    const a = await proAccess(env, uid);
+    if (!a.ok) return answerCallback(env, cb.id, PRO_NO_ACCESS.slice(0, 190), true);
+    return exwCallback(env, cb, p, chatId, mid, uid);
   }
 
   if (CURB_ACTIONS.has(p.action)) {
@@ -9263,6 +9323,199 @@ function rtlSafePayload(method, payload) {
   if (typeof out.caption === "string") out.caption = rtlSafeText(out.caption);
   if (typeof out.description === "string") out.description = rtlSafeText(out.description);
   return out;
+}
+
+// ============================================================================
+// Caspier Bot · weekly report («گزارش هفتگی») + richer /progress
+// ----------------------------------------------------------------------------
+//  • Weekly Telegram report, OPT-OUT (owner's decision): every access holder with a platform link and learning
+//    activity in the last 14 days gets one short report on Friday (Tehran), unless they turned it off (button under
+//    the report, or /weekly). Students of the study coach are skipped: the coach already sends its own Friday report.
+//  • Rides the every-minute trigger (no new cron): only on Friday 10:00–21:59 Tehran, never on the watchdog minute,
+//    at most EXW_BATCH students per run → claim (1) + sends (≤ 8) + commit (1) ≈ 10 subrequests (Workers Free: 50).
+//  • Storage: exam_weekly_claim / exam_weekly_commit / exam_weekly_pref (RUN_THIS_EXAMS_IN_SUPABASE.sql). Without the
+//    SQL every call is a safe no-op (one probe, then silence for 10 minutes per isolate).
+//  • Every number comes from the learner state (learn_state.data.stats), the same counters the platform dashboard reads.
+// ============================================================================
+
+const EXW_BATCH = 8;
+const EXW_ACTIONS = new Set(["wo", "wn"]); // weekly report: off / on
+let exwMissingUntil = 0;
+
+/* ---- verbatim copies of the platform's pure helpers (platform/caspier-server/worker/parts/64-exams.mjs);
+        tests/exams-unit.test.mjs fails when they drift ---- */
+function exCauses(S) {
+  const e = S && S.stats && S.stats.e ? S.stats.e : { careless: 0, gap: 0, blank: 0 }, wrong = (e.careless | 0) + (e.gap | 0);
+  return { careless: e.careless | 0, gap: e.gap | 0, blank: e.blank | 0, wrong, carelessPct: wrong ? Math.round((e.careless | 0) / wrong * 100) : 0 };
+}
+function exBestHour(S) {
+  const h = S && S.stats && Array.isArray(S.stats.h) ? S.stats.h : [];
+  let best = null;
+  for (let i = 0; i < h.length; i++) { const r = h[i] || [0, 0]; if (r[0] >= 8) { const acc = Math.round(r[1] / r[0] * 100); if (!best || acc > best.acc) best = { h: i, acc, n: r[0] }; } }
+  return best;
+}
+function exWeekCompare(S, now) {
+  const d = S && S.stats && S.stats.d ? S.stats.d : {}, day = 864e5;
+  const sum = (from, to) => {
+    const x = { n: 0, ok: 0, sec: 0, secN: 0, days: 0 };
+    for (let t = from; t < to; t += day) { const k = new Date(t + 210 * 60000).toISOString().slice(0, 10), r = d[k]; if (r && r[0]) { x.n += r[0]; x.ok += r[1]; x.sec += r[2]; x.secN += r[3]; x.days++; } }
+    return { n: x.n, acc: x.n ? Math.round(x.ok / x.n * 100) : null, avgSec: x.secN ? Math.round(x.sec / x.secN) : null, days: x.days };
+  };
+  const end = now + day, a = sum(end - 7 * day, end), b = sum(end - 14 * day, end - 7 * day);
+  return { this: a, last: b, deltaN: a.n - b.n, deltaAcc: a.acc !== null && b.acc !== null ? a.acc - b.acc : null };
+}
+function exAbilityLabel(r, n) {
+  if (!n || n < 10) return 'هنوز داده کافی نیست';
+  return r >= 1750 ? 'خیلی قوی' : r >= 1600 ? 'قوی' : r >= 1450 ? 'متوسط رو به بالا' : r >= 1300 ? 'در حال ساختن پایه' : 'نیاز به پایه‌سازی';
+}
+
+// ---------------------------------------------------------------------------- clock (Tehran, UTC+03:30, no DST)
+function exwClock(ms) {
+  const d = new Date(ms + 210 * 60000);
+  return { dow: d.getUTCDay(), h: d.getUTCHours(), m: d.getUTCMinutes(), day: d.toISOString().slice(0, 10) };
+}
+// the Iranian week starts on Saturday: the key is that Saturday's date
+function exwWeekKey(ms) {
+  const c = exwClock(ms);
+  const back = (c.dow + 1) % 7; // Sat=6 → 0, Sun=0 → 1, … Fri=5 → 6
+  return new Date(Date.parse(c.day + "T00:00:00Z") - back * 864e5).toISOString().slice(0, 10);
+}
+function exwInWindow(ms) {
+  const c = exwClock(ms);
+  return c.dow === 5 && c.h >= 10 && c.h < 22; // Friday 10:00–21:59 Tehran
+}
+const exwSign = (d) => (d > 0 ? "▲ " : d < 0 ? "▼ " : "");
+
+// ---------------------------------------------------------------------------- the report text (pure)
+function exwText(S, name, now) {
+  const w = exWeekCompare(S, now), c = exCauses(S), best = exBestHour(S);
+  if (!w.this.n && !w.last.n) return null;
+  const lines = [`📊 گزارش هفتگی کاسپیر`, ``, `سلام${name ? ` ${name}` : ""}! این هفته‌ات این‌طوری گذشت:`, ``];
+  lines.push(`✍️ ${learnFa(w.this.n)} سؤال جواب دادی${w.last.n ? ` (هفتهٔ قبل ${learnFa(w.last.n)})` : ""}`);
+  if (w.this.acc !== null) lines.push(`🎯 دقت: ${learnFa(w.this.acc)}٪${w.deltaAcc !== null && w.deltaAcc !== 0 ? ` · ${exwSign(w.deltaAcc)}${learnFa(Math.abs(w.deltaAcc))} واحد نسبت به هفتهٔ قبل` : ""}`);
+  if (w.this.avgSec !== null) lines.push(`⏱ میانگین زمان هر سؤال: ${learnFa(w.this.avgSec)} ثانیه`);
+  lines.push(`📅 ${learnFa(w.this.days)} روز از ۷ روز تمرین کردی · پیوستگی ${learnFa((S.streak && S.streak.current) | 0)} روز`);
+  if (c.wrong >= 3) lines.push(`🧠 اشتباه‌هات: ${learnFa(c.carelessPct)}٪ بی‌دقتی، ${learnFa(100 - c.carelessPct)}٪ شکاف دانشی`);
+  if (best) lines.push(`🕘 بهترین دقتت حدود ساعت ${learnFa(best.h)} بوده (${learnFa(best.acc)}٪)`);
+  const weak = learnWeak(S)[0];
+  if (weak) lines.push(`🔻 ضعیف‌ترین مبحث: ${weak[0]} — ${learnFa(weak[1])}٪`);
+  let tip;
+  if (!w.this.n) tip = "این هفته تمرینی ثبت نشد؛ با روزی ده سؤال کوتاه دوباره راه بیفت، از همون ضعیف‌ترین مبحث.";
+  else if (c.wrong >= 3 && c.carelessPct >= 40) tip = "بیشتر اشتباه‌هات بی‌دقتیه: قبل از ثبت جواب، صورت سؤال رو یه بار دیگه بخون.";
+  else if (w.deltaAcc !== null && w.deltaAcc < -5) tip = "دقتت کمی پایین اومده؛ هفتهٔ بعد آهسته‌تر و با دقت بیشتر جواب بده.";
+  else if (weak) tip = `هفتهٔ بعد دو جلسهٔ کوتاه روی «${weak[0]}» بذار؛ بیشترین جهش همون‌جاست.`;
+  else tip = "همین ریتم رو نگه دار؛ یه آزمون جامع کوتاه هم تو پلتفرم امتحان کن.";
+  lines.push(``, `💡 ${tip}`, ``, `اگه این گزارش رو نمی‌خوای، دکمهٔ پایین یا /weekly رو بزن.`);
+  return lines.join("\n");
+}
+
+// ---------------------------------------------------------------------------- richer /progress (pure; appended to proProgress)
+function exwProgressLines(S, now) {
+  if (!S || !S.attempts) return "";
+  const w = exWeekCompare(S, now), c = exCauses(S), best = exBestHour(S), ab = S.ability && S.ability.all ? S.ability.all : [1500, 0];
+  const out = [];
+  out.push(`📆 این هفته: ${learnFa(w.this.n)} سؤال${w.this.acc !== null ? ` · دقت ${learnFa(w.this.acc)}٪` : ""}${w.last.n ? ` (هفتهٔ قبل ${learnFa(w.last.n)} سؤال${w.last.acc !== null ? `، ${learnFa(w.last.acc)}٪` : ""})` : ""}`);
+  if (w.this.avgSec !== null) out.push(`⚡️ سرعت: میانگین ${learnFa(w.this.avgSec)} ثانیه برای هر سؤال`);
+  if (c.wrong >= 3) out.push(`🧠 اشتباه‌ها: ${learnFa(c.carelessPct)}٪ بی‌دقتی · ${learnFa(100 - c.carelessPct)}٪ شکاف دانشی`);
+  if (best) out.push(`🕘 بهترین ساعت تمرینت: حدود ${learnFa(best.h)} (${learnFa(best.acc)}٪)`);
+  out.push(`📈 سطح تطبیقی: ${exAbilityLabel(ab[0], ab[1])}`);
+  return out.join("\n");
+}
+
+// ---------------------------------------------------------------------------- storage
+async function exwRpc(env, fn, p) {
+  if (exwMissingUntil > Date.now()) return { missing: true };
+  try {
+    return { ok: true, r: await lrpc(env, fn, p) };
+  } catch (e) {
+    if (rpcMissing(e)) {
+      exwMissingUntil = Date.now() + 10 * 60e3;
+      return { missing: true };
+    }
+    return { error: true };
+  }
+}
+
+// ---------------------------------------------------------------------------- the cron run (every-minute trigger, Friday only)
+async function exwTick(env, ctx, now = Date.now(), scheduledTime = now) {
+  if (String(env.WEEKLY_REPORT ?? "1") === "0") return { ok: true, off: true };
+  if (!env.SUPABASE_URL || !exwInWindow(now)) return { ok: true, skipped: true };
+  if (typeof infraIsWatchdogMinute === "function" && infraIsWatchdogMinute(scheduledTime)) return { ok: true, skipped: "watchdog" };
+  const week = exwWeekKey(now);
+  const c = await exwRpc(env, "exam_weekly_claim", { week, limit: EXW_BATCH, lease_sec: 300 });
+  if (c.missing) return { ok: true, missing: true };
+  if (!c.ok) return { ok: false };
+  const rows = Array.isArray(c.r?.rows) ? c.r.rows : [];
+  if (!rows.length) return { ok: true, claimed: 0 };
+  await getKvConfig(env).catch(() => ({}));
+  const items = [];
+  let sent = 0;
+  for (const row of rows) {
+    const base = { tg_id: String(row.tg_id), week, claim_id: String(c.r.claim_id) };
+    try {
+      const m = row.member;
+      const access = m ? await resolveAccessContext(env, { ...m, telegram_user_id: String(row.tg_id) }) : null;
+      if (!access || !access.mainAppUnlocked) {
+        items.push({ ...base, status: "skipped" });
+        continue;
+      }
+      const S = learnState(row.learn);
+      const text = exwText(S, String(m.first_name || "").trim().slice(0, 30), now);
+      if (!text) {
+        items.push({ ...base, status: "skipped" });
+        continue;
+      }
+      const uid = String(row.tg_id);
+      const plat = await platformUrl(env).catch(() => "");
+      const r = await tgRaw(env, "sendMessage", {
+        chat_id: uid,
+        text,
+        disable_web_page_preview: true,
+        reply_markup: await kb(env, uid, [
+          [{ t: "🎯 تمرین ضعیف‌ترین مبحث", a: "ps", g: "auto" }, { t: "📈 پیشرفت من", a: "pg" }],
+          plat ? [{ t: "📊 داشبورد کامل در پلتفرم", web: `${plat}/` }] : [],
+          [{ t: "🔕 گزارش هفتگی نمی‌خوام", a: "wo" }],
+        ]),
+      });
+      if (r.ok) {
+        sent++;
+        items.push({ ...base, status: "sent" });
+      } else if (r.code === 403 || /blocked|deactivated|chat not found/i.test(r.desc || "")) items.push({ ...base, status: "skipped" });
+      else items.push({ ...base, status: "failed" });
+    } catch (e) {
+      console.log(JSON.stringify({ evt: "weekly_error", msg: String(e?.message || e).slice(0, 120) }));
+      items.push({ ...base, status: "failed" });
+    }
+  }
+  await exwRpc(env, "exam_weekly_commit", { items });
+  const clk = exwClock(now);
+  if (clk.h === 21 && clk.m === 58) await exwRpc(env, "exam_purge", {});
+  return { ok: true, claimed: rows.length, sent };
+}
+
+// ---------------------------------------------------------------------------- chat side: /weekly and the on/off buttons
+async function exwSet(env, uid, off) {
+  const x = await exwRpc(env, "exam_weekly_pref", { tg_id: String(uid), ...(off === null ? {} : { off }) });
+  if (!x.ok) return { missing: true };
+  return { off: !!x.r?.off, linked: x.r?.linked !== false };
+}
+function exwStateText(st) {
+  if (st.missing) return "📊 گزارش هفتگی به‌زودی فعال می‌شه.";
+  if (!st.linked) return "📊 گزارش هفتگی برای کسایی فرستاده می‌شه که یه بار پلتفرم یادگیری رو باز کرده باشن و تمرین کنن.";
+  return st.off
+    ? "🔕 گزارش هفتگی خاموشه. هر وقت خواستی دوباره روشنش کن."
+    : "📊 گزارش هفتگی روشنه: جمعه‌ها یه خلاصهٔ کوتاه از تمرین‌های هفته‌ات برات می‌فرستم.";
+}
+async function exwCommand(env, chatId, uid) {
+  const st = await exwSet(env, uid, null);
+  const rows = st.missing || !st.linked ? [[{ t: "🏠 منوی اصلی", a: "h" }]] : [[st.off ? { t: "🔔 روشن کن", a: "wn" } : { t: "🔕 خاموش کن", a: "wo" }], [{ t: "🏠 منوی اصلی", a: "h" }]];
+  return sendMessage(env, chatId, exwStateText(st), { reply_markup: await kb(env, uid, rows) });
+}
+async function exwCallback(env, cb, p, chatId, mid, uid) {
+  const st = await exwSet(env, uid, p.action === "wo");
+  await answerCallback(env, cb.id, st.missing ? "به‌زودی" : p.action === "wo" ? "خاموش شد" : "روشن شد", false);
+  const rows = st.missing || !st.linked ? [[{ t: "🏠 منوی اصلی", a: "h" }]] : [[st.off ? { t: "🔔 روشن کن", a: "wn" } : { t: "🔕 خاموش کن", a: "wo" }], [{ t: "🏠 منوی اصلی", a: "h" }]];
+  return sendMessage(env, chatId, exwStateText(st), { reply_markup: await kb(env, uid, rows) });
 }
 
 // ============================================================================
