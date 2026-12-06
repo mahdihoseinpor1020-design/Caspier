@@ -1,7 +1,7 @@
 name: Maintenance mode (on / off)
 
 # Manual switch for کاسپیر's maintenance mode (Actions → "Maintenance mode (on / off)" → Run workflow).
-# On: everyone except the admins sees «کاسپیر داره به‌روز می‌شه»; it switches itself off after the chosen minutes (max 120).
+# On: everyone except the owner sees «کاسپیر داره به‌روز می‌شه»; it switches itself off after the chosen minutes (max 120).
 # Off: open for everyone again. The admins get a Telegram message either way. The same switch lives in the bot
 # (/maintenance, /maintenance_on [minutes], /maintenance_off and the 🛠 روشن / ✅ خاموش buttons) and in the admin panel.
 
@@ -14,9 +14,13 @@ on:
         options: ["on", "off", "status"]
         default: "on"
       minutes:
-        description: "How long it stays on before switching itself off (1–120, used with 'on')"
+        description: "How long it stays on before switching itself off (1–120; with hold up to 360)"
         type: string
         default: "30"
+      hold:
+        description: "Hold: keep it on across deploys (their automatic 'off' is ignored) until someone switches it off"
+        type: boolean
+        default: false
 
 concurrency:
   group: maintenance-mode
@@ -39,11 +43,12 @@ jobs:
           BOT_URL: ${{ secrets.CASPER_WORKER_URL }}
           MODE: ${{ inputs.mode }}
           MINUTES: ${{ inputs.minutes }}
+          HOLD: ${{ inputs.hold }}
           MAINT_STRICT: "1"
         run: |
           case "$MODE" in
             on)  case "$MINUTES" in ''|*[!0-9]*) echo "::error::minutes must be a number"; exit 1 ;; esac
-                 bash ops/maintenance.sh on "$MINUTES" github ;;
+                 if [ "$HOLD" = true ]; then bash ops/maintenance.sh on "$MINUTES" github hold; else bash ops/maintenance.sh on "$MINUTES" github; fi ;;
             off) bash ops/maintenance.sh off github ;;
             *)   true ;;
           esac

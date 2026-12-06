@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Turn کاسپیر's maintenance mode («داریم به‌روز می‌کنیم») on or off from a GitHub workflow (deploy-workers.yml, maintenance.yml).
-#   ops/maintenance.sh on [minutes] [by]      default 30 minutes (the workers cap it at 120; it always switches itself off)
+#   ops/maintenance.sh on [minutes] [by] [hold]  default 30 minutes (cap 120; with "hold" up to 360 and deploys cannot switch it off)
 #   ops/maintenance.sh off [by]
 #   ops/maintenance.sh status
 # Auth (secrets are read from the environment and never printed):
@@ -28,7 +28,8 @@ fi
 
 case "$ACTION" in
   on)  MIN="${2:-30}"; BY="${3:-github}"; case "$MIN" in ''|*[!0-9]*) MIN=30 ;; esac
-       BODY="{\"on\":true,\"minutes\":$MIN,\"by\":\"$BY\"}" ;;
+       HOLDJ=""; [ "${4:-}" = hold ] && HOLDJ=",\"hold\":true"
+       BODY="{\"on\":true,\"minutes\":$MIN,\"by\":\"$BY\"$HOLDJ}" ;;
   off) BY="${2:-github}"; BODY="{\"on\":false,\"by\":\"$BY\"}" ;;
   *)   echo "usage: $0 on [minutes] [by] | off [by] | status"; exit 2 ;;
 esac
@@ -50,6 +51,18 @@ newer_run() {
   done
   return 1
 }
+# A held session (the integrator / the owner pinned it on across several deploys) is never ended by a deploy. The workers
+# refuse it too; this check also covers the commit marker "[maintenance-hold]" for workers that do not know "hold" yet.
+if [ "$ACTION" = "off" ] && [ "$BY" = "deploy" ]; then
+  case "${MAINT_COMMIT_MSG:-}" in *"[maintenance-hold]"*)
+    echo "maintenance stays ON: this commit asks to keep it held ([maintenance-hold])."
+    { echo "### Maintenance mode: kept on (held)"; } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"; exit 0 ;;
+  esac
+  if curl -sS -m 15 -H 'cache-control: no-cache' "$BOT/api/maintenance" 2>/dev/null | grep -q '"hold":true'; then
+    echo "maintenance stays ON: it is held (pinned by the integrator / owner); only a manual 'off' ends it."
+    { echo "### Maintenance mode: kept on (held)"; } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"; exit 0
+  fi
+fi
 if [ "$ACTION" = "off" ] && [ "${MAINT_SKIP_IF_NEWER:-0}" = 1 ] && newer_run; then
   echo "maintenance stays ON: a newer deploy is queued/running and will switch it off when it finishes."
   { echo "### Maintenance mode: kept on (a newer deploy follows)"; } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"

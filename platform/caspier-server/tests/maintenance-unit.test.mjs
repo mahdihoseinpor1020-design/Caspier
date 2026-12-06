@@ -118,11 +118,19 @@ test('P4 health, config and the status stay open; the owner (ADMIN_TG_IDS) passe
   assert.notEqual((await call('GET', '/api/panel', { tok: TOK_ADMIN })).status, 503);
 });
 
-test('P5 the stored allow list is enough (the platform may have no admin env at all)', async () => {
-  const rec = JSON.parse(kv.get('maintenance')); rec.allow.push(FRIEND); kv.set('maintenance', JSON.stringify(rec)); later(6000);
-  const noAdminEnv = { ...env, ADMIN_TG_IDS: '' };
-  assert.match((await call('GET', '/', { tok: TOK_FRIEND, e: noAdminEnv })).text, /APP-DOCUMENT/);
+test('P5 only the owner passes: the stored owner is enough without admin env; a hand-added allow entry, a second admin and ADMIN_OWNER_ID rules', async () => {
+  const rec = JSON.parse(kv.get('maintenance')); assert.equal(rec.owner, ADMIN); assert.deepEqual(rec.allow, [ADMIN]);
+  rec.allow.push(FRIEND); kv.set('maintenance', JSON.stringify(rec)); later(6000);
+  const noAdminEnv = { ...env, ADMIN_TG_IDS: '', ADMIN_TELEGRAM_IDS: '' };
+  assert.match((await call('GET', '/', { tok: TOK_ADMIN, e: noAdminEnv })).text, /APP-DOCUMENT/, 'the stored owner passes');
+  assert.ok(isMaintPage(await call('GET', '/', { tok: TOK_FRIEND, e: noAdminEnv })), 'a hand-added allow entry is not exempt');
   assert.ok(isMaintPage(await call('GET', '/', { tok: TOK_STRANGER, e: noAdminEnv })));
+  const twoAdmins = { ...env, ADMIN_TG_IDS: ADMIN + ',' + FRIEND };
+  assert.ok(isMaintPage(await call('GET', '/', { tok: TOK_FRIEND, e: twoAdmins })), 'a second admin / support sees the update page');
+  assert.equal((await call('GET', '/api/panel', { tok: TOK_FRIEND, e: twoAdmins })).status, 503);
+  const ownerSet = { ...twoAdmins, ADMIN_OWNER_ID: FRIEND };
+  assert.match((await call('GET', '/', { tok: TOK_FRIEND, e: ownerSet })).text, /APP-DOCUMENT/, 'ADMIN_OWNER_ID passes');
+  assert.ok(isMaintPage(await call('GET', '/', { tok: TOK_ADMIN, e: ownerSet })), 'the first listed admin is then not the owner');
 });
 
 test('P6 Mini App sign-in during maintenance: only an allowlisted Telegram account (signed initData) gets through', async () => {
@@ -149,4 +157,20 @@ test('P8 switched off by the endpoint → open at once; database down → open (
   kvDown = true; later(61000);
   assert.match((await call('GET', '/', { tok: TOK_STRANGER })).text, /APP-DOCUMENT/);
   kvDown = false; assert.equal((await ops({ on: false })).status, 200);
+});
+
+test('P9 hold: deploys cannot switch a held session off or shorten it; it may run past 2 h (≤ 6 h); a real off ends it', async () => {
+  assert.equal((await ops({ on: true, minutes: 300, by: 'integrator', hold: true })).status, 200);
+  let rec = JSON.parse(kv.get('maintenance')); assert.equal(rec.hold, true); const u0 = rec.until;
+  await ops({ on: true, minutes: 30, by: 'deploy' });
+  rec = JSON.parse(kv.get('maintenance')); assert.equal(rec.until, u0); assert.equal(rec.hold, true);
+  const off = await ops({ on: false, by: 'deploy' }); assert.equal(off.status, 200);
+  assert.equal(JSON.parse(kv.get('maintenance')).on, true, 'deploy off ignored');
+  later(150 * 60000);
+  assert.ok(isMaintPage(await call('GET', '/', { tok: TOK_STRANGER })), 'still on after 2.5 h');
+  assert.equal(JSON.parse((await call('GET', '/api/maintenance')).text).hold, true);
+  await ops({ on: false, by: 'github' });
+  rec = JSON.parse(kv.get('maintenance')); assert.equal(rec.on, false); assert.equal(rec.hold, false);
+  later(6000);
+  assert.match((await call('GET', '/', { tok: TOK_STRANGER })).text, /GATE-DOCUMENT|APP-DOCUMENT/);
 });
