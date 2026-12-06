@@ -709,6 +709,7 @@ async function proProgress(env, chatId, messageId, uid) {
       (w.length ? `\n🔻 ضعیف‌ترین مباحث:\n${w.slice(0, 3).map(([t, m]) => `• ${t} — ${fa(m)}٪`).join("\n")}\n` : "") +
       (strong.length > 1 ? `\n🔺 قوی‌ترین:\n${strong.map(([t, m]) => `• ${t} — ${fa(m)}٪`).join("\n")}\n` : "") +
       (v.recurringMistakes ? `\n⚠️ ${fa(v.recurringMistakes)} الگوی اشتباه تکراری\n` : "") +
+      `\n${exwProgressLines(S, Date.now())}\n` +
       `\n💡 ${v.insight}`;
   const plat = await platformUrl(env).catch(() => "");
   return showView(
@@ -1264,6 +1265,12 @@ async function handleProCallback(cb, env, ctx) {
     return coachCallback(env, ctx, cb, p, chatId, mid, uid);
   }
 
+  if (EXW_ACTIONS.has(p.action)) {
+    // weekly report on / off (exams_bot.js)
+    const a = await proAccess(env, uid);
+    if (!a.ok) return answerCallback(env, cb.id, PRO_NO_ACCESS.slice(0, 190), true);
+    return exwCallback(env, cb, p, chatId, mid, uid);
+  }
   if (TUTOR_BOT_ACTIONS.has(p.action)) {
     // the AI tutor (tutor_bot.js): students with access only
     const a = await proAccess(env, uid);

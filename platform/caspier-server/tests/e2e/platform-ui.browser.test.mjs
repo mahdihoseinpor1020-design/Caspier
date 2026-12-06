@@ -431,6 +431,37 @@ test('E13 graphics memory: the tier saved for this device opens before the first
   await b.ctx.close(); await p.close();
 });
 
+/* ------------------------------------------------------------------ exams & analytics (modules/exam-hub.js) */
+test('E15 mock Konkur (short): entry on home → booklets with a Persian timer → answer / skip → result with −1/3 percentages and strategy tips; no answer key before submit', { skip, timeout: 60000 }, async () => {
+  const p = await startFakePlatform({ user: 'approved' });
+  const { ctx, page, errors } = await open(p);
+  await page.waitForSelector('section[data-view="home"] [data-exh] [data-exh-open="mock"]', { timeout: 15000 });
+  await page.locator('section[data-view="home"] [data-exh-open="mock"]').click();
+  await page.waitForSelector('#exh.open button[data-size="mini"]:not([disabled])');
+  assert.match(await page.locator('#exh').innerText(), /نمرهٔ منفی/);
+  await screenChecks(page, 'mock home'); await shot(page, '19-mock-home');
+  await page.locator('#exh button[data-size="mini"]').click();
+  await page.waitForSelector('#exh .exh-clock');
+  const started = p.calls.filter((c) => c.path === '/api/learn/mock/start');
+  assert.equal(started.length, 1);
+  assert.match(await page.locator('#exh .exh-clock').innerText(), /^[۰-۹]+:[۰-۹]{2}$/);
+  await screenChecks(page, 'mock booklet'); await shot(page, '20-mock-booklet');
+  for (let guard = 0; guard < 80; guard++) {
+    const done = page.locator('#exhDone');
+    await page.locator('#exh .exh-opt').first().click();
+    if (await done.count()) { const last = /تحویل آزمون/.test(await done.innerText()); await done.click(); if (last) break; await page.waitForSelector('#exh .exh-clock'); continue; }
+    await page.locator('#exh .exh-row .exh-btn:not(.ghost)').click();
+  }
+  await page.waitForSelector('#exh .exh-tips li', { timeout: 15000 });
+  const txt = await page.locator('#exh').innerText();
+  assert.match(txt, /درصد هر درس/); assert.match(txt, /راهبرد آزمون بعدی/); assert.match(txt, /تراز تخمینی/);
+  const sub = p.calls.find((c) => c.path === '/api/learn/mock/submit');
+  assert.ok(sub && sub.body.token && Object.keys(sub.body.times).length >= 2, 'per-question times go to the server');
+  await screenChecks(page, 'mock result'); await shot(page, '21-mock-result');
+  assert.deepEqual(errors, []);
+  await ctx.close(); await p.close();
+});
+
 /* ------------------------------------------------------------------ AI tutor */
 test('E14 tutor sheet from the home card: Socratic chat + «فقط جواب رو بگو», crisis help lines, placement, weekly plan — RTL, Persian digits', { skip, timeout: 45000 }, async () => {
   const p = await startFakePlatform({ user: 'approved' });
@@ -478,6 +509,46 @@ test('E14 tutor sheet from the home card: Socratic chat + «فقط جواب رو
   await page.evaluate(() => window.goto('coach'));
   await page.locator('#tutorTool').click();
   await page.waitForSelector('#tutorModal.open');
+  assert.deepEqual(errors, []);
+  await ctx.close(); await p.close();
+});
+
+test('E16 analytics dashboard: charts (SVG), weekly comparison, careless vs gap, strategy, weekly-report toggle; Persian digits, RTL', { skip, timeout: 40000 }, async () => {
+  const p = await startFakePlatform({ user: 'approved' });
+  const now = Date.now();
+  p.state.bank.forEach((q, i) => W.learnApply(p.state.S, q, { correct: i % 3 !== 0, conf: 'think', picked: i % 3 !== 0 ? q.correct_index : (q.correct_index + 1) % 4, mode: 'practice', elapsedMs: 25000, now: now - (i % 9) * 864e5 }));
+  const { ctx, page, errors } = await open(p);
+  await page.evaluate(() => window.goto('progress'));
+  await page.waitForSelector('section[data-view="progress"] [data-exh-open="dash"]', { timeout: 15000 });
+  await page.locator('section[data-view="progress"] [data-exh-open="dash"]').click();
+  await page.waitForSelector('#exh .exh-chart .exh-line');
+  const txt = await page.locator('#exh').innerText();
+  assert.match(txt, /این هفته در برابر هفتهٔ قبل/); assert.match(txt, /بی‌دقتی یا شکاف دانشی/); assert.match(txt, /تسلط هر درس/);
+  await screenChecks(page, 'dashboard'); await shot(page, '22-dashboard');
+  await page.locator('#exh button[aria-pressed]').click();
+  await until(page, () => /خاموش/.test(document.querySelector('#exh button[aria-pressed]').textContent));
+  assert.equal(p.state.weeklyOn, false);
+  assert.deepEqual(errors, []);
+  await ctx.close(); await p.close();
+});
+
+test('E17 school final (short, ریاضی ۳ نوبت اول): questions without rubric → typed answers → estimated grade with feedback per question', { skip, timeout: 40000 }, async () => {
+  const p = await startFakePlatform({ user: 'approved' });
+  const { ctx, page, errors } = await open(p);
+  await page.waitForSelector('section[data-view="home"] [data-exh-open="final"]', { timeout: 15000 });
+  await page.locator('section[data-view="home"] [data-exh-open="final"]').click();
+  await page.waitForSelector('#exh button[data-book="112211"]');
+  await page.locator('#exh button[data-book="112211"]', { hasText: 'کوتاه' }).first().click();
+  await page.waitForSelector('#exh .exh-ta');
+  const start = p.calls.find((c) => c.path === '/api/learn/final/start');
+  assert.equal(start.body.book, '112211');
+  await page.locator('#exh .exh-ta').first().fill('مشتق تابع در این نقطه برابر صفر است چون شیب مماس افقی است.');
+  await screenChecks(page, 'final paper'); await shot(page, '23-final-paper');
+  await page.locator('#exhFinalSend').click();
+  await page.waitForSelector('#exh .exh-tiles');
+  const txt = await page.locator('#exh').innerText();
+  assert.match(txt, /نمرهٔ تخمینی از ۲۰/); assert.match(txt, /نیمی از نکته‌ها رو گفتی/);
+  await screenChecks(page, 'final result'); await shot(page, '24-final-result');
   assert.deepEqual(errors, []);
   await ctx.close(); await p.close();
 });

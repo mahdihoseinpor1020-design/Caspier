@@ -189,6 +189,22 @@ const learnTehran = (now) => new Date(now + 210 * 60000);                       
 const learnDayIso = (now) => learnTehran(now).toISOString().slice(0, 10);                     // streak day, 2026-12-02
 const learnDayKey = (now) => { const d = learnTehran(now); return d.getUTCFullYear() + '-' + (d.getUTCMonth() + 1) + '-' + d.getUTCDate(); };   // the app's LearningEngine.dayKey
 
+/* analytics + ability (Elo) kept inside the learner state, so the bot and the platform both feed them (pure, sanitised) */
+/* the rating of a question before it has its own calibration */
+const LEARN_ELO_DIFF = Object.freeze({ easy: 1350, medium: 1500, hard: 1650 });
+function learnStatsOf(raw) {
+  const r = learnObj(raw) ? raw : {}, row = (a, n) => { const x = Array.isArray(a) ? a : [], out = []; for (let i = 0; i < n; i++) out.push(Math.round(learnNum(x[i], 0, 1e9, 0))); return out; };
+  const d = {}; if (learnObj(r.d)) Object.keys(r.d).filter((k) => /^\d{4}-\d{2}-\d{2}$/.test(k)).sort().slice(-70).forEach((k) => { d[k] = row(r.d[k], 4); });
+  const h = []; for (let i = 0; i < 24; i++) h.push(row(Array.isArray(r.h) ? r.h[i] : null, 2));
+  const s = {}; if (learnObj(r.s)) Object.keys(r.s).filter((k) => /^[a-z]{2,20}$/.test(k)).slice(0, 16).forEach((k) => { s[k] = row(r.s[k], 4); });
+  const e = learnObj(r.e) ? r.e : {};
+  return { d, h, s, e: { careless: learnNum(e.careless, 0, 1e7, 0) | 0, gap: learnNum(e.gap, 0, 1e7, 0) | 0, blank: learnNum(e.blank, 0, 1e7, 0) | 0 } };
+}
+function learnAbilityOf(raw) {
+  const r = learnObj(raw) ? raw : {}, pair = (a) => [Array.isArray(a) && a[0] !== null && a[0] !== '' ? Math.round(learnNum(a[0], 600, 2400, 1500)) : 1500, learnNum(Array.isArray(a) ? a[1] : null, 0, 1e6, 0) | 0];
+  const t = {}; if (learnObj(r.t)) Object.keys(r.t).slice(0, 250).forEach((k) => { if (k && k.length <= 80) t[k] = pair(r.t[k]); });
+  return { all: pair(r.all), t };
+}
 function learnState(raw) {
   const r = learnObj(raw) ? raw : {};
   const calib = {};
@@ -208,8 +224,39 @@ function learnState(raw) {
       since: r.provenance && typeof r.provenance.since === 'string' ? r.provenance.since : null },
     exams: { count: learnNum(r.exams && r.exams.count, 0, 1e6, 0) | 0, lastPct: r.exams && Number.isFinite(r.exams.lastPct) ? r.exams.lastPct : null },
     adaptive: null,
+    stats: learnStatsOf(r.stats), ability: learnAbilityOf(r.ability),
     ui: learnObj(r.ui) ? r.ui : {},                                                          // graphics memory (parts/63-ui.mjs), validated where it is written
   };
+}
+/* Elo / one-parameter IRT: the student's ability per chapter (and overall) against the question's rating */
+function learnElo(S, q, correct, now) {
+  const b = Number.isFinite(q.rating) ? q.rating : LEARN_ELO_DIFF[q.difficulty] || 1500;
+  const t = S.ability.t[q.topic] ? S.ability.t[q.topic].slice() : [S.ability.all[0], 0], all = S.ability.all;
+  const exp = (r) => 1 / (1 + Math.pow(10, (b - r) / 400)), k = (n) => Math.max(24, Math.round(96 / Math.sqrt(1 + n / 3)));
+  const p = exp(t[0]), pa = exp(all[0]), y = correct ? 1 : 0;
+  t[0] = Math.round(Math.min(2400, Math.max(600, t[0] + k(t[1]) * (y - p)))); t[1] = Math.min(1e6, t[1] + 1);
+  all[0] = Math.round(Math.min(2400, Math.max(600, all[0] + k(all[1]) * (y - pa)))); all[1] = Math.min(1e6, all[1] + 1);
+  delete S.ability.t[q.topic]; S.ability.t[q.topic] = t;
+  const keys = Object.keys(S.ability.t); if (keys.length > 250) keys.slice(0, keys.length - 250).forEach((x) => { delete S.ability.t[x]; });
+  return { p, b, theta: t[0], at: now };
+}
+/* one answer into the analytics counters: day (Tehran), hour of day, subject, speed, and why a wrong answer was wrong */
+function learnStatsAdd(S, q, o) {
+  const st = S.stats, now = o.now, picked = o.picked !== null && o.picked !== undefined;
+  if (!picked) { st.e.blank++; return null; }
+  const day = learnDayIso(now), hour = learnTehran(now).getUTCHours(), ok = o.correct ? 1 : 0;
+  let sec = Number(o.qSec) > 0 ? Number(o.qSec) : Number(o.elapsedMs) > 0 ? Number(o.elapsedMs) / 1000 : 0;
+  sec = sec >= 1 && sec <= 1800 ? Math.round(sec) : 0;
+  const d = st.d[day] || (st.d[day] = [0, 0, 0, 0]); d[0]++; d[1] += ok; if (sec) { d[2] += sec; d[3]++; }
+  const dk = Object.keys(st.d).sort(); if (dk.length > 70) dk.slice(0, dk.length - 70).forEach((k) => { delete st.d[k]; });
+  st.h[hour][0]++; st.h[hour][1] += ok;
+  const t = LEARN_TOPIC_BY_TITLE.get(q.topic), subj = /^[a-z]{2,20}$/.test(String(q.subject || '')) ? q.subject : t ? t.subject : null;
+  if (subj) { const s = st.s[subj] || (st.s[subj] = [0, 0, 0, 0]); s[0]++; s[1] += ok; if (sec) { s[2] += sec; s[3]++; } }
+  if (ok) return null;
+  const h = o.prior, acc = h && h.attempts >= 2 ? h.correct / h.attempts : null;
+  const careless = (acc !== null && acc >= 0.7) || (o.conf === 'sure' && (q.mistake_kind === 'careless' || q.mistake_kind === 'calculation'));
+  if (careless) st.e.careless++; else st.e.gap++;
+  return careless ? 'careless' : 'gap';
 }
 function learnSchedule(h, correct, conf, now) {
   h = learnObj(h) ? { ...h } : { attempts: 0, correct: 0, box: 0, recent: [] };
@@ -262,6 +309,8 @@ function learnApply(S, q, o) {
   if (a !== null) { if (fresh || !S.trend.length) S.trend.push(a); else S.trend[S.trend.length - 1] = a; if (S.trend.length > 14) S.trend.shift(); }
   /* mistakes, per concept */
   const prior = S.history[q.concept] ? { ...S.history[q.concept] } : null;
+  const cause = learnStatsAdd(S, q, { ...o, now, correct, prior });
+  const elo = o.picked !== null && o.picked !== undefined ? learnElo(S, q, correct, now) : null;
   let m = S.misses[q.concept];
   if (!correct && (o.picked !== null && o.picked !== undefined)) {
     m = m || (S.misses[q.concept] = { miss: 0, lastWrongDay: 0, kinds: {}, sampleId: q.id, topic: q.topic });
@@ -271,7 +320,7 @@ function learnApply(S, q, o) {
   const mk = Object.keys(S.misses); if (mk.length > 300) mk.sort((x, y) => (S.misses[x].lastAt || 0) - (S.misses[y].lastAt || 0)).slice(0, mk.length - 300).forEach((k) => { delete S.misses[k]; });
   S.history[q.concept] = { ...learnSchedule(S.history[q.concept], correct, conf, now), topic: q.topic };
   const hk = Object.keys(S.history); if (hk.length > 400) hk.sort((x, y) => (S.history[x].lastAt || 0) - (S.history[y].lastAt || 0)).slice(0, hk.length - 400).forEach((k) => { delete S.history[k]; });
-  return { prior, missCount: correct ? 0 : (S.misses[q.concept] ? S.misses[q.concept].miss : 0) };
+  return { prior, missCount: correct ? 0 : (S.misses[q.concept] ? S.misses[q.concept].miss : 0), cause, elo };
 }
 
 function learnInsightLine(S) {
@@ -378,7 +427,7 @@ const LEARN_MSG = {
 };
 
 /* ------------------------------------------------------------------ the routes */
-function createLearn({ fetchImpl, log, limit, aiCore, aiFail, aiSched = null, cur = null }) {
+function createLearn({ fetchImpl, log, limit, aiCore, aiFail, aiSched = null, cur = null, secretOf = null }) {
   const curOn = async (db) => !!(cur && await cur.ready(db));             /* the curriculum SQL is in (else: the Tajrobi flow exactly as before) */
   async function loadState(db, uid) { const r = await db.rpc('learn_state_get', { user_id: uid }); return { version: (r && r.version) | 0, S: learnState(r && r.data) }; }
   /* optimistic write: recompute on a version conflict (two tabs answering at once) */
@@ -478,10 +527,13 @@ function createLearn({ fetchImpl, log, limit, aiCore, aiFail, aiSched = null, cu
     const [, { S }, ct, counts] = await Promise.all([limit(db, 'learn:q:' + s.user_id, 600, 150), loadState(db, s.user_id), curTopic(db, body), bankCounts(db).catch(() => null)]);
     const { topics, forced } = ct ? { topics: [ct], forced: true } : scopeTopics(S, body);
     const ranked = forced ? [{ t: topics[0], m: S.mastery[topics[0].title] }] : learnRankTopics(S, topics);
-    const concept = body && typeof body.concept === 'string' ? body.concept.slice(0, 80) : null;
     const order = counts ? ranked.filter((x) => (counts[x.t.id] | 0) > 0) : ranked;   /* counts unknown (database hiccup): let the pick decide */
     const first = ranked[0];
-    let pick = order.length ? await db.rpc('learn_pick', { user_id: s.user_id, topic_ids: order.map((x) => x.t.id), difficulty: learnTargetDiff(order[0].m), concept })
+    /* adaptive: the question's rating near the student's ability on this chapter (≈70% success, Elo), and a concept that is due for review first */
+    const tgt = order.length ? exTarget(S, order[0].t.title) : null;
+    const concept = body && typeof body.concept === 'string' ? body.concept.slice(0, 80) : order.length ? exDueConcept(S, order[0].t.title, Date.now()) : null;
+    let pick = order.length ? await exams.pickAdaptive(db, s.user_id, order.map((x) => x.t.id), tgt.rating, concept) : null;
+    if (!pick) pick = order.length ? await db.rpc('learn_pick', { user_id: s.user_id, topic_ids: order.map((x) => x.t.id), difficulty: tgt.difficulty, concept })
       : { ok: false, reason: 'empty' };
     if (!pick || !pick.ok) {
       const g = await ensurePool(env, db, first.t, { sync: true });         // nothing at all to serve: wait for one batch
@@ -496,12 +548,14 @@ function createLearn({ fetchImpl, log, limit, aiCore, aiFail, aiSched = null, cu
     const m = S.mastery[q.topic];
     const reasons = [];
     if (forced) reasons.push('مبحثی که خودت انتخاب کردی');
+    if (concept && concept === q.concept) reasons.push('وقت مرور فاصله‌دار این مفهوم رسیده');
     else if (typeof m === 'number' && m < 60) reasons.push('تسلط این مبحث پایین است');
     else if (typeof m !== 'number') reasons.push('این مبحث را هنوز تمرین نکرده‌ای');
     if (Object.values(S.misses).some((x) => x && x.topic === q.topic && !x.resolved)) reasons.push('روی همین مبحث اشتباه حل‌نشده داری');
     reasons.push('سختی سؤال با سطح فعلی‌ات جور است');
+    const tq = exTarget(S, q.topic);
     const source = (await curOn(db)) ? await cur.citeForTopic(db, q.topic_id).catch(() => null) : null;
-    return { questionId: pick.serve_id, why: { engine: 'server', strategyFa: 'انتخاب از بانک سؤال کاسپیر', reasons, targetDifficulty: learnTargetDiff(m) },
+    return { questionId: pick.serve_id, why: { engine: 'server', strategyFa: 'تمرین تطبیقی کاسپیر', reasons, targetDifficulty: tq.difficulty, ability: tq.theta, target: tq.rating, calibrated: !!pick.calibrated },
       question: { ...learnPublicQ(q), ...(source ? { source } : {}), ...(ct ? { subject: CUR_SUBJECT_FA[ct.subject] || null } : {}) } };
   }
 
@@ -513,6 +567,7 @@ function createLearn({ fetchImpl, log, limit, aiCore, aiFail, aiSched = null, cu
     if (sv.answered && sv.result) return { ...sv.result, duplicate: true };
     const q = sv.question, pickedIdx = learnLetterIndex(body.pickedLetter);
     if (pickedIdx === null) throw new HttpError(400, 'bad_answer');
+    const rt = (await exams.ratings(db, [q.id])).get(q.id); if (Number.isFinite(rt)) q.rating = rt;
     const correct = pickedIdx === q.correct_index, confRaw = typeof body.confidence === 'string' ? body.confidence : null, conf = LEARN_CONF[confRaw] || 'think';
     const source = q.cite || ((await curOn(db)) ? await cur.citeForTopic(db, q.topic_id).catch(() => null) : null);   /* «کتاب …، صفحهٔ …» */
     let elapsed = Number(body.elapsedMs); if (!(elapsed > 0 && elapsed < 30 * 60e3)) elapsed = Math.min(30 * 60e3, Math.max(0, Date.now() - Date.parse(sv.served_at)));
@@ -531,6 +586,8 @@ function createLearn({ fetchImpl, log, limit, aiCore, aiFail, aiSched = null, cu
     });
     if (c.notFound) throw new HttpError(404, 'question_not_found', { message: LEARN_MSG.question_gone });
     if (c.dup) return { ...c.result, duplicate: true };
+    const th = c.S.ability.t[q.topic];
+    await exams.itemUpdate(db, [{ id: q.id, correct, theta: th ? th[0] : c.S.ability.all[0] }]);
     return { ...c.out, state: c.S, question: { ...learnPublicQ(q), bankId: q.id, correctLetter: LEARN_LETTERS[q.correct_index], reasoning: q.explanation, whyTempting: q.why_tempting || '' } };
   }
 
@@ -638,19 +695,24 @@ function createLearn({ fetchImpl, log, limit, aiCore, aiFail, aiSched = null, cu
 
   async function examSubmit(env, db, s, body) {
     await limit(db, 'learn:examsub:' + s.user_id, 3600, 60);
-    const eid = String(body.examId || '');
+    return submitExam(env, db, s, String(body.examId || ''), body.answers, { times: Array.isArray(body.times) ? body.times : [] });
+  }
+  /* one exam (or one subject of a mock Konkur) graded on the server; times = seconds per question (analytics only), countExam = counts as an exam */
+  async function submitExam(env, db, s, eid, raw, opts = {}) {
     if (!UUID.test(eid)) throw new HttpError(404, 'exam_not_found', { message: LEARN_MSG.exam_gone });
     const ex = await db.rpc('learn_exam_get', { user_id: s.user_id, exam_id: eid });
     if (!ex || !ex.found) throw new HttpError(404, 'exam_not_found', { message: LEARN_MSG.exam_gone });
     if (ex.submitted && ex.result) return { ...ex.result, duplicate: true };
     const qs = ex.questions || [];
-    const raw = body.answers, letters = qs.map((_, i) => (Array.isArray(raw) ? raw[i] : learnObj(raw) ? raw[i] : null) || null);
+    const letters = qs.map((_, i) => (Array.isArray(raw) ? raw[i] : learnObj(raw) ? raw[i] : null) || null);
+    const times = qs.map((_, i) => { const v = Number(Array.isArray(opts.times) ? opts.times[i] : null); return v > 0 && v < 3600 ? Math.round(v) : null; });
+    const rts = await exams.ratings(db, qs.map((q) => q.id)); qs.forEach((q) => { const r = rts.get(q.id); if (Number.isFinite(r)) q.rating = r; });
     const sc = learnScoreExam(qs, letters);
     const elapsedSec = Math.max(0, ex.elapsed_sec | 0), overtime = elapsedSec > (ex.duration_sec | 0) + 120;
     const c = await commit(db, s.user_id, 'learn_exam_commit', (S) => {
       const share = Math.min(elapsedSec, ex.duration_sec | 0) / Math.max(1, qs.length);
-      qs.forEach((q, i) => learnApply(S, q, { correct: sc.items[i].correct, conf: 'think', picked: sc.items[i].pickedIndex, mode: 'exam', studySec: share }));
-      S.exams.count++; S.exams.lastPct = sc.pct;
+      qs.forEach((q, i) => learnApply(S, q, { correct: sc.items[i].correct, conf: 'think', picked: sc.items[i].pickedIndex, mode: 'exam', studySec: share, qSec: times[i] }));
+      if (opts.countExam !== false) { S.exams.count++; S.exams.lastPct = sc.pct; }
       const result = { examId: eid, n: sc.n, correct: sc.correct, wrong: sc.wrong, blank: sc.blank, pct: sc.pct, konkurPct: sc.konkurPct, elapsedSec, durationSec: ex.duration_sec,
         overtime, strong: sc.strong, weak: sc.weak, kinds: sc.kinds, byTopic: sc.byTopic, items: sc.items };
       return { payload: { exam_id: eid, answers: letters, result, score_pct: sc.pct,
@@ -658,6 +720,8 @@ function createLearn({ fetchImpl, log, limit, aiCore, aiFail, aiSched = null, cu
     });
     if (c.notFound) throw new HttpError(404, 'exam_not_found', { message: LEARN_MSG.exam_gone });
     if (c.dup) return { ...c.result, duplicate: true };
+    await exams.itemUpdate(db, qs.map((q, i) => ({ q, it: sc.items[i] })).filter((x) => x.it.pickedIndex !== null)
+      .map((x) => { const th = c.S.ability.t[x.q.topic]; return { id: x.q.id, correct: x.it.correct, theta: th ? th[0] : c.S.ability.all[0] }; }));
     return { ...c.out, state: c.S };
   }
 
@@ -679,6 +743,9 @@ function createLearn({ fetchImpl, log, limit, aiCore, aiFail, aiSched = null, cu
     }
     throw new HttpError(409, 'busy', { message: LEARN_MSG.busy });
   }
+
+  /* ---- exams & analytics (parts/64-exams.mjs) share this learner state, the commit and the exam grading ---- */
+  const exams = createExams({ fetchImpl, log, limit, secretOf: secretOf || ((env) => env.APP_SECRET), loadState, submitExam, ensurePool });
 
   /* ---- curriculum routes (textbook map, search, error reports, admin review queue, final-exam blueprint) ---- */
   async function curRoute({ method, path, url, request, env, db, s, readJson }) {
@@ -739,6 +806,10 @@ function createLearn({ fetchImpl, log, limit, aiCore, aiFail, aiSched = null, cu
     if (method === 'GET' && path === '/api/learn/exams') return { ok: true, exams: await db.rpc('learn_exam_list', { user_id: s.user_id, limit: int(url.searchParams.get('limit'), 10, 1, 50) }) };
     let m;
     if (method === 'GET' && (m = path.match(/^\/api\/learn\/exam\/([^/]+)$/))) return { ok: true, ...(await examGet(db, s, m[1])) };
+    if (/^\/api\/learn\/(analytics|strategy|adaptive\/plan|mock\/|final\/|weekly$)/.test(path)) {
+      const r = await exams.route({ method, path, url, request, env, db, s, ctx, readJson });
+      if (r !== undefined) return r;
+    }
     if (path.startsWith('/api/learn/curriculum') || path === '/api/learn/report' || path.startsWith('/api/learn/admin/') || path === '/api/learn/search' || path === '/api/learn/blueprint') {
       const r = await curRoute({ method, path, url, request, env, db, s, readJson });
       if (r !== undefined) return r;
@@ -768,5 +839,5 @@ function createLearn({ fetchImpl, log, limit, aiCore, aiFail, aiSched = null, cu
     }
     return undefined;
   }
-  return { route, topup, ensurePool };
+  return { route, topup, ensurePool, exams };
 }
