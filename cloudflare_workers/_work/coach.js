@@ -169,7 +169,31 @@ function coachWeek(S, now) {
 
 // ---------------------------------------------------------------------------- daily plan from the weak chapters
 const coachRound5 = (x) => Math.max(5, Math.round(x / 5) * 5);
+// The tutor's weekly plan (tutor_core.js tcCoachPlan, saved by the platform's /api/tutor/plan as profile.tplan) wins for its own days:
+// today's blocks come from it, so the coach's morning message follows the plan the student made. Days off / other weeks: the usual plan.
+function coachTutorPlan(profile, S, cards, now) {
+  const tp = coachObj(profile) && coachObj(profile.tplan) && Array.isArray(profile.tplan.days) ? profile.tplan : null;
+  if (!tp) return null;
+  const today = coachClock(now).day;
+  const d = tp.days.find((x) => x && x.iso === today);
+  if (!d || d.off || !Array.isArray(d.b) || !d.b.length) return null;
+  const due = coachDue(cards, now);
+  const blocks = [];
+  for (const b of d.b.slice(0, 6)) {
+    if (!Array.isArray(b)) continue;
+    const min = coachInt(b[3], 5, 240, 20);
+    const topic = LEARN_TOPIC_BY_ID.get(String(b[1] || "")) || null;
+    if (b[0] === "learn" && topic) blocks.push({ kind: "study", topic, m: typeof S.mastery[topic.title] === "number" ? Math.round(S.mastery[topic.title]) : null, min });
+    else if (b[0] === "review") blocks.push({ kind: "review", n: due.length || coachInt(b[2], 1, 40, 3), min });
+    else if (b[0] === "mixed" && topic) blocks.push({ kind: "quiz", topic, min });
+  }
+  if (!blocks.length) return null;
+  const main = (blocks.find((b) => b.kind === "study") || blocks.find((b) => b.topic) || {}).topic || null;
+  return { blocks, main, due: due.length, total: blocks.reduce((s, b) => s + b.min, 0), tutor: true };
+}
 function coachPlan(profile, S, cards, now) {
+  const fromTutor = coachTutorPlan(profile, S, cards, now);
+  if (fromTutor) return fromTutor;
   const P = coachProfile(profile);
   const scope = P.weak.length ? P.weak : learnSubjectScope(S.subject);
   const topics = learnTopicsOf(scope.length ? scope : SUBJECT_KEYS);

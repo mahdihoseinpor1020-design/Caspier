@@ -56,7 +56,7 @@ export async function startFakePlatform(opts = {}) {
     served: new Map(), exams: new Map(),
     premium: { active: false, until: null, paidCount: 0 },
     medals: [{ id: 'member', unlocked: true }, { id: 'pioneer', unlocked: true }],
-    voiceTurns: [], coach: [], invoices: 0,
+    voiceTurns: [], coach: [], invoices: 0, tutor: [], tutorPlan: { dailyMin: 60, offDays: [] }, place: 0,
     examDurationSec: opts.examDurationSec || null,
     failExamSubmit: 0,
     uiCalls: [],
@@ -178,6 +178,27 @@ export async function startFakePlatform(opts = {}) {
       }
       case '/api/ai/tts': return J(200, { ok: true, mime: 'audio/wav', audio: wavB64(0.6) });
       case '/api/ai/chat': return J(200, { ok: true, text: 'پاسخ کاسپیر', reply: 'پاسخ کاسپیر' });
+      case '/api/tutor/chat': {
+        state.tutor.push(body);
+        if (W.tcCrisis(body.message).level === 'high') return J(200, { ok: true, crisis: true, reply: W.TC_CRISIS_REPLY, lines: [{ name: 'اورژانس اجتماعی', number: '۱۲۳', tel: '123' }, { name: 'صدای مشاور', number: '۱۴۸۰', tel: '1480' }], actions: [] });
+        return J(200, { ok: true, crisis: false, mode: body.mode, revealed: !!body.reveal, reply: body.reveal ? 'راه‌حل: شتاب برابر نیرو تقسیم بر جرم است، یعنی ۵ متر بر مجذور ثانیه.' : 'خودت بگو: کدوم قانون نیرو و شتاب رو به هم وصل می‌کنه؟', actions: body.reveal ? ['یه سؤال مشابه بده'] : ['یه راهنمایی دیگه', 'فقط جواب رو بگو'] });
+      }
+      case '/api/tutor/placement': {
+        state.place++;
+        if (state.place > 2) return J(200, { ok: true, done: true, persisted: true, placement: { overall: 55, subjects: [{ key: 'biology', title: 'زیست‌شناسی', score: 65, level: 'متوسط', n: 1, correct: 1 }, { key: 'physics', title: 'فیزیک', score: 35, level: 'پایه', n: 1, correct: 0 }] } });
+        const q = state.bank[state.place - 1];
+        return J(200, { ok: true, done: false, token: 'tok' + state.place, n: state.place, total: 2, subject: 'زیست‌شناسی', difficulty: 'medium', questionId: crypto.randomUUID(), question: W.learnPublicQ(q) });
+      }
+      case '/api/tutor/plan': {
+        if (method === 'POST') state.tutorPlan = { dailyMin: body.dailyMin, offDays: body.offDays };
+        const plan = W.tcWeekPlan({ topics: W.LEARN_TOPICS.filter((t) => t.subject === 'biology'), mastery: S.mastery, misses: S.misses, history: S.history, dailyMin: state.tutorPlan.dailyMin, offDays: state.tutorPlan.offDays, now: Date.now() });
+        return J(200, { ok: true, plan, adjust: null, persisted: true, coachSynced: true, settings: { ...state.tutorPlan, subjects: [] }, placement: null });
+      }
+      case '/api/tutor/photo': state.tutor.push({ photo: true, reveal: !!body.reveal, bytes: String(body.image || '').length }); return J(200, { ok: true, revealed: !!body.reveal, cached: false, reply: body.reveal ? 'راه‌حل کامل عکس: جواب ۵ است.' : 'سؤال: شتاب جسم. قدم اول: کدوم قانون؟' });
+      case '/api/tutor/lesson': return J(200, { ok: true, kind: body.kind, title: 'گوارش و جذب مواد', cite: 'کتاب زیست‌شناسی (۱)، فصل ۲، صفحهٔ ۱۷ تا ۳۰', cached: false,
+        body: body.kind === 'cards' ? { cards: [{ q: 'آنزیم چیست؟', a: 'پروتئینی که واکنش را سریع می‌کند.' }, { q: 'جذب کجاست؟', a: 'بیشتر در روده‌ی باریک.' }] } : { points: ['گوارش یعنی خرد کردن غذا.', 'آنزیم‌ها واکنش را سریع می‌کنند.', 'جذب در روده‌ی باریک است.'] } });
+      case '/api/tutor/voice-class': return J(200, body.step === 'grade' ? { ok: true, transcript: 'واحد زندگی', verdict: 'correct', feedback: 'آفرین، درست گفتی.' } : { ok: true, topic: 'دنیای زنده', lesson: 'سلول کوچک‌ترین واحد زندگی است.', question: 'سلول چیست؟' });
+      case '/api/tutor/mistakes': return J(200, { ok: true, queue: W.tcReviewQueue(S, Date.now(), 20), notes: [], persisted: true });
       case '/api/panel': return J(200, { ok: true, version: 0, doc: {}, owner: 'e2e' });
       case '/api/sync': return J(200, { ok: true, version: 0, blob: null });
       case '/api/sessions': return J(200, { ok: true, sessions: [{ id: crypto.randomUUID(), device: 'Telegram · Android', createdAt: new Date().toISOString(), lastSeenAt: new Date().toISOString(), current: true }] });

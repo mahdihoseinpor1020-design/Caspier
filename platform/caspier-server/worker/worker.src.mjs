@@ -247,6 +247,8 @@ const timeout = (ms) => { const c = new AbortController(); const t = setTimeout(
 //#include parts/60-setup.mjs
 //#include parts/61-guard.mjs
 //#include parts/62-privacy.mjs
+//#include ../../../cloudflare_workers/_work/tutor_core.js
+//#include parts/63-tutor.mjs
 //#include parts/63-ui.mjs
 //#include parts/64-chats.mjs
 //#include parts/63-sched.mjs
@@ -569,7 +571,10 @@ function createApp(deps = {}) {
   }
 
   const bot = createBot({ fetchImpl, log, sleep, settings, setSetting, aiRun: aiCore });
-  const learn = createLearn({ fetchImpl, log, limit, aiCore, aiFail, aiSched, cur: createCurriculum({ log }) });
+  const curriculum = createCurriculum({ log });
+  const learn = createLearn({ fetchImpl, log, limit, aiCore, aiFail, aiSched, cur: curriculum });
+  const tutor = createTutor({ log, limit, aiCore, aiFail, cur: curriculum, learn, secret, fetchImpl, settings,
+    quotaGuard: async (env) => (dbConfigured(env) ? infraQuotaP(await infraUsageP(infraIoP(env, fetchImpl)).catch(() => null), infraLimitsP(env), infraMeterP.pending) : null) });   /* parts/63-tutor.mjs: Socratic tutor, counselor, placement, weekly plan, mistakes */
 
   /* scheduled top-up of the question bank (GitHub Actions cron or any caller that knows APP_SECRET): x-caspier-learn-ts + x-caspier-learn-sig */
   async function learnTopupRoute(request, env, ctx) {
@@ -1028,6 +1033,15 @@ function createApp(deps = {}) {
       if (out === undefined) throw new HttpError(404, 'not_found');
       return json(200, out);
     }
+    /* ---- the AI tutor & counselor (parts/63-tutor.mjs): same rules as the learning core — session + live access, CSRF on writes ---- */
+    if (path.startsWith('/api/tutor/')) {
+      const mutating = method !== 'GET' && method !== 'HEAD';
+      const s = await requireAuth(request, env, db, url, mutating); await requireApproved(env, db, s);
+      const ih = await hmacHex(secret(env), 'ip|' + clientIp(request));
+      const out = await tutor.route({ method, path, url, request, env, db, s, ctx, readJson, ih });
+      if (out === undefined) throw new HttpError(404, 'not_found');
+      return json(200, out);
+    }
     /* ---- bridged platform: premium (Telegram Stars), medals, voice, admin kill switch. Every route: session + LIVE access. ---- */
     /* ---- the cheap "did anything change?" read the platform polls (focus / visibility / every 60 s while visible): ONE session read +
        two small reads in parallel. The app compares `rev` and reloads the heavy views only when it moved (a bot answer, a Stars payment,
@@ -1169,5 +1183,6 @@ export { tehranDayWindow, TEHRAN_DAY_WIN, LEARN_TOPICS, LEARN_SUBJECTS, LEARN_LE
   verifyInitData, sanitizePanel, mergePanel, panelBrief, planText, progressText, splitText, tgWebhookSecret, contactToPhone };
 export { createAiSched, guardRequestLimited };
 export { curNorm, curCite, curTargetCite, curGroundingText, curGenerateBatch, curContext, createCurriculum, CUR_SUBJECT_FA, CUR_REPORT_REASONS, CUR_VERIFY_SCHEMA };
+export { tcNorm, tcCrisis, tcJustTell, tcDistress, tcPlaceNext, tcPlaceResult, tcPlaceTotal, tcWeekPlan, tcWeekAdjust, tcWeekStart, tcReviewQueue, tcInterleave, tcCoachPlan, tcPlanLines, tcLessonClean, tcLessonPrompt, TC_CRISIS_REPLY, TC_SOCRATIC_SYS, TC_REVEAL_SYS, TC_COUNSEL_SYS, tutorProfile, createTutor };
 export { uiView, uiMerge, UI_MAX_DEV, UI_TOURS };
 export { chatsRoute, chatClean, chatView, CHAT_LIM, DbError, HttpError };
