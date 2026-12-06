@@ -64,7 +64,7 @@ test('U1 minimal screens: one primary action per screen, the rest behind «بی�
   await btn.click();
   assert.equal(await btn.getAttribute('aria-expanded'), 'true');
   assert.equal(await shown(page, '.starter-grid'), true, 'nothing removed: one tap away');
-  assert.equal(await page.locator('.starter-card').count(), 5);
+  assert.equal(await page.locator('.starter-grid > .starter-card:not(.tt-card)').count(), 5, 'the five shortcuts (the tutor card is added on its own)');
   assert.ok(await noHScroll(page) <= 1);
   /* practice: smart practice + the timed exam stay; the other modes are one tap away */
   await page.evaluate(() => window.goto('practice'));
@@ -165,6 +165,8 @@ test('U4 two accounts on one phone: B never sees A\'s chats (the device copy is 
   const { ctx, page, errors } = await open(p);
   await page.evaluate(() => { window.CaspierMemory.add('u', 'راز نفر اول دربارهٔ ژنتیک'); window.CaspierMemory.add('a', 'جواب'); window.CaspierMemory.flush(); });
   await waitCall(p, (c) => c.method === 'PUT', 8000);
+  /* let A's debounced push (~1.5 s) settle: the fake switches accounts globally, so a push still in flight would be filed under B */
+  await page.waitForTimeout(2200);
   /* the same phone (same cookies jar / webview), now the other Telegram account */
   p.state.account = 'B';
   await page.reload();
@@ -173,7 +175,7 @@ test('U4 two accounts on one phone: B never sees A\'s chats (the device copy is 
   assert.equal(await page.evaluate(() => window.CaspierMemory.list().length), 0, 'B starts with no chats');
   const leak = await page.evaluate(() => Object.keys(localStorage).map((k) => localStorage.getItem(k)).join('\n'));
   assert.ok(!/راز نفر اول/.test(leak), 'A\'s text is not on the device any more');
-  assert.equal(p.state.chats.B.size, 0);
+  assert.equal(p.state.chats.B.size, 0, 'nothing of A pushed into B on the server');
   /* back to A: the chats come from the server */
   p.state.account = 'A';
   await page.reload();

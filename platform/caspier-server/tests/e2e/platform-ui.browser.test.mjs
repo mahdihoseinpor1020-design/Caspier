@@ -533,7 +533,9 @@ test('E14 tutor sheet from the home card: Socratic chat + «فقط جواب رو
   const p = await startFakePlatform({ user: 'approved' });
   const { ctx, page, errors } = await open(p);
   await until(page, () => window.CaspierData && window.CaspierData.allTopics.length > 0, 10000);
-  await page.waitForSelector('#tutorCard', { timeout: 8000 });
+  await page.waitForSelector('#tutorCard', { state: 'attached', timeout: 8000 });
+  /* v17 minimal home: the tutor card sits with the shortcuts behind «ابزارهای بیشتر» */
+  if (!(await page.locator('#tutorCard').isVisible())) await page.locator('.mx-more-btn[data-mx="home"]').click();
   await page.locator('#tutorCard').click();
   await page.waitForSelector('#tutorModal.open');
   await page.locator('#ttInput').fill('شتاب جسم ۲ کیلویی با نیروی ۱۰ نیوتن چنده؟');

@@ -64,7 +64,7 @@ export async function startFakePlatform(opts = {}) {
     uiCalls: [],
   };
   /* a returning student has seen the first-run guide (v17); opts.tour = true starts as a brand-new account */
-  if (!opts.tour) state.S.ui = W.uiMerge(W.uiMerge(W.uiMerge(W.uiMerge(W.uiMerge(null, { tourDone: 'home' }, 1), { tourDone: 'practice' }, 1), { tourDone: 'coach' }, 1), { tourDone: 'progress' }, 1), { tourDone: 'profile' }, 1);
+  if (!opts.tour) state.S.ui = W.uiMerge(W.uiMerge(W.uiMerge(W.uiMerge(W.uiMerge(null, { tourDone: 'home', tourV: 1 }, 1), { tourDone: 'practice', tourV: 1 }, 1), { tourDone: 'coach', tourV: 1 }, 1), { tourDone: 'progress', tourV: 1 }, 1), { tourDone: 'profile', tourV: 1 }, 1);
   const ownerOf = () => (state.account === 'B' ? 'bbbbbbbbbbbb' : 'aaaaaaaaaaaa');
   /* /api/chats: the Worker's own route (parts/64-chats.mjs) over an in-memory table keyed by (account, thread) */
   const chatDb = { async rpc(fn, p) {

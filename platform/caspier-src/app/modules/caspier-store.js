@@ -212,6 +212,7 @@
   root.CaspierStore = {
     get mode() { return mode; },          // 'local' | 'memory'
     get reason() { return reason; },      // why we fell back, if we did
+    get frozen() { return frozen; },      // another account took this device: the page is about to restart, nothing may sync
     schema: SCHEMA,
     load: load, save: save, remove: remove, kv: kv, switchOwner: switchOwner, wipeAccount: wipeAccount,
     wipe: function () {

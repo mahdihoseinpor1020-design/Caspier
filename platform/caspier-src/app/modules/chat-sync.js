@@ -21,7 +21,10 @@
   var ext = {}, extDirty = {};             // other chats (tutor / counselor): newest thread per kind, kept by their own screens
   var resolvePulled, pulled = new Promise(function (r) { resolvePulled = r; });
   function emit() { listeners.forEach(function (f) { try { f(state); } catch (e) {} }); }
-  function signedIn() { var a = A(); return !!(a && a.phase === 'user' && (a.status === 'approved' || a.status === null)); }
+  /* after an account switch on this phone the store is frozen until the page restarts: the previous account's threads still in
+     memory must never be pulled against or pushed to the new account */
+  function frozen() { var st = root.CaspierStore; return !!(st && st.frozen); }
+  function signedIn() { var a = A(); return !frozen() && !!(a && a.phase === 'user' && (a.status === 'approved' || a.status === null)); }
   function req(method, path, body) { var a = A(); return a && a.request ? a.request(method, path, body, 15000) : Promise.resolve({ status: 0, ok: false, body: {} }); }
   function unavailable(r) { return r && (r.status === 503 && r.body && r.body.error === 'chats_unavailable'); }
 
