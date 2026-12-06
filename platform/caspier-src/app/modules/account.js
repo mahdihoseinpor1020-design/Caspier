@@ -207,7 +207,7 @@
     function go() {
       return api1(method, path, body, timeoutMs).then(function (r) {
         var e = r.body && r.body.error, again = (method === 'GET' && (r.status === 0 || r.status === 429 || r.status === 502 || r.status === 503 || r.status === 504) && e !== 'maintenance')
-          || e === 'busy' || e === 'ai_queue';
+          || ((e === 'busy' || e === 'ai_queue') && r.body && +r.body.retryAfter > 0);   /* only when the server marked it safe to repeat (retryAfter) */
         if (!again || tries >= 2 || r.status === 401 || r.status === 403) return r;
         tries++;
         var ra = r.body && +r.body.retryAfter > 0 ? Math.min(8, +r.body.retryAfter) * 1000 : 0;
