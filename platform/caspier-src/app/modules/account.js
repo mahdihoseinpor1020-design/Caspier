@@ -745,11 +745,16 @@
   };
 
   /* ------------------------------------------------------------------ session ends */
-  function signedOut(msg) { csrf = ''; S.me = null; S.phase = 'guest'; S.checkedAt = Date.now(); closeSheet(); toast(msg, 2600); emit(); }
+  function signedOut(msg) {
+    csrf = ''; S.me = null; S.phase = 'guest'; S.checkedAt = Date.now(); closeSheet(); toast(msg, 2600); emit();
+    /* this account's chats, notes, tasks, profile and guide progress leave the device (they come back from the server on the next sign-in) */
+    try { if (root.CaspierStore && root.CaspierStore.wipeAccount) root.CaspierStore.wipeAccount(); } catch (e) {}
+    setTimeout(restartOnce, 1200);
+  }
   function sessionLost() { csrf = ''; S.me = null; S.phase = 'guest'; backToGate(); closeSheet(); toast('نشستت تمام شد؛ دوباره وارد شو.', 3200); emit(); }
   function logout(btn) {
     var go1 = function () { return api('POST', '/api/auth/logout', {}).then(function (r) { if (r.ok || r.status === 401) signedOut('از حساب خارج شدی'); else toast(why(r, 'logout'), 3000); }); };
-    if (root.KDialog && root.KDialog.confirm) { root.KDialog.confirm({ title: 'خروج از حساب؟', text: 'از همین دستگاه خارج می‌شوی. اطلاعات روی دستگاه می‌ماند و هر وقت خواستی دوباره وارد می‌شوی.', ok: 'خروج', cancel: 'ماندن' }).then(function (yes) { if (yes) go1(); }); }
+    if (root.KDialog && root.KDialog.confirm) { root.KDialog.confirm({ title: 'خروج از حساب؟', text: 'از همین دستگاه خارج می‌شوی و اطلاعات حسابت از روی این دستگاه پاک می‌شود. با ورود دوباره، گفتگوها و پیشرفتت برمی‌گردد.', ok: 'خروج', cancel: 'ماندن' }).then(function (yes) { if (yes) go1(); }); }
     else go1();
   }
 

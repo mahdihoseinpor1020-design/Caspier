@@ -14,6 +14,7 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { startFakePlatform } from './fake-platform.mjs';
 import * as W from '../../worker/worker.mjs';
+import './ux17.browser.test.mjs';   // v17: minimal screens, first-run guide, chats on the server, two accounts on one phone
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 let chromium = null;

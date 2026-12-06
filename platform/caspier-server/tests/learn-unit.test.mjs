@@ -150,7 +150,7 @@ test('L9 the seed = the app\'s own 33 hand-written biology questions, valid, map
 test('graphics memory: uiMerge validates, keeps one record per device (newest first), caps devices and the retry time; learnState keeps ui', async () => {
   const W = await import('../worker/worker.mjs');
   const now = 1_800_000_000_000;
-  assert.deepEqual(W.uiView(null), { gfx: { pick: 'auto', pickAt: 0, dev: [] } });
+  assert.deepEqual(W.uiView(null), { gfx: { pick: 'auto', pickAt: 0, dev: [] }, tour: { done: [], at: 0 } });
   for (const bad of [{}, { pick: 'ultra' }, { fp: 'x', t: 'lite' }, { fp: 'abcdef123456', t: 'turbo' }, { fp: 'ABCDEF123456', t: 'lite' }, null, []])
     assert.throws(() => W.uiMerge(null, bad, now), (e) => e.status === 400, JSON.stringify(bad));
   let ui = W.uiMerge(null, { pick: 'lite' }, now);
@@ -166,4 +166,22 @@ test('graphics memory: uiMerge validates, keeps one record per device (newest fi
   const S = W.learnState({ ui });
   assert.deepEqual(S.ui, ui);
   assert.deepEqual(W.learnState(null).ui, {});
+});
+
+test('first-run guide: tour progress is kept per account in learner state ui.tour, validated, reset by «replay guide», and keeps the graphics memory', async () => {
+  const W = await import('../worker/worker.mjs');
+  const now = 1_800_000_000_000;
+  for (const bad of [{ tourDone: 'admin' }, { tourDone: 1 }, { tourReset: 'yes' }, { tourDone: '<x>' }])
+    assert.throws(() => W.uiMerge(null, bad, now), (e) => e.status === 400, JSON.stringify(bad));
+  let ui = W.uiMerge(null, { pick: 'lite' }, now);
+  ui = W.uiMerge(ui, { tourDone: 'home' }, now + 1);
+  ui = W.uiMerge(ui, { tourDone: 'home' }, now + 2);
+  ui = W.uiMerge(ui, { tourDone: 'coach' }, now + 3);
+  assert.deepEqual(ui.tour, { done: ['home', 'coach'], at: now + 3 });
+  assert.equal(ui.gfx.pick, 'lite', 'a tour step leaves the graphics memory alone');
+  ui = W.uiMerge(ui, { fp: 'abcdef123456', t: 'mid' }, now + 4);
+  assert.deepEqual(ui.tour.done, ['home', 'coach'], 'a graphics record leaves the tour alone');
+  ui = W.uiMerge(ui, { tourReset: true }, now + 5);
+  assert.deepEqual(ui.tour, { done: [], at: now + 5 });
+  assert.deepEqual(W.uiView({ tour: { done: ['home', 'home', 'evil', 'profile'], at: -4 } }).tour, { done: ['home', 'profile'], at: 0 });
 });

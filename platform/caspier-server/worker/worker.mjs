@@ -3475,6 +3475,8 @@ const UI_PICKS = new Set(['auto', 'lite', 'full']);
 const UI_MAX_DEV = 6;
 const UI_UP_MAX = 60 * 86400000;
 const UI_FP = /^[a-z0-9]{6,16}$/;
+/* v17 first-run guide: which sections' guided tours this account has finished (or skipped). { tourDone: 'home' } adds one, { tourReset: true } clears all. */
+const UI_TOURS = new Set(['home', 'practice', 'coach', 'progress', 'profile']);
 const uiNum = (v) => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? Math.round(v) : 0);
 const uiSrc = (v) => (typeof v === 'string' ? v.replace(/[^a-z]/g, '').slice(0, 8) : '');
 function uiView(raw) {
@@ -3484,13 +3486,17 @@ function uiView(raw) {
     .filter((d) => d && typeof d === 'object' && typeof d.fp === 'string' && UI_FP.test(d.fp) && UI_TIERS.has(d.t) && !seen.has(d.fp) && seen.add(d.fp))
     .slice(0, UI_MAX_DEV)
     .map((d) => ({ fp: d.fp, t: d.t, at: uiNum(d.at), up: uiNum(d.up), src: uiSrc(d.src) }));
-  return { gfx: { pick: UI_PICKS.has(g.pick) ? g.pick : 'auto', pickAt: uiNum(g.pickAt), dev } };
+  const t = raw && typeof raw === 'object' && raw.tour && typeof raw.tour === 'object' && !Array.isArray(raw.tour) ? raw.tour : {};
+  const done = (Array.isArray(t.done) ? t.done : []).filter((x, i, a) => UI_TOURS.has(x) && a.indexOf(x) === i);
+  return { gfx: { pick: UI_PICKS.has(g.pick) ? g.pick : 'auto', pickAt: uiNum(g.pickAt), dev }, tour: { done, at: uiNum(t.at) } };
 }
 /* body = { pick? } and/or { fp, t, up?, src? }; anything else is a 400. Returns the new ui object. */
 function uiMerge(raw, body, now) {
   const b = body && typeof body === 'object' && !Array.isArray(body) ? body : {};
-  const hasPick = b.pick !== undefined, hasDev = b.fp !== undefined || b.t !== undefined;
-  if (!hasPick && !hasDev) throw new HttpError(400, 'validation');
+  const hasPick = b.pick !== undefined, hasDev = b.fp !== undefined || b.t !== undefined, hasTour = b.tourDone !== undefined || b.tourReset !== undefined;
+  if (!hasPick && !hasDev && !hasTour) throw new HttpError(400, 'validation');
+  if (b.tourDone !== undefined && !UI_TOURS.has(b.tourDone)) throw new HttpError(400, 'validation');
+  if (b.tourReset !== undefined && b.tourReset !== true) throw new HttpError(400, 'validation');
   if (hasPick && !UI_PICKS.has(b.pick)) throw new HttpError(400, 'validation');
   if (hasDev && (typeof b.fp !== 'string' || !UI_FP.test(b.fp) || !UI_TIERS.has(b.t))) throw new HttpError(400, 'validation');
   const v = uiView(raw), g = v.gfx;
@@ -3499,7 +3505,72 @@ function uiMerge(raw, body, now) {
     const up = Math.min(uiNum(b.up), now + UI_UP_MAX);
     g.dev = [{ fp: b.fp, t: b.t, at: now, up: up > now ? up : 0, src: uiSrc(b.src) }, ...g.dev.filter((d) => d.fp !== b.fp)].slice(0, UI_MAX_DEV);
   }
+  if (b.tourReset === true) v.tour = { done: [], at: now };
+  if (b.tourDone !== undefined && v.tour.done.indexOf(b.tourDone) < 0) { v.tour.done.push(b.tourDone); v.tour.at = now; }
   return v;
+}
+
+/* ---------------------------------------------------------------- parts/64-chats.mjs */
+/* ---- v17 conversations on the server: every chat with کاسپیر (coach / tutor / counselor / assistant) is kept per ACCOUNT in Supabase,
+   so it follows the student to every device and survives a cleared Telegram webview. Table + functions: cloudflare_workers/RUN_THIS_CHATS_IN_SUPABASE.sql
+   (service_role only, RLS deny-all). Routes (session + live access; CSRF on writes):
+     GET    /api/chats?limit=1..20&before=<ms>   newest first, with messages; { threads, next }  (next = the `before` of the next page, or null)
+     PUT    /api/chats/<uuid>                    upsert one whole thread { kind, title, at, up, m:[{r:'u'|'a', t, at, s?}] }
+     DELETE /api/chats/<uuid>                    one thread          DELETE /api/chats   every thread of this account
+   The user id ALWAYS comes from the session (ctx.s.user_id); nothing in the request can name another account.
+   Before the SQL is run the functions do not exist: every route answers 503 chats_unavailable and the app keeps its chats on the device. */
+const CHAT_KINDS = new Set(['coach', 'tutor', 'counselor', 'assistant']);
+const CHAT_LIM = { msgs: 80, text: 1600, title: 60, page: 20 };
+const chatNum = (v) => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? Math.min(Math.round(v), 8.64e15) : 0);
+/* a thread as the app sends it -> the compact record we store (plain text only, bounded). Returns null when it is not a thread. */
+function chatClean(body) {
+  if (!body || typeof body !== 'object' || Array.isArray(body) || !Array.isArray(body.m)) return null;
+  const m = body.m.filter((x) => x && typeof x === 'object' && typeof x.t === 'string' && x.t.trim()).slice(-CHAT_LIM.msgs).map((x) => {
+    const o = { r: x.r === 'u' ? 'u' : 'a', t: x.t.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, '').slice(0, CHAT_LIM.text), at: chatNum(x.at) };
+    if (typeof x.s === 'string' && x.s) o.s = x.s.slice(0, 40);
+    return o;
+  });
+  return { kind: CHAT_KINDS.has(body.kind) ? body.kind : 'coach', title: typeof body.title === 'string' ? body.title.replace(/\s+/g, ' ').trim().slice(0, CHAT_LIM.title) : '',
+    at: chatNum(body.at), up: chatNum(body.up), m };
+}
+function chatView(t) {
+  if (!t || typeof t !== 'object' || typeof t.id !== 'string') return null;
+  const c = chatClean({ ...t, m: Array.isArray(t.m) ? t.m : [] });
+  return c && { id: t.id, ...c };
+}
+/* ctx = { method, path, url, request, db, s, readJson, limit } — s is the verified session. Returns the JSON body, or undefined (not a chats route). */
+async function chatsRoute(ctx) {
+  const { method, path, url, db, s } = ctx;
+  if (path !== '/api/chats' && !path.startsWith('/api/chats/')) return undefined;
+  const uid = s && s.user_id;
+  if (!uid) throw new HttpError(401, 'unauthenticated');
+  const id = path === '/api/chats' ? '' : decodeURIComponent(path.slice('/api/chats/'.length));
+  if (id && !UUID.test(id)) throw new HttpError(400, 'bad_id');
+  const call = async (fn, p) => {
+    try { return await db.rpc(fn, { ...p, user_id: uid }); }              /* user_id last: it always wins over anything in p */
+    catch (e) { if (e instanceof DbError) throw new HttpError(503, 'chats_unavailable'); throw e; }
+  };
+  if (method === 'GET' && !id) {
+    const lim = Math.min(Math.max(parseInt(url.searchParams.get('limit') || '10', 10) || 10, 1), CHAT_LIM.page);
+    const before = parseInt(url.searchParams.get('before') || '', 10);
+    const r = await call('chats_list', { limit: lim, before: Number.isFinite(before) && before > 0 ? before : null });
+    const threads = (r && Array.isArray(r.threads) ? r.threads : []).map(chatView).filter(Boolean);
+    return { ok: true, threads, next: r && Number.isFinite(+r.next) && r.next !== null ? +r.next : null };
+  }
+  if (method === 'PUT' && id) {
+    const body = await ctx.readJson(ctx.request, 160 * 1024);
+    const t = chatClean(body);
+    if (!t) throw new HttpError(400, 'validation');
+    await ctx.limit(db, 'chats:' + uid, 60, 60);
+    const r = await call('chats_put', { id, ...t });
+    return { ok: !!(r && r.ok), n: (r && r.n) | 0 };
+  }
+  if (method === 'DELETE') {
+    await ctx.limit(db, 'chats:del:' + uid, 60, 30);
+    const r = await call('chats_delete', id ? { id } : {});
+    return { ok: true, deleted: (r && r.deleted) | 0 };
+  }
+  throw new HttpError(405, 'method_not_allowed');
 }
 
 /* =================================================================== the app */
@@ -4163,6 +4234,7 @@ function createApp(deps = {}) {
       const s = await requireAuth(request, env, db, url, true);
       const body = await readJson(request, 512);
       if (body.confirm !== 'DELETE') throw new HttpError(400, 'confirm_required');
+      await db.rpc('chats_delete', { user_id: s.user_id }).catch(() => null);      /* the chats table cascades too; this also covers an older schema */
       await db.rpc('account_delete', { user_id: s.user_id });
       return json(200, { ok: true }, { 'set-cookie': cookieHeader('', 0) });
     }
@@ -4224,6 +4296,11 @@ function createApp(deps = {}) {
         if (w && w.ok) return json(200, { ok: true, ui });
       }
       throw new HttpError(409, 'busy');
+    }
+    /* ---- v17 conversations kept per account on the server (parts/64-chats.mjs): session + live access, CSRF on writes ---- */
+    if (path === '/api/chats' || path.startsWith('/api/chats/')) {
+      const s = await requireAuth(request, env, db, url, method !== 'GET' && method !== 'HEAD'); await requireApproved(env, db, s);
+      return json(200, await chatsRoute({ method, path, url, request, db, s, readJson, limit }));
     }
     /* ---- the learning core: every route needs a session AND live access (no access => 403 not_approved), mutating ones a CSRF token ---- */
     if (path.startsWith('/api/learn/')) {
@@ -4369,4 +4446,5 @@ export { tehranDayWindow, TEHRAN_DAY_WIN, LEARN_TOPICS, LEARN_SUBJECTS, LEARN_LE
   brandSafe, AI_IDENTITY, DEFAULT_TEXT_MODEL, textModel, aiqNormP, aiqEligibleP, aiqKeyP, aiqScopeP, infraScrubP, infraClientErrorP, infraQuotaP, infraLimitsP, infraFlushP, infraCountP, INFRA_FA, geminiFetch, geminiProbe, egressMode, egressErrorInfo, egressIsRegion, egressSign, geminiError,
   verifyInitData, sanitizePanel, mergePanel, panelBrief, planText, progressText, splitText, tgWebhookSecret, contactToPhone };
 export { curNorm, curCite, curTargetCite, curGroundingText, curGenerateBatch, curContext, createCurriculum, CUR_SUBJECT_FA, CUR_REPORT_REASONS, CUR_VERIFY_SCHEMA };
-export { uiView, uiMerge, UI_MAX_DEV };
+export { uiView, uiMerge, UI_MAX_DEV, UI_TOURS };
+export { chatsRoute, chatClean, chatView, CHAT_LIM, DbError, HttpError };

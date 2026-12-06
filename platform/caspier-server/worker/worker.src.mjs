@@ -248,6 +248,7 @@ const timeout = (ms) => { const c = new AbortController(); const t = setTimeout(
 //#include parts/61-guard.mjs
 //#include parts/62-privacy.mjs
 //#include parts/63-ui.mjs
+//#include parts/64-chats.mjs
 
 /* =================================================================== the app */
 function createApp(deps = {}) {
@@ -910,6 +911,7 @@ function createApp(deps = {}) {
       const s = await requireAuth(request, env, db, url, true);
       const body = await readJson(request, 512);
       if (body.confirm !== 'DELETE') throw new HttpError(400, 'confirm_required');
+      await db.rpc('chats_delete', { user_id: s.user_id }).catch(() => null);      /* the chats table cascades too; this also covers an older schema */
       await db.rpc('account_delete', { user_id: s.user_id });
       return json(200, { ok: true }, { 'set-cookie': cookieHeader('', 0) });
     }
@@ -971,6 +973,11 @@ function createApp(deps = {}) {
         if (w && w.ok) return json(200, { ok: true, ui });
       }
       throw new HttpError(409, 'busy');
+    }
+    /* ---- v17 conversations kept per account on the server (parts/64-chats.mjs): session + live access, CSRF on writes ---- */
+    if (path === '/api/chats' || path.startsWith('/api/chats/')) {
+      const s = await requireAuth(request, env, db, url, method !== 'GET' && method !== 'HEAD'); await requireApproved(env, db, s);
+      return json(200, await chatsRoute({ method, path, url, request, db, s, readJson, limit }));
     }
     /* ---- the learning core: every route needs a session AND live access (no access => 403 not_approved), mutating ones a CSRF token ---- */
     if (path.startsWith('/api/learn/')) {
@@ -1116,4 +1123,5 @@ export { tehranDayWindow, TEHRAN_DAY_WIN, LEARN_TOPICS, LEARN_SUBJECTS, LEARN_LE
   brandSafe, AI_IDENTITY, DEFAULT_TEXT_MODEL, textModel, aiqNormP, aiqEligibleP, aiqKeyP, aiqScopeP, infraScrubP, infraClientErrorP, infraQuotaP, infraLimitsP, infraFlushP, infraCountP, INFRA_FA, geminiFetch, geminiProbe, egressMode, egressErrorInfo, egressIsRegion, egressSign, geminiError,
   verifyInitData, sanitizePanel, mergePanel, panelBrief, planText, progressText, splitText, tgWebhookSecret, contactToPhone };
 export { curNorm, curCite, curTargetCite, curGroundingText, curGenerateBatch, curContext, createCurriculum, CUR_SUBJECT_FA, CUR_REPORT_REASONS, CUR_VERIFY_SCHEMA };
-export { uiView, uiMerge, UI_MAX_DEV };
+export { uiView, uiMerge, UI_MAX_DEV, UI_TOURS };
+export { chatsRoute, chatClean, chatView, CHAT_LIM, DbError, HttpError };

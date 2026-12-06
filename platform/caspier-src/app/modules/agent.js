@@ -547,9 +547,10 @@
     run:function(inp,env,signal){var w=null,i;for(i=0;i<WIDGETS.length;i++)if(WIDGETS[i][1]===inp.widget)w=WIDGETS[i];if(!w)throw new Error('unknown widget');
       if(root.AgentEnv&&root.AgentEnv.ui)root.AgentEnv.ui.navigate(w[3]);
       try{if(w[3]==='progress'&&root.renderProgress)root.renderProgress();if(w[3]==='home'&&root._homeData&&root.renderHome)root.renderHome(root._homeData);}catch(e){}
+      try{if(root.UxMore)root.UxMore.reveal(w[2]);}catch(e){}
       return waitFor(w[2],2600,signal).then(function(el){
         if(signal&&signal.aborted)throw abortErr('cancelled');
-        if(el){try{el.scrollIntoView({behavior:'smooth',block:'center'});}catch(e){}el.classList.remove('v12-pulse');void el.offsetWidth;el.classList.add('v12-pulse');root.setTimeout(function(){el.classList.remove('v12-pulse');},2400);}
+        if(el){try{if(root.UxMore)root.UxMore.reveal(el);}catch(e){}try{el.scrollIntoView({behavior:'smooth',block:'center'});}catch(e){}el.classList.remove('v12-pulse');void el.offsetWidth;el.classList.add('v12-pulse');root.setTimeout(function(){el.classList.remove('v12-pulse');},2400);}
         return {ok:true,found:!!el,text:el?'همین‌جاست؛ برایت مشخصش کردم.':'این بخش را باز کردم ولی هنوز آماده‌ی نمایش نبود؛ چند ثانیه بعد دوباره امتحان کن.'};});}});
   register({name:'read_widgets', sync: true,level:'L1',description:'read live indicator values from the real learner state',input:{type:'object',props:{}},
     run:function(){return {ok:true,text:readText()};}});
