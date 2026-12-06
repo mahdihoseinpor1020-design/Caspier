@@ -258,19 +258,13 @@ function lmHabits(rows, now = Date.now()) {
     if (cur && ms - cur.end <= 30 * 60e3) { cur.end = ms; cur.n++; } else { if (cur) sessions.push(cur); cur = { start: ms, end: ms, n: 1 }; }
   }
   if (cur) sessions.push(cur);
-  let bestStart = null, bestScore = 0;
-  for (let h = 0; h < 24; h++) {
-    let n = 0, ok = 0; for (let k = 0; k < 3; k++) { n += hours[(h + k) % 24].n; ok += hours[(h + k) % 24].ok; }
-    if (n < 4) continue;
-    const score = Math.log(1 + n) * (0.5 + ok / n);
-    if (score > bestScore) { bestScore = score; bestStart = h; }
-  }
+  /* the best hour is the platform's one definition (exBestHour, parts/64-exams.mjs: the most accurate hour with enough answers), over this student's hour table */
+  const best = exBestHour({ stats: { h: hours.map((x) => [x.n, x.ok]) } });
   const lens = sessions.map((s) => Math.round((s.end - s.start) / 60e3 + s.n * 1.5)).sort((a, b) => a - b);
   const med = lens.length ? lens[lens.length >> 1] : null;
   const within = (k) => { let c = 0; for (let i = 0; i < k; i++) if (days[lmTehranDay(now - i * 864e5)]) c++; return c; };
   const bestDow = dows.some((x) => x > 0) ? dows.indexOf(Math.max(...dows)) : null;
-  let peak = bestStart;                                                // the strongest single hour inside the best 3-hour window
-  if (bestStart !== null) for (let k = 1; k < 3; k++) { const a = hours[(bestStart + k) % 24], b = hours[peak]; if (a.n * (0.5 + (a.n ? a.ok / a.n : 0)) > b.n * (0.5 + (b.n ? b.ok / b.n : 0))) peak = (bestStart + k) % 24; }
+  const peak = best ? best.h : null;
   return { bestHour: peak, bestHours: peak === null ? null : [peak, (peak + 2) % 24], sessionMin: med === null ? null : lmClamp(med, 5, 180),
     sessions: sessions.length, active14: within(14), active28: within(28), consistency: Math.round(within(14) / 14 * 100), bestDow };
 }
@@ -299,7 +293,8 @@ function lmMistakes(S) {
   const total = Object.values(kinds).reduce((s, x) => s + x, 0);
   return { total, kinds, top: Object.entries(kinds).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([k]) => k), recurring: rec.sort((a, b) => b.miss - a.miss).slice(0, 5) };
 }
-/* next week's plan: one block a day at the best hour, weakest topics in rotation, a review day and a short Friday test */
+/* next week's plan: the tutor's weekly planner (tcWeekPlan, tutor_core.js) is the one implementation — the weakest topics of this
+   student's scope (the nightly ability ranking first), reviews and mixed practice — shown for the next 7 days at the student's best hour */
 function lmWeekPlan(p, weak, habits, S, now = Date.now()) {
   const examMs = p && p.examDateISO ? Date.parse(p.examDateISO) : NaN;
   const daysLeft = Number.isFinite(examMs) ? Math.max(0, Math.ceil((examMs - now) / 864e5)) : null;
@@ -308,15 +303,17 @@ function lmWeekPlan(p, weak, habits, S, now = Date.now()) {
   const mins = Math.round(lmClamp(base * pace * (daysLeft !== null && daysLeft <= 60 ? 1.3 : 1), 15, 90) / 5) * 5;
   const hour = habits && habits.bestHour !== null && habits.bestHour !== undefined ? habits.bestHour : 18;
   let due = 0; for (const h of Object.values(lmObj(S && S.history) ? S.history : {})) if (h && h.dueAt && h.dueAt <= now + 7 * 864e5) due++;
-  const tops = (weak || []).map((w) => w.topic).slice(0, 3), days = [];
-  for (let i = 1; i <= 7; i++) {
-    const ms = now + i * 864e5, dow = new Date(ms + LM_TZ_MS).getUTCDay(), day = lmTehranDay(ms);
-    let kind, topic = null;
-    if (dow === 5) kind = 'test';                                       // Friday: a short mixed test
-    else if (i % 3 === 0 && due) kind = 'review';
-    else if (tops.length) { kind = 'learn'; topic = tops[(i - 1) % tops.length]; }
-    else kind = 'practice';
-    days.push({ day, hour, minutes: kind === 'test' ? Math.max(20, mins) : mins, kind, topic });
+  const byTitle = new Map(LEARN_TOPICS.map((t) => [t.title, t])), topics = lmScopeTopics(LEARN_TOPICS, p).slice();
+  const mastery = { ...(lmObj(S && S.mastery) ? S.mastery : {}) };
+  for (const w of weak || []) { mastery[w.topic] = w.m; const t = byTitle.get(w.topic); if (t && !topics.includes(t)) topics.push(t); }
+  const today = lmTehranDay(now), days = [];
+  for (const at of [now, now + 7 * 864e5]) {
+    const tp = tcWeekPlan({ topics, mastery, misses: S && S.misses, history: S && S.history, dailyMin: mins, now: at });
+    for (const d of tp.days) {
+      if (d.iso <= today || days.length >= 7 || days.some((x) => x.day === d.iso)) continue;
+      const learn = d.blocks.find((b) => b.kind === 'learn'), review = d.blocks.find((b) => b.kind === 'review');
+      days.push({ day: d.iso, hour, minutes: d.total || mins, kind: d.off ? 'rest' : learn ? 'learn' : review ? 'review' : 'practice', topic: learn ? learn.title : null });
+    }
   }
   return { daysLeft, minutes: mins, hour, dueReviews: due, days };
 }

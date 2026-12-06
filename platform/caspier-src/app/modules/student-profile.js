@@ -167,7 +167,7 @@
     c.appendChild(hb[0]); c.appendChild(hb[1]);
     if (d.plan && (d.plan.days || []).length) {
       var pl = section('برنامهٔ هفتهٔ بعد');
-      var KIND = { learn: 'یادگیری', review: 'مرور', test: 'آزمونک', practice: 'تمرین' };
+      var KIND = { learn: 'یادگیری', review: 'مرور', test: 'آزمونک', practice: 'تمرین', rest: 'استراحت' };
       d.plan.days.forEach(function (x) { pl[1].appendChild(el('div', { class: 'sp-item' }, el('span', { text: wday(x.day) }), el('small', { text: (KIND[x.kind] || '') + (x.topic ? ' · ' + x.topic : '') + ' · ' + fa(x.minutes) + ' دقیقه' }))); });
       c.appendChild(pl[0]); c.appendChild(pl[1]);
     }

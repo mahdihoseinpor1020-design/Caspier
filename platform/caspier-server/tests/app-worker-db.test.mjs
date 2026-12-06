@@ -15,10 +15,12 @@ let shim, worker, env, pub;
 const ASSETS = { fetch: async (req) => {
   const p = decodeURIComponent(new URL(typeof req === 'string' ? req : req.url).pathname), f = path.join(pub, p);
   if (!f.startsWith(pub + path.sep) || !fs.existsSync(f) || fs.statSync(f).isDirectory()) return new Response(null, { status: 404 });
-  return new Response(fs.readFileSync(f), { status: 200 });
+  const buf = fs.readFileSync(f);
+  return new Response(buf, { status: 200, headers: { etag: '"' + buf.length.toString(16) + '"' } });   /* like Workers static assets */
 } };
-async function call(method, p, { body, cookie, csrf, origin = HOST } = {}) {
+async function call(method, p, { body, cookie, csrf, origin = HOST, inm } = {}) {
   const h = { 'cf-connecting-ip': '203.0.113.9', 'user-agent': 'Mozilla/5.0 (Linux; Android 14) Telegram-Android/11.0' };
+  if (inm) h['if-none-match'] = inm;
   if (origin) h.origin = origin; if (cookie) h.cookie = cookie; if (csrf) h['x-csrf-token'] = csrf;
   if (body !== undefined) h['content-type'] = 'application/json';
   const r = await worker.fetch(new Request(HOST + p, { method, headers: h, body: body !== undefined ? JSON.stringify(body) : undefined }), env, { waitUntil() {} });
@@ -52,6 +54,12 @@ test('WD1 a member WITH access signs in from the Mini App on workers.dev and rec
   const doc = await call('GET', '/', { cookie: s.cookie, origin: null });
   assert.equal(doc.status, 200); assert.equal(doc.headers.get('x-caspier-doc'), 'app');
   assert.equal(doc.text, fs.readFileSync(path.join(pub, '_private/app.dat'), 'utf8'));
+  /* the 1.6 MB app is confirmed with 304 when the phone already has it — only AFTER the live access check, never cached by anyone else */
+  assert.equal(doc.headers.get('cache-control'), 'private, no-cache'); assert.ok(doc.headers.get('etag'));
+  const again = await call('GET', '/', { cookie: s.cookie, origin: null, inm: doc.headers.get('etag') });
+  assert.equal(again.status, 304); assert.equal(again.text, '');
+  const anon = await call('GET', '/', { origin: null, inm: doc.headers.get('etag') });
+  assert.equal(anon.status, 200); assert.equal(anon.headers.get('x-caspier-doc'), 'gate', 'no session: the gate, never a 304 for the app');
   const me = await call('GET', '/api/me', { cookie: s.cookie, origin: null });
   assert.equal(me.status, 200); assert.equal(me.body.user.status, 'approved');
   /* a write with the session's CSRF token from the same origin works; the same write from the old pages.dev origin does not */

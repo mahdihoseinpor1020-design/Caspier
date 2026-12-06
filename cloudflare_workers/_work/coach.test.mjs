@@ -202,6 +202,21 @@ test("plan builder: weak subjects first, untouched chapters when there is no dat
   assert.match(C.coachPlanLines(empty), /هنوز تمرینی ثبت نشده/);
 });
 
+test("plan builder follows the tutor's weekly plan (profile.tplan) on its days; days off and other weeks use the usual plan", () => {
+  const S = C.learnState(S0());
+  const day = C.coachClock(THU_0805).day;
+  const tplan = { wk: "2026-11-29", days: [{ iso: day, off: false, b: [["learn", "b10-2", 0, 35], ["review", "", 3, 15], ["mixed", "p10-1", 0, 10], ["learn", "nope", 0, 20]] }] };
+  const p = C.coachPlan({ mins: 120, tplan }, S, {}, THU_0805);
+  assert.equal(p.tutor, true);
+  assert.deepEqual(p.blocks.map((b) => b.kind), ["study", "review", "quiz"], "an unknown chapter is skipped");
+  assert.equal(p.main.id, "b10-2"); assert.equal(p.total, 60);
+  assert.match(C.coachPlanLines(p), /مرور ۳ اشتباه قبلی/);
+  const off = C.coachPlan({ mins: 120, tplan: { wk: "x", days: [{ iso: day, off: true, b: [] }] } }, S, {}, THU_0805);
+  assert.equal(off.tutor, undefined);
+  const other = C.coachPlan({ mins: 120, tplan: { wk: "x", days: [{ iso: "2020-01-01", off: false, b: [["learn", "b10-2", 0, 35]] }] } }, S, {}, THU_0805);
+  assert.equal(other.tutor, undefined);
+});
+
 test("AI opener validation: no numbers, no provider names, short Persian — otherwise the template", () => {
   assert.equal(C.coachValidOpener("صبح بخیر سارا؛ امروز با یک قدم کوچک شروع کنیم 🌱"), "صبح بخیر سارا؛ امروز با یک قدم کوچک شروع کنیم 🌱");
   for (const bad of ["امروز ۳ ساعت بخوان", "today 3 hours", "من Gemini هستم و کمکت می‌کنم", "با کمک گوگل شروع کنیم", "به عنوان هوش مصنوعی می‌گویم شروع کن", "**صبح بخیر**", "کوتاه", "x".repeat(200), "Good morning, let's go!"]) {

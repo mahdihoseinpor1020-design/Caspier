@@ -711,6 +711,7 @@ async function proProgress(env, chatId, messageId, uid) {
       (w.length ? `\n🔻 ضعیف‌ترین مباحث:\n${w.slice(0, 3).map(([t, m]) => `• ${t} — ${fa(m)}٪`).join("\n")}\n` : "") +
       (strong.length > 1 ? `\n🔺 قوی‌ترین:\n${strong.map(([t, m]) => `• ${t} — ${fa(m)}٪`).join("\n")}\n` : "") +
       (v.recurringMistakes ? `\n⚠️ ${fa(v.recurringMistakes)} الگوی اشتباه تکراری\n` : "") +
+      `\n${exwProgressLines(S, Date.now())}\n` +
       `\n💡 ${v.insight}`;
   const plat = await platformUrl(env).catch(() => "");
   return showView(
@@ -923,11 +924,12 @@ const proInt = (v, d, lo, hi) => {
 };
 function aiLimits(env) {
   return {
-    user: proInt(env.AI_USER_DAILY, 20, 0, 5000),
-    premium: proInt(env.AI_PREMIUM_DAILY, 80, 0, 5000),
-    voiceUser: proInt(env.AI_VOICE_DAILY, 15, 0, 500),
-    voicePremium: proInt(env.AI_VOICE_PREMIUM_DAILY, 60, 0, 500),
-    global: proInt(env.AI_GLOBAL_DAILY, 240, 1, 1000000),
+    // ovGet: the value the owner set in the admin panel (casper_kv admin_overrides), else the Worker variable
+    user: proInt(ovGet(env, "AI_USER_DAILY"), 20, 0, 5000),
+    premium: proInt(ovGet(env, "AI_PREMIUM_DAILY"), 80, 0, 5000),
+    voiceUser: proInt(ovGet(env, "AI_VOICE_DAILY"), 15, 0, 500),
+    voicePremium: proInt(ovGet(env, "AI_VOICE_PREMIUM_DAILY"), 60, 0, 500),
+    global: proInt(ovGet(env, "AI_GLOBAL_DAILY"), 1200, 1, 1000000),
   };
 }
 let platformSettingsCache = { at: 0, v: null };
@@ -976,12 +978,15 @@ function tehranDayIso(nowMs = Date.now()) {
 }
 // kind: "chat" | "voice". Returns null when allowed, or an error code.
 async function aiQuota(env, uid, platformUid, kind) {
+  await aovRefresh(env);
   const L = aiLimits(env);
   const st = await platformSettings(env);
   if (st.ai_enabled === false) return "disabled";
   const prem = await premiumActive(env, uid);
-  const userMax =
+  let userMax =
     kind === "voice" ? (prem ? L.voicePremium : L.voiceUser) : prem ? L.premium : Number.isInteger(st.ai_user_daily) ? st.ai_user_daily : L.user;
+  const perUser = aovUserLimit(uid, kind === "voice" ? "voice" : "chat"); // the admin's per-user limit wins over the plan
+  if (perUser !== null) userMax = perUser;
   if (userMax <= 0) return "rate_limited";
   // Tehran calendar day in the key, one huge bucket (rate_hit buckets are epoch-aligned): resets at Iran midnight — the very same
   // keys the platform builds (tehranDayWindow), so the bot and the platform spend one allowance.
@@ -1084,6 +1089,9 @@ function cleanAiText(t) {
 async function proAiMessage(env, ctx, message, row, text) {
   const chatId = message.chat.id;
   const uid = String(message.from.id);
+  // crisis messages get the help lines (no model call); in tutor mode the Socratic tutor / counselor answers (tutor_bot.js)
+  const tutorOut = await tutorBotIntercept(env, ctx, message, row, text);
+  if (tutorOut !== undefined) return tutorOut;
   const intent = detectCoachIntent(text) || detectIntent(text);
   if (intent) {
     const ack = react(env, chatId, message.message_id, "ok"); // 👌 understood — the action runs without spending AI quota
@@ -1271,6 +1279,19 @@ async function handleProCallback(cb, env, ctx) {
     return coachCallback(env, ctx, cb, p, chatId, mid, uid);
   }
 
+  if (EXW_ACTIONS.has(p.action)) {
+    // weekly report on / off (exams_bot.js)
+    const a = await proAccess(env, uid);
+    if (!a.ok) return answerCallback(env, cb.id, PRO_NO_ACCESS.slice(0, 190), true);
+    return exwCallback(env, cb, p, chatId, mid, uid);
+  }
+  if (TUTOR_BOT_ACTIONS.has(p.action)) {
+    // the AI tutor (tutor_bot.js): students with access only
+    const a = await proAccess(env, uid);
+    if (!a.ok) return answerCallback(env, cb.id, PRO_NO_ACCESS.slice(0, 190), true);
+    return tutorBotCallback(env, ctx, cb, p, chatId, mid, uid);
+  }
+
   if (CURB_ACTIONS.has(p.action)) {
     // error reports (students with access) and the review queue (admins) — curriculum_bot.js
     const a = await proAccess(env, uid);
@@ -1422,7 +1443,7 @@ async function handleInlineQuery(q, env) {
 // Bot profile: commands per scope, descriptions, default menu button.
 // Applied once per version from the cron watchdog, or on demand from the admin panel.
 // ---------------------------------------------------------------------------
-const BOT_PROFILE_VERSION = "coach-2026-12-03a-fb";
+const BOT_PROFILE_VERSION = "tutor-2026-12-05a";
 const BOT_COMMANDS = [
   { command: "start", description: "شروع و منوی اصلی کاسپیر" },
   { command: "menu", description: "منوی اصلی" },
@@ -1431,6 +1452,9 @@ const BOT_COMMANDS = [
   { command: "progress", description: "پیشرفت درسی من" },
   { command: "ask", description: "پرسش از دستیار هوشمند" },
   { command: "coach", description: "مربی من: برنامهٔ روزانه و یادآوری" },
+  { command: "tutor", description: "معلم خصوصی و مشاور تحصیلی" },
+  { command: "mistakes", description: "مرور اشتباه‌هایی که سررسید شده" },
+  { command: "plan", description: "برنامه‌ی مطالعه‌ی این هفته" },
   { command: "platform", description: "ورود به پلتفرم یادگیری" },
   { command: "premium", description: "خرید پرمیوم با ستاره تلگرام" },
   { command: "status", description: "وضعیت پرونده و گزینش" },
@@ -1525,4 +1549,36 @@ async function handleBcKick(request, env, ctx, url) {
 async function handleBotProfileApply(request, env) {
   if (!(await verifyAdminInternal(request, env, "admin_bc"))) return J({ error: "دسترسی مجاز نیست." }, 401);
   return J(await applyBotProfile(env, true));
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Graphics memory for the bot's own Mini App (POST /api/gfx, signed initData). READ ONLY: it never links an account.
+// The learning platform remembers the student's «خودکار/سبک» pick and the graphics tier each device settled on, inside the
+// learner state (learn_state.data.ui, see platform/caspier-server/worker/parts/63-ui.mjs). The Mini App on the same phone
+// computes the same device id and opens with the same tier. Unlinked / no platform → { gfx: null } and the page keeps its default.
+async function handleGfxPrefs(request, env) {
+  try {
+    const bodyText = await readBoundedText(request, 8192);
+    if (bodyText === null) return J({ ok: false }, 400);
+    const user = await verifyInitData(env, extractInitData(request, bodyText));
+    if (!user?.id) return J({ error: EXPIRED }, 401);
+    if (limited(user.id)) return J({ error: RETRY }, 429);
+    const store = ustore(env, user.id);
+    let uid = puFromCache(await store.get("pu").catch(() => null));
+    if (!uid) {
+      const r = await lrpc(env, "tg_user_by_tg", { tg_id: String(user.id) }).catch(() => null);
+      if (!(r && r.linked && UUID_RE.test(String(r.user_id)))) return J({ ok: true, gfx: null });
+      uid = String(r.user_id);
+      await store.put("pu", { id: uid, at: Date.now() }).catch(() => {});
+    }
+    const ls = await lrpc(env, "learn_state_get", { user_id: uid }).catch(() => null);
+    const g = ls && ls.data && ls.data.ui && ls.data.ui.gfx;
+    if (!g || typeof g !== "object") return J({ ok: true, gfx: null });
+    const TIERS = { full: 1, mid: 1, lite: 1 };
+    const dev = (Array.isArray(g.dev) ? g.dev : []).filter((d) => d && /^[a-z0-9]{6,16}$/.test(String(d.fp)) && TIERS[d.t] === 1).slice(0, 6).map((d) => ({ fp: d.fp, t: d.t }));
+    return J({ ok: true, gfx: { pick: g.pick === "lite" || g.pick === "full" ? g.pick : "auto", dev } });
+  } catch (e) {
+    console.error("gfx prefs error:", String(e?.message || e).slice(0, 120));
+    return J({ ok: true, gfx: null });
+  }
 }

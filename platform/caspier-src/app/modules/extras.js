@@ -172,7 +172,6 @@ body.motion-still .rank-bar i{animation:none;}
 
   /* --------------------------------------------------------------- DOM */
   var TABS = [
-    ['set',   'تنظیمات'],
     ['gal',   'انیمیشن‌ها'],
     ['fc',    'فلش‌کارت'],
     ['cal',   'تقویم و نشان‌ها'],
@@ -211,234 +210,21 @@ body.motion-still .rank-bar i{animation:none;}
       var b = document.createElement('button');
       b.className = 'tools-open';
       b.type = 'button';
-      b.setAttribute('aria-label', 'مرکز کنترل');
-      b.title = 'مرکز کنترل';
-      b.onclick = function () { Tools.open('set'); };
+      b.setAttribute('aria-label', 'تنظیمات');
+      b.title = 'تنظیمات';
+      b.onclick = goSettings;
       b.innerHTML = '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.1"/>'
         + '<path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1.03 1.56V21a2 2 0 1 1-4 0v-.1A1.7 1.7 0 0 0 8.9 19.3a1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.7 1.7 0 0 0 4.6 15a1.7 1.7 0 0 0-1.56-1.03H3a2 2 0 1 1 0-4h.1A1.7 1.7 0 0 0 4.7 8.9a1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.7 1.7 0 0 0 9 4.6a1.7 1.7 0 0 0 1.03-1.56V3a2 2 0 1 1 4 0v.1A1.7 1.7 0 0 0 15.1 4.7a1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.7 1.7 0 0 0 19.4 9v.03a1.7 1.7 0 0 0 1.56 1.03H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5.94z"/></svg>';
       inner.appendChild(b);
     }
   }
 
-  /* ------------------------------------------------------- renderers */
-  function segHTML(key, opts) {
-    var cur = window.CASPIER_SETTINGS[key];
-    return '<div class="seg">' + opts.map(function (o) {
-      return '<button class="' + (String(cur) === String(o[0]) ? 'on' : '') + '" data-k="' + KSafe.id(key)
-        + '" data-v="' + KSafe.esc(o[0]) + '" data-act="tools-pick">' + KSafe.esc(o[1]) + '</button>';
-    }).join('') + '</div>';
-  }
-  function swHTML(key) {
-    return '<button class="sw' + (window.CASPIER_SETTINGS[key] ? ' on' : '') + '" data-k="' + KSafe.id(key)
-      + '" role="switch" aria-checked="' + !!window.CASPIER_SETTINGS[key] + '" data-act="tools-toggle"></button>';
-  }
-  /* Settings are layered, not listed: a short «essentials» card up front, everything else folded away.
-     A row that lives in the essentials card is skipped inside the folds, so no control ever appears twice. */
-  var inEssentials = false, FOLD_OPEN = {};
-  var HIDE = { 'تم': 1, 'رنگ تأکید': 1, 'اندازه‌ی متن': 1, 'هدف روزانه': 1, 'لرزش لمسی': 1, 'صدا': 1, 'جواب از اینترنت وقتی نمی‌دانم': 1 };
-  function row(title, sub, control) {
-    if (!inEssentials && HIDE[title]) return '';
-    control = control.replace('<button class="sw', '<button aria-label="' + KSafe.esc(title) + '" class="sw');
-    return '<div class="set-row"><div class="set-label"><b>' + KSafe.esc(title) + '</b>' + (sub ? '<span>' + KSafe.esc(sub) + '</span>' : '') + '</div>' + control + '</div>';
-  }
-  function group(title, rows) {
-    if (!rows) return '';
-    var n = (rows.match(/class="set-row"/g) || []).length;
-    return '<details class="set-group set-fold" data-fold="' + KSafe.esc(title) + '"' + (FOLD_OPEN[title] ? ' open' : '') + '>'
-      + '<summary><span class="set-fold-t">' + KSafe.esc(title) + '</span>' + (n ? '<span class="set-fold-n">' + fa(n) + ' گزینه</span>' : '') + '</summary>' + rows + '</details>';
-  }
-
-  /* Model chooser. Sizes come from LocalAI.models, so the numbers shown are the
-     ones the loader actually uses — no separate hand-written list to drift. */
-  function modelSeg() {
-    if (!window.LocalAI || !LocalAI.models) return '<span class="diag-v">—</span>';
-    var cur = LocalAI.modelKey();
-    var keys = ['qwen05', 'qwen15', 'qwen3', 'llama1', 'gemma1'];
-    var out = '<div class="seg seg-wrap">';
-    for (var i = 0; i < keys.length; i++) {
-      var k = keys[i], m = LocalAI.models[k];
-      if (!m) continue;
-      out += '<button class="' + (k === cur ? 'on' : '') + '" data-k="aiModel" data-v="' + KSafe.id(k)
-        + '" title="' + KSafe.esc(m.note) + '" data-act="tools-model">'
-        + KSafe.esc(m.label.replace(' Instruct', '').replace(' IT', '')) + ' · ' + fa(m.sizeMB) + 'م‌ب</button>';
-    }
-    return out + '</div><div class="set-note">'
-      + KSafe.esc(LocalAI.models[cur] ? LocalAI.models[cur].note : '') + '</div>';
-  }
-
-  var ACCENTS = [['blue', '#1657F5', 'آبی'], ['teal', '#0B8A8F', 'فیروزه‌ای'], ['violet', '#6D35C4', 'بنفش'], ['green', '#127F45', 'سبز']];
-
-  function renderSettings() {
-    var S = window.CASPIER_SETTINGS;
-    var h = '';
-    inEssentials = true;
-    var ess = '<div class="set-essentials"><div class="set-ess-title">تنظیمات اصلی</div>'
-      + row('تم', 'روشن، تاریک، یا مثل گوشی', segHTML('theme', [['auto', 'خودکار'], ['light', 'روشن'], ['dark', 'تاریک']]))
-      + row('رنگ تأکید', '',
-          '<div class="swatches">' + ACCENTS.map(function (a) {
-            return '<button class="swatch' + (S.accent === a[0] ? ' on' : '') + '" style="background:' + a[1]
-              + '" data-k="accent" data-v="' + KSafe.id(a[0]) + '" title="' + KSafe.esc(a[2]) + '" aria-label="' + KSafe.esc(a[2]) + '" data-act="tools-pick"></button>';
-          }).join('') + '</div>')
-      + row('اندازه‌ی متن', '', segHTML('fontSize', [['sm', 'کوچک'], ['md', 'معمولی'], ['lg', 'بزرگ'], ['xl', 'خیلی بزرگ']]))
-      + row('هدف روزانه', 'دقیقه در روز', segHTML('dailyGoal', [[15, fa(15)], [30, fa(30)], [45, fa(45)], [60, fa(60)]]))
-      + row('لرزش لمسی', 'بازخورد کوتاه برای پاسخ درست یا غلط', swHTML('haptics'))
-      + row('صدا', '', swHTML('sound'))
-      + row('جواب از اینترنت وقتی نمی‌دانم', 'فقط متن سؤال فرستاده می‌شود، با برچسب مشخص', swHTML('onlineAsk'))
-      + '</div>';
-    inEssentials = false;
-    h += group('ظاهر',
-      row('تم', 'روشن، تاریک، یا پیروی از تنظیم دستگاه', segHTML('theme', [['auto', 'خودکار'], ['light', 'روشن'], ['dark', 'تاریک']]))
-      + row('رنگ تأکید', 'رنگ دکمه‌ها، لینک‌ها و نور پس‌زمینه',
-          '<div class="swatches">' + ACCENTS.map(function (a) {
-            return '<button class="swatch' + (S.accent === a[0] ? ' on' : '') + '" style="background:' + a[1]
-              + '" data-k="accent" data-v="' + KSafe.id(a[0]) + '" title="' + KSafe.esc(a[2]) + '" aria-label="' + KSafe.esc(a[2]) + '" data-act="tools-pick"></button>';
-          }).join('') + '</div>')
-      + row('کنتراست شب', 'حالت کم‌کنتراست برای اتاق تاریک (فقط در تم تاریک اثر دارد)', segHTML('contrast', [['normal', 'معمولی'], ['soft', 'ملایم']]))
-      + row('اندازه‌ی متن', 'کل مقیاس تایپوگرافی را جابه‌جا می‌کند', segHTML('fontSize', [['sm', 'کوچک'], ['md', 'معمولی'], ['lg', 'بزرگ'], ['xl', 'بزرگ‌تر']]))
-      + row('ارقام', 'اعداد فارسی یا لاتین در همه‌ی متن‌ها', segHTML('numerals', [['fa', '۱۲۳'], ['en', '123']]))
-    );
-    h += group('حرکت و نور',
-      row('سطح حرکت', '«کامل» حتی اگر دستگاه Reduce Motion روشن باشد، انیمیشن‌ها را برمی‌گرداند',
-          segHTML('motion', [['auto', 'پیروی از دستگاه'], ['full', 'کامل'], ['still', 'ساکن']]))
-      + row('موتور رقص نور', 'خودکار بهترین گزینه‌ی سازگار را انتخاب می‌کند',
-          segHTML('ambient', [['auto', 'خودکار'], ['gl', 'WebGL'], ['canvas', 'کانواس'], ['css', 'CSS']]))
-      + row('شدت نور', 'از خیلی ملایم تا پررنگ',
-          '<input class="rng" type="range" min="0" max="1.4" step="0.05" value="' + KSafe.num(S.ambientIntensity, 0, 1.4, 1)
-          + '" data-range="ambientIntensity" aria-label="شدت نور">')
-      + row('کیفیت انیمیشن کاسپیر', 'روی دستگاه ضعیف، «سبک» یا «ثابت» را انتخاب کن',
-          segHTML('csQuality', [['high', 'کامل'], ['low', 'سبک'], ['static', 'ثابت']]))
-      + row('لرزش لمسی', 'بازخورد کوتاه هنگام پاسخ درست یا غلط (اگر دستگاه پشتیبانی کند)', swHTML('haptics'))
-      + row('صدا', 'صدای کوتاه برای بازخورد', swHTML('sound'))
-    );
-    h += group('یادگیری',
-      row('طول جلسه‌ی تمرین', 'تعداد سؤال هر جلسه', segHTML('sessionLength', [[5, fa(5)], [10, fa(10)]]))
-      + row('طول آزمون', 'تعداد سؤال آزمون آزمایشی', segHTML('examLength', [[10, fa(10)], [20, fa(20)], [30, fa(30)]]))
-      + row('زمان آزمون', 'دقیقه', segHTML('examMinutes', [[10, fa(10)], [20, fa(20)], [40, fa(40)]]))
-      + row('هدف روزانه', 'دقیقه در روز', segHTML('dailyGoal', [[15, fa(15)], [30, fa(30)], [45, fa(45)], [60, fa(60)]]))
-      + row('پرسیدن میزان اطمینان', 'قبل از هر پاسخ می‌پرسد چقدر مطمئنی — پایه‌ی تحلیل کالیبراسیون', swHTML('askConfidence'))
-      + row('نمایش استدلال', 'زیر هر پاسخ، سیگنال‌هایی که به آن رسیده نشان داده می‌شود', swHTML('aiTrace'))
-    );
-
-    var t = window.LocalAI ? LocalAI.turbo : null;
-    var lim = t && t.limits ? Math.round(t.limits.maxBufferSize / 1048576) + ' مگابایت' : '—';
-    var st = !t ? 'نامشخص'
-      : t.ready ? 'فعال — پاسخ‌ها از خودِ مدل می‌آید'
-      : t.loading ? 'در حال دانلود ' + Math.round((t.progress || 0) * 100) + '٪'
-      : t.blockedBy ? 'روی این دستگاه اجرا نمی‌شود'
-      : t.supported ? 'سخت‌افزار سازگار است' : 'بررسی نشده';
-    h += group('هوش مصنوعی',
-      row('موتور فوری روی دستگاه', 'از لحظه‌ی باز شدن صفحه گرم است. هیچ دانلودی ندارد، آفلاین کار می‌کند و هیچ داده‌ای جایی نمی‌رود. همیشه پاسخ پشتیبان است.',
-          '<span class="diag-v ok">فعال از بوت</span>')
-      + row('مدل زبانی واقعی', (t ? KSafe.esc(t.modelLabel) : 'Qwen2.5 1.5B') + ' روی WebGPU، در پس‌زمینه. نقشش فقط بازنویسیِ لحن است — محتوا و اعداد از موتور فوری می‌آید، چون مدل‌های کوچک در تولید محتوای علمی فارسی اشتباه می‌کنند و هر بازنویسی که عدد تازه بسازد رد می‌شود.',
-          '<span class="diag-v" id="modelStateV">' + KSafe.esc(st) + '</span>')
-      + row('انتخاب مدل', 'کدام مدل روی دستگاهت اجرا شود. هرچه بزرگ‌تر، جواب بهتر و دانلود سنگین‌تر.', modelSeg())
-      + row('دانلود خودکار مدل', 'اگر خاموشش کنی، مدل واقعی فقط با فشار دادن دکمه‌ی زیر شروع می‌شود.', swHTML('aiAutoModel'))
-      + row('جواب از اینترنت وقتی نمی‌دانم', 'اگر کاسپیر جوابی در محتوای خودش پیدا نکند، متن همان سؤال را برای ویکی‌پدیا و یک سرویس هوش مصنوعی می‌فرستد و جواب را با برچسب «از اینترنت» نشان می‌دهد. نام، ایمیل، نمره‌ها و تک‌تک پاسخ‌های تمرینت هرگز فرستاده نمی‌شود. خاموشش کنی هیچ‌چیز بیرون نمی‌رود.', swHTML('onlineAsk'))
-      + row('حافظه برای جواب‌های اینترنتی', 'همراه سؤال، چند پیام آخرِ همین گفتگو و یک خلاصه‌ی کوتاهِ بی‌نام از الگوی یادگیری‌ات (مثلاً ضعیف‌ترین مبحث و حال اخیرت) هم می‌رود تا جواب‌ها شخصی‌تر شوند. خاموشش کنی فقط خودِ سؤال می‌رود.', swHTML('onlineMemory'))
-      + row('ببین چه چیزی فرستاده می‌شود', 'متن دقیق خلاصه‌ای که با سؤال‌های اینترنتی همراه می‌شود.',
-          '<button class="set-btn" data-act="memory-show">نمایش</button>')
-      + row('فراموش کن', 'همه‌ی گفتگوهای ذخیره‌شده و حافظه‌ی یادگیری را از همین دستگاه پاک می‌کند.',
-          '<button class="set-btn danger" data-act="memory-forget">پاک کردن</button>')
-      + row('ترجیح موتور فوری', 'حتی وقتی مدل آماده است، متن خام موتور فوری را ببین (سریع‌تر و کم‌مصرف‌تر).', swHTML('aiModelOff'))
-      + row('بازنویسی‌های ردشده', 'چند بازنویسی مدل به‌خاطر ساختن عدد یا خروجی بی‌ربط کنار گذاشته شده.',
-          '<span class="diag-v">' + fa((t && t.rejected) || 0) + ' از ' + fa(((t && t.answers) || 0) + ((t && t.rejected) || 0)) + '</span>')
-      + row('شروع/بررسی دستی', 'سخت‌افزار را می‌سنجد و در صورت سازگاری دانلود را شروع می‌کند.',
-          '<button class="set-btn" id="turboBtn" data-act="tools-turbo">' + (t && t.ready ? 'آماده است' : 'بررسی و شروع') + '</button>')
-      + row('بزرگ‌ترین بافر گرافیکی', 'مدل به ۱۰۲۴ مگابایت نیاز دارد. اگر دستگاه کمتر بدهد، دانلود اصلاً شروع نمی‌شود تا وقتت تلف نشود.',
-          '<span class="diag-v">' + KSafe.esc(lim) + '</span>')
-      + row('shader-f16', 'نسخه‌ی فشرده‌ی مدل بدون این قابلیت اجرا نمی‌شود.',
-          '<span class="diag-v ' + (t && t.f16 ? 'ok' : '') + '">' + (t && t.f16 ? 'موجود' : 'نامشخص/موجود نیست') + '</span>')
-      + '<div class="turbo-log" id="turboLog">' + KSafe.esc(t && t.reason ? t.reason : 'هنوز بررسی نشده.') + '</div>'
-    );
-    /* ------- v3 option families. Each row maps to a key with a real CSS or
-       behavioural hook; nothing here is a decorative switch. ------------- */
-    h += group('چیدمان و بافت',
-      row('تراکم', 'فاصله‌ی همه‌ی عناصر را با هم کم یا زیاد می‌کند',
-          segHTML('density', [['compact', 'جمع'], ['comfy', 'معمولی'], ['roomy', 'باز']]))
-      + row('گردی گوشه‌ها', 'زبان بصری کارت‌ها و دکمه‌ها',
-          segHTML('radius', [['round', 'گرد'], ['soft', 'ملایم'], ['square', 'تیز']]))
-      + row('قلم متن', 'وزیرمتن، قلم سیستم، یا نسخ برای خواندن طولانی',
-          segHTML('fontFamily', [['vazir', 'وزیرمتن'], ['system', 'سیستم'], ['serif', 'نسخ']]))
-      + row('فاصله‌ی خطوط', 'ارتفاع سطرها در همه‌ی متن‌ها',
-          segHTML('lineHeight', [['tight', 'فشرده'], ['normal', 'معمولی'], ['loose', 'باز']]))
-      + row('فاصله‌ی حروف', 'برای بعضی چشم‌ها خواندن را آسان‌تر می‌کند',
-          '<input class="rng" type="range" min="-0.01" max="0.06" step="0.005" value="' + KSafe.num(S.letterSpace, -0.01, 0.06, 0)
-          + '" data-range="letterSpace" aria-label="فاصله‌ی حروف">')
-      + row('سبک کارت‌ها', 'سایه‌دار، تخت، یا فقط خط دور',
-          segHTML('cardStyle', [['raised', 'سایه‌دار'], ['flat', 'تخت'], ['outline', 'خط دور']]))
-      + row('شیشه‌ی مایع', 'مواد شیشه‌ای، کج‌شدن کارت‌ها، داک زنده و ذرات — «کلاسیک» ظاهر قبلی را برمی‌گرداند',
-          segHTML('glass', [['liquid', 'مایع'], ['classic', 'کلاسیک']]))
-      + row('بافت کاغذ', 'یک دانه‌ی بسیار ریز روی پس‌زمینه — بدون هیچ درخواست شبکه', swHTML('grain'))
-      + row('پس‌زمینه', '«ساده» رقص نور را کامل خاموش می‌کند و باتری می‌خرد',
-          segHTML('wallpaper', [['aurora', 'شفق'], ['mesh', 'مش'], ['plain', 'ساده']]))
-    );
-    h += group('ابزارهای مطالعه',
-      row('خط‌کش خواندن', 'یک نوار افقی که با نشانگر حرکت می‌کند و چشم را روی سطر نگه می‌دارد', swHTML('readingRuler'))
-      + row('تمرکز روی کارت فعال', 'بقیه‌ی صفحه محو می‌شود تا حواست پرت نشود', swHTML('focusDim'))
-      + row('رفتن خودکار به سؤال بعد', 'بعد از هر پاسخ خودش جلو می‌رود', swHTML('autoAdvance'))
-      + row('جابه‌جایی گزینه‌ها', 'ترتیب گزینه‌ها هر بار عوض می‌شود تا جای گزینه را حفظ نکنی', swHTML('shuffleOptions'))
-      + row('نمایش زمان هر سؤال', 'زمان‌سنج کوچک بالای سؤال', swHTML('showTimer'))
-      + row('اول راهنما، بعد جواب', 'به‌جای پاسخ کامل، اول یک تکان کوچک می‌دهد', swHTML('hintsFirst'))
-      + row('مرور فاصله‌دار', 'زمان‌بندی مرور فلش‌کارت‌ها بر اساس سختی هر کارت', swHTML('spacedRepetition'))
-      + row('تأخیر نمایش جواب', 'چند ثانیه صبر کن تا خودت فکر کنی',
-          segHTML('revealDelay', [[0, 'خاموش'], [3000, fa(3) + ' ثانیه'], [8000, fa(8) + ' ثانیه']]))
-      + row('ریتم پومودورو', 'دوره‌های کار و استراحت با حلقه‌ی زمان', swHTML('pomodoro'))
-      + row('طول دوره‌ی کار', 'دقیقه', segHTML('pomodoroWork', [[15, fa(15)], [25, fa(25)], [50, fa(50)]]))
-      + row('طول استراحت', 'دقیقه', segHTML('pomodoroBreak', [[5, fa(5)], [10, fa(10)]]))
-    );
-    h += group('دسترس‌پذیری و ورودی',
-      row('کنتراست بالا', 'خط دور و متن پرقدرت‌تر از حد استاندارد WCAG AA', swHTML('highContrast'))
-      + row('خط زیر پیوندها', 'اتکا به رنگ برای تشخیص پیوند را از بین می‌برد', swHTML('underlineLinks'))
-      + row('هدف‌های لمسی بزرگ', 'همه‌ی دکمه‌ها حداقل ۴۸ پیکسل — برای دست لرزان یا انگشت درشت', swHTML('bigTargets'))
-      + row('نمایش کلیدهای میان‌بر', 'کلید هر عمل کنارش نوشته می‌شود', swHTML('keyboardHints'))
-      + row('فاصله‌گذاری دیس‌لکسی', 'فاصله‌ی کلمه و حرف و سطر با هم باز می‌شود', swHTML('dyslexicSpacing'))
-      + row('کاهش شفافیت', 'شیشه‌ای بودن نوارها را برمی‌دارد — روی دستگاه ضعیف هم سریع‌تر است', swHTML('reduceTransparency'))
-      + row('معکوس کردن نمودارها در شب', 'تصویرهای روشن در تم تاریک چشم را نزند', swHTML('invertImages'))
-      + row('نوار بالا چسبان', 'اگر خاموش شود، نوار با صفحه اسکرول می‌شود', swHTML('stickyHeader'))
-      + row('کشیدن برای تغییر صفحه', 'روی لمسی، با سوایپ بین بخش‌ها جابه‌جا شو', swHTML('swipeNav'))
-      + row('توضیح بیشتر برای صفحه‌خوان', 'پیام‌های aria-live اضافه برای کاربر نابینا', swHTML('screenReaderExtras'))
-    );
-    h += group('تحلیل و نمودار',
-      row('نوع نمودار روند', 'خطی، میله‌ای یا سطحی',
-          segHTML('chartStyle', [['line', 'خطی'], ['bar', 'میله‌ای'], ['area', 'سطحی']]))
-      + row('نرم کردن خط', 'گوشه‌های تیز نمودار را گرد می‌کند', swHTML('chartSmoothing'))
-      + row('میانگین متحرک', 'یک خط کمکی که نوسان روزانه را حذف می‌کند', swHTML('showMovingAvg'))
-      + row('شروع هفته', 'تقویم ایرانی از شنبه شروع می‌شود',
-          segHTML('weekStart', [['sat', 'شنبه'], ['mon', 'دوشنبه']]))
-      + row('نوع تقویم', 'جلالی یا میلادی در همه‌ی تاریخ‌ها',
-          segHTML('calendarType', [['jalali', 'جلالی'], ['gregorian', 'میلادی']]))
-      + row('علامت درصد', 'نمایش ٪ در کنار اعداد', swHTML('showPercentSigns'))
-      + row('اعداد خلاصه', '۱٫۲هزار به‌جای ۱۲۰۰', swHTML('compactNumbers'))
-    );
-    h += group('رفتار و بازخورد',
-      row('تأیید قبل از بازنشانی', 'جلوی پاک شدن اتفاقی را می‌گیرد', swHTML('confirmReset'))
-      + row('خبر رسیدن به هدف', 'وقتی هدف روزانه کامل شد اعلان بده', swHTML('notifyGoalMet'))
-      + row('بلندی صدا', 'اگر صدا روشن باشد',
-          '<input class="rng" type="range" min="0" max="1" step="0.05" value="' + KSafe.num(S.soundVolume, 0, 1, 0.5)
-          + '" data-range="soundVolume" aria-label="بلندی صدا">')
-      + row('شدت لرزش', 'اگر دستگاه پشتیبانی کند',
-          segHTML('hapticStrength', [['light', 'کم'], ['medium', 'متوسط'], ['strong', 'زیاد']]))
-    );
-    h += group('داده',
-      row('نسخه‌ی تک‌فایلی', 'همه‌ی جاوااسکریپت داخل خودِ HTML — از روی فایل و بدون اینترنت هم باز می‌شود',
-          '<span class="diag-v ok">caspier-standalone.html</span>')
-      + row('برون‌بری تنظیمات', 'یک فایل JSON از انتخاب‌هایت', '<button class="set-btn" data-act="tools-export">دانلود JSON</button>')
-      + row('بازنشانی تنظیمات', 'همه‌چیز به حالت پیش‌فرض برمی‌گردد', '<button class="set-btn danger" data-act="tools-reset">بازنشانی</button>')
-      + '<div class="set-note">تنظیمات، یادداشت‌ها و داده‌های یادگیری روی همین دستگاه ذخیره می‌شوند. اگر مرورگر ذخیره‌سازی را مسدود کند، فقط در نشست جاری باقی می‌مانند.</div>'
-    );
-    h = ess + (h ? '<div class="set-adv-title">گزینه‌های بیشتر</div>' : '') + h;
-    var pane = el('pane-set');
-    pane.innerHTML = h;
-    if (!pane.__foldBound) {
-      pane.__foldBound = true;
-      pane.addEventListener('toggle', function (e) {
-        var d = e.target;
-        if (d && d.classList && d.classList.contains('set-fold')) FOLD_OPEN[d.getAttribute('data-fold')] = d.open;
-      }, true);
-    }
-    Array.prototype.forEach.call(el('pane-set').querySelectorAll('input[data-range]'), function (inp) {
-      inp.addEventListener('input', function () { window.Tools.range(inp.getAttribute('data-range'), inp.value); });
-    });
+  /* v16 «simple settings»: the long settings tab that lived here is gone. Every preference that is still the student's to change
+     sits in ONE card in the profile (profile-hub.js); the gear button and the «g» shortcut open that card. */
+  function goSettings() {
+    if (window.Tools) window.Tools.close();
+    if (typeof window.goto === 'function') window.goto('profile');
+    setTimeout(function () { var c = el('ph-settings'); if (c && c.scrollIntoView) c.scrollIntoView({ block: 'start', behavior: 'smooth' }); }, 120);
   }
 
   /* --------------------------------------------------------- diagnostics */
@@ -661,12 +447,13 @@ body.motion-still .rank-bar i{animation:none;}
   }
 
 
-  var RENDER = { set: renderSettings, diag: renderDiag, gal: renderGal, fc: renderFC, cal: renderCal, rank: renderRank, note: renderNote, about: renderAbout };
+  var RENDER = { diag: renderDiag, gal: renderGal, fc: renderFC, cal: renderCal, rank: renderRank, note: renderNote, about: renderAbout };
 
   /* --------------------------------------------------------------- API */
-  var current = 'set';
+  var current = 'gal';
   window.Tools = {
     open: function (tab) {
+      if (tab === 'set') { goSettings(); return; }
       if (!el('toolsScreen')) build();
       this.tab(tab || current);
       el('toolsScreen').classList.add('open');
@@ -689,66 +476,6 @@ body.motion-still .rank-bar i{animation:none;}
       document.querySelectorAll('#toolsScreen .tools-pane').forEach(function (p) { p.classList.toggle('active', p.dataset.pane === t); });
       if (RENDER[t]) RENDER[t]();
       if (t !== 'diag' && diagTimer) { clearInterval(diagTimer); diagTimer = null; }
-    },
-    pick: function (btn) {
-      var k = btn.dataset.k, v = btn.dataset.v;
-      if (/^\d+$/.test(v)) v = +v;
-      window.Settings.set(k, v);
-      renderSettings();
-      if (window.Ambient) Ambient.pulse();
-    },
-    toggle: function (btn) {
-      var k = btn.dataset.k;
-      window.Settings.set(k, !window.CASPIER_SETTINGS[k]);
-      renderSettings();
-    },
-    range: function (k, v) { if (k !== 'ambientIntensity' && k !== 'letterSpace' && k !== 'soundVolume') return; window.Settings.set(k, parseFloat(v)); },
-    resetAll: function () { window.Settings.reset(); renderSettings(); },
-    exportJSON: function () {
-      var blob = new Blob([window.Settings.export()], { type: 'application/json' });
-      var a = document.createElement('a');
-      a.href = URL.createObjectURL(blob); a.download = 'caspier-settings.json';
-      document.body.appendChild(a); a.click(); a.remove();
-      setTimeout(function () { URL.revokeObjectURL(a.href); }, 4000);
-    },
-    turbo: function () {
-      var log = el('turboLog'), btn = el('turboBtn');
-      if (!window.LocalAI) { if (log) log.textContent = 'موتور بارگذاری نشد.'; return; }
-      function say(m) { if (log) log.textContent = m; }
-      btn.disabled = true;
-      LocalAI.probeTurbo().then(function (t) {
-        say(t.reason);
-        if (!t.supported) { btn.disabled = false; btn.textContent = 'بررسی مجدد'; return; }
-        btn.textContent = 'در حال بارگذاری…';
-        say('سخت‌افزار تأیید شد. شروع دانلود مدل — این می‌تواند چند دقیقه طول بکشد.');
-        return LocalAI.loadTurbo(say).then(function (ok) {
-          btn.disabled = false;
-          btn.textContent = ok ? 'فعال است' : 'تلاش مجدد';
-          if (ok) { window.Settings.set('aiModelOff', false); say('مدل واقعی آماده شد. از این به بعد پاسخ‌های گفتگو را خودِ مدل می‌نویسد و برچسب پاسخ‌ها عوض می‌شود.'); }
-        });
-      }).catch(function (e) { btn.disabled = false; say('خطا: ' + (e && e.message ? e.message : e)); });
-    },
-    /* Switching model after one is already resident cannot swap weights in place;
-       WebLLM would have to tear the engine down. Rather than pretend, we set the
-       preference, say plainly that a reload is needed, and keep the live engine. */
-    pickModel: function (btn) {
-      var k = btn.getAttribute('data-v');
-      if (!k || !window.LocalAI || !LocalAI.models[k]) return;
-      var was = LocalAI.modelKey();
-      window.Settings.set('aiModel', k);
-      var box = btn.parentNode;
-      var bs = box.querySelectorAll('button');
-      for (var i = 0; i < bs.length; i++) bs[i].classList.toggle('on', bs[i] === btn);
-      var m = LocalAI.models[k];
-      var msg;
-      if (k === was) msg = 'همین مدل از قبل انتخاب شده بود.';
-      else if (LocalAI.turbo.ready)
-        msg = 'انتخاب ذخیره شد: ' + m.label + '. مدل فعلی همین حالا در حافظه است و بدون تازه‌کردن صفحه عوض نمی‌شود — بعد از رفرش، ' + m.label + ' بارگذاری می‌شود (' + m.sizeMB + ' مگابایت).';
-      else if (LocalAI.turbo.loading)
-        msg = 'انتخاب ذخیره شد، ولی دانلود مدل قبلی در جریان است. برای شروعِ ' + m.label + ' صفحه را تازه کن.';
-      else msg = 'انتخاب شد: ' + m.label + ' (' + m.sizeMB + ' مگابایت). با دکمه‌ی «بررسی و شروع» یا رفرش بعدی بارگذاری می‌شود.';
-      var log = el('turboLog'); if (log) log.textContent = msg;
-      if (window.showToast) showToast(msg, 4200);
     },
     flip: function () { var c = el('fcCard'); if (c) c.classList.toggle('flip'); },
     grade: function (g) {
@@ -778,21 +505,6 @@ body.motion-still .rank-bar i{animation:none;}
   /* V6: every generated control carries data-act; one closed registry, no inline JS strings */
   KSafe.on('tools-close', function () { window.Tools.close(); });
   KSafe.on('tools-tab', function (b) { window.Tools.tab(KSafe.id(b.getAttribute('data-t'))); });
-  KSafe.on('tools-pick', function (b) { window.Tools.pick(b); });
-  KSafe.on('tools-toggle', function (b) { window.Tools.toggle(b); });
-  KSafe.on('tools-model', function (b) { window.Tools.pickModel(b); });
-  KSafe.on('tools-turbo', function () { window.Tools.turbo(); });
-  KSafe.on('memory-show', function () {
-    var M = window.CaspierMemory, txt = '';
-    try { txt = M ? String(M.describe() || '') : ''; } catch (e) {}
-    var off = window.Settings && window.Settings.get && window.Settings.get('onlineMemory') === false;
-    window.KDialog.confirm({
-      title: 'آنچه با سؤال‌های اینترنتی فرستاده می‌شود',
-      text: off ? 'حافظه خاموش است؛ فقط متن خودِ سؤال فرستاده می‌شود.'
-        : (txt || 'هنوز چیزی ثبت نشده؛ فقط متن خودِ سؤال می‌رود.') + '\n\nبه‌علاوه‌ی حداکثر ۶ پیام آخر همین گفتگو. نام، ایمیل و نمره‌ها هرگز نمی‌روند.',
-      ok: 'بستن', cancel: false
-    });
-  });
   KSafe.on('memory-forget', function () {
     window.KDialog.confirm({ title: 'پاک کردن حافظه', text: 'همه‌ی گفتگوهای ذخیره‌شده و حافظه‌ی یادگیری از این دستگاه پاک می‌شود. این کار برگشت‌پذیر نیست.', ok: 'پاک کن', cancel: 'نه' }).then(function (ok) {
       if (!ok) return;
@@ -800,8 +512,6 @@ body.motion-still .rank-bar i{animation:none;}
       if (window.showToast) window.showToast('حافظه پاک شد');
     });
   });
-  KSafe.on('tools-export', function () { window.Tools.exportJSON(); });
-  KSafe.on('tools-reset', function () { window.Tools.resetAll(); });
   KSafe.on('tools-flip', function () { window.Tools.flip(); });
   KSafe.on('tools-grade', function (b) { window.Tools.grade(Number(b.getAttribute('data-g'))); });
   KSafe.on('tools-addnote', function () { window.Tools.addNote(); });
@@ -823,7 +533,7 @@ body.motion-still .rank-bar i{animation:none;}
   /* rebuild the open pane when a setting changes from anywhere else */
   if (window.Settings) window.Settings.onChange(function () {
     var s = el('toolsScreen');
-    if (s && s.classList.contains('open') && current !== 'set') Tools.refresh();
+    if (s && s.classList.contains('open')) Tools.refresh();
   });
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', build);

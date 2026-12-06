@@ -37,7 +37,7 @@ function sgIntEnv(v, d, lo, hi) {
 function sgIpLimited(request, env, pathname) {
   const ip = sgClientIp(request);
   if (!ip) return false;
-  const max = sgIntEnv(env && env.IP_RATE_PER_MIN, 120, 10, 100000);
+  const max = sgIntEnv(typeof ovGet === "function" ? ovGet(env, "IP_RATE_PER_MIN") : env && env.IP_RATE_PER_MIN, 120, 10, 100000);
   if (sgHit(`ip:${ip}`, max, 60000)) return true;
   // the expensive / abusable doors get a tighter bucket of their own
   if (/^\/(?:api\/otp\/|api\/workspace\/analyze|api\/screening\/|health\/ai)/.test(pathname || "")) {
@@ -48,7 +48,7 @@ function sgIpLimited(request, env, pathname) {
 // Telegram user flood guard. Payments never pass through here.
 function sgFlood(env, uid) {
   if (!uid) return false;
-  const max = sgIntEnv(env && env.FLOOD_PER_MIN, 40, 5, 10000);
+  const max = sgIntEnv(typeof ovGet === "function" ? ovGet(env, "FLOOD_PER_MIN") : env && env.FLOOD_PER_MIN, 40, 5, 10000);
   return sgHit(`tg:${uid}`, max, 60000);
 }
 function sgFloodNoticeDue(uid) {

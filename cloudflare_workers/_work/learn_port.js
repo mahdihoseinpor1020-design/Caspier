@@ -55,6 +55,20 @@ const learnNum = (v, lo, hi, d) => { const x = typeof v === 'number' ? v : Numbe
 const learnTehran = (now) => new Date(now + 210 * 60000);                                   // Iran: UTC+03:30, no DST
 const learnDayIso = (now) => learnTehran(now).toISOString().slice(0, 10);                     // streak day, 2026-12-02
 const learnDayKey = (now) => { const d = learnTehran(now); return d.getUTCFullYear() + '-' + (d.getUTCMonth() + 1) + '-' + d.getUTCDate(); };   // the app's LearningEngine.dayKey
+const LEARN_ELO_DIFF = Object.freeze({ easy: 1350, medium: 1500, hard: 1650 });
+function learnStatsOf(raw) {
+  const r = learnObj(raw) ? raw : {}, row = (a, n) => { const x = Array.isArray(a) ? a : [], out = []; for (let i = 0; i < n; i++) out.push(Math.round(learnNum(x[i], 0, 1e9, 0))); return out; };
+  const d = {}; if (learnObj(r.d)) Object.keys(r.d).filter((k) => /^\d{4}-\d{2}-\d{2}$/.test(k)).sort().slice(-70).forEach((k) => { d[k] = row(r.d[k], 4); });
+  const h = []; for (let i = 0; i < 24; i++) h.push(row(Array.isArray(r.h) ? r.h[i] : null, 2));
+  const s = {}; if (learnObj(r.s)) Object.keys(r.s).filter((k) => /^[a-z]{2,20}$/.test(k)).slice(0, 16).forEach((k) => { s[k] = row(r.s[k], 4); });
+  const e = learnObj(r.e) ? r.e : {};
+  return { d, h, s, e: { careless: learnNum(e.careless, 0, 1e7, 0) | 0, gap: learnNum(e.gap, 0, 1e7, 0) | 0, blank: learnNum(e.blank, 0, 1e7, 0) | 0 } };
+}
+function learnAbilityOf(raw) {
+  const r = learnObj(raw) ? raw : {}, pair = (a) => [Array.isArray(a) && a[0] !== null && a[0] !== '' ? Math.round(learnNum(a[0], 600, 2400, 1500)) : 1500, learnNum(Array.isArray(a) ? a[1] : null, 0, 1e6, 0) | 0];
+  const t = {}; if (learnObj(r.t)) Object.keys(r.t).slice(0, 250).forEach((k) => { if (k && k.length <= 80) t[k] = pair(r.t[k]); });
+  return { all: pair(r.all), t };
+}
 function learnState(raw) {
   const r = learnObj(raw) ? raw : {};
   const calib = {};
@@ -76,7 +90,37 @@ function learnState(raw) {
     adaptive: null,
     /* grade / stream / goal («پروندهٔ من», parts/58-profile.mjs): whitelisted keys only, normalised again by lmProfile where it is read */
     personal: learnObj(r.personal) ? ((j) => (j.length <= 12000 ? JSON.parse(j) : null))(JSON.stringify(r.personal, ['grade', 'stream', 'target', 'examDateISO', 'examDateAuto', 'prefs', 'style', 'pace', 'onboardedAt', 'skippedAt', 'nudgedAt', 'memo', 'id', 'kind', 'text', 'source', 'at'])) : null,
+    stats: learnStatsOf(r.stats), ability: learnAbilityOf(r.ability),
+    ui: learnObj(r.ui) ? r.ui : {},                                                          // graphics memory (parts/63-ui.mjs), validated where it is written
   };
+}
+function learnElo(S, q, correct, now) {
+  const b = Number.isFinite(q.rating) ? q.rating : LEARN_ELO_DIFF[q.difficulty] || 1500;
+  const t = S.ability.t[q.topic] ? S.ability.t[q.topic].slice() : [S.ability.all[0], 0], all = S.ability.all;
+  const exp = (r) => 1 / (1 + Math.pow(10, (b - r) / 400)), k = (n) => Math.max(24, Math.round(96 / Math.sqrt(1 + n / 3)));
+  const p = exp(t[0]), pa = exp(all[0]), y = correct ? 1 : 0;
+  t[0] = Math.round(Math.min(2400, Math.max(600, t[0] + k(t[1]) * (y - p)))); t[1] = Math.min(1e6, t[1] + 1);
+  all[0] = Math.round(Math.min(2400, Math.max(600, all[0] + k(all[1]) * (y - pa)))); all[1] = Math.min(1e6, all[1] + 1);
+  delete S.ability.t[q.topic]; S.ability.t[q.topic] = t;
+  const keys = Object.keys(S.ability.t); if (keys.length > 250) keys.slice(0, keys.length - 250).forEach((x) => { delete S.ability.t[x]; });
+  return { p, b, theta: t[0], at: now };
+}
+function learnStatsAdd(S, q, o) {
+  const st = S.stats, now = o.now, picked = o.picked !== null && o.picked !== undefined;
+  if (!picked) { st.e.blank++; return null; }
+  const day = learnDayIso(now), hour = learnTehran(now).getUTCHours(), ok = o.correct ? 1 : 0;
+  let sec = Number(o.qSec) > 0 ? Number(o.qSec) : Number(o.elapsedMs) > 0 ? Number(o.elapsedMs) / 1000 : 0;
+  sec = sec >= 1 && sec <= 1800 ? Math.round(sec) : 0;
+  const d = st.d[day] || (st.d[day] = [0, 0, 0, 0]); d[0]++; d[1] += ok; if (sec) { d[2] += sec; d[3]++; }
+  const dk = Object.keys(st.d).sort(); if (dk.length > 70) dk.slice(0, dk.length - 70).forEach((k) => { delete st.d[k]; });
+  st.h[hour][0]++; st.h[hour][1] += ok;
+  const t = LEARN_TOPIC_BY_TITLE.get(q.topic), subj = /^[a-z]{2,20}$/.test(String(q.subject || '')) ? q.subject : t ? t.subject : null;
+  if (subj) { const s = st.s[subj] || (st.s[subj] = [0, 0, 0, 0]); s[0]++; s[1] += ok; if (sec) { s[2] += sec; s[3]++; } }
+  if (ok) return null;
+  const h = o.prior, acc = h && h.attempts >= 2 ? h.correct / h.attempts : null;
+  const careless = (acc !== null && acc >= 0.7) || (o.conf === 'sure' && (q.mistake_kind === 'careless' || q.mistake_kind === 'calculation'));
+  if (careless) st.e.careless++; else st.e.gap++;
+  return careless ? 'careless' : 'gap';
 }
 function learnSchedule(h, correct, conf, now) {
   h = learnObj(h) ? { ...h } : { attempts: 0, correct: 0, box: 0, recent: [] };
@@ -127,6 +171,8 @@ function learnApply(S, q, o) {
   if (a !== null) { if (fresh || !S.trend.length) S.trend.push(a); else S.trend[S.trend.length - 1] = a; if (S.trend.length > 14) S.trend.shift(); }
   /* mistakes, per concept */
   const prior = S.history[q.concept] ? { ...S.history[q.concept] } : null;
+  const cause = learnStatsAdd(S, q, { ...o, now, correct, prior });
+  const elo = o.picked !== null && o.picked !== undefined ? learnElo(S, q, correct, now) : null;
   let m = S.misses[q.concept];
   if (!correct && (o.picked !== null && o.picked !== undefined)) {
     m = m || (S.misses[q.concept] = { miss: 0, lastWrongDay: 0, kinds: {}, sampleId: q.id, topic: q.topic });
@@ -136,7 +182,7 @@ function learnApply(S, q, o) {
   const mk = Object.keys(S.misses); if (mk.length > 300) mk.sort((x, y) => (S.misses[x].lastAt || 0) - (S.misses[y].lastAt || 0)).slice(0, mk.length - 300).forEach((k) => { delete S.misses[k]; });
   S.history[q.concept] = { ...learnSchedule(S.history[q.concept], correct, conf, now), topic: q.topic };
   const hk = Object.keys(S.history); if (hk.length > 400) hk.sort((x, y) => (S.history[x].lastAt || 0) - (S.history[y].lastAt || 0)).slice(0, hk.length - 400).forEach((k) => { delete S.history[k]; });
-  return { prior, missCount: correct ? 0 : (S.misses[q.concept] ? S.misses[q.concept].miss : 0) };
+  return { prior, missCount: correct ? 0 : (S.misses[q.concept] ? S.misses[q.concept].miss : 0), cause, elo };
 }
 function learnInsightLine(S) {
   const c = S.calib.sure, sureAcc = c.total ? Math.round(c.correct / c.total * 100) : null, overall = learnAcc(S);

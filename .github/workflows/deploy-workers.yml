@@ -51,6 +51,8 @@ jobs:
           node --test cloudflare_workers/_work/maintenance.test.mjs
           node --test cloudflare_workers/_work/captcha.test.mjs
           node --test cloudflare_workers/_work/personal.test.mjs
+          node --test cloudflare_workers/_work/admin_pro.test.mjs
+          node --test cloudflare_workers/_work/exams_bot.test.mjs
           # free plan: keep each Worker far below the 3 MB (gzip) script limit
           for f in cloudflare_workers/2_bot_worker/index.js cloudflare_workers/3_admin_worker/admin.js; do
             sz=$(gzip -c "$f" | wc -c); echo "$f gzip=$sz"; test "$sz" -lt 1500000
@@ -64,14 +66,19 @@ jobs:
           node --test platform/caspier-src/app/tests/*.test.cjs
           (cd platform/caspier-src && node tools/sec-scan.mjs)
           # server: pure tests, then the database tests against a throw-away local PostgreSQL that also holds the live bot schema
-          (cd platform/caspier-server && node tools/build-curriculum.mjs --check && node tools/build-sql.mjs --check && node --test tests/curriculum-unit.test.mjs tests/unit.test.mjs tests/gate.test.mjs tests/brain.test.mjs tests/broadcast.test.mjs tests/learn-unit.test.mjs tests/egress.test.mjs tests/voice-live.test.mjs tests/sync-unit2.test.mjs tests/thinking-unit2.test.mjs tests/brand-unit2.test.mjs tests/profile-unit.test.mjs tests/maintenance-unit.test.mjs)
-          (cd platform/caspier-server && tests/run.sh tests/bridge.test.mjs tests/db.test.mjs tests/worker.test.mjs tests/telegram.test.mjs tests/db-broadcast.test.mjs tests/learn.test.mjs tests/app-worker-db.test.mjs tests/sync.test.mjs tests/infra.test.mjs tests/curriculum.test.mjs tests/profile.test.mjs && bash tests/check-all-sql.sh)
+          (cd platform/caspier-server && node tools/build-curriculum.mjs --check && node tools/build-sql.mjs --check && node --test tests/curriculum-unit.test.mjs tests/unit.test.mjs tests/gate.test.mjs tests/brain.test.mjs tests/broadcast.test.mjs tests/learn-unit.test.mjs tests/egress.test.mjs tests/voice-live.test.mjs tests/sync-unit2.test.mjs tests/thinking-unit2.test.mjs tests/brand-unit2.test.mjs tests/profile-unit.test.mjs tests/tutor-unit.test.mjs tests/exams-unit.test.mjs tests/maintenance-unit.test.mjs tests/sched-unit.test.mjs)
+          (cd platform/caspier-server && tests/run.sh tests/bridge.test.mjs tests/db.test.mjs tests/worker.test.mjs tests/telegram.test.mjs tests/db-broadcast.test.mjs tests/learn.test.mjs tests/app-worker-db.test.mjs tests/sync.test.mjs tests/infra.test.mjs tests/curriculum.test.mjs tests/profile.test.mjs tests/exams-db.test.mjs && bash tests/check-all-sql.sh)
           # the study coach SQL on top of live + platform + learning, applied twice, behaviour + grants
           bash cloudflare_workers/_work/coach_sql_check.sh
           # the infrastructure SQL (usage meter, client errors, admin stats): applied twice, behaviour + grants
           bash cloudflare_workers/_work/infra_sql_check.sh
+          # the exams SQL (adaptive ratings, mock pool, finals, weekly report): applied twice, behaviour + grants
+          bash cloudflare_workers/_work/exams_sql_check.sh
           # the optional join captcha log: refuses without casper_kv, applies twice, RLS deny
           bash cloudflare_workers/_work/captcha_sql_check.sh
+          bash cloudflare_workers/_work/admin_sql_check.sh
+          # the tutor SQL (profiles, mistakes notebook, lesson cache, crisis day counts): applied twice, behaviour + grants
+          bash cloudflare_workers/_work/tutor_sql_check.sh
           # «پروندهٔ من» SQL: applied twice, onboarding/memory/nightly claim-commit-resume, cascade delete, grants
           bash cloudflare_workers/_work/profile_sql_check.sh
           # backup → restore round trip (pg_dump + REST modes), encryption, refusal of a wrong passphrase / tampered file
