@@ -109,6 +109,7 @@ export function makeWorld({ tgMs = 60, sbMs = 90, jitter = 0, edge = true, botMo
     ADMIN_TELEGRAM_IDS: "1",
     REQUIRED_CHANNEL: "@CaspierChannel",
     PUBLIC_URL: "https://bot.casper.test",
+    LEGAL_NOTICE: "0", // legal.test.mjs covers the one-time legal notice
   };
 
   const ctx = {
