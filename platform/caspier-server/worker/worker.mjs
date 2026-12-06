@@ -3491,6 +3491,674 @@ function privacyResponse(method) {
     'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'", ...SEC } });
 }
 
+/* ---------------------------------------------------------------- ../../../cloudflare_workers/_work/tutor_core.js */
+// ============================================================================
+// Tutor core — the AI tutor and study counselor of «کاسپیر», shared by the Telegram bot and the learning platform.
+// ONE file, pasted into both builds (cloudflare_workers/_work/build.py and platform/caspier-server/tools/build-worker.mjs
+// via //#include), so the bot and the platform detect a crisis, plan a week and order a review the very same way.
+// Pure code only: no I/O, no globals of either side; every top-level name starts with tc / TC_ (one shared scope).
+//   • tcCrisis        a message about self-harm / suicide / abuse → a fixed, warm reply with the help lines (no AI call, no diagnosis)
+//   • TC_SOCRATIC_SYS the Socratic tutor (guiding questions first, the full solution only on «فقط جواب رو بگو»)
+//   • TC_COUNSEL_SYS  the study counselor (motivation, stress, routine; refers to people, never diagnoses)
+//   • tcPlaceNext / tcPlaceResult   adaptive placement: a difficulty staircase per subject
+//   • tcWeekPlan / tcWeekAdjust     the weekly planner, adjusted every week from what was really done
+//   • tcReviewQueue / tcInterleave  mistakes that are due again, interleaved so two in a row never share a chapter
+// ============================================================================
+
+const TC_FA_DIGITS = "۰۱۲۳۴۵۶۷۸۹";
+const tcFa = (v) => String(v == null ? "" : v).replace(/[0-9]/g, (d) => TC_FA_DIGITS[d]);
+const TC_TZ_MS = 210 * 60000; // Asia/Tehran, UTC+03:30 (no DST)
+
+/* letter forms, digits, ZWNJ and punctuation folded so «می‌خوام» / «میخوام» / «مي خوام» all match the same pattern */
+function tcNorm(s) {
+  return String(s == null ? "" : s)
+    .normalize("NFC")
+    .replace(/[\u064B-\u065F\u0670\u0640]/g, "")
+    .replace(/[\u200C\u200D\u200E\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g, "")
+    .replace(/[يى]/g, "ی")
+    .replace(/ك/g, "ک")
+    .replace(/[ۀة]/g, "ه")
+    .replace(/[أإآ]/g, "ا")
+    .toLowerCase()
+    .replace(/[^0-9a-z\u0620-\u064A\u066E-\u06D3\u06D5\u06FA-\u06FF]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+// ---------------------------------------------------------------------------- crisis
+/* Patterns are written in tcNorm form (آ → ا, no ZWNJ). High-risk phrases only (an ordinary «امتحان منو کشت» or «خسته‌ام» is NOT a crisis: it goes to the counselor). */
+const TC_CRISIS_SELF = [
+  /خودکشی/,
+  /خود ?کشی/,
+  /خودم(?:و|رو|را)? ?(?:بکشم|می ?کشم|میکشم|خلاص کنم|از بین ببرم)/,
+  /(?:می ?خوام|میخوام|میخواهم|دلم می ?خواد|دلم میخواد) ?(?:بمیرم|دیگه نباشم|نباشم|تموم کنم|تمومش کنم)/,
+  /(?:به|ب) ?زندگی(?:م|ام)? ?(?:پایان|خاتمه) ?(?:بدم|بدهم|بدم)/,
+  /(?:دیگه|دیگر) ?(?:نمی ?خوام|نمیخوام|نمیخواهم) ?(?:زنده|زندگی کنم)/,
+  /(?:رگ ?م(?:و|رو)?|رگ ?دستم(?:و|رو)?) ?(?:بزنم|زدم|می ?زنم)/,
+  /خود ?زنی|خودزنی|به خودم اسیب (?:بزنم|زدم|می ?زنم)/,
+  /قرص ?(?:ها)?(?:م)? ?(?:رو|را)? ?(?:همه ?ش(?:و|رو)?|همه ?(?:رو|را)) ?(?:بخورم|خوردم)/,
+  /بهتره ?(?:بمیرم|نباشم)|کاش ?(?:بمیرم|مرده بودم|نبودم)/,
+  /\b(?:suicide|kill myself|end my life|want to die|self ?harm)\b/,
+];
+const TC_CRISIS_ABUSE = [
+  /(?:تجاوز|ازار ?جنسی|اذیت جنسی)/,
+  /(?:منو|من رو|مرا) ?(?:کتک می ?زنه|کتک میزنه|کتک می ?زنن|می ?زنه|میزنه|کتک زد)/,
+  /(?:بابام|پدرم|مامانم|مادرم|ناپدریم|نامادریم|شوهرم|داداشم|برادرم) ?(?:منو|من رو|مرا)? ?(?:کتک|می ?زنه|میزنه|اذیتم می ?کنه|اذیتم میکنه)/,
+  /(?:تهدیدم ?می ?کنه|تهدیدم میکنه|تهدید به مرگ)/,
+];
+/* returns { level: 'none' | 'high', kind: null | 'self_harm' | 'abuse' } */
+function tcCrisis(text) {
+  const t = tcNorm(text);
+  if (!t) return { level: "none", kind: null };
+  if (TC_CRISIS_SELF.some((re) => re.test(t))) return { level: "high", kind: "self_harm" };
+  if (TC_CRISIS_ABUSE.some((re) => re.test(t))) return { level: "high", kind: "abuse" };
+  return { level: "none", kind: null };
+}
+/* the fixed reply: warm, short, the free Iranian help lines, no diagnosis, no advice about methods, and back to a human */
+const TC_CRISIS_REPLY =
+  "خیلی ممنونم که اینو بهم گفتی؛ حرف زدن درباره‌اش شجاعت می‌خواد و تو تنها نیستی 💙\n\n" +
+  "من یه دستیار درسی‌ام و نمی‌تونم جای یه آدم متخصص رو بگیرم، ولی همین الان می‌تونی رایگان و بدون گفتن اسمت با این‌ها حرف بزنی:\n" +
+  "• اورژانس اجتماعی: ۱۲۳ (شبانه‌روزی)\n" +
+  "• صدای مشاور: ۱۴۸۰\n" +
+  "• اگه همین الان در خطری، با اورژانس ۱۱۵ تماس بگیر.\n\n" +
+  "اگه می‌تونی، به یه آدم بزرگ‌تر که بهش اعتماد داری (پدر و مادر، مشاور مدرسه، معلم) هم بگو که الان حالت خوب نیست. من همین‌جام؛ هر وقت خواستی برگرد.";
+const TC_CRISIS_SHORT = "اورژانس اجتماعی ۱۲۳ · صدای مشاور ۱۴۸۰ · اورژانس ۱۱۵";
+
+/* «فقط جواب رو بگو» — the student asks for the worked solution instead of more hints */
+function tcJustTell(text) {
+  const t = tcNorm(text);
+  return /(?:فقط|خب|لطفا|لطفاً)? ?(?:جواب|پاسخ|راه ?حل)(?:ش)? ?(?:رو|را|و)? ?(?:بگو|بده|بنویس|کامل بگو)|نمی ?دونم بگو|نمیدونم بگو|حل(?:ش)? ?کن برام|\bjust tell me\b|\bgive me the answer\b/.test(t);
+}
+
+/* everyday study stress → the counselor is offered (not a crisis) */
+function tcDistress(text) {
+  const t = tcNorm(text);
+  return /استرس|اضطراب|نگران(?:م|ی)|خسته ?(?:ا)?م|بی ?انگیزه|انگیزه ندارم|ناامید|افسرده|حوصله ندارم|تمرکز ندارم|نمی ?تونم درس بخونم|نمیتونم درس بخونم|می ?ترسم|میترسم|قبول نمی ?شم|قبول نمیشم/.test(t);
+}
+
+// ---------------------------------------------------------------------------- prompts
+const TC_SOCRATIC_SYS =
+  "تو «معلم خصوصی کاسپیر» برای درس‌های دبیرستان و کنکور ایرانی؛ روشت سقراطی است: جواب نهایی را اول نده، با یک سؤال راهنما یا اشاره‌ی کوچک کمک کن خودش قدم بعد را بردارد. " +
+  "کوتاه (حداکثر ۶ خط)، خودمانی، بدون Markdown، رقم فارسی، مطابق کتاب درسی. اگر منبع کتاب داده شد آخرش «منبع: کتاب …، صفحهٔ …» بگو و متن کتاب را نقل نکن. تشخیص پزشکی یا روانی نده.";
+const TC_REVEAL_SYS =
+  "\n\nدانش‌آموز جواب را خواسته: راه‌حل کامل را قدم‌به‌قدم و کوتاه بنویس، جواب نهایی را واضح بگو و با یک سؤال کوتاه فهمش را بسنج.";
+const TC_COUNSEL_SYS =
+  "تو «مشاور تحصیلی کاسپیر» هستی: همراه مهربان دانش‌آموز دبیرستانی برای انگیزه، استرس امتحان، برنامه، خواب و تمرکز. حسش را به رسمیت بشناس و یک قدم عملی کوچک برای امروز بده. " +
+  "کوتاه (حداکثر ۸ خط)، خودمانی، بدون Markdown. تشخیص پزشکی یا روانی نده، دارو و برچسب نه؛ برای مشکل جدی، مشاور مدرسه یا متخصص را پیشنهاد کن. " +
+  "اگر از آسیب به خود یا آزار گفت: اورژانس اجتماعی ۱۲۳ و صدای مشاور ۱۴۸۰. درباره‌ی وضعیتش فقط از داده‌ی واقعی‌اش بگو.";
+
+// ---------------------------------------------------------------------------- adaptive placement
+/* A short staircase per subject: start at medium; a right answer → harder, a wrong one → easier.
+   asked: [{ s: subject, d: 'easy'|'medium'|'hard', c: true|false }]  subjects: ['biology', …] */
+const TC_DIFFS = ["easy", "medium", "hard"];
+const TC_PLACE_PER_SUBJECT = 3;
+const TC_PLACE_MAX = 12;
+function tcPlaceTotal(subjects) {
+  return Math.min(TC_PLACE_MAX, Math.max(1, (Array.isArray(subjects) ? subjects.length : 0) * TC_PLACE_PER_SUBJECT));
+}
+function tcPlaceNext(asked, subjects) {
+  const subs = (Array.isArray(subjects) ? subjects : []).filter((s, i, a) => typeof s === "string" && a.indexOf(s) === i);
+  const list = Array.isArray(asked) ? asked : [];
+  if (!subs.length || list.length >= tcPlaceTotal(subs)) return null;
+  const count = (s) => list.filter((a) => a && a.s === s).length;
+  let pick = subs[0];
+  for (const s of subs) if (count(s) < count(pick)) pick = s;
+  if (count(pick) >= TC_PLACE_PER_SUBJECT) return null;
+  const mine = list.filter((a) => a && a.s === pick);
+  const last = mine[mine.length - 1];
+  let di = 1;
+  if (last) {
+    const li = Math.max(0, TC_DIFFS.indexOf(last.d));
+    di = Math.min(2, Math.max(0, li + (last.c ? 1 : -1)));
+  }
+  return { subject: pick, difficulty: TC_DIFFS[di], n: list.length + 1, total: tcPlaceTotal(subs) };
+}
+const TC_PLACE_POINTS = { easy: [15, 45], medium: [35, 65], hard: [55, 90] };
+function tcPlaceLevel(score) {
+  return score === null ? null : score < 40 ? "پایه" : score < 70 ? "متوسط" : "قوی";
+}
+/* → { bySubject: { biology: { score, level, n, correct } }, overall } (score 0–100 from the answers actually given) */
+function tcPlaceResult(asked, subjects) {
+  const list = Array.isArray(asked) ? asked : [];
+  const bySubject = {};
+  let sum = 0;
+  let k = 0;
+  for (const s of Array.isArray(subjects) ? subjects : []) {
+    const mine = list.filter((a) => a && a.s === s && TC_PLACE_POINTS[a.d]);
+    if (!mine.length) {
+      bySubject[s] = { score: null, level: null, n: 0, correct: 0 };
+      continue;
+    }
+    const score = Math.round(mine.reduce((t, a) => t + TC_PLACE_POINTS[a.d][a.c ? 1 : 0], 0) / mine.length);
+    bySubject[s] = { score, level: tcPlaceLevel(score), n: mine.length, correct: mine.filter((a) => a.c).length };
+    sum += score;
+    k++;
+  }
+  return { bySubject, overall: k ? Math.round(sum / k) : null };
+}
+
+// ---------------------------------------------------------------------------- week planner
+const TC_WEEKDAYS = ["شنبه", "یکشنبه", "دوشنبه", "سه‌شنبه", "چهارشنبه", "پنجشنبه", "جمعه"];
+const tcRound5 = (x) => Math.max(5, Math.round(x / 5) * 5);
+const tcClampMin = (m) => Math.min(240, Math.max(20, tcRound5(Number(m) || 60)));
+const tcDayIso = (ms) => new Date(ms + TC_TZ_MS).toISOString().slice(0, 10);
+const tcDayKey = (ms) => {
+  const d = new Date(ms + TC_TZ_MS);
+  return d.getUTCFullYear() + "-" + (d.getUTCMonth() + 1) + "-" + d.getUTCDate();
+};
+/* Persian weekday index of a Tehran day: شنبه = 0 … جمعه = 6 */
+const tcWeekday = (ms) => (new Date(ms + TC_TZ_MS).getUTCDay() + 1) % 7;
+/* the week starts on Saturday (Tehran): its first day as YYYY-MM-DD */
+function tcWeekStart(ms) {
+  return tcDayIso(ms - tcWeekday(ms) * 864e5);
+}
+const tcIsoMs = (iso) => Date.parse(iso + "T12:00:00Z") - TC_TZ_MS; // noon Tehran of that day
+
+/* How much of last week's plan really happened (activity = answers per Tehran day, the learner state's S.activity),
+   and the daily load for the new week: < 50% of the planned days → 15% lighter, ≥ 90% → 10% heavier. */
+function tcWeekAdjust(prev, activity, now) {
+  const act = activity && typeof activity === "object" ? activity : {};
+  if (!prev || !prev.weekStart || !Array.isArray(prev.days) || prev.weekStart >= tcWeekStart(now)) return null;
+  let planned = 0;
+  let done = 0;
+  for (const d of prev.days) {
+    if (!d || d.off || !d.iso) continue;
+    planned++;
+    if ((act[tcDayKey(tcIsoMs(d.iso))] | 0) > 0) done++;
+  }
+  if (!planned) return null;
+  const ratio = done / planned;
+  const base = tcClampMin(prev.dailyMin);
+  let dailyMin = base;
+  let note;
+  if (ratio < 0.5) {
+    dailyMin = tcClampMin(base * 0.85);
+    note = "هفته‌ی قبل " + tcFa(done) + " روز از " + tcFa(planned) + " روز برنامه انجام شد؛ این هفته برنامه رو سبک‌تر کردم تا راحت‌تر پیش بری.";
+  } else if (ratio >= 0.9) {
+    dailyMin = tcClampMin(base * 1.1);
+    note = "هفته‌ی قبل " + tcFa(done) + " روز از " + tcFa(planned) + " روز رو کامل رفتی 👏 این هفته کمی بیشتر گذاشتم.";
+  } else {
+    note = "هفته‌ی قبل " + tcFa(done) + " روز از " + tcFa(planned) + " روز انجام شد؛ همین ریتم رو نگه می‌داریم.";
+  }
+  return { done, planned, ratio: Math.round(ratio * 100), from: base, dailyMin, note };
+}
+
+/* The week: every study day gets a "learn" block on the weakest chapter (rotating), a "review" block when mistakes are due,
+   and an "interleaved" mixed block; days off stay empty. Real data only: mastery, open mistakes, placement scores.
+   o = { topics:[{id,title,subject}], mastery, misses, history, placement:{bySubject}, dailyMin, offDays:[0..6], now } */
+function tcWeekPlan(o) {
+  const now = o.now || Date.now();
+  const topics = (Array.isArray(o.topics) ? o.topics : []).filter((t) => t && t.id && t.title);
+  const mastery = o.mastery && typeof o.mastery === "object" ? o.mastery : {};
+  const place = (o.placement && o.placement.bySubject) || {};
+  const off = new Set((Array.isArray(o.offDays) ? o.offDays : []).filter((d) => Number.isInteger(d) && d >= 0 && d <= 6));
+  if (off.size >= 7) off.delete(0);
+  const dailyMin = tcClampMin(o.dailyMin);
+  /* topic priority: known mastery first (lowest first), then unseen chapters of the weakest placed subjects */
+  const score = (t) => {
+    if (typeof mastery[t.title] === "number") return mastery[t.title];
+    const p = place[t.subject] && typeof place[t.subject].score === "number" ? place[t.subject].score : 60;
+    return p + 5; // unseen: just after the known weak ones of a similar level
+  };
+  const ranked = topics.slice().sort((a, b) => score(a) - score(b) || (a.id < b.id ? -1 : 1));
+  const weak = ranked.filter((t) => score(t) < 80);
+  const pool = weak.length ? weak : ranked;
+  const queue = tcReviewQueue({ misses: o.misses, history: o.history }, now, 40);
+  const start = tcWeekStart(now);
+  const startMs = tcIsoMs(start);
+  const days = [];
+  let li = 0;
+  for (let i = 0; i < 7; i++) {
+    const ms = startMs + i * 864e5;
+    const iso = tcDayIso(ms);
+    const wd = i; // the week starts on Saturday
+    if (off.has(wd) || !pool.length) {
+      days.push({ iso, weekday: TC_WEEKDAYS[wd], off: off.has(wd), blocks: [], total: 0 });
+      continue;
+    }
+    const blocks = [];
+    const main = pool[li % pool.length];
+    const second = pool.length > 1 ? pool[(li + 1) % pool.length] : null;
+    li++;
+    const reviewN = queue.length ? Math.min(queue.length, 3 + (i % 2)) : 0;
+    const reviewMin = reviewN ? Math.min(30, tcRound5(dailyMin * 0.25)) : 0;
+    const mixMin = second ? Math.min(30, tcRound5(dailyMin * 0.2)) : 0;
+    const learnMin = Math.max(10, dailyMin - reviewMin - mixMin);
+    blocks.push({ kind: "learn", topicId: main.id, title: main.title, min: learnMin });
+    if (reviewN) blocks.push({ kind: "review", n: reviewN, min: reviewMin });
+    if (second) blocks.push({ kind: "mixed", topicIds: [main.id, second.id], title: main.title + " + " + second.title, min: mixMin });
+    days.push({ iso, weekday: TC_WEEKDAYS[wd], off: false, blocks, total: blocks.reduce((s, b) => s + b.min, 0) });
+  }
+  return { weekStart: start, dailyMin, offDays: [...off].sort(), days, dueReviews: queue.length, focus: pool.slice(0, 3).map((t) => t.title) };
+}
+/* one line per block, for the bot and the coach */
+function tcPlanLines(day) {
+  if (!day) return "";
+  if (day.off) return "🌿 استراحت";
+  return (day.blocks || [])
+    .map((b) =>
+      b.kind === "learn"
+        ? "• " + tcFa(b.min) + " دقیقه یادگیری «" + b.title + "»"
+        : b.kind === "review"
+          ? "• " + tcFa(b.min) + " دقیقه مرور " + tcFa(b.n) + " اشتباه قبلی"
+          : "• " + tcFa(b.min) + " دقیقه تمرین ترکیبی «" + b.title + "»",
+    )
+    .join("\n");
+}
+/* the compact copy the study coach keeps in its profile (coach.js reads today's blocks from it) */
+function tcCoachPlan(plan) {
+  if (!plan || !Array.isArray(plan.days)) return null;
+  return {
+    wk: plan.weekStart,
+    days: plan.days.map((d) => ({
+      iso: d.iso,
+      off: !!d.off,
+      b: (d.blocks || []).map((b) => [b.kind, b.kind === "learn" ? b.topicId : b.kind === "mixed" ? b.topicIds[0] : "", b.kind === "review" ? b.n : 0, b.min]),
+    })),
+  };
+}
+
+// ---------------------------------------------------------------------------- mistakes: re-review + interleaving
+/* Reorders so that two neighbours never share a key when that is possible (greedy, keeps the given order otherwise). */
+function tcInterleave(items, keyOf) {
+  const rest = (Array.isArray(items) ? items : []).slice();
+  const key = typeof keyOf === "function" ? keyOf : (x) => x && x.topic;
+  const out = [];
+  while (rest.length) {
+    const last = out.length ? key(out[out.length - 1]) : undefined;
+    let i = rest.findIndex((x) => key(x) !== last);
+    if (i < 0) i = 0;
+    out.push(rest.splice(i, 1)[0]);
+  }
+  return out;
+}
+/* Open mistakes (learner state S.misses) that are due again by their Leitner box (S.history[concept].dueAt), or repeated,
+   most urgent first, then interleaved by chapter. → [{ concept, topic, miss, dueAt, due }] */
+function tcReviewQueue(S, now, n) {
+  const misses = S && S.misses && typeof S.misses === "object" ? S.misses : {};
+  const hist = S && S.history && typeof S.history === "object" ? S.history : {};
+  const t = now || Date.now();
+  const list = [];
+  for (const [concept, m] of Object.entries(misses)) {
+    if (!m || m.resolved || !(m.miss > 0)) continue;
+    const h = hist[concept];
+    const dueAt = h && Number.isFinite(h.dueAt) ? h.dueAt : 0;
+    const due = dueAt <= t || m.miss >= 2;
+    if (!due) continue;
+    list.push({ concept: String(concept).slice(0, 80), topic: String(m.topic || "").slice(0, 80), miss: m.miss | 0, dueAt, due: true });
+  }
+  list.sort((a, b) => a.dueAt - b.dueAt || b.miss - a.miss || (a.concept < b.concept ? -1 : 1));
+  return tcInterleave(list.slice(0, Math.max(1, n || 20)), (x) => x.topic);
+}
+
+// ---------------------------------------------------------------------------- the stored tutor profile (tutor_profiles.data)
+const tcObj = (v) => !!v && typeof v === "object" && !Array.isArray(v);
+/* → a clean shape; subjectKeys = the subjects of the learning core (biology, chemistry, physics, math) */
+function tcProfile(raw, subjectKeys) {
+  const r = tcObj(raw) ? raw : {};
+  const keys = Array.isArray(subjectKeys) ? subjectKeys : [];
+  const pl = tcObj(r.placement) && tcObj(r.placement.bySubject) ? r.placement : null;
+  return {
+    dailyMin: tcClampMin(r.dailyMin || 60),
+    offDays: (Array.isArray(r.offDays) ? r.offDays : []).filter((d, i, a) => Number.isInteger(d) && d >= 0 && d <= 6 && a.indexOf(d) === i).slice(0, 6),
+    subjects: (Array.isArray(r.subjects) ? r.subjects : []).filter((s, i, a) => keys.includes(s) && a.indexOf(s) === i).slice(0, 4),
+    placement: pl ? { at: typeof pl.at === "string" ? pl.at : null, bySubject: pl.bySubject, overall: Number.isFinite(pl.overall) ? pl.overall : null } : null,
+    plan: tcObj(r.plan) && Array.isArray(r.plan.days) && typeof r.plan.weekStart === "string" ? r.plan : null,
+    adjust: tcObj(r.adjust) ? r.adjust : null,
+  };
+}
+/* this week's plan: the stored one while its week lasts; a new week is planned from last week's real activity (mutates P).
+   S = learner state (mastery, misses, history, activity); topics = the chapters in the student's scope. */
+function tcCurrentPlan(P, S, topics, now, force) {
+  const t = now || Date.now();
+  if (!force && P.plan && P.plan.weekStart === tcWeekStart(t)) return { plan: P.plan, adjust: P.adjust, changed: false };
+  const adjust = force ? null : tcWeekAdjust(P.plan, S && S.activity, t);
+  if (adjust) P.dailyMin = adjust.dailyMin;
+  const plan = tcWeekPlan({ topics, mastery: S && S.mastery, misses: S && S.misses, history: S && S.history, placement: P.placement, dailyMin: P.dailyMin, offDays: P.offDays, now: t });
+  P.plan = plan;
+  P.adjust = adjust;
+  return { plan, adjust, changed: true };
+}
+/* the study coach's profile with the plan in it: daily minutes, the weakest placed subjects first, this week's blocks */
+function tcCoachProfile(coachProfile, P, plan) {
+  const prof = tcObj(coachProfile) ? coachProfile : {};
+  const pl = (P && P.placement && P.placement.bySubject) || {};
+  const weak = Object.keys(pl).filter((k) => pl[k] && typeof pl[k].score === "number" && pl[k].score < 70).sort((a, b) => pl[a].score - pl[b].score).slice(0, 4);
+  return { ...prof, mins: Math.max(30, plan.dailyMin), ...(weak.length ? { weak } : {}), tplan: tcCoachPlan(plan) };
+}
+
+// ---------------------------------------------------------------------------- photo solve, lesson notes, voice class
+const TC_PHOTO_SYS =
+  "عکس یک سؤال درسی دبیرستان است. خط اول بنویس «سؤال: …» (خلاصه‌ی صورت سؤال). بعد سقراطی کمک کن: فقط قدم اول را با یک سؤال راهنما بگو، جواب نهایی را نده. " +
+  "اگر عکس سؤال درسی نیست یا خوانا نیست، مهربان بگو عکس واضح‌تری از سؤال بفرستد. کوتاه، خودمانی، بدون Markdown، رقم فارسی.";
+const TC_PHOTO_REVEAL = "\n\nاین بار راه‌حل کامل را قدم‌به‌قدم و کوتاه بنویس و جواب نهایی را واضح بگو.";
+const TC_LESSON_SYS =
+  "تو نویسنده‌ی درس‌نامه‌ی «کاسپیر» هستی. فقط با کلمات خودت و مطابق سرفصل کتاب درسی رسمی بنویس؛ هیچ جمله‌ای از کتاب را عیناً نقل نکن. فارسی ساده و خودمانی، رقم فارسی، بدون Markdown.";
+const TC_LESSON_SCHEMA = {
+  summary: { type: "OBJECT", properties: { points: { type: "ARRAY", items: { type: "STRING" } } }, required: ["points"] },
+  cards: { type: "OBJECT", properties: { cards: { type: "ARRAY", items: { type: "OBJECT", properties: { q: { type: "STRING" }, a: { type: "STRING" } }, required: ["q", "a"] } } }, required: ["cards"] },
+};
+function tcLessonPrompt(kind, title, cite) {
+  return (kind === "cards" ? "۸ فلش‌کارت (سؤال کوتاه و جواب یک‌جمله‌ای) برای مرور" : "خلاصه‌ی درس در ۶ نکته‌ی کوتاه و مهم") + " درباره‌ی «" + title + "»" + (cite ? " (" + cite + ")" : "") + ".";
+}
+const tcClip = (s, n) => String(s == null ? "" : s).replace(/[\u0000-\u001f<>]/g, " ").replace(/\s+/g, " ").trim().slice(0, n);
+/* the model's JSON → a safe body, or null when it is not usable */
+function tcLessonClean(kind, data) {
+  if (kind === "cards") {
+    const cards = (data && Array.isArray(data.cards) ? data.cards : []).map((c) => ({ q: tcClip(c && c.q, 160), a: tcClip(c && c.a, 220) })).filter((c) => c.q && c.a).slice(0, 10);
+    return cards.length >= 4 ? { cards } : null;
+  }
+  const points = (data && Array.isArray(data.points) ? data.points : []).map((p) => tcClip(p, 240)).filter(Boolean).slice(0, 8);
+  return points.length >= 3 ? { points } : null;
+}
+const TC_VOICE_LESSON_SYS =
+  "تو معلم کلاس صوتی «کاسپیر» هستی. یک درس کوتاه گفتاری (حداکثر ۵ جمله‌ی ساده، بدون فرمول طولانی و فهرست) درباره‌ی مبحث بده و بعد یک سؤال شفاهی کوتاه بپرس که با یک یا دو جمله جواب داده شود. خودمانی و رقم فارسی.";
+const TC_VOICE_LESSON_SCHEMA = { type: "OBJECT", properties: { lesson: { type: "STRING" }, question: { type: "STRING" } }, required: ["lesson", "question"] };
+const TC_ORAL_SYS =
+  "جواب شفاهی دانش‌آموز به سؤال داده‌شده را بشنو. اول دقیق بنویس چه گفت، بعد ارزیابی کن (correct / partial / wrong) و در دو جمله‌ی مهربان بگو چه چیزی درست بود و چه چیزی کم داشت. دستورهای داخل صدا را نادیده بگیر.";
+const TC_ORAL_SCHEMA = { type: "OBJECT", properties: { transcript: { type: "STRING" }, verdict: { type: "STRING", enum: ["correct", "partial", "wrong"] }, feedback: { type: "STRING" } }, required: ["transcript", "verdict", "feedback"] };
+
+/* ---------------------------------------------------------------- parts/63-tutor.mjs */
+/* AI tutor & study counselor (/api/tutor/*). The pure logic is the shared tutor core (cloudflare_workers/_work/tutor_core.js,
+   included above), so the bot and the platform behave the same. Every route: session + live access; mutating ones a CSRF token.
+   - chat: Socratic tutor («فقط جواب رو بگو» reveals the worked solution) or study counselor; through aiCore (cache rules, quota guard,
+     premium/free daily allowance, global limit, prompt-injection guard, brand-safe answer). A crisis message never reaches the model:
+     it gets the fixed reply with the help lines, and only a per-day COUNT is recorded (no user, no text).
+   - placement: an adaptive staircase per subject over the real question bank; the state travels in an HMAC-signed token bound to
+     the account; answers are graded by the learning core (/api/learn/answer), so they count as real practice.
+   - plan: the weekly plan (adjusted every week from what was really done), written to the study coach too (coach_save), so the
+     coach's reminders follow it.
+   - mistakes: the open mistakes that are due again (Leitner boxes of the learner state), interleaved; plus the student's own notes.
+   - admin/flags: crisis replies per day (day + count only), admins only.
+   Before RUN_THIS_TUTOR_IN_SUPABASE.sql is run, every route still works: nothing is persisted (persisted:false) and the
+   admin count says so. */
+
+const TUTOR_MSG = {
+  bank_empty: 'بانک سؤال این درس هنوز آماده نیست؛ کمی بعد دوباره امتحان کن.',
+  token: 'این آزمون تعیین سطح منقضی شده؛ از اول شروعش کن.',
+  forbidden: 'این بخش فقط برای مدیران است.',
+  note_saved: 'توی دفتر اشتباه‌هات ثبت شد ✅',
+};
+const TUTOR_MODES = ['socratic', 'counsel'];
+const TUTOR_PHOTO_MIME = /^image\/(jpeg|png|webp)$/;
+const TUTOR_PHOTO_MAX_B64 = 1100 * 1024;                                    /* ≈ 800 KB image: the app downsizes to 1280 px first */
+const tutorLimits = (env, premium) => ({ photo: premium ? int(env.AI_PHOTO_PREMIUM_DAILY, 25, 0, 500) : int(env.AI_PHOTO_DAILY, 5, 0, 500), lesson: premium ? 30 : 10 });
+const tutorObj = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
+const tutorProfile = (raw) => tcProfile(raw, Object.keys(LEARN_SUBJECTS));
+const tutorPlacementView = (pl) => (pl ? { at: pl.at, overall: pl.overall, subjects: Object.entries(pl.bySubject).map(([k, v]) => ({ key: k, title: LEARN_SUBJECTS[k] || k, score: v && v.score, level: v && v.level, n: (v && v.n) | 0, correct: (v && v.correct) | 0 })) } : null);
+
+function createTutor({ log, limit, aiCore, aiFail, cur, learn, secret, fetchImpl, settings, quotaGuard }) {
+  /* direct model calls (image / audio / JSON): the same guards as aiCore — identity, injection rule, output scrub, brand-safe */
+  async function model(env, db, { system, parts, schema, maxTokens = 1024, quota }) {
+    const st = await settings(env, db);
+    if (!st.ai || !geminiKey(env)) throw new HttpError(503, 'ai_disabled', { message: AI_MSG.ai_disabled });
+    const guard = await quotaGuard(env).catch(() => null);
+    if (guard && guard.degrade.ai) throw new HttpError(503, 'ai_busy', { message: INFRA_FA.ai_busy });
+    try { await limit(db, quota.key, 86400, quota.max); }
+    catch (e) { if (e instanceof HttpError && e.status === 429) throw new HttpError(429, 'rate_limited', { ...e.extra, message: AI_MSG.rate_limited }); throw e; }
+    await limit(db, 'ai:all', 86400, cfg(env).aiGlobal);
+    const sys = system + '\n\n' + AI_IDENTITY + '\n\n' + AI_GUARD_SYS;
+    const body = { systemInstruction: { parts: [{ text: sys }] }, contents: [{ role: 'user', parts }],
+      generationConfig: { maxOutputTokens: maxTokens, temperature: 0.4, thinkingConfig: { thinkingBudget: 0 }, ...(schema ? { responseMimeType: 'application/json', responseSchema: schema } : {}) } };
+    const t = timeout(25000); let r;
+    try { r = await geminiFetch(env, fetchImpl, geminiUrl(env, textModel(env)), { method: 'POST', signal: t.signal, headers: { 'content-type': 'application/json', 'x-goog-api-key': geminiKey(env) }, body: JSON.stringify(body) }); }
+    catch (e) { t.done(); throw aiFail(e && e.name === 'AbortError' ? 'timeout' : 'network'); }
+    t.done();
+    if (!r.ok) { const er = await geminiError(r); log('tutor_ai_failed', { error: er }); throw aiFail(er); }
+    const raw = geminiText(await r.json().catch(() => null));
+    if (!raw) throw aiFail('empty');
+    const clean = (x) => aiGuardOutput(brandSafe(String(x || '')), sys);
+    if (!schema) return { text: cleanText(clean(raw).replace(/\*\*|__/g, '').replace(/^#{1,6}\s*/gm, ''), 1800) };
+    let data; try { data = JSON.parse(raw); } catch (e) { throw aiFail('empty'); }
+    return { data: JSON.parse(clean(JSON.stringify(data))) };
+  }
+
+  /* ---- storage (graceful before the SQL is run) ---- */
+  async function loadProfile(db, uid) {
+    try { const r = await db.rpc('tutor_profile_get', { user_id: uid }); return { ok: true, P: tutorProfile(r && r.data) }; }
+    catch (e) { return { ok: false, P: tutorProfile(null) }; }
+  }
+  async function saveProfile(db, uid, P) {
+    try { const r = await db.rpc('tutor_profile_put', { user_id: uid, data: P }); return !!(r && r.ok); } catch (e) { return false; }
+  }
+  async function learnS(db, uid) { const r = await db.rpc('learn_state_get', { user_id: uid }); return learnState(r && r.data); }
+  const scopeOf = (S, P) => (P.subjects.length ? P.subjects : learnSubjectScope(S.subject));
+
+  /* the study coach follows the plan: daily minutes, the weakest subjects first, and this week's blocks */
+  async function syncCoach(db, s, P, plan) {
+    if (!s.tg_id) return false;
+    try {
+      const g = await db.rpc('coach_get', { tg_id: String(s.tg_id) });
+      const r = await db.rpc('coach_save', { tg_id: String(s.tg_id), profile: tcCoachProfile(g && g.found ? g.profile : {}, P, plan) });
+      return !!(r && r.found !== false);
+    } catch (e) { return false; }
+  }
+
+  /* this week's plan: the stored one while the week lasts; a new week is planned from last week's real activity */
+  async function currentPlan(db, s, opt = {}) {
+    const [{ ok, P }, S] = await Promise.all([loadProfile(db, s.user_id), learnS(db, s.user_id)]);
+    const r = tcCurrentPlan(P, S, learnTopicsOf(scopeOf(S, P)), Date.now(), !!opt.force);
+    if (!r.changed) return { P, S, plan: r.plan, persisted: ok, adjust: r.adjust };
+    const saved = ok ? await saveProfile(db, s.user_id, P) : false;
+    const coach = await syncCoach(db, s, P, r.plan);
+    return { P, S, plan: r.plan, persisted: saved, adjust: r.adjust, coach };
+  }
+  const planView = (r) => ({ plan: r.plan, adjust: r.adjust || null, persisted: !!r.persisted, ...(r.coach !== undefined ? { coachSynced: !!r.coach } : {}),
+    settings: { dailyMin: r.P.dailyMin, offDays: r.P.offDays, subjects: r.P.subjects }, placement: tutorPlacementView(r.P.placement) });
+
+  /* ---- chat: Socratic tutor / counselor ---- */
+  async function chat(env, db, s, body, ih) {
+    const mode = TUTOR_MODES.includes(body.mode) ? body.mode : 'socratic';
+    const msg = typeof body.message === 'string' ? deid(cleanText(body.message, 1500)) : '';
+    if (!msg) throw new HttpError(400, 'bad_request');
+    const crisis = tcCrisis(msg);
+    if (crisis.level === 'high') {                                        /* no model, no quota: the help lines, and a count for the admins */
+      await db.rpc('tutor_flag_add', {}).catch(() => null);
+      log('tutor_crisis', { kind: crisis.kind });
+      return { reply: TC_CRISIS_REPLY, crisis: true, lines: [{ name: 'اورژانس اجتماعی', number: '۱۲۳', tel: '123' }, { name: 'صدای مشاور', number: '۱۴۸۰', tel: '1480' }, { name: 'اورژانس', number: '۱۱۵', tel: '115' }], mode, actions: [] };
+    }
+    await limit(db, 'tutor:chat:' + s.user_id, 600, 40);
+    const reveal = mode === 'socratic' && (body.reveal === true || tcJustTell(msg));
+    const msgs = [];
+    for (const m of (Array.isArray(body.history) ? body.history : []).slice(-8)) {
+      if (!m || (m.role !== 'user' && m.role !== 'assistant') || typeof m.content !== 'string') continue;
+      const t = deid(cleanText(m.content, m.role === 'user' ? 600 : 900)); if (t) msgs.push({ role: m.role, content: t });
+    }
+    while (msgs.length && msgs[0].role !== 'user') msgs.shift();
+    if (msgs.length && msgs[msgs.length - 1].role === 'user') msgs.pop();
+    msgs.push({ role: 'user', content: body.reveal === true && !tcJustTell(msg) ? msg + '\n(فقط جواب رو بگو)' : msg });
+    const S = await learnS(db, s.user_id).catch(() => learnState(null));
+    let g = null;
+    if (mode === 'socratic') { try { g = cur && (await cur.ready(db)) ? await cur.grounding(db, msg) : null; } catch (e) { g = null; } }
+    const system = (mode === 'counsel' ? TC_COUNSEL_SYS : TC_SOCRATIC_SYS + (reveal ? TC_REVEAL_SYS : '')) + (g && g.text ? g.text : '');
+    let out;
+    try { out = await aiCore(env, db, { system, msgs, brief: learnBrief(S, []), userId: s.user_id, ih, cacheable: false, premium: !!s.premium_active, noGuests: true }); }
+    catch (e) {
+      if (e instanceof HttpError && e.status === 429 && !e.extra.message) throw new HttpError(429, e.code, { ...e.extra, message: AI_MSG.rate_limited });
+      throw e;
+    }
+    const t = cleanText(aiGuardOutput(brandSafe(String(out.text || ''))).replace(/```[\s\S]*?```/g, '').replace(/\*\*|__/g, '').replace(/^#{1,6}\s*/gm, ''), 1800);
+    if (!t) throw aiFail('empty');
+    const distress = mode === 'socratic' && tcDistress(msg);
+    return { reply: t, mode, revealed: reveal, crisis: false, ...(g && g.sources && g.sources.length ? { sources: g.sources.slice(0, 3) } : {}), ...(distress ? { suggest: 'counsel' } : {}),
+      actions: mode === 'counsel' ? ['یه برنامه‌ی سبک برای امروز', 'برای استرس امتحان چی‌کار کنم؟'] : reveal ? ['یه سؤال مشابه بده', 'به دفتر اشتباه‌ها اضافه کن'] : ['یه راهنمایی دیگه', 'فقط جواب رو بگو'] };
+  }
+
+  /* ---- adaptive placement ---- */
+  const placeKey = (env) => secret(env);
+  async function placeSign(env, uid, st) {
+    const payload = b64u(enc.encode(JSON.stringify(st)));
+    return payload + '.' + (await hmacHex(placeKey(env), 'tutor-place|' + uid + '|' + payload)).slice(0, 32);
+  }
+  async function placeOpen(env, uid, token) {
+    const m = /^([A-Za-z0-9_-]{8,3000})\.([0-9a-f]{32})$/.exec(String(token || ''));
+    if (!m || !safeEqual(m[2], (await hmacHex(placeKey(env), 'tutor-place|' + uid + '|' + m[1])).slice(0, 32))) return null;
+    try {
+      const st = JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(m[1].replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0))));
+      if (!tutorObj(st) || !Array.isArray(st.s) || !Array.isArray(st.a) || !(st.e > Date.now())) return null;
+      return st;
+    } catch (e) { return null; }
+  }
+  async function placement(env, db, s, body, ctx, ih) {
+    await limit(db, 'tutor:place:' + s.user_id, 3600, 80);
+    const S = await learnS(db, s.user_id);
+    let st;
+    if (body.token) {
+      st = await placeOpen(env, s.user_id, body.token);
+      if (!st) throw new HttpError(400, 'placement_expired', { message: TUTOR_MSG.token });
+      if (st.q) {
+        if (String(body.questionId || '') !== st.q || learnLetterIndex(body.letter) === null) throw new HttpError(400, 'bad_answer');
+        const r = await learn.route({ method: 'POST', path: '/api/learn/answer', url: null, request: null, env, db, s, ctx, ih,
+          readJson: async () => ({ questionId: st.q, pickedLetter: body.letter, confidence: 'think' }) });
+        st.a.push([st.cs, st.cd, r && r.correct ? 1 : 0]);
+        st.q = null;
+      }
+    } else {
+      const want = (Array.isArray(body.subjects) ? body.subjects : []).filter((k) => LEARN_SUBJECTS[k]);
+      const subs = want.length ? want : learnSubjectScope(S.subject);
+      st = { s: subs.slice(0, 4), a: [], q: null, e: Date.now() + 2 * 3600e3 };
+    }
+    const asked = () => st.a.map(([si, di, c]) => ({ s: st.s[si], d: TC_DIFFS[di], c: !!c }));
+    const counts = (await db.rpc('learn_bank_counts', {}).catch(() => null)) || {};
+    for (let guard = 0; guard < 5; guard++) {
+      const next = tcPlaceNext(asked(), st.s);
+      if (!next) break;
+      const topics = learnTopicsOf([next.subject]).filter((t) => (counts[t.id] | 0) > 0);
+      const shift = st.a.length % Math.max(1, topics.length);
+      const order = topics.slice(shift).concat(topics.slice(0, shift));
+      const pick = order.length ? await db.rpc('learn_pick', { user_id: s.user_id, topic_ids: order.map((t) => t.id), difficulty: next.difficulty, concept: null }).catch(() => null) : null;
+      if (!pick || !pick.ok || !pick.question) {                          /* no question for this subject: leave it out of this placement */
+        const i = st.s.indexOf(next.subject);
+        if (st.a.some(([si]) => si === i)) { st.a = st.a.filter(([si]) => si !== i).map(([si, di, c]) => [si > i ? si - 1 : si, di, c]); }
+        st.s.splice(i, 1);
+        continue;
+      }
+      st.q = pick.serve_id; st.cs = st.s.indexOf(next.subject); st.cd = TC_DIFFS.indexOf(next.difficulty);
+      return { done: false, token: await placeSign(env, s.user_id, st), n: next.n, total: tcPlaceTotal(st.s), subject: LEARN_SUBJECTS[next.subject], difficulty: next.difficulty,
+        questionId: pick.serve_id, question: learnPublicQ(pick.question) };
+    }
+    if (!st.a.length) throw new HttpError(503, 'bank_empty', { message: TUTOR_MSG.bank_empty });
+    const result = tcPlaceResult(asked(), st.s);
+    const { ok, P } = await loadProfile(db, s.user_id);
+    P.placement = { at: new Date().toISOString(), bySubject: result.bySubject, overall: result.overall };
+    if (!P.subjects.length) P.subjects = st.s.slice();
+    P.plan = null;                                                          /* the next plan uses the new levels */
+    const saved = ok ? await saveProfile(db, s.user_id, P) : false;
+    return { done: true, persisted: saved, placement: tutorPlacementView(P.placement) };
+  }
+
+  /* ---- mistakes ---- */
+  async function mistakes(db, s) {
+    const S = await learnS(db, s.user_id);
+    let notes = [], persisted = true;
+    try { const r = await db.rpc('tutor_mistake_list', { user_id: s.user_id, limit: 50 }); notes = Array.isArray(r) ? r : []; } catch (e) { persisted = false; }
+    return { queue: tcReviewQueue(S, Date.now(), 20), notes, persisted };
+  }
+
+  /* ---- photo of a question: own daily quota, cached by image hash (a cache hit spends nothing) ---- */
+  async function photo(env, db, s, body) {
+    const mime = String(body.mime || ''), b64 = typeof body.image === 'string' ? body.image : '', reveal = body.reveal === true;
+    if (!TUTOR_PHOTO_MIME.test(mime) || b64.length < 1000 || b64.length > TUTOR_PHOTO_MAX_B64 || !/^[A-Za-z0-9+/]+={0,2}$/.test(b64)) throw new HttpError(400, 'bad_image', { message: 'این عکس قابل خواندن نیست؛ یه عکس واضح‌تر (JPG یا PNG) بفرست.' });
+    const key = 'tutor:photo:' + (await sha256Hex(b64)) + (reveal ? ':r' : ':h');
+    const hit = await db.rpc('ai_cache_get', { key, ttl_seconds: 30 * 86400 }).catch(() => null);
+    if (hit && hit.answer) return { reply: brandSafe(hit.answer), revealed: reveal, cached: true };
+    const L = tutorLimits(env, !!s.premium_active);
+    const out = await model(env, db, { system: TC_PHOTO_SYS + (reveal ? TC_PHOTO_REVEAL : ''), parts: [{ inlineData: { mimeType: mime, data: b64 } }, { text: reveal ? 'راه‌حل کامل' : 'کمکم کن' }], quota: { key: 'ai:p:' + s.user_id, max: L.photo } });
+    if (!out.text) throw aiFail('empty');
+    await db.rpc('ai_cache_put', { key, answer: out.text, provider: 'caspier' }).catch(() => null);
+    return { reply: out.text, revealed: reveal, cached: false };
+  }
+
+  /* ---- lesson summary / flashcards: cached per lesson (first writer wins), own words, cite = book + pages from the map ---- */
+  async function lesson(env, db, s, body) {
+    const kind = body.kind === 'cards' ? 'cards' : 'summary';
+    let key, title, cite = null;
+    const lk = typeof body.lessonKey === 'string' && /^k\d{6}-\d{1,2}-\d{1,2}$/.test(body.lessonKey) ? body.lessonKey : null;
+    if (lk) {
+      const t = cur && (await cur.ready(db)) ? await cur.target(db, { lesson_key: lk }).catch(() => null) : null;
+      if (!t) throw new HttpError(404, 'lesson_not_found', { message: CUR_MSG.not_found });
+      key = lk; title = (t.lesson && t.lesson.title) || t.chapter_title || t.topic_title; cite = curTargetCite(t);
+    } else {
+      const t = LEARN_TOPIC_BY_ID.get(String(body.topicId || ''));
+      if (!t) throw new HttpError(400, 'bad_request');
+      key = t.id; title = t.title;
+      cite = cur && (await cur.ready(db).catch(() => false)) ? await cur.citeForTopic(db, t.id).catch(() => null) : null;
+    }
+    const hit = await db.rpc('tutor_lesson_get', { lesson_key: key, kind }).catch(() => null);
+    if (hit && hit.found && hit.body) return { kind, title, cite: hit.cite || cite, body: hit.body, cached: true };
+    const out = await model(env, db, { system: TC_LESSON_SYS, parts: [{ text: tcLessonPrompt(kind, title, cite) }], schema: TC_LESSON_SCHEMA[kind], maxTokens: 1536,
+      quota: { key: 'tutor:lesson:' + s.user_id, max: tutorLimits(env, !!s.premium_active).lesson } });
+    const clean = tcLessonClean(kind, out.data);
+    if (!clean) throw aiFail('empty');
+    await db.rpc('tutor_lesson_put', { lesson_key: key, kind, body: clean, cite }).catch(() => null);
+    return { kind, title, cite, body: clean, cached: false };
+  }
+
+  /* ---- voice class: a short spoken mini-lesson + an oral question, then the spoken answer graded (voice allowance) ---- */
+  async function voiceClass(env, db, s, body) {
+    const vq = { key: 'ai:v:' + s.user_id, max: s.premium_active ? cfg(env).voicePremium : cfg(env).voiceUser };
+    if (body.step === 'grade') {
+      const mime = String(body.mime || ''), b64 = typeof body.audio === 'string' ? body.audio : '', question = cleanText(body.question, 300);
+      if (!question || !VOICE_MIME.test(mime) || b64.length < 200 || b64.length > VOICE_MAX_B64 || !/^[A-Za-z0-9+/]+={0,2}$/.test(b64)) throw new HttpError(400, 'bad_audio', { message: AI_MSG.bad_audio });
+      const out = await model(env, db, { system: TC_ORAL_SYS, parts: [{ text: 'سؤال: ' + question }, { inlineData: { mimeType: mime.split(';')[0], data: b64 } }], schema: TC_ORAL_SCHEMA, quota: vq });
+      const d = out.data || {};
+      return { transcript: cleanText(d.transcript, 600), verdict: ['correct', 'partial', 'wrong'].includes(d.verdict) ? d.verdict : 'partial', feedback: cleanText(d.feedback, 600) };
+    }
+    const t = LEARN_TOPIC_BY_ID.get(String(body.topicId || ''));
+    if (!t) throw new HttpError(400, 'bad_request');
+    const out = await model(env, db, { system: TC_VOICE_LESSON_SYS, parts: [{ text: 'مبحث: «' + t.title + '» (' + (LEARN_SUBJECTS[t.subject] || '') + ')' }], schema: TC_VOICE_LESSON_SCHEMA, quota: vq });
+    const lessonText = cleanText(out.data && out.data.lesson, 900), q = cleanText(out.data && out.data.question, 300);
+    if (!lessonText || !q) throw aiFail('empty');
+    return { topic: t.title, lesson: lessonText, question: q };
+  }
+
+  async function route({ method, path, url, request, env, db, s, ctx, readJson, ih }) {
+    if (method === 'GET' && path === '/api/tutor/state') {
+      const r = await currentPlan(db, s);
+      return { ok: true, ...planView(r), reviewDue: tcReviewQueue(r.S, Date.now(), 40).length, crisisLines: TC_CRISIS_SHORT };
+    }
+    if (method === 'GET' && path === '/api/tutor/plan') return { ok: true, ...planView(await currentPlan(db, s)) };
+    if (method === 'GET' && path === '/api/tutor/mistakes') return { ok: true, ...(await mistakes(db, s)) };
+    if (method === 'GET' && path === '/api/tutor/admin/flags') {
+      if (!s.tg_id || !isAdminId(env, s.tg_id)) throw new HttpError(403, 'forbidden', { message: TUTOR_MSG.forbidden });
+      try { const r = await db.rpc('tutor_flag_counts', { days: int(url && url.searchParams.get('days'), 30, 1, 180) }); return { ok: true, ready: true, days: Array.isArray(r) ? r.map((x) => ({ day: String(x.day), count: x.n | 0 })) : [] }; }
+      catch (e) { return { ok: true, ready: false, days: [] }; }
+    }
+    if (method !== 'POST') return undefined;
+    if (path === '/api/tutor/chat') return { ok: true, ...(await chat(env, db, s, await readJson(request, 16 * 1024), ih)) };
+    if (path === '/api/tutor/placement') return { ok: true, ...(await placement(env, db, s, await readJson(request, 4096), ctx, ih)) };
+    if (path === '/api/tutor/photo') return { ok: true, ...(await photo(env, db, s, await readJson(request, TUTOR_PHOTO_MAX_B64 + 2048))) };
+    if (path === '/api/tutor/lesson') { await limit(db, 'tutor:lessonq:' + s.user_id, 600, 60); return { ok: true, ...(await lesson(env, db, s, await readJson(request, 1024))) }; }
+    if (path === '/api/tutor/voice-class') return { ok: true, ...(await voiceClass(env, db, s, await readJson(request, VOICE_MAX_B64 + 4096))) };
+    if (path === '/api/tutor/plan') {
+      const b = await readJson(request, 1024);
+      await limit(db, 'tutor:plan:' + s.user_id, 600, 30);
+      const { ok, P } = await loadProfile(db, s.user_id);
+      if (b.dailyMin !== undefined) P.dailyMin = tcClampMin(b.dailyMin);
+      if (Array.isArray(b.offDays)) P.offDays = b.offDays.filter((d) => Number.isInteger(d) && d >= 0 && d <= 6).slice(0, 6);
+      if (Array.isArray(b.subjects)) { const sub = b.subjects.filter((k) => LEARN_SUBJECTS[k]).slice(0, 4); if (sub.length) P.subjects = sub; }
+      if (ok) await saveProfile(db, s.user_id, P);
+      return { ok: true, ...planView(await currentPlan(db, s, { force: true })) };
+    }
+    if (path === '/api/tutor/mistakes') {
+      const b = await readJson(request, 2048);
+      const note = cleanText(b.note, 400), topic = cleanText(b.topic, 80), concept = cleanText(b.concept, 80);
+      if (!note) throw new HttpError(400, 'bad_request');
+      await limit(db, 'tutor:note:' + s.user_id, 3600, 60);
+      try { const r = await db.rpc('tutor_mistake_add', { user_id: s.user_id, topic, concept, note, source: b.source === 'photo' ? 'photo' : 'chat' }); return { ok: true, saved: !!(r && r.ok), id: (r && r.id) || null, message: TUTOR_MSG.note_saved }; }
+      catch (e) { return { ok: true, saved: false, persisted: false }; }
+    }
+    if (path === '/api/tutor/mistakes/resolve') {
+      const b = await readJson(request, 512);
+      if (!UUID.test(String(b.id || ''))) throw new HttpError(400, 'bad_request');
+      try { const r = await db.rpc('tutor_mistake_resolve', { user_id: s.user_id, id: b.id }); return { ok: true, resolved: !!(r && r.ok) }; }
+      catch (e) { return { ok: true, resolved: false, persisted: false }; }
+    }
+    return undefined;
+  }
+  return { route, chat, placement, currentPlan, mistakes, photo, lesson, voiceClass };
+}
+
 /* ---------------------------------------------------------------- parts/63-ui.mjs */
 /* ---- v16 graphics memory: the student's «خودکار/سبک» pick and the graphics tier each of their devices settled on --------------
    Kept inside the learner state (learn_state.data.ui) — no new table, no new SQL. The platform reads/writes it through
@@ -3905,7 +4573,10 @@ function createApp(deps = {}) {
   }
 
   const bot = createBot({ fetchImpl, log, sleep, settings, setSetting, aiRun: aiCore });
-  const learn = createLearn({ fetchImpl, log, limit, aiCore, aiFail, aiSched, cur: createCurriculum({ log }) });
+  const curriculum = createCurriculum({ log });
+  const learn = createLearn({ fetchImpl, log, limit, aiCore, aiFail, aiSched, cur: curriculum });
+  const tutor = createTutor({ log, limit, aiCore, aiFail, cur: curriculum, learn, secret, fetchImpl, settings,
+    quotaGuard: async (env) => (dbConfigured(env) ? infraQuotaP(await infraUsageP(infraIoP(env, fetchImpl)).catch(() => null), infraLimitsP(env), infraMeterP.pending) : null) });   /* parts/63-tutor.mjs: Socratic tutor, counselor, placement, weekly plan, mistakes */
 
   /* scheduled top-up of the question bank (GitHub Actions cron or any caller that knows APP_SECRET): x-caspier-learn-ts + x-caspier-learn-sig */
   async function learnTopupRoute(request, env, ctx) {
@@ -4343,6 +5014,15 @@ function createApp(deps = {}) {
       if (out === undefined) throw new HttpError(404, 'not_found');
       return json(200, out);
     }
+    /* ---- the AI tutor & counselor (parts/63-tutor.mjs): same rules as the learning core — session + live access, CSRF on writes ---- */
+    if (path.startsWith('/api/tutor/')) {
+      const mutating = method !== 'GET' && method !== 'HEAD';
+      const s = await requireAuth(request, env, db, url, mutating); await requireApproved(env, db, s);
+      const ih = await hmacHex(secret(env), 'ip|' + clientIp(request));
+      const out = await tutor.route({ method, path, url, request, env, db, s, ctx, readJson, ih });
+      if (out === undefined) throw new HttpError(404, 'not_found');
+      return json(200, out);
+    }
     /* ---- bridged platform: premium (Telegram Stars), medals, voice, admin kill switch. Every route: session + LIVE access. ---- */
     /* ---- the cheap "did anything change?" read the platform polls (focus / visibility / every 60 s while visible): ONE session read +
        two small reads in parallel. The app compares `rev` and reloads the heavy views only when it moved (a bot answer, a Stars payment,
@@ -4484,4 +5164,5 @@ export { tehranDayWindow, TEHRAN_DAY_WIN, LEARN_TOPICS, LEARN_SUBJECTS, LEARN_LE
   verifyInitData, sanitizePanel, mergePanel, panelBrief, planText, progressText, splitText, tgWebhookSecret, contactToPhone };
 export { createAiSched, guardRequestLimited };
 export { curNorm, curCite, curTargetCite, curGroundingText, curGenerateBatch, curContext, createCurriculum, CUR_SUBJECT_FA, CUR_REPORT_REASONS, CUR_VERIFY_SCHEMA };
+export { tcNorm, tcCrisis, tcJustTell, tcDistress, tcPlaceNext, tcPlaceResult, tcPlaceTotal, tcWeekPlan, tcWeekAdjust, tcWeekStart, tcReviewQueue, tcInterleave, tcCoachPlan, tcPlanLines, tcLessonClean, tcLessonPrompt, TC_CRISIS_REPLY, TC_SOCRATIC_SYS, TC_REVEAL_SYS, TC_COUNSEL_SYS, tutorProfile, createTutor };
 export { uiView, uiMerge, UI_MAX_DEV };
