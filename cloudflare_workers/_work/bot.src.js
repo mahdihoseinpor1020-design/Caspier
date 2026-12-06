@@ -259,6 +259,7 @@ function updateUserId(update) {
     update?.pre_checkout_query?.from?.id ??
     update?.inline_query?.from?.id ??
     update?.chat_join_request?.from?.id ??
+    update?.message_reaction?.user?.id ??
     update?.edited_message?.from?.id ??
     update?.message?.chat?.id;
   return id === undefined || id === null ? "" : String(id);
@@ -387,13 +388,20 @@ let webhookOkUntil = 0;
 // pre_checkout_query is required for Telegram Stars (premium); Telegram must deliver it to this webhook.
 // inline_query: only delivered when inline mode is enabled in BotFather (/setinline); harmless otherwise.
 // chat_join_request drives the join captcha (captcha.js); the bot must be a channel admin with the «invite users» right to get it.
-const BOT_ALLOWED_UPDATES = ["message", "callback_query", "pre_checkout_query", "inline_query", "chat_join_request"];
+const BOT_ALLOWED_UPDATES = ["message", "callback_query", "pre_checkout_query", "inline_query", "chat_join_request", "message_reaction", "message_reaction_count"]; // reactions: reactions.js
 const TG_SECRET_RE = /^[A-Za-z0-9_-]{1,256}$/;
 
 async function webhookLocked(env) {
   if (String(env.BOT_MODE || "").toLowerCase() === "poll") return true;
   const kv = await kvGetMany(env, ["bot_mode_lock"]).catch(() => ({}));
   return kv.bot_mode_lock === "poll";
+}
+
+// Telegram only sends these when they are listed explicitly (an empty allowed_updates = every type EXCEPT these)
+const TG_OPT_IN_UPDATES = ["chat_member", "message_reaction", "message_reaction_count"];
+function webhookUpdatesOk(curUpd) {
+  const cur = Array.isArray(curUpd) ? curUpd : [];
+  return BOT_ALLOWED_UPDATES.every((u) => (cur.length ? cur.includes(u) : !TG_OPT_IN_UPDATES.includes(u)));
 }
 
 async function ensureWebhook(env, force = false) {
@@ -408,7 +416,7 @@ async function ensureWebhook(env, force = false) {
   if (!info.ok) return { ok: false, reason: `info_${info.code}` };
   const cur = info.result || {};
   const curUpd = Array.isArray(cur.allowed_updates) ? cur.allowed_updates : [];
-  const updOk = !curUpd.length || BOT_ALLOWED_UPDATES.every((u) => curUpd.includes(u)); // empty = Telegram's default set (includes pre_checkout_query)
+  const updOk = webhookUpdatesOk(curUpd); // empty = Telegram's default set (has pre_checkout_query, NOT the opt-in reaction updates)
   if (cur.url === desired && Number(cur.max_connections || 40) >= 80 && updOk) {
     webhookOkUntil = Date.now() + 5 * 60_000;
     return { ok: true, pending: cur.pending_update_count || 0 };
@@ -1624,7 +1632,7 @@ let modeCacheAt = 0;
 async function processUpdatesConcurrently(ups, env, ctx) {
   const byUser = new Map();
   for (const u of ups) {
-    const uid = String(u.message?.from?.id || u.callback_query?.from?.id || u.pre_checkout_query?.from?.id || `u_${u.update_id}`);
+    const uid = String(u.message?.from?.id || u.callback_query?.from?.id || u.pre_checkout_query?.from?.id || u.message_reaction?.user?.id || `u_${u.update_id}`);
     if (!byUser.has(uid)) byUser.set(uid, []);
     byUser.get(uid).push(u);
   }
@@ -2200,6 +2208,11 @@ async function handleUpdate(update, env, ctx = null) {
     if (update.inline_query) return tgRaw(env, "answerInlineQuery", { inline_query_id: update.inline_query.id, results: [], cache_time: 60, is_personal: true }).catch(() => null);
     if (update.message?.chat?.type === "private" && aovBanNoticeDue(banUid)) await sendMessage(env, update.message.chat.id, AOV_BAN_TEXT).catch(() => null);
     return;
+  }
+  if (update.message_reaction || update.message_reaction_count) {
+    // a user's reaction to one of the AI's answers becomes context for the next answer (reactions.js); never answered
+    if (update.message_reaction?.user && aovBanned(env, update.message_reaction.user.id)) return;
+    return rxOnUpdate(update, env);
   }
   if (update.inline_query) return handleInlineQuery(update.inline_query, env);
   if (update.callback_query) {

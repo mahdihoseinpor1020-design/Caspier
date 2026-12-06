@@ -2578,7 +2578,8 @@ async function apiBotWebhook(request, env, admin) {
     url: safeUrl.replace(/\/$/, ""),
     secret_token: env.WEBHOOK_SECRET,
     max_connections: 100,
-    allowed_updates: ["message", "callback_query"],
+    // the same list as the bot (BOT_ALLOWED_UPDATES in _work/bot.src.js): payments, inline, join captcha, reactions
+    allowed_updates: ["message", "callback_query", "pre_checkout_query", "inline_query", "chat_join_request", "message_reaction", "message_reaction_count"],
     drop_pending_updates: false,
   });
   await kvSet(env, "bot_mode", "webhook");

@@ -53,6 +53,7 @@ jobs:
           node --test cloudflare_workers/_work/personal.test.mjs
           node --test cloudflare_workers/_work/admin_pro.test.mjs
           node --test cloudflare_workers/_work/exams_bot.test.mjs
+          node --test cloudflare_workers/_work/reactions.test.mjs
           # free plan: keep each Worker far below the 3 MB (gzip) script limit
           for f in cloudflare_workers/2_bot_worker/index.js cloudflare_workers/3_admin_worker/admin.js; do
             sz=$(gzip -c "$f" | wc -c); echo "$f gzip=$sz"; test "$sz" -lt 1500000
