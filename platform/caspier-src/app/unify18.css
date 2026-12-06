@@ -1,0 +1,93 @@
+/* ============================================================================
+   v18 — one look, one motion language for the screens added in v16–v17
+   (onboarding «پایه/رشته/هدف», «پروندهٔ من», exams & analytics, tutor / counselor sheet, practice pick, «بیشتر», the guide)
+   • Tokens only: --surface / --k-glass, --border / --k-hair, --k-glass-shadow, --r-md / --r-lg, --t-* type ramp, --accent(-dim/-glow).
+   • Motion reuses the app's own keyframes — k13-rise (staggered cards), k13-onb-rise, lgSheet (sheets), msgIn (chat bubbles),
+     k13-tab-pop (selected state) — and its curves --k-spring / --lg-out. GPU only (transform / opacity).
+   • prefers-reduced-motion, body.motion-still and data-perf="lite" switch every animation here off. No horizontal scroll.
+   ========================================================================== */
+:root{ --u-out:var(--lg-out, cubic-bezier(.16,1,.3,1)); --u-spring:var(--k-spring, cubic-bezier(.34,1.56,.64,1)); }
+
+/* ---------------------------------------------------------------- shared surfaces */
+html body :is(.sp-onb-box, .exh-card, .exh-tile, .exh-entry, .sp-choice, .exh-opt, .practice-pick, .tt-dcard, .tt-level, .tt-lesson){
+  background:var(--k-glass, var(--surface)); border:1px solid var(--k-hair, var(--border)); box-shadow:var(--k-glass-shadow, var(--shadow-soft));
+  color:var(--text); max-inline-size:100%; box-sizing:border-box;
+}
+html body :is(.exh-card, .exh-entry, .practice-pick, .tt-dcard, .tt-lesson){border-radius:var(--r-lg, 22px);}
+html body :is(.exh-tile, .sp-choice, .exh-opt, .tt-level){border-radius:var(--r-md, 16px);}
+html body .sp-onb-box{border-radius:var(--r-xl, 26px); background:var(--bg); font-size:var(--t-body);}
+html body .sp-onb-box h2, html body .exh-t{font-size:var(--t-h2); letter-spacing:-.01em;}
+html body :is(.sp-note, .exh-muted, .tt-note){font-size:var(--t-small); color:var(--text-dim);}
+html body :is(.sp-label, .sp-h){font-size:var(--t-caption); color:var(--text-dim); font-weight:700; letter-spacing:.01em;}
+html body .exh{background:var(--bg); color:var(--text);}
+html body .exh-x{border-radius:var(--r-md, 16px); border-color:var(--k-hair, var(--border)); background:var(--k-glass, var(--surface));}
+html body .practice-pick{padding:16px; margin-block-end:14px;}
+html body .practice-pick select, html body .tt-select{border-radius:var(--r-md, 16px); border:1px solid var(--k-hair, var(--border)); background:var(--surface); color:var(--text);
+  font:inherit; font-size:var(--t-body); min-height:46px; transition:border-color var(--dur-fast) ease, box-shadow var(--dur-fast) ease;}
+html body .practice-pick select:focus-visible, html body .tt-select:focus-visible{outline:none; border-color:var(--accent); box-shadow:0 0 0 3px var(--accent-glow);}
+
+/* ---------------------------------------------------------------- buttons, chips, choices: one press + one selected state */
+html body .sp-primary{border-radius:var(--r-md, 16px); background:var(--accent); color:#fff; font-size:var(--t-body);
+  box-shadow:0 10px 24px -14px var(--accent-glow); transition:transform .45s var(--u-spring), opacity var(--dur-med) var(--ease), box-shadow var(--dur-med) ease;}
+html body :is(.exh-btn, .sp-primary.sp-small){border-radius:12px; transition:transform .45s var(--u-spring), opacity var(--dur-med) var(--ease);}
+html body :is(.sp-choice, .exh-opt, .exh-nb, .sp-chip, .tt-chip, .tt-tab, .tt-day, .tt-level, .mx-more-btn, .ctour-btn, .exh-x){
+  transition:transform .5s var(--u-spring), background-color var(--dur-fast) ease, border-color var(--dur-fast) ease, color var(--dur-fast) ease, box-shadow var(--dur-med) ease;
+  -webkit-tap-highlight-color:transparent;}
+html body :is(.sp-primary, .exh-btn, .sp-choice, .exh-opt, .tt-level, .mx-more-btn, .ctour-btn):not([disabled]):active{transform:scale(.965);}
+html body :is(.exh-nb, .sp-chip, .tt-chip, .tt-tab, .tt-day, .exh-x, .sp-icon):active{transform:scale(.92);}
+html body :is(.sp-choice.on, .exh-opt.on, .sp-chip.on, .tt-tab.on, .tt-day.on, .tt-flash.on){
+  background:var(--accent-dim); border-color:var(--accent); color:var(--accent); box-shadow:0 0 0 3px var(--accent-glow);}
+html body .exh-opt.on{color:var(--text);}
+/* the option that was just picked pops the same way the dock tab does */
+html body :is(.sp-choice.sp-just, .exh-opt.on, .tt-tab.on){animation:k13-tab-pop .5s var(--u-spring);}
+
+/* ---------------------------------------------------------------- entrances */
+/* sheets and full-screen layers arrive like the app's own sheets */
+html body .sp-onb-box{animation:lgSheet .6s var(--u-out) backwards;}
+html body .exh.open .exh-top{animation:k13-onb-rise .45s var(--u-out) backwards;}
+/* staggered cards / options — only when a step is fresh (a tap that re-renders the same step does not replay it) */
+html body .sp-onb-box.sp-fresh > *, html body .exh.open .exh-body > *, html body .mx-more:not([hidden]) > *,
+html body .sp-onb-box.sp-fresh .sp-grid > .sp-choice{animation:k13-rise .7s var(--u-spring) backwards;}
+html body :is(.sp-onb-box.sp-fresh, .exh.open .exh-body, .mx-more:not([hidden]), .sp-onb-box.sp-fresh .sp-grid) > :nth-child(2){animation-delay:.04s;}
+html body :is(.sp-onb-box.sp-fresh, .exh.open .exh-body, .mx-more:not([hidden]), .sp-onb-box.sp-fresh .sp-grid) > :nth-child(3){animation-delay:.08s;}
+html body :is(.sp-onb-box.sp-fresh, .exh.open .exh-body, .mx-more:not([hidden]), .sp-onb-box.sp-fresh .sp-grid) > :nth-child(4){animation-delay:.12s;}
+html body :is(.sp-onb-box.sp-fresh, .exh.open .exh-body, .mx-more:not([hidden]), .sp-onb-box.sp-fresh .sp-grid) > :nth-child(5){animation-delay:.16s;}
+html body :is(.sp-onb-box.sp-fresh, .exh.open .exh-body, .mx-more:not([hidden]), .sp-onb-box.sp-fresh .sp-grid) > :nth-child(n+6){animation-delay:.2s;}
+html body .exh.open .exh-body > .exh-clock{animation:none;}
+/* tutor / counselor sheet: the open panel and tab switches rise; chat bubbles use the chat's msgIn (newest only — the log re-renders) */
+html body .tt-sheet .tt-body > :not(.tt-log):not(.tt-compose){animation:k13-onb-rise .45s var(--u-out) backwards;}
+html body .tt-log > :last-child, html body .tt-log > .tt-wait{animation:msgIn var(--dur-med) var(--ease) backwards;}
+html body .tt-msg{border-radius:18px;}
+html body .tt-msg.tt-u{border-end-end-radius:6px;}
+/* the guide's card */
+html body .ctour-tip{animation:k13-onb-rise .45s var(--u-out) backwards; border-radius:var(--r-lg, 22px); font-size:var(--t-body);}
+html body .ctour-next{background:var(--accent);}
+/* «بیشتر» chevron uses the same spring */
+html.ux17 body .mx-chev{transition:transform .5s var(--u-spring);}
+/* progress bars grow in */
+html body :is(.exh-bar i, .sp-bar i){transform-origin:right center; animation:k13-onb-rise .6s var(--u-out) backwards;}
+html[dir="ltr"] body :is(.exh-bar i, .sp-bar i){transform-origin:left center;}
+
+/* ---------------------------------------------------------------- chat: text box → bubble (motion18.js) */
+.fx-ghost{position:fixed; z-index:9300; margin:0; pointer-events:none; will-change:transform, opacity; contain:layout paint; box-sizing:border-box;}
+.fx-hide{visibility:hidden !important;}
+
+/* ---------------------------------------------------------------- back to top / jump to latest (motion18.js) */
+.fx-top{position:fixed; z-index:80; inline-size:44px; block-size:44px; border-radius:50%; border:1px solid var(--k-hair, var(--border));
+  background:var(--k-glass, var(--surface)); color:var(--accent); box-shadow:var(--k-glass-shadow, var(--shadow-soft));
+  -webkit-backdrop-filter:blur(18px) saturate(1.4); backdrop-filter:blur(18px) saturate(1.4);
+  display:flex; align-items:center; justify-content:center; padding:0; cursor:pointer; -webkit-tap-highlight-color:transparent;
+  opacity:0; transform:translateY(10px) scale(.82); pointer-events:none;
+  transition:opacity .22s ease, transform .45s var(--u-spring);}
+.fx-top.on{opacity:1; transform:none; pointer-events:auto;}
+.fx-top:active{transform:scale(.9);}
+.fx-top svg{inline-size:20px; block-size:20px; fill:none; stroke:currentColor; stroke-width:2.2; stroke-linecap:round; stroke-linejoin:round;}
+.fx-top:focus-visible{outline:3px solid var(--accent); outline-offset:2px;}
+html[data-perf="lite"] .fx-top{-webkit-backdrop-filter:none; backdrop-filter:none; background:var(--surface);}
+
+/* ---------------------------------------------------------------- still: reduced motion, the app's still mode, lite devices */
+@media (prefers-reduced-motion: reduce){
+  html body :is(.sp-onb-box, .sp-onb-box *, .exh, .exh *, .tt-sheet *, .mx-more *, .ctour-tip, .practice-pick, .fx-top, .exh-bar i, .sp-bar i){animation:none !important; transition:none !important;}
+}
+html body.motion-still :is(.sp-onb-box, .sp-onb-box *, .exh *, .tt-sheet *, .mx-more *, .ctour-tip, .fx-top, .exh-bar i, .sp-bar i),
+html[data-perf="lite"] body :is(.sp-onb-box, .sp-onb-box *, .exh *, .tt-sheet *, .mx-more *, .ctour-tip, .exh-bar i, .sp-bar i){animation:none !important;}

@@ -32,7 +32,7 @@
   var TABS = [['tutor', 'معلم'], ['counsel', 'مشاور'], ['place', 'تعیین سطح'], ['plan', 'برنامه'], ['mistakes', 'اشتباه‌ها'], ['notes', 'درس‌نامه'], ['voice', 'کلاس صوتی']];
 
   /* ------------------------------------------------------------------ the sheet */
-  var S = { host: null, body: null, tabs: {}, tab: 'tutor', chat: { tutor: [], counsel: [] }, busy: false, place: null, review: null };
+  var S = { host: null, body: null, tabs: {}, tab: 'tutor', chat: { tutor: [], counsel: [] }, tid: { tutor: null, counsel: null }, restored: {}, busy: false, place: null, review: null };
   function sheet() {
     if (S.host && S.host.isConnected) return S;
     var close = el('div', { class: 'close-x', role: 'button', tabindex: '0', 'aria-label': 'بستن', text: '✕', on: { click: hide, keydown: function (e) { if (e.key === 'Enter' || e.key === ' ') hide(); } } });
@@ -73,7 +73,40 @@
     (lines || []).forEach(function (l) { box.appendChild(el('a', { class: 'tt-call', href: 'tel:' + String(l.tel).replace(/[^0-9]/g, '') }, '📞 ' + l.name + ' ', el('b', { text: fa(l.number) }))); });
     return box;
   }
+  /* chats are kept in the student's account (ChatSync, kinds tutor / counselor): newest thread restored on open, every change saved */
+  var KIND = { tutor: 'tutor', counsel: 'counselor' };
+  function CS() { var c = root.ChatSync; return c && typeof c.put === 'function' && typeof c.latest === 'function' ? c : null; }
+  function newId() {
+    try { if (root.crypto && root.crypto.randomUUID) return root.crypto.randomUUID(); } catch (e) {}
+    return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, function (c) { var r = Math.random() * 16 | 0; return (c === 'x' ? r : (r & 3 | 8)).toString(16); });
+  }
+  function restoreChat(mode) {
+    var cs = CS(); if (!cs || S.restored[mode]) return;
+    S.restored[mode] = true;
+    var apply = function () {
+      var t = cs.latest(KIND[mode]);
+      if (!t || !t.m || !t.m.length || S.chat[mode].length || S.busy) return;
+      S.tid[mode] = t.id;
+      S.chat[mode] = t.m.map(function (x) { return { role: x.r === 'u' ? 'user' : 'assistant', content: String(x.t || ''), at: +x.at || 0 }; });
+      if (S.tab === mode && S.host && S.host.classList.contains('open')) show(mode);
+    };
+    try { Promise.resolve(cs.ready ? cs.ready() : null).then(apply, function () {}); } catch (e) {}
+  }
+  function saveChat(mode) {
+    var cs = CS(); if (!cs) return;
+    var hist = S.chat[mode], msgs = [], title = '';
+    hist.forEach(function (m) {
+      if (!m || m.crisis || !m.content) return;           // crisis replies (helpline box) stay on this device only
+      if (!m.at) m.at = Date.now();
+      if (!title && m.role === 'user') title = m.content;
+      msgs.push({ r: m.role === 'user' ? 'u' : 'a', t: m.content, at: m.at });
+    });
+    if (!msgs.length) return;
+    if (!S.tid[mode]) S.tid[mode] = newId();
+    try { cs.put(KIND[mode], S.tid[mode], title || (mode === 'tutor' ? 'معلم' : 'مشاور'), msgs); } catch (e) {}
+  }
   function renderChat(mode) {
+    restoreChat(mode);
     var log = el('div', { class: 'tt-log', id: 'ttLog' });
     var hist = S.chat[mode];
     if (!hist.length) log.appendChild(note(mode === 'tutor'
@@ -124,7 +157,7 @@
     S.busy = true;
     var hist = S.chat[mode];
     var history = hist.filter(function (m) { return !m.crisis; }).slice(-8).map(function (m) { return { role: m.role, content: m.content }; });
-    if (!reveal) hist.push({ role: 'user', content: text });
+    if (!reveal) { hist.push({ role: 'user', content: text, at: Date.now() }); saveChat(mode); }
     show(mode);
     var log = D.getElementById('ttLog'); if (log) log.appendChild(note('در حال فکر کردن…', 'tt-wait'));
     ACC.request('POST', '/api/tutor/chat', { message: text, mode: mode === 'tutor' ? 'socratic' : 'counsel', history: history, reveal: !!reveal }, 40000).then(function (r) {
@@ -133,6 +166,7 @@
       var b = r.body;
       hist.push({ role: 'assistant', content: String(b.reply || ''), crisis: !!b.crisis, lines: b.lines, sources: b.sources, actions: b.crisis ? [] : (b.actions || []) });
       if (hist.length > 30) hist.splice(0, hist.length - 30);
+      saveChat(mode);
       show(mode);
       if (b.suggest === 'counsel') toast('اگه دلت خواست، بخش «مشاور» هم هست 💬', 3200);
     });
@@ -159,14 +193,14 @@
       if (!b64 || b64.length > 1100 * 1024) { toast('این عکس خیلی بزرگه یا خونده نشد.', 2600); return; }
       PHOTO.b64 = b64; S.busy = true;
       var hist = S.chat.tutor;
-      if (!reveal) hist.push({ role: 'user', content: '📷 عکس سؤال' });
+      if (!reveal) { hist.push({ role: 'user', content: '📷 عکس سؤال', at: Date.now() }); saveChat('tutor'); }
       show('tutor');
       var log = D.getElementById('ttLog'); if (log) log.appendChild(note('دارم عکس رو می‌خونم…', 'tt-wait'));
       ACC.request('POST', '/api/tutor/photo', { mime: 'image/jpeg', image: b64, reveal: !!reveal }, 45000).then(function (r) {
         S.busy = false;
         if (!r.ok) { show('tutor'); var lg = D.getElementById('ttLog'); if (lg) lg.appendChild(err(r, 'عکس بررسی نشد؛ دوباره امتحان کن.')); return; }
         hist.push({ role: 'assistant', content: String(r.body.reply || ''), photo: true, actions: r.body.revealed ? ['به دفتر اشتباه‌ها اضافه کن'] : ['جواب عکس رو بگو', 'به دفتر اشتباه‌ها اضافه کن'] });
-        show('tutor');
+        saveChat('tutor'); show('tutor');
       });
     };
     if (fileObj) shrink(fileObj).then(go, function () { toast('این عکس خونده نشد.', 2600); }); else go(PHOTO.b64);

@@ -271,3 +271,45 @@ test('B14 TTS helper builds a valid WAV header', () => {
   const wav = Buffer.from(pcmToWavB64(Buffer.from(new Uint8Array(480)).toString('base64'), 24000), 'base64');
   assert.equal(wav.slice(0, 4).toString(), 'RIFF'); assert.equal(wav.slice(8, 12).toString(), 'WAVE'); assert.equal(wav.readUInt32LE(24), 24000); assert.equal(wav.length, 44 + 480);
 });
+
+/* ---- one phone, two Telegram accounts: the signed initData decides whose account opens, never an old cookie ---- */
+test('B90 the Mini App sign-in follows the Telegram account that opened it, not the cookie already in the webview', async () => {
+  await seed();
+  const a = await signIn(A);
+  assert.equal(a.r.body.linked, true); assert.match(a.r.body.owner, /^[0-9a-f]{12}$/); assert.equal(a.r.body.switched, false);
+  const meA = await h.call('GET', '/api/me?soft=1', { cookie: a.cookie }); assert.equal(meA.body.owner, a.r.body.owner);
+
+  /* the same account opens again with its live cookie: the session is re-used (no new cookie), same owner */
+  const again = await h.call('POST', '/api/auth/tg/webapp', { cookie: a.cookie, body: { initData: initData({ id: A }) } });
+  assert.equal(again.status, 200); assert.equal(again.body.linked, true); assert.equal(again.setCookie, null);
+  assert.equal(again.body.owner, a.r.body.owner); assert.equal(again.body.switched, false); assert.equal(again.body.csrf, a.csrf);
+
+  /* account D opens the Mini App on the same phone (A's cookie is still there): D gets D's own session, A's is ended */
+  const d = await h.call('POST', '/api/auth/tg/webapp', { cookie: a.cookie, body: { initData: initData({ id: D }) } });
+  assert.equal(d.status, 200); assert.equal(d.body.linked, true); assert.equal(d.body.switched, true);
+  assert.notEqual(d.body.owner, a.r.body.owner); assert.ok(d.cookie && d.cookie !== a.cookie);
+  const meD = await h.call('GET', '/api/me?soft=1', { cookie: d.cookie }); assert.equal(meD.body.owner, d.body.owner);
+  const dead = await h.call('GET', '/api/me?soft=1', { cookie: a.cookie }); assert.equal(dead.body.user, null);
+
+  /* somebody who is not a member opens it while D's cookie is there: no account, and D's session is ended and the cookie cleared */
+  const n = await h.call('POST', '/api/auth/tg/webapp', { cookie: d.cookie, body: { initData: initData({ id: NOBODY }) } });
+  assert.equal(n.status, 200); assert.equal(n.body.linked, false); assert.equal(n.body.switched, true); assert.match(n.setCookie, /Max-Age=0/);
+  const gone = await h.call('GET', '/api/me?soft=1', { cookie: d.cookie }); assert.equal(gone.body.user, null);
+});
+
+test('B91 ten students behind ONE shared IP can all ask the assistant: the burst guard counts per account, not per IP', async () => {
+  await seed();
+  await psql(`insert into public.casper_members (telegram_user_id, status, verified_at, invite_at, app_access_granted, screening_stage)
+    select (730000 + g)::text, 'verified', now() - interval '2 days', now(), true, 'admitted' from generate_series(1, 10) g;`);
+  const hb = makeHarness(shim, { ...TG_ENV, CASPIER_LEGACY_STANDALONE: '', ACCESS_MODE: 'open', AI_USER_DAILY: '50' }, { fetch: tg.fetch });
+  const ip = '198.51.100.77', users = [];
+  for (let g = 1; g <= 10; g++) {
+    const r = await hb.call('POST', '/api/auth/tg/webapp', { ip, body: { initData: initData({ id: 730000 + g }) } });
+    assert.equal(r.body.linked, true); users.push(r.cookie);
+  }
+  /* 4 rounds x 10 students = 40 questions from one IP inside the 10-minute window (the old per-IP guard stopped at 30) */
+  for (let round = 0; round < 4; round++) {
+    const rs = await Promise.all(users.map((cookie, i) => hb.call('POST', '/api/ai/chat', { ip, cookie, body: { messages: [{ role: 'user', content: 'سؤال شخصی من شماره ' + round + ' از دانش‌آموز ' + i + ' درباره برنامه خودم چیه؟' }] } })));
+    for (const r of rs) assert.equal(r.status, 200, r.text);
+  }
+});
