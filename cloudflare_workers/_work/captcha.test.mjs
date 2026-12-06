@@ -155,7 +155,10 @@ test("C2 the page is served with a strict CSP (Telegram script only) and the hea
   assert.match(csp, /script-src 'unsafe-inline' https:\/\/telegram\.org;/);
   assert.match(csp, /frame-ancestors https:\/\/web\.telegram\.org/);
   assert.doesNotMatch(csp, /challenges\.cloudflare\.com/);
-  const h = await w.run("health", () => w.mods.bot.default.fetch(new Request("https://bot.casper.test/health/captcha"), w.env, w.ctx));
+  const pub = await (await w.run("health-public", () => w.mods.bot.default.fetch(new Request("https://bot.casper.test/health/captcha"), w.env, w.ctx))).json();
+  assert.deepEqual(Object.keys(pub).sort(), ["enabled", "ok"], "public health: liveness only");
+  w.env.ENGINEER_TOKEN = "e".repeat(32);
+  const h = await w.run("health", () => w.mods.bot.default.fetch(new Request("https://bot.casper.test/health/captcha", { headers: { "x-caspier-engineer": "e".repeat(32) } }), w.env, w.ctx));
   const hj = await h.json();
   assert.equal(hj.ok, true);
   assert.equal(hj.bot_allowed_updates_has_join, true);

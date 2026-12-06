@@ -373,7 +373,7 @@ async function proDashboard({ env }) {
   const infra = await proTry(dbRpc(env, "infra_admin_stats", { p: {} }));
 
   // the bot's own health (dispatcher dead letters) — one short call, never blocks the dashboard
-  const bot = await proFetchJson(proBotUrl(env, kv), "/health", env, 3500);
+  const bot = await proFetchJson(proBotUrl(env, kv), "/health", env, 3500, { adminHealth: true });
   const wd = proParse(kv.infra_watchdog, null);
   const mt = proParse(kv.maintenance, null);
   const mtOn = !!(mt && mt.on === true && Number(mt.until) > now);
@@ -435,12 +435,18 @@ function proBotUrl(env, kv) {
   const u = String((kv && kv.public_url) || env.BOT_PUBLIC_URL || "").trim();
   return u.startsWith("https://") ? u.replace(/\/$/, "") : "";
 }
-async function proFetchJson(base, path, env, ms = 4000) {
+async function proFetchJson(base, path, env, ms = 4000, opts = {}) {
   if (!base) return null;
   try {
     const sig = typeof AbortSignal?.timeout === "function" ? AbortSignal.timeout(ms) : undefined;
     const headers = {};
     if (env && env.ENGINEER_TOKEN) headers["x-caspier-engineer"] = String(env.ENGINEER_TOKEN);
+    // the bot's /health shows its details only to the engineer header or to this panel's 60-second signed token
+    if (opts.adminHealth && env && env.ADMIN_SESSION_SECRET && String(env.ADMIN_SESSION_SECRET).length >= 32 && typeof signToken === "function") {
+      try {
+        headers["X-Admin-Sync"] = await signToken(env.ADMIN_SESSION_SECRET, { k: "admin_health", e: Math.floor(Date.now() / 1000) + 60 });
+      } catch {}
+    }
     const r = await fetch(base + path, { headers, ...(sig ? { signal: sig } : {}) });
     const d = await r.json().catch(() => null);
     return d && typeof d === "object" ? { ...d, _status: r.status } : { ok: false, _status: r.status };
@@ -1456,7 +1462,7 @@ async function proSystem({ env, admin }) {
   const botBase = proBotUrl(env, kv);
   const platBase = String(env.PLATFORM_URL || kv.platform_url || "").trim().replace(/\/$/, "");
   const [bot, plat, wh, errs] = await Promise.all([
-    proFetchJson(botBase, "/health", env, 4500),
+    proFetchJson(botBase, "/health", env, 4500, { adminHealth: true }),
     platBase.startsWith("https://") ? proFetchJson(platBase, "/api/health", env, 4500) : null,
     telegramRaw(env, "getWebhookInfo", {}).catch(() => null),
     proTry(dbRequest(env, "infra_client_errors?select=fp,kind,message,source,line,build,total,first_seen,last_seen&order=last_seen.desc&limit=20")),

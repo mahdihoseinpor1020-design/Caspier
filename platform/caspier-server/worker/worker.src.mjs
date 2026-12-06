@@ -878,9 +878,13 @@ function createApp(deps = {}) {
           upstreamEgress: egressMode(env),
         },
       };
-      if (env.SUPABASE_URL && env.SUPABASE_SECRET_KEY) out.config.learn.bank = await healthBank(env);
-      if (url.searchParams.get('ai') === '1') out.ai = await geminiProbe(env, fetchImpl, request);
-      if (infraEngineerOkP(request, env)) {                       /* engineer only: today's usage, quotas, what is paused */
+      /* public callers (and competitors) get liveness only: no provider, model, egress, bank size or admin counts. The full
+         view — and the ?ai=1 probe, a real paid model call — needs the engineer header (ENGINEER_TOKEN). */
+      const engineer = infraEngineerOkP(request, env);
+      if (!engineer) { out.config = { database: out.config.database, appSecret: out.config.appSecret }; }
+      if (engineer && env.SUPABASE_URL && env.SUPABASE_SECRET_KEY) out.config.learn.bank = await healthBank(env);
+      if (engineer && url.searchParams.get('ai') === '1') out.ai = await geminiProbe(env, fetchImpl, request);
+      if (engineer) {                       /* engineer only: today's usage, quotas, what is paused */
         const u = dbConfigured(env) ? await infraUsageP(infraIoP(env, fetchImpl)).catch(() => null) : null;
         out.infra = { day: infraDayP(), defaultTextModel: textModel(env), quota: infraQuotaP(u, infraLimitsP(env), infraMeterP.pending), isolatePending: infraMeterP.pending, usageSource: u ? u.source : null, clientErrorsToday: u ? u.client_errors_today ?? null : null };
       }

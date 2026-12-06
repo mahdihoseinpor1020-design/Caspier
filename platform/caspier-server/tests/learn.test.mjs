@@ -244,7 +244,7 @@ test('LR13 two learners asking for the same empty chapter at once share ONE gene
   const [q1, q2] = await Promise.all([post(a, '/api/learn/question', { topic: t.title }), post(e, '/api/learn/question', { topic: t.title })]);
   assert.equal(q1.status, 200, q1.text); assert.equal(q2.status, 200, q2.text);
   assert.equal(google.length - before, 2, 'one write call + one check call for both learners');
-  const hl = await h.call('GET', '/api/health');
+  const hl = await h.call('GET', '/api/health', { headers: { 'x-caspier-engineer': 'e'.repeat(32) } });
   const bank = hl.body.config.learn.bank;
   assert.ok(bank && typeof bank.total === 'number' && bank.total >= 33);
   for (const s of ['biology', 'chemistry', 'physics', 'math']) assert.equal(typeof bank[s], 'number', s);

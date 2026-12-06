@@ -922,10 +922,10 @@ async function route(request, env, ctx, local = false) {
   if (url.pathname === "/ops/requeue-dead") return infraRequeueDead(request, env); // engineer only (infra.js)
 
   if (request.method === "GET") {
-    if (url.pathname === "/health/egress") return handleGeminiEgressHealth(env);
+    if (url.pathname === "/health/egress") return sgHealthGate(request, env, url.pathname, () => handleGeminiEgressHealth(env));
     if (url.pathname === "/captcha") return handleCaptchaPage(env); // join captcha Mini App (captcha.js)
-    if (url.pathname === "/health/captcha") return handleCaptchaHealth(env);
-    if (url.pathname === "/health/ai") return handleGeminiProbe(request, env);
+    if (url.pathname === "/health/captcha") return sgHealthGate(request, env, url.pathname, () => handleCaptchaHealth(env), async () => J({ ok: true, enabled: !!(await captchaConfig(env).catch(() => null))?.enabled }));
+    if (url.pathname === "/health/ai") return sgHealthGate(request, env, url.pathname, () => handleGeminiProbe(request, env)); // engineer / admin only: a real model call
     if (url.pathname === "/app") {
       return new Response(APP_HTML, {
         headers: {
@@ -936,7 +936,7 @@ async function route(request, env, ctx, local = false) {
         },
       });
     }
-    if (url.pathname === "/health") return infraHealth(request, env, handleHealth);
+    if (url.pathname === "/health") return sgHealthGate(request, env, url.pathname, () => infraHealth(request, env, handleHealth));
     if (url.pathname === "/api/waitlist") return handleAppState(request, env, ctx);
     if (url.pathname === "/api/workspace/notes") return handleWorkspaceNotesList(request, env);
     if (url.pathname === "/api/workspace/relay") return handleWorkspaceRelayList(request, env);
@@ -11662,6 +11662,42 @@ async function eraseExtendedUserData(env, userId) {
   try {
     await clearPremiumCache(env, uid);
   } catch {}
+}
+
+// ------------------------------------------------------- health disclosure --
+// Public health doors answer only the liveness facts a smoke test needs. The rest (provider, model, colo, update offset,
+// admission settings, queue counters, last error) is for the engineer header (ENGINEER_TOKEN) or the admin panel's
+// short-lived signed X-Admin-Sync token (kind "admin_health"). /health/ai makes a real paid model call: never public.
+const SG_HEALTH_PUBLIC = {
+  "/health": ["ok", "runtime", "mode", "bot_alive"],
+  "/health/egress": ["ok", "configured"],
+  "/health/captcha": ["ok", "enabled"],
+};
+async function sgHealthPrivileged(request, env) {
+  try {
+    if (typeof infraEngineerOk === "function" && infraEngineerOk(request, env)) return true;
+  } catch {}
+  try {
+    return typeof verifyAdminInternal === "function" && (await verifyAdminInternal(request, env, "admin_health"));
+  } catch {
+    return false;
+  }
+}
+async function sgHealthGate(request, env, path, handler, publicHandler = null) {
+  const priv = await sgHealthPrivileged(request, env);
+  if (path === "/health/ai" && !priv) return J({ error: "not_found" }, 404);
+  const res = await (priv || !publicHandler ? handler() : publicHandler());
+  const keep = SG_HEALTH_PUBLIC[path];
+  if (priv || !keep) return res;
+  let j = null;
+  try {
+    j = await res.clone().json();
+  } catch {
+    return res;
+  }
+  const out = {};
+  for (const k of keep) if (j && k in j) out[k] = j[k];
+  return J(out, res.status);
 }
 
 /* ============================================================================================================================

@@ -5,6 +5,8 @@ import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { loadBot } from "./edge_harness.mjs";
+const ENG_T = "e".repeat(32);
+const ENG_H = { headers: { "x-caspier-engineer": ENG_T } };
 
 const bot = await loadBot("egress");
 const { GeminiEgress } = bot;
@@ -85,7 +87,7 @@ async function signed(env, { path = GOOD_PATH, body = '{"contents":[]}', ts = Ma
 
 test("DO forwards only allowed Gemini paths, adds the key itself, drops query keys", async () => {
   reset();
-  const o = new GeminiEgress(sqlState(), { GEMINI_API_KEY: KEY });
+  const o = new GeminiEgress(sqlState(), { ENGINEER_TOKEN: ENG_T, GEMINI_API_KEY: KEY });
   const ok = await o.fetch(new Request(`https://gemini-egress${GOOD_PATH}?key=stolen&alt=sse`, { method: "POST", body: "{}" }));
   assert.equal(ok.status, 200);
   assert.equal(ok.headers.get("x-caspier-egress"), "wnam");
@@ -111,7 +113,7 @@ test("DO forwards only allowed Gemini paths, adds the key itself, drops query ke
 test("DO passes Gemini errors through unchanged (region/key/quota mapping happens in the caller)", async () => {
   reset();
   gemini = () => Response.json({ error: { code: 400, status: "FAILED_PRECONDITION", message: "User location is not supported for the API use." } }, { status: 400 });
-  const o = new GeminiEgress(sqlState(), { GEMINI_API_KEY: KEY });
+  const o = new GeminiEgress(sqlState(), { ENGINEER_TOKEN: ENG_T, GEMINI_API_KEY: KEY });
   const r = await o.fetch(new Request(`https://gemini-egress${GOOD_PATH}`, { method: "POST", body: "{}" }));
   assert.equal(r.status, 400);
   assert.match(await r.text(), /location is not supported/);
@@ -119,9 +121,9 @@ test("DO passes Gemini errors through unchanged (region/key/quota mapping happen
 
 test("health endpoint uses locationHint wnam on a fixed pool and reports colo", async () => {
   reset();
-  const env = { GEMINI_API_KEY: KEY };
+  const env = { ENGINEER_TOKEN: ENG_T, GEMINI_API_KEY: KEY };
   env.GEMINI_EGRESS = fakeNs(env);
-  const r = await bot.default.fetch(new Request("https://bot.test/health/egress"), env, ctx);
+  const r = await bot.default.fetch(new Request("https://bot.test/health/egress", ENG_H), env, ctx);
   const j = await r.json();
   assert.equal(j.configured, true);
   assert.equal(j.objects.length, 4);
@@ -133,7 +135,7 @@ test("health endpoint uses locationHint wnam on a fixed pool and reports colo", 
 
 test("signed endpoint: good signature forwards; bad sig / expired / replay / bad path / no secret are refused", async () => {
   reset();
-  const env = { GEMINI_API_KEY: KEY, GEMINI_EGRESS_SECRET: SECRET };
+  const env = { ENGINEER_TOKEN: ENG_T, GEMINI_API_KEY: KEY, GEMINI_EGRESS_SECRET: SECRET };
   env.GEMINI_EGRESS = fakeNs(env);
   const nonce = "n" + "0123456789abcdef".repeat(2);
   const ok = await signed(env, { nonce });
@@ -157,7 +159,7 @@ test("signed endpoint: good signature forwards; bad sig / expired / replay / bad
   );
   assert.equal(tampered.status, 401, "body changed after signing");
   assert.equal((await signed(env, { path: "/v1beta/models/x:countTokens" })).status, 404, "path not allowed");
-  const off = { GEMINI_API_KEY: KEY };
+  const off = { ENGINEER_TOKEN: ENG_T, GEMINI_API_KEY: KEY };
   off.GEMINI_EGRESS = fakeNs(off);
   assert.equal((await signed(off)).status, 404, "no secret → endpoint off");
   const gCalls = calls.filter((c) => c.url.includes("generativelanguage"));
@@ -171,9 +173,9 @@ test("/health/ai probe: egress path, colo, model 404 fallback, redaction, rate l
       ? Response.json({ error: { code: 404, status: "NOT_FOUND", message: `models/gemini-flash-latest is not found; key=${KEY}` } }, { status: 404 })
       : Response.json({ candidates: [{ content: { parts: [{ text: "pong" }] }, finishReason: "STOP" }] });
   // AI_MODEL still overrides the default (here: a retired alias → the chain answers with the stable model)
-  const env = { GEMINI_API_KEY: KEY, AI_MODEL: "gemini-flash-latest" };
+  const env = { ENGINEER_TOKEN: ENG_T, GEMINI_API_KEY: KEY, AI_MODEL: "gemini-flash-latest" };
   env.GEMINI_EGRESS = fakeNs(env);
-  const r = await bot.default.fetch(new Request("https://bot.test/health/ai"), env, ctx);
+  const r = await bot.default.fetch(new Request("https://bot.test/health/ai", ENG_H), env, ctx);
   const j = await r.json();
   assert.equal(j.ok, true);
   assert.equal(j.via, "egress");
@@ -186,30 +188,30 @@ test("/health/ai probe: egress path, colo, model 404 fallback, redaction, rate l
   assert.ok(!JSON.stringify(j).includes(KEY));
   // without AI_MODEL the default is the stable model (not the overloaded alias), asked first
   reset();
-  const env0 = { GEMINI_API_KEY: KEY };
+  const env0 = { ENGINEER_TOKEN: ENG_T, GEMINI_API_KEY: KEY };
   env0.GEMINI_EGRESS = fakeNs(env0);
-  const j0 = await (await bot.default.fetch(new Request("https://bot.test/health/ai"), env0, ctx)).json();
+  const j0 = await (await bot.default.fetch(new Request("https://bot.test/health/ai", ENG_H), env0, ctx)).json();
   assert.equal(j0.model_configured, "gemini-3.6-flash");
   assert.equal(j0.model_used, "gemini-3.6-flash");
   assert.match(calls.find((c) => c.url.includes("generativelanguage")).url, /\/models\/gemini-3\.6-flash:generateContent/);
   // a failing call reports Google's status word and a redacted reason
   gemini = () => Response.json({ error: { code: 400, status: "INVALID_ARGUMENT", message: `API key not valid. key ${KEY} please pass a valid API key.` } }, { status: 400 });
-  const env2 = { GEMINI_API_KEY: KEY, AI_MODEL: "gemini-2.5-flash" };
+  const env2 = { ENGINEER_TOKEN: ENG_T, GEMINI_API_KEY: KEY, AI_MODEL: "gemini-2.5-flash" };
   env2.GEMINI_EGRESS = fakeNs(env2);
-  const j2 = await (await bot.default.fetch(new Request("https://bot.test/health/ai"), env2, ctx)).json();
+  const j2 = await (await bot.default.fetch(new Request("https://bot.test/health/ai", ENG_H), env2, ctx)).json();
   assert.equal(j2.ok, false);
   assert.equal(j2.upstream_http_status, 400);
   assert.equal(j2.upstream_error_status, "INVALID_ARGUMENT");
   assert.ok(j2.upstream_error_message.length <= 120);
   assert.ok(!j2.upstream_error_message.includes(KEY) && j2.upstream_error_message.includes("[key]"));
-  await bot.default.fetch(new Request("https://bot.test/health/ai"), env2, ctx);
-  const limited = await bot.default.fetch(new Request("https://bot.test/health/ai"), env2, ctx);
+  await bot.default.fetch(new Request("https://bot.test/health/ai", ENG_H), env2, ctx);
+  const limited = await bot.default.fetch(new Request("https://bot.test/health/ai", ENG_H), env2, ctx);
   assert.equal(limited.status, 429);
 });
 
 test("signed endpoint reports an unreachable object with an egress error (callers then go direct)", async () => {
   reset();
-  const env = { GEMINI_API_KEY: KEY, GEMINI_EGRESS_SECRET: SECRET };
+  const env = { ENGINEER_TOKEN: ENG_T, GEMINI_API_KEY: KEY, GEMINI_EGRESS_SECRET: SECRET };
   env.GEMINI_EGRESS = fakeNs(env, { throwOnFetch: true });
   const r = await signed(env);
   assert.equal(r.status, 502);
