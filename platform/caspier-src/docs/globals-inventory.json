@@ -158,6 +158,9 @@
   "app/modules/student-profile.js": [
    "CaspierProfile",
    "openStudentOnboarding"
+  ],
+  "app/modules/voice-orb.js": [
+   "CaspierOrb"
   ]
  }
 }

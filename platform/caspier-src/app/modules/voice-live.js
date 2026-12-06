@@ -1,17 +1,21 @@
-/* Caspier — live voice mode: a full-screen, hands-free conversation (online build only; needs CaspierAccount + CaspierVAD).
+/* Caspier — live voice mode: a full-screen, hands-free conversation (online build only; needs CaspierAccount + CaspierVAD;
+   the orb is CaspierOrb from voice-orb.js — a dark room, one light source: the orb is the only thing that moves).
    mic (echo-cancelled) → AnalyserNode level → CaspierVAD (vad.js) → one recorded turn (webm/opus; WAV fallback) → /api/ai/voice
    with the last few turns as context → reply text → /api/ai/tts → played through the same AudioContext (output level drives the orb).
-   Talking while Caspier talks stops the playback (barge-in) and starts the next turn. No third-party code, no innerHTML. */
+   Talking while Caspier talks stops the playback (barge-in) and starts the next turn. No third-party code, no innerHTML.
+   The orb hears both voices for real: the mic AnalyserNode drives «listening», the reply's own AnalyserNode drives «speaking»,
+   and the server's wait drives «thinking». The big button follows CaspierOrb.view(): talk (push-to-talk in a noisy room) →
+   finish → cancel → interrupt; mute / unmute; retry after an error. */
 (function (root) {
   'use strict';
-  var D = root.document, VADm = root.CaspierVAD;
+  var D = root.document, VADm = root.CaspierVAD, ORB = function () { return root.CaspierOrb; };
   if (!D || !VADm) return;
   var ACC = function () { return root.CaspierAccount; };
 
   var L = {
     boot: 'در حال آماده‌سازی میکروفون…', listening: 'گوش می‌دهم… حرفت را بزن', hearing: 'می‌شنوم…', thinking: 'دارم فکر می‌کنم…',
     speaking: 'کاسپیر صحبت می‌کند — برای قطع کردن، حرف بزن', muted: 'میکروفون بی‌صداست', you: 'تو', me: 'کاسپیر',
-    mute: 'بی‌صدا', unmute: 'باصدا', end: 'پایان', retry: 'تلاش دوباره', browser: 'باز کردن در مرورگر', chat: 'ادامه با چت متنی',
+    mute: 'بی‌صدا', unmute: 'باصدا', end: 'پایان', tag: 'حالت صوتی', slow: 'کمی بیشتر طول کشید…', transcript: 'متن گفت‌وگو', retry: 'تلاش دوباره', browser: 'باز کردن در مرورگر', chat: 'ادامه با چت متنی',
     textOnly: 'پخش صدای پاسخ الان ممکن نیست؛ پاسخ‌ها را همین‌جا بخوان.', noAnswer: 'پاسخ نرسید؛ دوباره بگو.', tooLong: 'این بخش خیلی طولانی بود؛ کوتاه‌تر بگو.',
     limit: 'سهمیهٔ گفت‌وگوی صوتی امروزت تمام شد 🌙 فردا دوباره با هم حرف می‌زنیم — با پرمیوم سهمیه بیشتر است.',
     off: 'گفت‌وگوی صوتی فعلاً فعال نیست. کمی بعد دوباره امتحان کن.', access: 'گفت‌وگوی صوتی بعد از فعال‌شدن دسترسی‌ات در ربات کاسپیر باز می‌شود.',
@@ -47,35 +51,91 @@
   function fresh() {
     return { state: 'boot', ui: null, ctx: null, stream: null, src: null, anIn: null, anOut: null, buf: null, vad: null, tick: 0, raf: 0, last: 0,
       rec: null, chunks: [], recMime: '', recDiscard: false, pcm: null, proc: null, ring: [], wav: false, turn: 0, pending: 0, play: null,
-      hist: [], muted: false, tts: true, level: 0, outLevel: 0, t0: Date.now(), clock: 0, hearing: false, focus: D.activeElement };
+      hist: [], muted: false, tts: true, level: 0, outLevel: 0, t0: Date.now(), clock: 0, hearing: false, manual: false, thinkAt: 0,
+      heard: '', said: '', orb: null, focus: D.activeElement };
   }
   function setState(st, text) {
     if (!S) return;
     if (S.state === 'thinking' && st !== 'thinking' && S.vad) { S.vad.reset(); S.hearing = false; }   // what was heard while thinking is not a turn
+    if (st !== 'listening') S.manual = false;
+    if (st === 'thinking' && S.state !== 'thinking') S.thinkAt = now();
     S.state = st;
-    var u = S.ui; u.host.setAttribute('data-state', st);
-    u.status.textContent = text || L[st] || '';
-    u.mute.textContent = S.muted ? L.unmute : L.mute; u.mute.setAttribute('aria-pressed', S.muted ? 'true' : 'false');
-    if (reduced()) drawOrb(0);
+    var u = S.ui, v = viewOf(st);
+    u.host.setAttribute('data-state', st); u.host.setAttribute('data-view', v.key);
+    if (S.orb) S.orb.setMode(v.orb);
+    swap(u.title, v.title);
+    var hint = text || (st === 'thinking' ? S.heard : st === 'speaking' ? S.said : '') || v.hint || (st === 'listening' ? L.listening : '');
+    swap(u.status, hint);
+    u.big.setAttribute('data-ic', v.icon); u.bigL.textContent = v.btn; u.big.setAttribute('aria-label', v.btn); u.big.disabled = v.act === 'none';
+    u.mute.setAttribute('aria-pressed', S.muted ? 'true' : 'false'); u.mute.setAttribute('aria-label', S.muted ? L.unmute : L.mute); u.muteL.textContent = S.muted ? L.unmute : L.mute;
+  }
+  function viewOf(st) {
+    var O = ORB();
+    if (O && O.view) return O.view(st, S.hearing || S.manual);
+    return { key: st, orb: st, title: 'کاسپیر', hint: L[st] || '', icon: 'mic', btn: L.end, act: st === 'boot' ? 'none' : 'retry' };
+  }
+  function swap(node, text) {                                    // a soft cross-fade (opacity + transform only)
+    text = text || '';
+    if (node.getAttribute('data-v') === text) return;
+    node.setAttribute('data-v', text);
+    if (reduced()) { node.textContent = text; return; }
+    node.classList.add('out'); root.clearTimeout(node._t);
+    node._t = root.setTimeout(function () { node.textContent = text; node.classList.remove('out'); }, 180);
   }
 
   /* ------------------------------------------------------------------ view */
+  var SVGI = {                                                   // the two big-button glyphs, drawn on canvas (no SVG namespace)
+    mic: function (c, w) { c.beginPath(); if (c.roundRect) c.roundRect(w * .375, w * .125, w * .25, w * .46, w * .125); else c.rect(w * .375, w * .125, w * .25, w * .46); c.fill();
+      c.lineWidth = w * .083; c.lineCap = 'round'; c.beginPath(); c.arc(w / 2, w * .48, w * .27, 0.15, Math.PI - 0.15); c.stroke(); c.beginPath(); c.moveTo(w / 2, w * .75); c.lineTo(w / 2, w * .875); c.stroke(); },
+    stop: function (c, w) { c.beginPath(); if (c.roundRect) c.roundRect(w * .27, w * .27, w * .46, w * .46, w * .12); else c.rect(w * .27, w * .27, w * .46, w * .46); c.fill(); }
+  };
+  function glyph(name, cls) {
+    var cv = el('canvas', cls), dpr = Math.min(2, root.devicePixelRatio || 1), w = Math.round(28 * dpr); cv.width = w; cv.height = w; cv.setAttribute('aria-hidden', 'true');
+    var c = cv.getContext && cv.getContext('2d'); if (c) { c.fillStyle = c.strokeStyle = '#0a0a0c'; SVGI[name](c, w); }
+    return cv;
+  }
   function build() {
-    var host = el('div', 'cvl'); host.setAttribute('role', 'dialog'); host.setAttribute('aria-modal', 'true'); host.setAttribute('aria-label', 'گفت‌وگوی صوتی با کاسپیر'); host.dir = 'rtl';
-    var top = el('div', 'cvl-top'), brand = el('b', 'cvl-brand', 'کاسپیر'), clock = el('span', 'cvl-clock', '۰:۰۰'); clock.dir = 'ltr';
-    top.appendChild(brand); top.appendChild(clock);
-    var stage = el('div', 'cvl-stage'), cv = el('canvas', 'cvl-orb'); cv.setAttribute('aria-hidden', 'true'); stage.appendChild(cv);
-    var status = el('p', 'cvl-status'); status.setAttribute('role', 'status'); status.setAttribute('aria-live', 'polite');
-    var log = el('div', 'cvl-log'); log.setAttribute('aria-live', 'polite'); log.setAttribute('aria-label', 'متن گفت‌وگو');
+    var host = el('div', 'cvl'); host.setAttribute('role', 'dialog'); host.setAttribute('aria-modal', 'true'); host.setAttribute('aria-label', 'گفت‌وگوی صوتی با کاسپیر'); host.dir = 'rtl'; host.lang = 'fa';
+    var top = el('header', 'cvl-top'), brand = el('div', 'cvl-brand'), mk = el('canvas', 'cvl-mark'), name = el('b', null, 'کاسپیر'), tag = el('span', 'cvl-tag', L.tag), clock = el('span', 'cvl-clock', '۰:۰۰');
+    mk.width = mk.height = 52; mk.setAttribute('aria-hidden', 'true'); if (ORB() && ORB().mark) ORB().mark(mk);
+    clock.dir = 'ltr'; brand.appendChild(mk); brand.appendChild(name); top.appendChild(brand); var side = el('div', 'cvl-side'); side.appendChild(clock); side.appendChild(tag); top.appendChild(side);
+    var mid = el('section', 'cvl-mid'), stage = el('div', 'cvl-stage'), grain = el('i', 'cvl-grain'); grain.setAttribute('aria-hidden', 'true'); stage.appendChild(grain);
+    var st = el('div', 'cvl-st'), title = el('h2', 'cvl-title cvl-fade', 'کاسپیر'), status = el('p', 'cvl-status cvl-fade');
+    status.setAttribute('role', 'status'); status.setAttribute('aria-live', 'polite'); st.appendChild(title); st.appendChild(status);
+    mid.appendChild(stage); mid.appendChild(st);
+    var log = el('div', 'cvl-log'); log.setAttribute('aria-live', 'polite'); log.setAttribute('aria-label', L.transcript); log.hidden = true;
     var err = el('div', 'cvl-err'); err.hidden = true; err.setAttribute('role', 'alert');
     var ctl = el('div', 'cvl-ctl');
-    var mute = btn('cvl-btn cvl-mute', L.mute, function () { toggleMute(); });
-    var end = btn('cvl-btn cvl-end', L.end, function () { close(); });
-    ctl.appendChild(mute); ctl.appendChild(end);
-    [top, stage, status, log, err, ctl].forEach(function (n) { host.appendChild(n); });
+    function cell(b, lab) { var c = el('div', 'cvl-cell'); c.appendChild(b); c.appendChild(lab); return c; }
+    var end = btn('cvl-sm cvl-end', '', function () { close(); }), endL = el('span', null, L.end); end.setAttribute('aria-label', L.end); end.appendChild(el('span', 'cvl-x'));
+    var big = btn('cvl-big', '', function () { press(); }), bigL = el('span', 'cvl-bigl', 'صحبت');
+    big.appendChild(glyph('mic', 'cvl-i cvl-i-mic')); big.appendChild(glyph('stop', 'cvl-i cvl-i-stop')); big.setAttribute('data-ic', 'mic');
+    var mute = btn('cvl-sm cvl-mute', '', function () { toggleMute(); }), muteL = el('span', null, L.mute); mute.setAttribute('aria-pressed', 'false'); mute.appendChild(el('span', 'cvl-mic-off'));
+    ctl.appendChild(cell(end, endL)); ctl.appendChild(cell(big, bigL)); ctl.appendChild(cell(mute, muteL));
+    var tog = btn('cvl-txt', L.transcript, function () { log.hidden = !log.hidden; tog.setAttribute('aria-pressed', log.hidden ? 'false' : 'true'); if (!log.hidden) log.scrollTop = log.scrollHeight; });
+    tog.setAttribute('aria-pressed', 'false');
+    [top, mid, log, err, ctl, tog].forEach(function (n) { host.appendChild(n); });
     host.addEventListener('keydown', function (e) { if (e.key === 'Escape') close(); });
     D.body.appendChild(host);
-    return { host: host, cv: cv, status: status, log: log, err: err, mute: mute, end: end, clock: clock };
+    grainFill(grain);
+    return { host: host, stage: stage, title: title, status: status, log: log, err: err, mute: mute, muteL: muteL, end: end, big: big, bigL: bigL, clock: clock };
+  }
+  function grainFill(gr) {                                       // breaks up the banding soft gradients show on dark screens (made once)
+    try {
+      var n = D.createElement('canvas'); n.width = n.height = 128; var c = n.getContext('2d'), d = c.createImageData(128, 128);
+      for (var i = 0; i < d.data.length; i += 4) { d.data[i] = d.data[i + 1] = d.data[i + 2] = 255; d.data[i + 3] = Math.random() * 14; }
+      c.putImageData(d, 0, 0); gr.style.backgroundImage = 'url(' + n.toDataURL() + ')';
+    } catch (e) {}
+  }
+  /* the big button: one action per view (CaspierOrb.view) */
+  function press() {
+    if (!S) return; var act = viewOf(S.state).act; haptic('light');
+    if (act === 'talk') { if (S.play) stopPlay(); S.manual = true; S.vad.reset(); startTurn(); S.hearing = true; setState('listening'); }
+    else if (act === 'finish') { S.manual = false; S.hearing = false; S.vad.reset(); if (S.rec || S.pcm) stopTurn(false); else setState('listening'); }
+    else if (act === 'cancel') { S.turn++; S.pending = 0; stopTurn(true); setState('listening'); }
+    else if (act === 'interrupt') { stopPlay(); if (S.orb) S.orb.flinch(); setState('listening'); }
+    else if (act === 'unmute') toggleMute();
+    else if (act === 'retry') startMic();
   }
   function line(who, text) {
     var p = el('p', who === 'u' ? 'cvl-u' : 'cvl-a'), b = el('b', null, (who === 'u' ? L.you : L.me) + ': '), s = el('span', null, text);
@@ -93,46 +153,26 @@
     var f = row.querySelector('button'); if (f) try { f.focus(); } catch (x) {}
   }
 
-  /* ------------------------------------------------------------------ orb (canvas 2D; static under reduced motion) */
-  var COL = { boot: [120, 130, 150], listening: [46, 196, 182], thinking: [140, 98, 235], speaking: [255, 170, 64], muted: [110, 116, 128], error: [232, 84, 84] };
-  function drawOrb(t) {
-    if (!S) return; var cv = S.ui.cv, dpr = Math.min(2, root.devicePixelRatio || 1), w = cv.clientWidth || 240, h = cv.clientHeight || 240;
-    if (cv.width !== Math.round(w * dpr)) { cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr); }
-    var g = cv.getContext && cv.getContext('2d'); if (!g) return;
-    var still = reduced(), c = COL[S.state] || COL.listening, lv = still ? 0 : S.state === 'speaking' ? S.outLevel : S.state === 'listening' ? S.level : 0;
-    var cx = cv.width / 2, cy = cv.height / 2, R = Math.min(cx, cy) * 0.62 * (1 + 0.16 * lv), k = t / 1000;
-    g.clearRect(0, 0, cv.width, cv.height);
-    var halo = g.createRadialGradient(cx, cy, R * 0.4, cx, cy, R * 1.6);
-    halo.addColorStop(0, 'rgba(' + c + ',' + (0.35 + 0.3 * lv) + ')'); halo.addColorStop(1, 'rgba(' + c + ',0)');
-    g.fillStyle = halo; g.fillRect(0, 0, cv.width, cv.height);
-    g.beginPath();
-    var amp = still ? 0 : S.state === 'thinking' ? 0.05 : S.state === 'muted' || S.state === 'error' ? 0.01 : 0.025 + 0.09 * lv;
-    for (var i = 0; i <= 72; i++) {
-      var a = i / 72 * Math.PI * 2, r = R * (1 + amp * Math.sin(a * 3 + k * 1.7) + amp * 0.6 * Math.sin(a * 5 - k * 2.3));
-      if (i) g.lineTo(cx + r * Math.cos(a), cy + r * Math.sin(a)); else g.moveTo(cx + r * Math.cos(a), cy + r * Math.sin(a));
-    }
-    var body = g.createRadialGradient(cx - R * 0.3, cy - R * 0.35, R * 0.1, cx, cy, R * 1.05);
-    body.addColorStop(0, 'rgba(255,255,255,0.92)'); body.addColorStop(0.35, 'rgb(' + c + ')'); body.addColorStop(1, 'rgba(' + c.map(function (x) { return x * 0.45 | 0; }) + ',1)');
-    g.fillStyle = body; g.fill();
-    if (S.state === 'thinking' && !still) for (var j = 0; j < 3; j++) {            // three dots orbiting while thinking
-      var b = k * 2.4 + j * 2.094; g.beginPath(); g.arc(cx + R * 1.25 * Math.cos(b), cy + R * 1.25 * Math.sin(b), R * 0.06, 0, 7); g.fillStyle = 'rgba(' + c + ',0.9)'; g.fill();
-    }
-  }
-  function frame(t) { if (!S) return; drawOrb(t || 0); S.raf = reduced() ? 0 : root.requestAnimationFrame(frame); }
-
   /* ------------------------------------------------------------------ audio in: level + VAD */
   function level(an) { if (!an) return 0; if (!S.buf || S.buf.length !== an.fftSize) S.buf = new Float32Array(an.fftSize); an.getFloatTimeDomainData(S.buf); return VADm.rms(S.buf); }
   function tick() {
     if (!S) return; var t = now(), dt = Math.min(200, t - S.last || 20); S.last = t;
     var secs = Math.floor((Date.now() - S.t0) / 1000); if (secs !== S.clock) { S.clock = secs; S.ui.clock.textContent = fa(Math.floor(secs / 60)) + ':' + fa(('0' + secs % 60).slice(-2)); }
     if (S.play && S.anOut) S.outLevel = S.outLevel * 0.6 + Math.min(1, level(S.anOut) * 6) * 0.4; else S.outLevel *= 0.8;
+    var lv = S.state === 'speaking' ? S.outLevel : S.state === 'listening' && (S.hearing || S.manual) ? S.level : 0;
+    S.ui.big.style.setProperty('--lv', reduced() ? '0' : lv.toFixed(2));          // the button's ring breathes with the voice (transform only)
+    if (S.state === 'thinking') {                                // the server's wait: comets speed up, a calm word after a while
+      var w = (t - S.thinkAt) / 1000; if (S.orb) S.orb.thinking(w);
+      if (w > 6 && !S.slow) { S.slow = true; swap(S.ui.status, L.slow); }
+    } else S.slow = false;
     if (S.muted || S.state === 'error' || S.state === 'boot') return;
     var r = level(S.anIn), ev = S.vad.push(r, dt);
     S.level = S.level * 0.5 + S.vad.norm(r) * 0.5;
     if (!ev || S.state === 'thinking') return;                  // what is said while Caspier thinks is not a new turn
+    if (S.manual) { if (ev.type === 'end') { S.manual = false; S.hearing = false; stopTurn(false); } return; }   // push-to-talk: only the button (or a real end) closes it
     if (ev.type === 'onset') startTurn();
     else if (ev.type === 'cancel') stopTurn(true);
-    else if (ev.type === 'start') { if (S.play) { stopPlay(); haptic('light'); } S.hearing = true; setState('listening', L.hearing); }
+    else if (ev.type === 'start') { if (S.play) { stopPlay(); haptic('light'); if (S.orb) S.orb.flinch(); } S.hearing = true; setState('listening'); }
     else if (ev.type === 'end') { S.hearing = false; stopTurn(false); }
   }
 
@@ -159,7 +199,7 @@
     if (!discard && had) setState('thinking');                   // from here until the reply, nothing heard opens a new turn
     if (S.rec) { var r = S.rec; S.rec = null; r.discard = !!discard; try { r.stop(); } catch (e) {} }
     if (S.pcm) { var p = S.pcm; S.pcm = null; if (!discard) upload(wavBlob(p, S.ctx.sampleRate), 'audio/wav', S.turn); }
-    if (S.state === 'listening' && S.hearing && discard) { S.hearing = false; setState('listening'); }
+    if (S.state === 'listening' && (S.hearing || S.manual) && discard) { S.hearing = false; S.manual = false; setState('listening'); }
   }
   function wavBlob(chunks, rate) {                               // Float32 chunks → 16 kHz 16-bit mono WAV
     var n = 0, i, j; for (i = 0; i < chunks.length; i++) n += chunks[i].length;
@@ -188,10 +228,10 @@
           you.textContent = '—'; note(r.status === 400 ? L.tooLong : msgOf(r, L.noAnswer)); haptic('error'); return setState('listening');
         }
         var heard = String(r.body.transcript || '').trim(), ans = String(r.body.text || '').trim();
-        you.textContent = heard || '—';
+        you.textContent = heard || '—'; S.heard = heard ? '«' + heard + '»' : ''; if (S.state === 'thinking' && S.heard) swap(S.ui.status, S.heard);
         if (!ans) { note(L.noAnswer); return setState('listening'); }
         S.hist.push({ role: 'user', text: heard.slice(0, 400) }, { role: 'model', text: ans.slice(0, 400) }); S.hist = S.hist.slice(-8);
-        line('a', ans); speak(ans, id);
+        S.said = ans; line('a', ans); speak(ans, id);
       });
     };
     fr.readAsDataURL(blob);
@@ -202,14 +242,14 @@
     if (!S.tts) return setState('listening');
     var mine = S; setState('thinking');
     ACC().request('POST', '/api/ai/tts', { text: text.slice(0, 900) }, 30000).then(function (r) {
-      if (S !== mine || S.pending) return;                       // a newer turn already started
+      if (S !== mine || S.pending || id !== S.turn) return;      // a newer turn already started, or the student cancelled
       if (!r.ok || !r.body.audio) {
         if (r.status === 503 || r.status === 429) { S.tts = false; note(L.textOnly); }
         return setState('listening');
       }
       var bin = root.atob(r.body.audio), u8 = new Uint8Array(bin.length); for (var i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
       S.ctx.decodeAudioData(u8.buffer, function (buf) {
-        if (S !== mine || S.pending || S.hearing) return;
+        if (S !== mine || S.pending || S.hearing || S.manual || id !== S.turn) return;
         var src = S.ctx.createBufferSource(); src.buffer = buf; src.connect(S.anOut);
         src.onended = function () { if (S && S.play === src) { S.play = null; S.vad.setPlayback(false); if (S.state === 'speaking') setState('listening'); } };
         S.play = src; S.vad.setPlayback(true); setState('speaking'); haptic('soft'); src.start();
@@ -229,7 +269,7 @@
   function toChat() { try { if (typeof root.goto === 'function') root.goto('coach'); } catch (e) {} }
   function teardown() {
     if (!S) return;
-    root.clearInterval(S.tick); if (S.raf) root.cancelAnimationFrame(S.raf);
+    root.clearInterval(S.tick);
     stopTurn(true); stopPlay();
     try { S.stream && S.stream.getTracks().forEach(function (t) { t.stop(); }); } catch (e) {}
     try { if (S.proc) S.proc.disconnect(); if (S.src) S.src.disconnect(); } catch (e) {}
@@ -238,6 +278,7 @@
   }
   function close() {
     if (!S) return; var s = S; teardown(); haptic('medium');
+    try { if (s.orb) s.orb.destroy(); } catch (e) {} s.orb = null;
     try { s.ctx && s.ctx.close(); } catch (e) {}
     if (s.ui.host.parentNode) s.ui.host.parentNode.removeChild(s.ui.host);
     D.documentElement.classList.remove('cvl-open'); S = null;
@@ -265,9 +306,9 @@
         var sink = s.ctx.createGain(); sink.gain.value = 0; s.src.connect(s.proc); s.proc.connect(sink); sink.connect(s.ctx.destination);
       }
       s.vad = VADm.create(); s.last = now(); s.tick = root.setInterval(tick, 20);
+      if (s.orb) { try { s.orb.attachAnalyser(s.anIn, 'user'); s.orb.attachAnalyser(s.anOut, 'ai'); } catch (e) {} }
       setState('listening'); haptic('light');
       try { if (root.navigator.wakeLock) root.navigator.wakeLock.request('screen').then(function (w) { if (S === s) s.wake = w; else w.release(); }, function () {}); } catch (e) {}   // the screen stays on while we talk
-      if (!s.raf && !reduced()) s.raf = root.requestAnimationFrame(frame);
     }, function (e) {
       if (S !== s) return;
       var n = e && e.name, ex = [btn('cvl-btn', L.retry, startMic), btn('cvl-btn cvl-end', L.end, close)];
@@ -283,8 +324,9 @@
     if (pd && pd.ai && pd.ai.voice === false) { toast(L.off, 2800); return false; }
     if (S) return true;
     S = fresh(); S.ui = build(); D.documentElement.classList.add('cvl-open');
-    try { S.ui.end.focus(); } catch (e) {}
-    startMic(); drawOrb(0);
+    try { if (ORB()) S.orb = ORB().mount(S.ui.stage, { mode: 'off', layers: 4, aria: true }); } catch (e) { S.orb = null; }
+    try { S.ui.big.focus(); } catch (e) {}
+    startMic();
     return true;
   }
   D.addEventListener('visibilitychange', function () { if (D.hidden && S && !S.muted && S.state !== 'error') { stopPlay(); toggleMute(); } });

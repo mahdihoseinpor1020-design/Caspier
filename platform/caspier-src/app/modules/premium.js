@@ -120,7 +120,21 @@
   })();
 
   /* ------------------------------------------------------------------ voice question */
-  var V = { rec: null, chunks: [], timer: 0, stream: null, sheet: null };
+  var V = { rec: null, chunks: [], timer: 0, stream: null, sheet: null, orb: null, orbHost: null, audio: null };
+  /* the small voice orb (voice-orb.js): listens to the mic while recording, thinks while waiting, speaks with the reply */
+  function orbOn(mode) {
+    var O = root.CaspierOrb; if (!O || !O.mount) return null;
+    try {
+      if (!V.orb) { V.orbHost = el('div', { class: 'cs-vorb', 'aria-hidden': 'true' }); }
+      if (V.orb) { V.orb.setMode(mode); return V.orbHost; }
+      V.pendingMode = mode; return V.orbHost;
+    } catch (e) { return null; }
+  }
+  function orbMount() {                                          // mounted once the host is in the page (it measures itself)
+    var O = root.CaspierOrb; if (!O || V.orb || !V.orbHost || !V.orbHost.isConnected) return;
+    try { V.orb = O.mount(V.orbHost, { mode: V.pendingMode || 'idle', layers: 3, maxRes: 300, aria: false }); } catch (e) { V.orb = null; }
+  }
+  function orbOff() { try { if (V.orb) V.orb.destroy(); } catch (e) {} V.orb = null; V.orbHost = null; }
   function sheet() {
     if (V.sheet && V.sheet.host.isConnected) return V.sheet;
     var body = el('div', { class: 'cs-voice-body', 'aria-live': 'polite' });
@@ -133,8 +147,8 @@
     V.sheet = { host: host, body: body };
     return V.sheet;
   }
-  function show(parts) { var s = sheet(); clear(s.body); parts.forEach(function (p) { if (p) s.body.appendChild(p); }); s.host.classList.add('open'); }
-  function hide() { stopRec(true); if (V.sheet) V.sheet.host.classList.remove('open'); }
+  function show(parts) { var s = sheet(); clear(s.body); parts.forEach(function (p) { if (p) s.body.appendChild(p); }); s.host.classList.add('open'); orbMount(); }
+  function hide() { stopRec(true); try { if (V.audio) V.audio.pause(); } catch (e) {} V.audio = null; orbOff(); if (V.sheet) V.sheet.host.classList.remove('open'); }
   function btn(label, cls, fn) { return el('button', { type: 'button', class: 'btn ' + (cls || 'btn-ghost'), on: { click: fn } }, label); }
   function stopRec(discard) {
     clearTimeout(V.timer);
@@ -148,22 +162,25 @@
         if (!r.ok || !r.body.audio) { toast(msgOf(r, 'پخش صوتی انجام نشد.'), 3000); return; }
         try {
           var bin = root.atob(r.body.audio), u8 = new Uint8Array(bin.length); for (var i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
-          var url = root.URL.createObjectURL(new root.Blob([u8], { type: 'audio/wav' })), a = new root.Audio(url);
-          a.addEventListener('ended', function () { root.URL.revokeObjectURL(url); }); a.play().catch(function () {});
+          var url = root.URL.createObjectURL(new root.Blob([u8], { type: 'audio/wav' })), a = new root.Audio(url); V.audio = a;
+          if (V.orb) { try { V.orb.attachElement(a, 'ai'); V.orb.setMode('speaking'); } catch (e) {} }   // the reply's real amplitude drives the orb
+          a.addEventListener('ended', function () { root.URL.revokeObjectURL(url); if (V.orb) V.orb.setMode('idle'); }); a.play().catch(function () {});
         } catch (e) { toast('پخش صوتی انجام نشد.', 2600); }
       });
     }
     try { var u = new root.SpeechSynthesisUtterance(text); u.lang = 'fa-IR'; root.speechSynthesis.cancel(); root.speechSynthesis.speak(u); } catch (e) { toast('این دستگاه پخش صوتی ندارد.', 2600); }
   }
   function send(blob, mime) {
-    show([el('p', { class: 'cs-note', text: 'در حال فکر کردن…' })]);
+    if (V.orb) { V.orb.detach('user'); V.orb.setMode('thinking'); }
+    show([orbOn('thinking'), el('p', { class: 'cs-note', text: 'در حال فکر کردن…' })]);
     var fr = new root.FileReader();
     fr.onload = function () {
       var b64 = String(fr.result || '').split(',')[1] || '';
       ACC.request('POST', '/api/ai/voice', { mime: mime, audio: b64 }, 40000).then(function (r) {
         if (!r.ok) { show([el('p', { class: 'cs-err on', role: 'alert', text: msgOf(r, r.status === 403 ? 'سؤال صوتی فقط برای اعضای دارای دسترسی است.' : 'پاسخ دریافت نشد. دوباره امتحان کن.') }), btn('بستن', 'btn-ghost', hide)]); return; }
         var ans = String(r.body.text || '');
-        show([el('p', { class: 'cs-note quiet', text: 'تو گفتی: ' + (r.body.transcript || '—') }), el('p', { class: 'cs-voice-answer', text: ans }),
+        if (V.orb) V.orb.setMode('idle');
+        show([orbOn('idle'), el('p', { class: 'cs-note quiet', text: 'تو گفتی: ' + (r.body.transcript || '—') }), el('p', { class: 'cs-voice-answer', text: ans }),
           el('div', { class: 'btn-row' }, btn('پخش صوتی', 'btn-primary', function () { speak(ans); }), btn('سؤال دیگر', 'btn-ghost', startVoice), btn('بستن', 'btn-ghost', hide))]);
       });
     };
@@ -187,7 +204,9 @@
         send(blob, type);
       };
       rec.start();
-      show([el('p', { class: 'cs-note', text: '🎙 در حال ضبط… سؤالت را بپرس (حداکثر ۵۵ ثانیه).' }), el('div', { class: 'btn-row' }, btn('ارسال', 'btn-primary', function () { stopRec(false); }), btn('لغو', 'btn-ghost', hide))]);
+      var host = orbOn('listening');
+      show([host, el('p', { class: 'cs-note', text: '🎙 در حال ضبط… سؤالت را بپرس (حداکثر ۵۵ ثانیه).' }), el('div', { class: 'btn-row' }, btn('ارسال', 'btn-primary', function () { stopRec(false); }), btn('لغو', 'btn-ghost', hide))]);
+      if (V.orb) { try { V.orb.attachStream(stream, 'user'); V.orb.setMode('listening'); } catch (e) {} }   // the student's real voice drives the orb
       V.timer = setTimeout(function () { stopRec(false); }, 55000);
     }, function () { toast('اجازهٔ میکروفون داده نشد.', 3000); });
   }
