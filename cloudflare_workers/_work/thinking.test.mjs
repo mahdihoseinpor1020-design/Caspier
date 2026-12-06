@@ -21,7 +21,8 @@ globalThis.fetch = async (input, init = {}) => {
 };
 const probe = async (tag, env) => {
   const bot = await loadBot(tag);
-  return (await bot.default.fetch(new Request("https://bot.test/health/ai"), env, ctx)).json();
+  env.ENGINEER_TOKEN = "e".repeat(32);
+  return (await bot.default.fetch(new Request("https://bot.test/health/ai", { headers: { "x-caspier-engineer": "e".repeat(32) } }), env, ctx)).json();
 };
 
 test("empty MAX_TOKENS answer → one retry with thinkingBudget 0 and a larger cap", async () => {

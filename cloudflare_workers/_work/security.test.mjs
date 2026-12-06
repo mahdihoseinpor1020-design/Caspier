@@ -182,3 +182,39 @@ test("R1 per-IP limit on public HTTP routes; the webhook itself is not counted",
   assert.notEqual(other.status, 429);
   await hook(msg(ADMIN, { text: "/terms" }));   // webhook from the same isolate still answers
 });
+
+// ---------------------------------------------------------------- audit 2: health disclosure --
+test("H2 public /health* answers liveness only; details need the engineer header or the admin's signed token; /health/ai is closed", async () => {
+  const e2 = { ...env, ENGINEER_TOKEN: "e".repeat(32), ADMIN_SESSION_SECRET: "a".repeat(40), GEMINI_API_KEY: "AIza" + "k".repeat(35) };
+  const get = async (p, headers = {}) => bot.fetch(new Request("https://bot.caspier.test" + p, { headers }), e2, { waitUntil() {} });
+  const pub = await (await get("/health")).json();
+  assert.deepEqual(Object.keys(pub).sort(), ["bot_alive", "mode", "ok", "runtime"]);
+  for (const leak of ["gemini", "offset", "upstream_egress", "release_mode", "intake_phase", "daily_cap", "last_error", "edge_dispatcher"]) {
+    assert.ok(!JSON.stringify(pub).includes(leak), "public /health leaks " + leak);
+  }
+  const egress = await (await get("/health/egress")).json();
+  assert.deepEqual(Object.keys(egress).sort(), ["configured", "ok"]);
+  const ai = await get("/health/ai");
+  assert.equal(ai.status, 404, "the paid model probe is not public");
+  const wrong = await get("/health/ai", { "x-caspier-engineer": "nope" });
+  assert.equal(wrong.status, 404);
+  // the engineer header sees everything
+  const eng = await (await get("/health", { "x-caspier-engineer": "e".repeat(32) })).json();
+  assert.ok("gemini_configured" in eng && "offset" in eng);
+  // the admin panel's short-lived signed token (same signing as admin_bc) also sees the details
+  const enc = new TextEncoder();
+  const b64u = (u8) => Buffer.from(u8).toString("base64").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  const sign = async (payload) => {
+    const body = b64u(enc.encode(JSON.stringify(payload)));
+    const key = await crypto.subtle.importKey("raw", enc.encode(e2.ADMIN_SESSION_SECRET), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+    return body + "." + b64u(new Uint8Array(await crypto.subtle.sign("HMAC", key, enc.encode(body))));
+  };
+  const now = Math.floor(Date.now() / 1000);
+  const adm = await (await get("/health", { "X-Admin-Sync": await sign({ k: "admin_health", e: now + 60 }) })).json();
+  const admOk = "gemini_configured" in adm;
+  const expired = await (await get("/health", { "X-Admin-Sync": await sign({ k: "admin_health", e: now - 5 }) })).json();
+  assert.ok(!("gemini_configured" in expired), "an expired admin token sees the public view");
+  const otherKind = await (await get("/health", { "X-Admin-Sync": await sign({ k: "admin_bc", e: now + 60 }) })).json();
+  assert.ok(!("gemini_configured" in otherKind), "a broadcast token is not a health token");
+  if (!admOk) assert.fail("admin-signed health token not accepted (token format mismatch?)");
+});

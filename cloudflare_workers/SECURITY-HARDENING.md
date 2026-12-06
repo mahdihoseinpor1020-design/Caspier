@@ -37,3 +37,14 @@ ones switch on only when their secret exists.
 | 28 | Optional admin TOTP (only when `ADMIN_TOTP_SECRET` is set). A session without the second factor can reach only `/api/auth/totp`. Each code works once, and failures are limited and audited. Admin actions that had no audit line are now recorded too (broadcast create/test/export, photo upload, settings test, channel test). The audit table `casper_audit_log` is created by the SQL file if missing. When it is missing, the panel falls back to the KV copy. | `3_admin_worker/admin.js`, `_work/admin_ui.html` |
 
 Payment records (`casper_star_payments`) are kept after an account deletion so refunds can still be handled. The privacy page says so.
+
+## Round 2 (security audit 2)
+
+- Public health doors (`bot /health`, `/health/egress`, `/health/captcha`, platform `/api/health`) now answer liveness only.
+  Provider / model names, egress colos, Telegram update offset, admission settings, queue counters, bank size and admin
+  counts need the engineer header (`x-caspier-engineer: ENGINEER_TOKEN`) — or, for the bot, the admin panel's 60-second
+  signed `X-Admin-Sync` token (kind `admin_health`), so the panel's System page keeps working without ENGINEER_TOKEN.
+- `bot /health/ai` and platform `/api/health?ai=1` make a real paid model call: engineer / admin only (was public).
+- `RUN_THIS_SECURITY2_IN_SUPABASE.sql`: RLS + restrictive deny policy + revoked grants for the tables round 1's name filter
+  missed (tutor_*, exam_*, cur_*, student_*, infra_*, konkur_*, app_* incl. app_chats, …), views, sequences and every rpc
+  function. Run it last; rerunnable. CI: `security2_sql_check.sh`.

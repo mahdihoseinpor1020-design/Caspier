@@ -198,7 +198,7 @@ test('T1 test phones: only with ALLOW_TEST_PHONES=1; they skip the SMS and use t
   assert.equal((await on.call('POST', '/api/auth/otp/verify', { body: { phone: '09120000001', code: '123456' } })).status, 200);
   await on.call('POST', '/api/auth/otp/request', { body: { phone: '09123334444' } }); assert.equal(on.outbox.length, 1);
   assert.equal((await on.call('POST', '/api/auth/otp/verify', { body: { phone: '09123334444', code: '123456' } })).status, 400);
-  assert.equal(JSON.parse((await on.call('GET', '/api/health')).text).config.testPhonesEnabled, true, 'health shouts when test phones are on');
+  assert.equal(JSON.parse((await on.call('GET', '/api/health', { headers: { 'x-caspier-engineer': 'e'.repeat(32) } })).text).config.testPhonesEnabled, true, 'health shouts when test phones are on');
 });
 
 /* ------------------------------------------------------------------- sync */
@@ -288,7 +288,9 @@ test('H1 security headers on API and on static pages; HTML also forbids framing;
   assert.equal(api.headers.get('cache-control'), 'no-store'); assert.equal(html.headers.get('content-security-policy'), "frame-ancestors 'none'");
   const health = await h.call('GET', '/api/health?deep=1'); assert.equal(health.status, 200); assert.equal(health.body.database, 'reachable');
   for (const secretValue of ['unit-test-secret', 'sb_secret_test', shim.url]) assert.ok(!health.text.includes(secretValue), 'health leaked ' + secretValue);
-  assert.deepEqual(health.body.config.sms, { provider: 'capture', configured: true, live: true });
+  assert.deepEqual(health.body.config, { database: true, appSecret: true }, 'public health: liveness only, no provider names');
+  const full = await h.call('GET', '/api/health', { headers: { 'x-caspier-engineer': 'e'.repeat(32) } }); assert.deepEqual(full.body.config.sms, { provider: 'capture', configured: true, live: true });
+  for (const secretValue of ['unit-test-secret', 'sb_secret_test', shim.url]) assert.ok(!full.text.includes(secretValue), 'engineer health leaked ' + secretValue);
 });
 test('H2 database outage / misconfiguration → generic error, no URL, no key', async () => {
   const dead = makeHarness(shim, { SUPABASE_URL: 'http://127.0.0.1:9' });

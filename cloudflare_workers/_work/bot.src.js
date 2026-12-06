@@ -922,10 +922,10 @@ async function route(request, env, ctx, local = false) {
   if (url.pathname === "/ops/requeue-dead") return infraRequeueDead(request, env); // engineer only (infra.js)
 
   if (request.method === "GET") {
-    if (url.pathname === "/health/egress") return handleGeminiEgressHealth(env);
+    if (url.pathname === "/health/egress") return sgHealthGate(request, env, url.pathname, () => handleGeminiEgressHealth(env));
     if (url.pathname === "/captcha") return handleCaptchaPage(env); // join captcha Mini App (captcha.js)
-    if (url.pathname === "/health/captcha") return handleCaptchaHealth(env);
-    if (url.pathname === "/health/ai") return handleGeminiProbe(request, env);
+    if (url.pathname === "/health/captcha") return sgHealthGate(request, env, url.pathname, () => handleCaptchaHealth(env), async () => J({ ok: true, enabled: !!(await captchaConfig(env).catch(() => null))?.enabled }));
+    if (url.pathname === "/health/ai") return sgHealthGate(request, env, url.pathname, () => handleGeminiProbe(request, env)); // engineer / admin only: a real model call
     if (url.pathname === "/app") {
       return new Response(APP_HTML, {
         headers: {
@@ -936,7 +936,7 @@ async function route(request, env, ctx, local = false) {
         },
       });
     }
-    if (url.pathname === "/health") return infraHealth(request, env, handleHealth);
+    if (url.pathname === "/health") return sgHealthGate(request, env, url.pathname, () => infraHealth(request, env, handleHealth));
     if (url.pathname === "/api/waitlist") return handleAppState(request, env, ctx);
     if (url.pathname === "/api/workspace/notes") return handleWorkspaceNotesList(request, env);
     if (url.pathname === "/api/workspace/relay") return handleWorkspaceRelayList(request, env);
