@@ -27,14 +27,15 @@ export const FILES = [
   'cloudflare_workers/_work/bot.src.js', 'cloudflare_workers/_work/bot.pro.js', 'cloudflare_workers/_work/coach.js',
   'cloudflare_workers/_work/chatfx.js', 'cloudflare_workers/_work/feedback.js', 'cloudflare_workers/_work/maintenance.js', 'cloudflare_workers/_work/captcha.js', 'cloudflare_workers/_work/exams_bot.js', 'cloudflare_workers/_work/tutor_core.js', 'cloudflare_workers/_work/tutor_bot.js', 'cloudflare_workers/_work/app2.html',
   'cloudflare_workers/_work/captcha.html',
-  'cloudflare_workers/_work/admin_ui.html',
+  'cloudflare_workers/_work/admin_ui.html', 'cloudflare_workers/_work/admin_pro_ui.html', 'cloudflare_workers/_work/admin_pro.js',
+  'cloudflare_workers/_work/admin_overrides.js',
   ...listDir('platform/caspier-server/worker/parts', /\.mjs$/),
   'platform/caspier-server/site/gate.html',
   'platform/caspier-src/app/index.template.html',
   ...listDir('platform/caspier-src/app/modules', /\.js$/).filter((f) => !/demo-backend\.js$/.test(f)),
 ];
 const BOT_FILES = new Set(['cloudflare_workers/_work/bot.src.js', 'cloudflare_workers/_work/bot.pro.js', 'cloudflare_workers/_work/coach.js', 'cloudflare_workers/_work/chatfx.js', 'cloudflare_workers/_work/feedback.js', 'cloudflare_workers/_work/tutor_core.js', 'cloudflare_workers/_work/tutor_bot.js', 'cloudflare_workers/_work/maintenance.js', 'cloudflare_workers/_work/captcha.js', 'cloudflare_workers/_work/exams_bot.js']);
-const HTML_PAGES = ['cloudflare_workers/_work/app2.html', 'cloudflare_workers/_work/captcha.html', 'cloudflare_workers/_work/admin_ui.html', 'platform/caspier-server/site/gate.html', 'platform/caspier-src/app/index.template.html'];
+const HTML_PAGES = ['cloudflare_workers/_work/app2.html', 'cloudflare_workers/_work/captcha.html', 'cloudflare_workers/_work/admin_ui.html', 'cloudflare_workers/_work/admin_pro_ui.html', 'platform/caspier-server/site/gate.html', 'platform/caspier-src/app/index.template.html'];
 
 function listDir(rel, re) {
   const d = path.join(ROOT, rel);

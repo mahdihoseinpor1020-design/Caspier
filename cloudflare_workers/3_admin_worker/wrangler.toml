@@ -17,5 +17,6 @@ crons = ["* * * * *"]
 # - ADMIN_SESSION_SECRET (must match Bot Worker ADMIN_SESSION_SECRET, minimum 32 chars)
 # - WEBHOOK_SECRET (must match Bot Worker WEBHOOK_SECRET when configuring Telegram webhook)
 # - ADMIN_TELEGRAM_IDS (optional comma-separated numeric IDs for defense-in-depth verification)
+# - ADMIN_OWNER_ID (optional: the panel owner; default = the first id of ADMIN_TELEGRAM_IDS)
 # - GEMINI_API_KEY (optional — enables AI scoring & dossier review in Curation Desk)
 

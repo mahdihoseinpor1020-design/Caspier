@@ -1,5 +1,6 @@
 # Rebuilds deployable Worker bundles from _work/ sources.
 # Usage (from /cloudflare_workers): python3 _work/build.py
+import hashlib
 import json
 import pathlib
 
@@ -24,7 +25,7 @@ BC_START = "// ==== BC_ENGINE (generated from _work/bc_engine.js; do not edit he
 BC_END = "// ==== /BC_ENGINE ===="
 
 bot_src = (W / "bot.src.js").read_text(encoding="utf-8")
-for extra in ("learn_port.js", "bot.pro.js", "coach.js", "curriculum_bot.js", "tutor_core.js", "tutor_bot.js", "chatfx.js", "gemini_egress.js", "infra.js", "feedback.js", "rtl_text.js", "maintenance.js", "captcha.js", "exams_bot.js"):
+for extra in ("learn_port.js", "bot.pro.js", "coach.js", "curriculum_bot.js", "tutor_core.js", "tutor_bot.js", "chatfx.js", "gemini_egress.js", "infra.js", "feedback.js", "rtl_text.js", "maintenance.js", "captcha.js", "admin_overrides.js", "exams_bot.js"):
     bot_src = bot_src.rstrip("\n") + "\n\n" + (W / extra).read_text(encoding="utf-8")
 bot_out_dir = R / "2_bot_worker"
 bot_out_dir.mkdir(parents=True, exist_ok=True)
@@ -52,6 +53,21 @@ if BC_START in admin_src:
     admin_src = admin_src[:s0] + BC_START + "\n" + engine + BC_END + admin_src[s1:]
 else:
     admin_src = admin_src.rstrip("\n") + "\n\n" + BC_START + "\n" + engine + BC_END + "\n"
+# Admin Pro (roles, dashboard, users, usage, content, payments, broadcast segments, system) + its panel page
+PRO_START = "// ==== ADMIN_PRO (generated from _work/admin_pro.js + _work/admin_pro_ui.html; do not edit here) ===="
+PRO_END = "// ==== /ADMIN_PRO ===="
+pro_js = (W / "admin_pro.js").read_text(encoding="utf-8").rstrip("\n")
+pro_ui = (W / "admin_pro_ui.html").read_text(encoding="utf-8").rstrip("\n")
+assert "`" not in pro_ui and "${" not in pro_ui, "backtick or ${ inside admin_pro_ui.html breaks String.raw embedding"
+pro_build = hashlib.sha256((pro_js + pro_ui + ui).encode("utf-8")).hexdigest()[:10]
+pro_ui = pro_ui.replace("__PRO_BUILD__", pro_build)
+pro_block = PRO_START + "\n" + pro_js.replace('"__PRO_BUILD__"', '"' + pro_build + '"') + "\n\nconst PRO_HTML = String.raw`" + pro_ui + "`;\n" + PRO_END
+if PRO_START in admin_src:
+    s0 = admin_src.index(PRO_START)
+    s1 = admin_src.index(PRO_END, s0) + len(PRO_END)
+    admin_src = admin_src[:s0] + pro_block + admin_src[s1:]
+else:
+    admin_src = admin_src.rstrip("\n") + "\n\n" + pro_block + "\n"
 admin_path.write_text(admin_src, encoding="utf-8")
 
 print("built: 2_bot_worker/index.js, 2_bot_worker/app.html, 3_admin_worker/admin.js")

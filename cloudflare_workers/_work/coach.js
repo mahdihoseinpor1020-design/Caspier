@@ -35,7 +35,7 @@ let coachMissingUntil = 0; // the coach tables are not installed yet: skip calls
 
 // ---------------------------------------------------------------------------- switches
 function coachMode(env) {
-  const v = String(env?.COACH_ENABLED ?? "").trim().toLowerCase();
+  const v = String((typeof ovGet === "function" ? ovGet(env, "COACH_ENABLED") : env?.COACH_ENABLED) ?? "").trim().toLowerCase();
   if (v === "0" || v === "off" || v === "false" || v === "no") return "off";
   if (v === "admins" || v === "admin") return "admins";
   return "on";

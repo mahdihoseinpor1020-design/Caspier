@@ -2189,6 +2189,14 @@ async function handleUpdate(update, env, ctx = null) {
   if (update.message?.successful_payment && update.message.chat?.id && update.message.from) return handleSuccessfulPayment(update.message, env);
   if (await mtGateUpdate(update, env)) return; // maintenance: only the allowlist (admins) gets past this line
   if (update.pre_checkout_query) return handlePreCheckout(update.pre_checkout_query, env);
+  await aovRefresh(env); // admin panel: bans, per-user limits, global knobs (cached ~30 s per isolate)
+  const banUid = (update.callback_query || update.inline_query || update.message || {}).from?.id;
+  if (banUid && aovBanned(env, banUid) && !update.message?.successful_payment && !/^\/(?:paysupport|terms)(?:@\w+)?(?:\s|$)/i.test(update.message?.text || "")) {
+    if (update.callback_query) return tgRaw(env, "answerCallbackQuery", { callback_query_id: update.callback_query.id, text: "⛔️ دسترسیت فعلاً بسته شده.", show_alert: false }).catch(() => null);
+    if (update.inline_query) return tgRaw(env, "answerInlineQuery", { inline_query_id: update.inline_query.id, results: [], cache_time: 60, is_personal: true }).catch(() => null);
+    if (update.message?.chat?.type === "private" && aovBanNoticeDue(banUid)) await sendMessage(env, update.message.chat.id, AOV_BAN_TEXT).catch(() => null);
+    return;
+  }
   if (update.inline_query) return handleInlineQuery(update.inline_query, env);
   if (update.callback_query) {
     if (String(update.callback_query.data || "").startsWith("mt:")) return mtCallback(update.callback_query, env); // maintenance buttons (admins)
@@ -6410,11 +6418,12 @@ const proInt = (v, d, lo, hi) => {
 };
 function aiLimits(env) {
   return {
-    user: proInt(env.AI_USER_DAILY, 20, 0, 5000),
-    premium: proInt(env.AI_PREMIUM_DAILY, 80, 0, 5000),
-    voiceUser: proInt(env.AI_VOICE_DAILY, 15, 0, 500),
-    voicePremium: proInt(env.AI_VOICE_PREMIUM_DAILY, 60, 0, 500),
-    global: proInt(env.AI_GLOBAL_DAILY, 1200, 1, 1000000),
+    // ovGet: the value the owner set in the admin panel (casper_kv admin_overrides), else the Worker variable
+    user: proInt(ovGet(env, "AI_USER_DAILY"), 20, 0, 5000),
+    premium: proInt(ovGet(env, "AI_PREMIUM_DAILY"), 80, 0, 5000),
+    voiceUser: proInt(ovGet(env, "AI_VOICE_DAILY"), 15, 0, 500),
+    voicePremium: proInt(ovGet(env, "AI_VOICE_PREMIUM_DAILY"), 60, 0, 500),
+    global: proInt(ovGet(env, "AI_GLOBAL_DAILY"), 1200, 1, 1000000),
   };
 }
 let platformSettingsCache = { at: 0, v: null };
@@ -6463,12 +6472,15 @@ function tehranDayIso(nowMs = Date.now()) {
 }
 // kind: "chat" | "voice". Returns null when allowed, or an error code.
 async function aiQuota(env, uid, platformUid, kind) {
+  await aovRefresh(env);
   const L = aiLimits(env);
   const st = await platformSettings(env);
   if (st.ai_enabled === false) return "disabled";
   const prem = await premiumActive(env, uid);
-  const userMax =
+  let userMax =
     kind === "voice" ? (prem ? L.voicePremium : L.voiceUser) : prem ? L.premium : Number.isInteger(st.ai_user_daily) ? st.ai_user_daily : L.user;
+  const perUser = aovUserLimit(uid, kind === "voice" ? "voice" : "chat"); // the admin's per-user limit wins over the plan
+  if (perUser !== null) userMax = perUser;
   if (userMax <= 0) return "rate_limited";
   // Tehran calendar day in the key, one huge bucket (rate_hit buckets are epoch-aligned): resets at Iran midnight — the very same
   // keys the platform builds (tehranDayWindow), so the bot and the platform spend one allowance.
@@ -7094,7 +7106,7 @@ let coachMissingUntil = 0; // the coach tables are not installed yet: skip calls
 
 // ---------------------------------------------------------------------------- switches
 function coachMode(env) {
-  const v = String(env?.COACH_ENABLED ?? "").trim().toLowerCase();
+  const v = String((typeof ovGet === "function" ? ovGet(env, "COACH_ENABLED") : env?.COACH_ENABLED) ?? "").trim().toLowerCase();
   if (v === "0" || v === "off" || v === "false" || v === "no") return "off";
   if (v === "admins" || v === "admin") return "admins";
   return "on";
@@ -9421,7 +9433,7 @@ const infraInt = (v, d, lo, hi) => {
 function infraLimits(env) {
   return {
     requests: infraInt(env.INFRA_REQUESTS_DAILY, 100_000, 100, 100_000_000), // Workers free: 100k requests / day (account)
-    ai: infraInt(env.INFRA_AI_DAILY, 1500, 10, 10_000_000), // upstream AI calls / day (all models, all workers)
+    ai: infraInt(typeof ovGet === "function" ? ovGet(env, "INFRA_AI_DAILY") : env.INFRA_AI_DAILY, 1500, 10, 10_000_000), // upstream AI calls / day (all models, all workers)
     dbBytes: infraInt(env.INFRA_DB_BYTES, INFRA_DB_LIMIT_BYTES, 1_000_000, 1e12),
     warn: infraInt(env.INFRA_WARN_PCT, 80, 10, 99) / 100, // admins are told
     degrade: infraInt(env.INFRA_DEGRADE_PCT, 95, 20, 100) / 100, // non-essential work pauses
@@ -9604,14 +9616,19 @@ const AIQ_TTL_S = 7 * 86400;
 const aiqLocal = new Map(); // tiny per-isolate front (key → {answer, at})
 async function aiqGet(io, key, now = Date.now()) {
   const l = aiqLocal.get(key);
-  if (l && now - l.at < 10 * 60_000) return l.answer;
+  if (l && now - l.at < 10 * 60_000) {
+    infraCount("bot.aiqhit");
+    return l.answer;
+  }
   try {
     const hit = await io.rpc("ai_cache_get", { key, ttl_seconds: AIQ_TTL_S });
     if (hit && typeof hit.answer === "string" && hit.answer.trim()) {
       aiqLocal.set(key, { answer: hit.answer, at: now });
+      infraCount("bot.aiqhit");
       return hit.answer;
     }
   } catch {}
+  infraCount("bot.aiqmiss"); // hit rate for the admin dashboard
   return null;
 }
 async function aiqPut(io, key, answer, guard) {
@@ -11154,6 +11171,107 @@ async function handleCaptchaCommand(message, env, text) {
 }
 
 // ============================================================================
+// Admin overrides (bot side) — generated into 2_bot_worker/index.js by build.py
+// ----------------------------------------------------------------------------
+//  The admin panel («میز مدیریت») writes three small casper_kv records; the bot reads them here (one read per
+//  isolate every AOV_TTL_MS, a database hiccup keeps the last answer, and with nothing stored nothing changes):
+//    admin_overrides  {KEY: "value"}  white-listed, non-secret knobs (daily AI caps, coach switch, flood limits)
+//    ulim_map         {"<tg id>": {chat, voice, tts}}  per-user daily AI limits (override the plan's limit)
+//    ban_list         {"<tg id>": {reason, at, by}}     banned users (admins can never be banned)
+// ============================================================================
+
+const AOV_TTL_MS = 30_000;
+const AOV_KEYS = new Set([
+  "AI_USER_DAILY",
+  "AI_PREMIUM_DAILY",
+  "AI_VOICE_DAILY",
+  "AI_VOICE_PREMIUM_DAILY",
+  "AI_TTS_DAILY",
+  "AI_TTS_PREMIUM_DAILY",
+  "AI_GLOBAL_DAILY",
+  "INFRA_AI_DAILY",
+  "FLOOD_PER_MIN",
+  "IP_RATE_PER_MIN",
+  "COACH_ENABLED",
+]);
+const AOV_BAN_TEXT = "⛔️ دسترسیت به کاسپیر فعلاً بسته شده.\nاگه فکر می‌کنی اشتباه شده، از /paysupport به تیم کاسپیر خبر بده.";
+let aovState = { at: 0, flags: {}, ulim: {}, ban: {} };
+let aovInflight = null;
+const aovNoticeAt = new Map();
+
+function aovObj(raw) {
+  if (!raw) return {};
+  let o = raw;
+  if (typeof raw === "string") {
+    try {
+      o = JSON.parse(raw);
+    } catch {
+      return {};
+    }
+  }
+  return o && typeof o === "object" && !Array.isArray(o) ? o : {};
+}
+
+// Loads the three records at most once per AOV_TTL_MS per isolate. Never throws.
+async function aovRefresh(env, force = false) {
+  const now = Date.now();
+  if (!force && now - aovState.at < AOV_TTL_MS) return aovState;
+  if (aovInflight) return aovInflight;
+  aovInflight = (async () => {
+    try {
+      if (!env || !env.SUPABASE_URL) {
+        aovState = { ...aovState, at: Date.now() };
+        return aovState;
+      }
+      const kv = (await kvGetMany(env, ["admin_overrides", "ulim_map", "ban_list"])) || {};
+      const flags = {};
+      for (const [k, v] of Object.entries(aovObj(kv.admin_overrides))) if (AOV_KEYS.has(k) && v != null && v !== "") flags[k] = String(v);
+      aovState = { at: Date.now(), flags, ulim: aovObj(kv.ulim_map), ban: aovObj(kv.ban_list) };
+    } catch {
+      aovState = { ...aovState, at: Date.now() }; // keep the last answer, try again after the TTL
+    }
+    return aovState;
+  })().finally(() => {
+    aovInflight = null;
+  });
+  return aovInflight;
+}
+
+// The value the admin set in the panel, else the Worker variable.
+function ovGet(env, key) {
+  if (AOV_KEYS.has(key) && aovState.flags[key] != null) return aovState.flags[key];
+  return env ? env[key] : undefined;
+}
+
+// kind: "chat" | "voice" | "tts" → the admin's per-user daily limit, or null (use the plan's limit)
+function aovUserLimit(uid, kind) {
+  const r = aovState.ulim[String(uid)];
+  if (!r || typeof r !== "object") return null;
+  const v = r[kind];
+  return Number.isInteger(v) && v >= 0 && v <= 5000 ? v : null;
+}
+
+function aovBanned(env, uid) {
+  const id = String(uid || "");
+  if (!id || !aovState.ban[id]) return false;
+  try {
+    if (typeof isAdminUser === "function" && isAdminUser(env, id)) return false;
+  } catch {}
+  return true;
+}
+
+// one notice per banned user per 10 minutes (per isolate)
+function aovBanNoticeDue(uid) {
+  const id = String(uid);
+  const now = Date.now();
+  const last = aovNoticeAt.get(id) || 0;
+  if (now - last < 600_000) return false;
+  aovNoticeAt.set(id, now);
+  if (aovNoticeAt.size > 5000) aovNoticeAt.clear();
+  return true;
+}
+
+// ============================================================================
 // Caspier Bot · weekly report («گزارش هفتگی») + richer /progress
 // ----------------------------------------------------------------------------
 //  • Weekly Telegram report, OPT-OUT (owner's decision): every access holder with a platform link and learning
@@ -11385,7 +11503,7 @@ function sgIntEnv(v, d, lo, hi) {
 function sgIpLimited(request, env, pathname) {
   const ip = sgClientIp(request);
   if (!ip) return false;
-  const max = sgIntEnv(env && env.IP_RATE_PER_MIN, 120, 10, 100000);
+  const max = sgIntEnv(typeof ovGet === "function" ? ovGet(env, "IP_RATE_PER_MIN") : env && env.IP_RATE_PER_MIN, 120, 10, 100000);
   if (sgHit(`ip:${ip}`, max, 60000)) return true;
   // the expensive / abusable doors get a tighter bucket of their own
   if (/^\/(?:api\/otp\/|api\/workspace\/analyze|api\/screening\/|health\/ai)/.test(pathname || "")) {
@@ -11396,7 +11514,7 @@ function sgIpLimited(request, env, pathname) {
 // Telegram user flood guard. Payments never pass through here.
 function sgFlood(env, uid) {
   if (!uid) return false;
-  const max = sgIntEnv(env && env.FLOOD_PER_MIN, 40, 5, 10000);
+  const max = sgIntEnv(typeof ovGet === "function" ? ovGet(env, "FLOOD_PER_MIN") : env && env.FLOOD_PER_MIN, 40, 5, 10000);
   return sgHit(`tg:${uid}`, max, 60000);
 }
 function sgFloodNoticeDue(uid) {

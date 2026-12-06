@@ -50,6 +50,7 @@ jobs:
           node --test cloudflare_workers/_work/curriculum_bot.test.mjs
           node --test cloudflare_workers/_work/maintenance.test.mjs
           node --test cloudflare_workers/_work/captcha.test.mjs
+          node --test cloudflare_workers/_work/admin_pro.test.mjs
           node --test cloudflare_workers/_work/exams_bot.test.mjs
           # free plan: keep each Worker far below the 3 MB (gzip) script limit
           for f in cloudflare_workers/2_bot_worker/index.js cloudflare_workers/3_admin_worker/admin.js; do
@@ -74,6 +75,7 @@ jobs:
           bash cloudflare_workers/_work/exams_sql_check.sh
           # the optional join captcha log: refuses without casper_kv, applies twice, RLS deny
           bash cloudflare_workers/_work/captcha_sql_check.sh
+          bash cloudflare_workers/_work/admin_sql_check.sh
           # the tutor SQL (profiles, mistakes notebook, lesson cache, crisis day counts): applied twice, behaviour + grants
           bash cloudflare_workers/_work/tutor_sql_check.sh
           # backup → restore round trip (pg_dump + REST modes), encryption, refusal of a wrong passphrase / tampered file
