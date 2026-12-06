@@ -922,10 +922,10 @@ async function route(request, env, ctx, local = false) {
   if (url.pathname === "/ops/requeue-dead") return infraRequeueDead(request, env); // engineer only (infra.js)
 
   if (request.method === "GET") {
-    if (url.pathname === "/health/egress") return handleGeminiEgressHealth(env);
+    if (url.pathname === "/health/egress") return sgHealthGate(request, env, url.pathname, () => handleGeminiEgressHealth(env));
     if (url.pathname === "/captcha") return handleCaptchaPage(env); // join captcha Mini App (captcha.js)
-    if (url.pathname === "/health/captcha") return handleCaptchaHealth(env);
-    if (url.pathname === "/health/ai") return handleGeminiProbe(request, env);
+    if (url.pathname === "/health/captcha") return sgHealthGate(request, env, url.pathname, () => handleCaptchaHealth(env), async () => J({ ok: true, enabled: !!(await captchaConfig(env).catch(() => null))?.enabled }));
+    if (url.pathname === "/health/ai") return sgHealthGate(request, env, url.pathname, () => handleGeminiProbe(request, env)); // engineer / admin only: a real model call
     if (url.pathname === "/app") {
       return new Response(APP_HTML, {
         headers: {
@@ -936,7 +936,7 @@ async function route(request, env, ctx, local = false) {
         },
       });
     }
-    if (url.pathname === "/health") return infraHealth(request, env, handleHealth);
+    if (url.pathname === "/health") return sgHealthGate(request, env, url.pathname, () => infraHealth(request, env, handleHealth));
     if (url.pathname === "/api/waitlist") return handleAppState(request, env, ctx);
     if (url.pathname === "/api/workspace/notes") return handleWorkspaceNotesList(request, env);
     if (url.pathname === "/api/workspace/relay") return handleWorkspaceRelayList(request, env);
@@ -2188,14 +2188,26 @@ async function resolveAccessContext(env, row) {
 // ============================================================================
 
 async function handleUpdate(update, env, ctx = null) {
+  const out = await handleUpdateInner(update, env, ctx);
+  // legal.js: one notice per legal version, after the reply, only for messages that passed maintenance / ban / flood gates
+  if (update.__lgOk && update.message) await legalNoticeMaybe(env, update.message).catch(() => null);
+  return out;
+}
+
+async function handleUpdateInner(update, env, ctx = null) {
   if (update.chat_join_request) return captchaOnJoinRequest(update.chat_join_request, env); // join captcha (captcha.js)
   // a paid update is always recorded first — maintenance mode or not (maintenance.js)
   if (update.message?.successful_payment && update.message.chat?.id && update.message.from) return handleSuccessfulPayment(update.message, env);
-  if (await mtGateUpdate(update, env)) return; // maintenance: only the allowlist (admins) gets past this line
+  // Telegram requires /paysupport (and the terms) to answer at all times: these, /privacy, /refund and the legal «accept» button
+  // pass maintenance; everything else waits for it (maintenance.js)
+  const mtOpen =
+    (update.message?.chat?.type === "private" && /^\/(?:paysupport|terms|privacy|refund)(?:@\w+)?(?:\s|$)/i.test(String(update.message?.text || "").trim())) ||
+    String(update.callback_query?.data || "").startsWith("lg:");
+  if (!mtOpen && (await mtGateUpdate(update, env))) return; // maintenance: only the owner gets past this line
   if (update.pre_checkout_query) return handlePreCheckout(update.pre_checkout_query, env);
   await aovRefresh(env); // admin panel: bans, per-user limits, global knobs (cached ~30 s per isolate)
   const banUid = (update.callback_query || update.inline_query || update.message || {}).from?.id;
-  if (banUid && aovBanned(env, banUid) && !update.message?.successful_payment && !/^\/(?:paysupport|terms)(?:@\w+)?(?:\s|$)/i.test(update.message?.text || "")) {
+  if (banUid && aovBanned(env, banUid) && !update.message?.successful_payment && !/^\/(?:paysupport|terms|privacy)(?:@\w+)?(?:\s|$)/i.test(update.message?.text || "")) {
     if (update.callback_query) return tgRaw(env, "answerCallbackQuery", { callback_query_id: update.callback_query.id, text: "⛔️ دسترسیت فعلاً بسته شده.", show_alert: false }).catch(() => null);
     if (update.inline_query) return tgRaw(env, "answerInlineQuery", { inline_query_id: update.inline_query.id, results: [], cache_time: 60, is_personal: true }).catch(() => null);
     if (update.message?.chat?.type === "private" && aovBanNoticeDue(banUid)) await sendMessage(env, update.message.chat.id, AOV_BAN_TEXT).catch(() => null);
@@ -2204,6 +2216,7 @@ async function handleUpdate(update, env, ctx = null) {
   if (update.inline_query) return handleInlineQuery(update.inline_query, env);
   if (update.callback_query) {
     if (String(update.callback_query.data || "").startsWith("mt:")) return mtCallback(update.callback_query, env); // maintenance buttons (admins)
+    if (String(update.callback_query.data || "").startsWith("lg:")) return legalCallback(update.callback_query, env); // legal notice «accept» (legal.js)
     if (String(update.callback_query.data || "").startsWith("x.")) return handleProCallback(update.callback_query, env, ctx);
     return handleCallback(update.callback_query, env, ctx);
   }
@@ -2217,6 +2230,7 @@ async function handleUpdate(update, env, ctx = null) {
   }
   const text = (message.text || "").trim();
   const cmd = (re) => re.test(text);
+  if (message.chat.type === "private") update.__lgOk = true;
 
   if (message.chat.type !== "private") {
     if (cmd(/^\/start(?:@\w+)?(?:\s|$)/i)) {
@@ -2241,7 +2255,8 @@ async function handleUpdate(update, env, ctx = null) {
   }
   // Payments: Telegram requires /paysupport (and terms) to always answer.
   if (cmd(/^\/paysupport(?:@\w+)?(?:\s|$)/i)) return handlePaySupport(message, env);
-  if (cmd(/^\/terms(?:@\w+)?(?:\s|$)/i)) return sendMessage(env, message.chat.id, PREMIUM_TERMS_TEXT.replace("{days}", fa(premiumCfg(env).days)));
+  if (cmd(/^\/terms(?:@\w+)?(?:\s|$)/i)) return handleTermsCommand(message, env); // legal.js
+  if (cmd(/^\/privacy(?:@\w+)?(?:\s|$)/i)) return handlePrivacyCommand(message, env); // legal.js
   if (cmd(/^\/premium(?:@\w+)?(?:\s|$)/i)) return handlePremiumCommand(message, env);
   if (cmd(/^\/platform(?:@\w+)?(?:\s|$)/i)) return handlePlatformCommand(message, env);
   if (cmd(/^\/refund(?:@\w+)?(?:\s|$)/i)) return handleRefundCommand(message, env, text);
@@ -4532,17 +4547,60 @@ const PREMIUM_TERMS_TEXT =
   "۱. پرمیوم یک دسترسی دیجیتال داخل پلتفرم یادگیری کاسپیر است و با ستارهٔ تلگرام (Telegram Stars) پرداخت می‌شود.\n" +
   "۲. هر خرید {days} روز پرمیوم می‌دهد و روی اشتراک فعال قبلی اضافه می‌شود. تمدید خودکار وجود ندارد.\n" +
   "۳. خرید فقط برای اعضایی ممکن است که در ربات کاسپیر پذیرفته شده‌اند.\n" +
-  "۴. اگر مشکلی در پرداخت یا فعال‌سازی داشتید، با /paysupport اطلاع دهید؛ درخواست بازگشت وجه بررسی و در صورت تأیید، ستاره‌ها از طریق خود تلگرام برگردانده می‌شود و روزهای همان خرید کم می‌شود.\n" +
+  "۴. درخواست‌های بازپرداخت و مشکلات پرداخت توسط تیم کاسپیر بررسی می‌شود و در صورت تأیید، استارز از طریق تلگرام بازگردانده می‌شود (با /paysupport، بررسی حداکثر ۷ روز کاری)؛ ستاره‌ها از طریق خود تلگرام به همان حساب برمی‌گردد و روزهای همان خرید کم می‌شود.\n" +
   "۵. پشتیبانی تلگرام و فروشگاه‌ها مسئول خریدهای داخل این ربات نیستند؛ پاسخ‌گوی پرداخت، پشتیبانی کاسپیر است.";
 
-async function handlePaySupport(message, env) {
-  const id = String(message.from.id);
-  await notifyAdminsStars(env, `💬 درخواست پشتیبانی پرداخت\nکاربر: ${id}${message.from.username ? ` (@${message.from.username})` : ""}\nبرای بازگشت وجه: /refund <charge_id>`).catch(() => {});
-  return sendMessage(
-    env,
-    message.chat.id,
-    "🛟 پشتیبانی پرداخت کاسپیر\n\nدرخواستت برای تیم کاسپیر فرستاده شد. تو پیام بعدی (از بخش «ارتباط مستقیم با تیم» یا همین گفت‌وگو) مشکل رو توضیح بده و اگه می‌شه تاریخ پرداخت رو هم بنویس.\n\nشرایط خرید: /terms"
-  );
+// ---- refunds & payment problems: NO automatic refund window. Every request is queued for the OWNER (Telegram message + the admin
+// panel's refunds queue with the payment details and usage); a refund happens only when the owner approves it (refundStarPayment).
+// One open request per user per Tehran day (casper_kv "refreq:<yyyymmdd>-<tg id>"), so repeating the command never floods the owner.
+async function refundRequestCreate(env, from, source) {
+  const id = String(from.id), now = Date.now();
+  const day = new Date(now + 3.5 * 3600e3).toISOString().slice(0, 10).replace(/-/g, "");
+  const key = `refreq:${day}-${id}`;
+  const prev = await kvGet(env, key).catch(() => null);
+  if (prev) { try { const p = JSON.parse(prev); if (p && p.status === "open") return { rec: p, fresh: false }; } catch {} }
+  const [pays, prem, ai] = await Promise.all([
+    dbRequest(env, `casper_star_payments?tg_id=eq.${encodeURIComponent(id)}&select=charge_id,amount,days,created_at,refunded_at&order=created_at.desc&limit=5`).catch(() => null),
+    dbRequest(env, `casper_premium?tg_id=eq.${encodeURIComponent(id)}&select=premium_until,trial_until`).catch(() => null),
+    dbRequest(env, `rate_counters?key=like.ai:*:${encodeURIComponent(id)}:d*&select=n,updated_at&order=updated_at.desc&limit=60`).catch(() => null),
+  ]);
+  const last = (pays || []).find((x) => !x.refunded_at) || (pays || [])[0] || null;
+  const paidAt = last ? Date.parse(last.created_at) : 0;
+  const used = last && paidAt ? Math.min(Number(last.days) || 0, Math.max(0, Math.ceil((now - paidAt) / 86400e3))) : null;
+  const ai30 = (ai || []).filter((r) => Date.parse(r.updated_at) > now - 30 * 86400e3).reduce((n, r) => n + (Number(r.n) || 0), 0);
+  const rec = {
+    id: key, tg_id: id, username: from.username ? String(from.username).slice(0, 40) : null, name: String(from.first_name || "").slice(0, 60),
+    at: new Date(now).toISOString(), source, status: "open",
+    payment: last ? { charge_id: last.charge_id, amount: Number(last.amount) || 0, days: Number(last.days) || 0, paid_at: last.created_at, refunded_at: last.refunded_at || null, days_used: used } : null,
+    payments: (pays || []).length, premium_until: (prem && prem[0] && prem[0].premium_until) || null, ai_30d: ai30,
+  };
+  await kvSet(env, key, JSON.stringify(rec));
+  return { rec, fresh: true };
+}
+function refundOwnerText(rec) {
+  const p = rec.payment;
+  return `💳 درخواست بازپرداخت / مشکل پرداخت (${rec.source})\nکاربر: ${rec.tg_id}${rec.username ? ` (@${rec.username})` : ""} ${rec.name || ""}\n` +
+    (p ? `آخرین پرداخت: ${fa(p.amount)} ستاره · ${fa(p.days)} روز · ${new Date(p.paid_at).toLocaleDateString("fa-IR", { timeZone: "Asia/Tehran" })}\nروزهای استفاده‌شده: ${p.days_used == null ? "؟" : fa(p.days_used)}${p.refunded_at ? "\n⚠️ این پرداخت قبلاً برگشت خورده" : ""}\nشناسهٔ پرداخت: ${p.charge_id}\n` : "پرداختی برای این کاربر ثبت نشده.\n") +
+    `پیام‌های دستیار در ۳۰ روز: ${fa(rec.ai_30d)}\n\nبررسی و تصمیم: میز مدیریت ← پرداخت‌ها ← درخواست‌های بازپرداخت${p && !p.refunded_at ? `\nیا تأیید از همین‌جا: /refund ${p.charge_id}` : ""}`;
+}
+async function refundRequestClose(env, tgId, chargeId, status, by) {
+  const rows = (await dbRequest(env, `casper_kv?key=like.refreq:*-${encodeURIComponent(String(tgId))}&select=key,value&order=updated_at.desc&limit=10`).catch(() => null)) || [];
+  for (const r of rows) {
+    let v; try { v = JSON.parse(r.value); } catch { continue; }
+    if (!v || v.status !== "open" || (chargeId && v.payment && v.payment.charge_id !== chargeId)) continue;
+    v.status = status; v.closed_at = new Date().toISOString(); v.closed_by = by;
+    await kvSet(env, r.key, JSON.stringify(v));
+  }
+}
+const REFUND_ACK_TEXT =
+  "🛟 درخواستت ثبت شد.\n\nدرخواست‌های بازپرداخت و مشکلات پرداخت توسط تیم کاسپیر بررسی می‌شه و در صورت تأیید، استارز از طریق خود تلگرام برمی‌گرده. " +
+  "بررسی حداکثر ۷ روز کاری طول می‌کشه و نتیجه رو همین‌جا خبر می‌دیم.\n\nاگه توضیحی داری (مثلاً چی پیش اومده)، همین‌جا برامون بنویس.";
+async function handlePaySupport(message, env, source = "paysupport") {
+  const { rec, fresh } = await refundRequestCreate(env, message.from, source).catch(() => ({ rec: null, fresh: false }));
+  const owner = mtOwnerId(env);
+  if (fresh && rec && owner) await sendMessage(env, owner, refundOwnerText(rec)).catch(() => null);
+  if (!rec && owner) await sendMessage(env, owner, `💳 درخواست پشتیبانی پرداخت از ${message.from.id} (ثبت در صف نشد؛ پایگاه داده در دسترس نبود)`).catch(() => null);
+  return sendMessage(env, message.chat.id, fresh || !rec ? REFUND_ACK_TEXT : "🛟 درخواستت امروز ثبت شده و تیم کاسپیر داره بررسیش می‌کنه؛ نتیجه رو همین‌جا خبر می‌دیم.");
 }
 
 async function handlePremiumCommand(message, env) {
@@ -4562,7 +4620,8 @@ async function handlePlatformCommand(message, env) {
 
 async function handleRefundCommand(message, env, text) {
   const id = String(message.from.id);
-  if (!isAdminUser(env, id)) return sendMessage(env, message.chat.id, "این دستور فقط برای مدیران است.");
+  // students: /refund is a refund REQUEST (queued for the owner); only the owner refunds
+  if (id !== mtOwnerId(env)) return handlePaySupport(message, env, "refund");
   const chargeId = (text.split(/\s+/)[1] || "").trim();
   if (!/^[A-Za-z0-9_.:-]{6,200}$/.test(chargeId)) return sendMessage(env, message.chat.id, "استفاده: /refund <telegram_payment_charge_id>");
   const pay = await dbRpc(env, "caspier_payment_get", { p: { charge_id: chargeId } }).catch(() => null);
@@ -4574,6 +4633,7 @@ async function handleRefundCommand(message, env, text) {
   }
   const out = await dbRpc(env, "caspier_premium_refund", { p: { charge_id: chargeId, by: `tg:${id}` } }).catch(() => null);
   await sendMessage(env, pay.tg_id, `↩️ ${fa(pay.amount)} ستاره‌ی پرداخت پرمیومت برگردونده شد.`).catch(() => null);
+  await refundRequestClose(env, pay.tg_id, chargeId, "refunded", `tg:${id}`).catch(() => null);
   return sendMessage(env, message.chat.id, `✅ بازگشت وجه انجام شد (کاربر ${pay.tg_id}).${out && out.ok ? "" : "\n⚠️ ثبت در پایگاه داده انجام نشد؛ دوباره /refund را بزنید."}`);
 }
 

@@ -201,6 +201,7 @@ function makeMockBackend({ unmigratedSchema = false } = {}) {
 
   const env = {
     TELEGRAM_BOT_TOKEN: "123456:TEST_BOT_TOKEN_FOR_LOCAL_SUITE",
+    LEGAL_NOTICE: "0", // legal.test.mjs covers the one-time legal notice
     SUPABASE_URL: "https://mock.supabase.co",
     SUPABASE_SECRET_KEY: "sb_secret_mock_key_value",
     WEBHOOK_SECRET: "a".repeat(40),

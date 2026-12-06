@@ -72,7 +72,7 @@ test('W3 / answers the gate page (no session), never the app, with no-store and 
 test('W4 /api/health and /api/config answer JSON from the Worker on the workers.dev host', async () => {
   const { by, res } = await edge('GET', '/api/health');
   assert.equal(by, 'worker'); assert.equal(res.status, 200);
-  const j = await res.json(); assert.equal(j.ok, true); assert.equal(j.config.learn.topics, 66);
+  const j = await res.json(); assert.equal(j.ok, true); assert.equal(j.config.learn, undefined, 'public health: no product internals');
   const c = await (await edge('GET', '/api/config')).res.json(); assert.equal(c.ok, true); assert.equal(c.bridge, true);
 });
 

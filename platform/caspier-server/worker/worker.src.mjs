@@ -252,6 +252,7 @@ const timeout = (ms) => { const c = new AbortController(); const t = setTimeout(
 //#include parts/59-infra.mjs
 //#include parts/60-setup.mjs
 //#include parts/61-guard.mjs
+//#include parts/62-legal-text.mjs
 //#include parts/62-privacy.mjs
 //#include ../../../cloudflare_workers/_work/tutor_core.js
 //#include parts/63-tutor.mjs
@@ -860,7 +861,7 @@ function createApp(deps = {}) {
          rejected, suspended — and anyone when the database is unreachable) gets the tiny gate page and nothing else of the product. ---- */
       let dp; try { dp = decodeURIComponent(path).replace(/[\\/]{2,}/g, '/'); } catch (e) { throw new HttpError(400, 'bad_request'); }   /* decoded + slashes collapsed: the static layer may do the same, so we judge the path the way it would */
       if (/(^|\/)_private(\/|$)/i.test(dp)) throw new HttpError(404, 'not_found');
-      if ((dp === '/privacy' || dp === '/terms') && (method === 'GET' || method === 'HEAD')) return privacyResponse(method);
+      if ((dp === '/privacy' || dp === '/terms') && (method === 'GET' || method === 'HEAD')) return legalResponse(dp.slice(1), method, env);
       if (dp === '/index.html' || dp === '/app' || dp === '/app.html') return new Response(null, { status: 308, headers: { location: '/' + url.search, 'cache-control': 'no-store', ...SEC } });
       if (dp === '/') {
         if (method !== 'GET' && method !== 'HEAD') throw new HttpError(405, 'method_not_allowed');
@@ -900,9 +901,13 @@ function createApp(deps = {}) {
           upstreamEgress: egressMode(env),
         },
       };
-      if (env.SUPABASE_URL && env.SUPABASE_SECRET_KEY) out.config.learn.bank = await healthBank(env);
-      if (url.searchParams.get('ai') === '1') out.ai = await geminiProbe(env, fetchImpl, request);
-      if (infraEngineerOkP(request, env)) {                       /* engineer only: today's usage, quotas, what is paused */
+      /* public callers (and competitors) get liveness only: no provider, model, egress, bank size or admin counts. The full
+         view — and the ?ai=1 probe, a real paid model call — needs the engineer header (ENGINEER_TOKEN). */
+      const engineer = infraEngineerOkP(request, env);
+      if (!engineer) { out.config = { database: out.config.database, appSecret: out.config.appSecret }; }
+      if (engineer && env.SUPABASE_URL && env.SUPABASE_SECRET_KEY) out.config.learn.bank = await healthBank(env);
+      if (engineer && url.searchParams.get('ai') === '1') out.ai = await geminiProbe(env, fetchImpl, request);
+      if (engineer) {                       /* engineer only: today's usage, quotas, what is paused */
         const u = dbConfigured(env) ? await infraUsageP(infraIoP(env, fetchImpl)).catch(() => null) : null;
         out.infra = { day: infraDayP(), defaultTextModel: textModel(env), quota: infraQuotaP(u, infraLimitsP(env), infraMeterP.pending), isolatePending: infraMeterP.pending, usageSource: u ? u.source : null, clientErrorsToday: u ? u.client_errors_today ?? null : null };
       }

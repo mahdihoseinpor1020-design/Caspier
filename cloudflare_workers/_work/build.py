@@ -34,6 +34,9 @@ bot_src = bot_src.rstrip("\n") + "\n\n" + (W / "security_guard.js").read_text(en
 # «پروندهٔ من»: the SHARED learner model (the platform's own file, one source for both) + the bot's onboarding and nightly job
 LM_SRC = R.parent / "platform" / "caspier-server" / "worker" / "parts" / "58-learner-model.mjs"
 bot_src = bot_src.rstrip("\n") + "\n\n" + LM_SRC.read_text(encoding="utf-8").rstrip("\n") + "\n\n" + (W / "personal.js").read_text(encoding="utf-8")
+# legal: the SAME documents the platform's /terms and /privacy pages render (one source), then the bot's commands + one-time notice
+LEGAL_SRC = R.parent / "platform" / "caspier-server" / "worker" / "parts" / "62-legal-text.mjs"
+bot_src = bot_src.rstrip("\n") + "\n\n" + LEGAL_SRC.read_text(encoding="utf-8").rstrip("\n") + "\n\n" + (W / "legal.js").read_text(encoding="utf-8")
 # the agent: ONE action registry shared with the platform (its own file, verbatim) + the bot's handlers / confirm flow / audit
 AGR_SRC = R.parent / "platform" / "caspier-server" / "worker" / "parts" / "65-agent.mjs"
 bot_src = bot_src.rstrip("\n") + "\n\n" + AGR_SRC.read_text(encoding="utf-8").rstrip("\n") + "\n\n" + (W / "agent_bot.js").read_text(encoding="utf-8")

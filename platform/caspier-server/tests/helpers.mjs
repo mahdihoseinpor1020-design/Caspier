@@ -53,7 +53,7 @@ export function makeHarness(shim, extraEnv = {}, depsExtra = {}) {
   const ai = { fake: { missing: () => [], model: () => 'fake-1', async chat(a) { aiCalls.push(a); return { ok: true, text: 'پاسخ تست برای: ' + a.messages[a.messages.length - 1].content.slice(0, 40) }; } } };
   const app = createApp({ sms: { ...sms, ...(depsExtra.sms || {}) }, ai: { ...ai, ...(depsExtra.ai || {}) }, log: (e, f) => logs.push(JSON.stringify({ e, ...f })), fetch: depsExtra.fetch, settingsTtl: depsExtra.settingsTtl, sleep: depsExtra.sleep, now: depsExtra.now });
   const env = {
-    SUPABASE_URL: shim.url, SUPABASE_SECRET_KEY: 'sb_secret_test', APP_SECRET: 'unit-test-secret-'.repeat(4), SMS_PROVIDER: 'capture', AI_PROVIDER: 'fake', AI_API_KEY: 'k', ACCESS_MODE: 'open', CASPIER_LEGACY_STANDALONE: '1',   // the standalone (v14) test-suite; honoured only with a local http database
+    SUPABASE_URL: shim.url, SUPABASE_SECRET_KEY: 'sb_secret_test', ENGINEER_TOKEN: 'e'.repeat(32), APP_SECRET: 'unit-test-secret-'.repeat(4), SMS_PROVIDER: 'capture', AI_PROVIDER: 'fake', AI_API_KEY: 'k', ACCESS_MODE: 'open', CASPIER_LEGACY_STANDALONE: '1',   // the standalone (v14) test-suite; honoured only with a local http database
     ASSETS: { fetch: async () => new Response('<!doctype html><title>x</title>', { headers: { 'content-type': 'text/html' } }) }, ...extraEnv,
   };
   let ipN = 0;

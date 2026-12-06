@@ -345,7 +345,7 @@ test('T14 resilience & safety: blocked bots are noted, 429 is retried once, floo
   assert.equal(tg.texts(S).filter((t) => /آروم‌تر/.test(t)).length, 1, 'exactly one polite note'); assert.equal(tg.texts(S).length, 31, '30 answers + the note');
   for (const l of h.logs) { assert.ok(!l.includes(TOKEN)); assert.ok(!/98912100|09121000/.test(l)); }
   for (const c of tg.calls) assert.ok(c.parse_mode !== 'HTML' || !/<script|<img/i.test(c.text || ''));
-  const info = await h.call('GET', '/api/health'); assert.deepEqual(info.body.config.telegram, { configured: true, admins: 2, setupOpen: false }); assert.ok(!info.text.includes(TOKEN));
+  const info = await h.call('GET', '/api/health', { headers: { 'x-caspier-engineer': 'e'.repeat(32) } }); assert.deepEqual(info.body.config.telegram, { configured: true, admins: 2, setupOpen: false }); assert.ok(!info.text.includes(TOKEN));
 });
 
 test('T15 changing the number inside the bot, and the owner tag the app uses to keep accounts apart', async () => {
