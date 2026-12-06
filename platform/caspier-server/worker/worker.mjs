@@ -1756,13 +1756,18 @@ const VOICE_MIME = /^audio\/(webm|ogg|mp4|mpeg|mp3|wav|x-wav|aac|m4a|x-m4a|flac)
 const VOICE_MAX_B64 = 1400 * 1024;                       /* ≈ 1 MiB of audio — about a minute of Opus/AAC */
 const VOICE_MAX_B64_WAV = 2800 * 1024;                   /* live mode's WAV fallback: 60 s of 16 kHz 16-bit mono PCM */
 /* live voice mode: spoken, short, natural answers; the last few turns (text only) ride along as context */
-const VOICE_LIVE_STYLE = 'این یک گفت‌وگوی صوتی زنده است و پاسخت با صدا پخش می‌شود: مثل یک معلم مهربان، طبیعی و خودمانی و کوتاه (حداکثر سه چهار جمله) جواب بده؛ بدون فهرست، علامت‌گذاری، فرمول طولانی یا ایموجی. اگر حرف دانش‌آموز ناتمام یا نامفهوم بود، کوتاه بپرس منظورش چه بود.';
+const VOICE_LIVE_STYLE = 'این یک گفت‌وگوی صوتی زنده است و پاسخت با صدا پخش می‌شود: مثل گفتار طبیعی یک معلم مهربان، خودمانی و کوتاه جواب بده (معمولاً دو جملهٔ کوتاه، حداکثر سه جمله)؛ بدون فهرست، علامت‌گذاری مارک‌داون، فرمول طولانی یا ایموجی. اگر حرف دانش‌آموز ناتمام یا نامفهوم بود، کوتاه بپرس منظورش چه بود. اگر وسط حرفت حرفت را قطع کرد، به حرف تازه‌اش جواب بده، نه ادامهٔ حرف قبلی.';
 function voiceHistory(raw) {                              /* [{role:'user'|'model', text}] from the client → Gemini contents (max 8, 400 chars each) */
   if (!Array.isArray(raw)) return [];
   return raw.slice(-8).map((m) => (m && (m.role === 'user' || m.role === 'model') && typeof m.text === 'string' ? { role: m.role, parts: [{ text: m.text.replace(/[\u0000-\u001f\u007f]+/g, ' ').trim().slice(0, 400) }] } : null))
     .filter((m) => m && m.parts[0].text);
 }
 /* text → speech is on by default; AI_TTS_MODEL picks another model, or 'off' switches it off */
+/* the spoken voice of «کاسپیر»: warm, calm, a touch slower than conversational speed (the reply is study material). A delivery
+   note goes before the text, the way the speech model expects it; AI_TTS_STYLE replaces it, 'off' sends the bare text. */
+const TTS_STYLE_DEFAULT = 'Read the following Persian text aloud in a warm, calm, friendly teacher\'s voice, at a slightly slower than conversational pace, with natural pauses:';
+const ttsStyle = (env) => { const v = String(env.AI_TTS_STYLE || '').trim(); return /^(off|none|0|false)$/i.test(v) ? '' : (v || TTS_STYLE_DEFAULT).slice(0, 240); };
+const ttsPrompt = (env, text) => { const st = ttsStyle(env); return st ? st + '\n\n' + text : text; };
 const ttsModel = (env) => { const m = String(env.AI_TTS_MODEL || '').trim(); return /^(off|none|0|false)$/i.test(m) ? '' : m || 'gemini-2.5-flash-preview-tts'; };
 
 /* audio question → {transcript, answer}. The audio goes to Gemini once; the answer is plain text (no actions are possible from voice). */
@@ -1793,7 +1798,7 @@ function pcmToWavB64(pcmB64, rate = 24000) {
   return btoa(s);
 }
 async function geminiTts({ env, fetchImpl, text, signal }) {
-  const body = { contents: [{ parts: [{ text }] }], generationConfig: { responseModalities: ['AUDIO'], speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: env.AI_TTS_VOICE || 'Sulafat' } } } } };
+  const body = { contents: [{ parts: [{ text: ttsPrompt(env, text) }] }], generationConfig: { responseModalities: ['AUDIO'], speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: env.AI_TTS_VOICE || 'Sulafat' } } } } };
   const r = await geminiFetch(env, fetchImpl, geminiUrl(env, ttsModel(env)), { method: 'POST', signal, headers: { 'content-type': 'application/json', 'x-goog-api-key': geminiKey(env) }, body: JSON.stringify(body) });
   if (!r.ok) return { ok: false, error: await geminiError(r) };
   const j = await r.json().catch(() => null);
@@ -6780,6 +6785,7 @@ export { tehranDayWindow, TEHRAN_DAY_WIN, LEARN_TOPICS, LEARN_SUBJECTS, LEARN_LE
   verifyInitData, sanitizePanel, mergePanel, panelBrief, planText, progressText, splitText, tgWebhookSecret, contactToPhone };
 export { EX_KONKUR, EX_FINALS, exMockPlan, exSign, exVerify, exMockScore, exTaraz, exRankBand, exStrategy, exStrategyFromState, exCauses, exBestHour, exWeekCompare, exAnalytics, exAbilityLabel, exTarget, exDueConcept, exReviewPlan, exFinalPlan, exFinalValidate, exFinalScore, exSeal, exOpen, learnElo, learnStatsAdd, learnStatsOf, LEARN_ELO_DIFF };
 export { createAiSched, guardRequestLimited };
+export { ttsStyle, ttsPrompt, TTS_STYLE_DEFAULT };
 export { curNorm, curCite, curTargetCite, curGroundingText, curGenerateBatch, curContext, createCurriculum, CUR_SUBJECT_FA, CUR_REPORT_REASONS, CUR_VERIFY_SCHEMA };
 export { LM_GRADES, LM_STREAMS, LM_TARGETS, LM_CUR_SUBJECTS, lmProfile, lmProfilePatch, lmApplyPatch, lmOnboarded, lmNeedsOnboarding, lmDefaultExamDate, lmGrades, lmScopeTopics, lmScopeSubjects, lmScopeBooks, lmLabel, lmSubjectLabel, lmMemText, lmMemItem, lmMemAdd, lmChatFacts, lmRows, lmAbility, lmForgetting, lmRetune, lmHabits, lmRankTopics, lmWeekPlan, lmNightly, lmAiEligible, lmValidConsolidation, lmConsolidatePrompt, lmConsolidateLine, lmParseConsolidation, lmPromptSummary, lmFileView, lmNightWindow, lmJalaliToGregorian, createProfile };
 export { tcNorm, tcCrisis, tcJustTell, tcDistress, tcPlaceNext, tcPlaceResult, tcPlaceTotal, tcWeekPlan, tcWeekAdjust, tcWeekStart, tcReviewQueue, tcInterleave, tcCoachPlan, tcPlanLines, tcLessonClean, tcLessonPrompt, TC_CRISIS_REPLY, TC_SOCRATIC_SYS, TC_REVEAL_SYS, TC_COUNSEL_SYS, tutorProfile, createTutor };

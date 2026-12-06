@@ -259,6 +259,7 @@ function updateUserId(update) {
     update?.pre_checkout_query?.from?.id ??
     update?.inline_query?.from?.id ??
     update?.chat_join_request?.from?.id ??
+    update?.message_reaction?.user?.id ??
     update?.edited_message?.from?.id ??
     update?.message?.chat?.id;
   return id === undefined || id === null ? "" : String(id);
@@ -387,7 +388,7 @@ let webhookOkUntil = 0;
 // pre_checkout_query is required for Telegram Stars (premium); Telegram must deliver it to this webhook.
 // inline_query: only delivered when inline mode is enabled in BotFather (/setinline); harmless otherwise.
 // chat_join_request drives the join captcha (captcha.js); the bot must be a channel admin with the «invite users» right to get it.
-const BOT_ALLOWED_UPDATES = ["message", "callback_query", "pre_checkout_query", "inline_query", "chat_join_request"];
+const BOT_ALLOWED_UPDATES = ["message", "callback_query", "pre_checkout_query", "inline_query", "chat_join_request", "message_reaction", "message_reaction_count"]; // reactions: reactions.js
 const TG_SECRET_RE = /^[A-Za-z0-9_-]{1,256}$/;
 
 // «حالت اضطراری بدون وب‌هوک» (admin panel) keeps the bot on polling — slow: the 1-minute cron is the only reader.
@@ -409,6 +410,13 @@ async function setPollLock(env) {
   await kvSetMany(env, { bot_mode: "poll", bot_mode_lock: "poll", bot_mode_lock_until: new Date(Date.now() + BOT_POLL_LOCK_MS).toISOString() });
 }
 
+// Telegram only sends these when they are listed explicitly (an empty allowed_updates = every type EXCEPT these)
+const TG_OPT_IN_UPDATES = ["chat_member", "message_reaction", "message_reaction_count"];
+function webhookUpdatesOk(curUpd) {
+  const cur = Array.isArray(curUpd) ? curUpd : [];
+  return BOT_ALLOWED_UPDATES.every((u) => (cur.length ? cur.includes(u) : !TG_OPT_IN_UPDATES.includes(u)));
+}
+
 async function ensureWebhook(env, force = false) {
   if (!env.TELEGRAM_BOT_TOKEN) return { ok: false, reason: "no_token" };
   if (!env.WEBHOOK_SECRET || !TG_SECRET_RE.test(env.WEBHOOK_SECRET)) return { ok: false, reason: "bad_secret" };
@@ -421,7 +429,7 @@ async function ensureWebhook(env, force = false) {
   if (!info.ok) return { ok: false, reason: `info_${info.code}` };
   const cur = info.result || {};
   const curUpd = Array.isArray(cur.allowed_updates) ? cur.allowed_updates : [];
-  const updOk = !curUpd.length || BOT_ALLOWED_UPDATES.every((u) => curUpd.includes(u)); // empty = Telegram's default set (includes pre_checkout_query)
+  const updOk = webhookUpdatesOk(curUpd); // empty = Telegram's default set (has pre_checkout_query, NOT the opt-in reaction updates)
   if (cur.url === desired && Number(cur.max_connections || 40) >= 80 && updOk) {
     webhookOkUntil = Date.now() + 5 * 60_000;
     if (modeCacheVal !== "webhook") {
@@ -1656,7 +1664,7 @@ let modeCacheAt = 0;
 async function processUpdatesConcurrently(ups, env, ctx) {
   const byUser = new Map();
   for (const u of ups) {
-    const uid = String(u.message?.from?.id || u.callback_query?.from?.id || u.pre_checkout_query?.from?.id || `u_${u.update_id}`);
+    const uid = String(u.message?.from?.id || u.callback_query?.from?.id || u.pre_checkout_query?.from?.id || u.message_reaction?.user?.id || `u_${u.update_id}`);
     if (!byUser.has(uid)) byUser.set(uid, []);
     byUser.get(uid).push(u);
   }
@@ -2244,6 +2252,11 @@ async function handleUpdateInner(update, env, ctx = null) {
     if (update.inline_query) return tgRaw(env, "answerInlineQuery", { inline_query_id: update.inline_query.id, results: [], cache_time: 60, is_personal: true }).catch(() => null);
     if (update.message?.chat?.type === "private" && aovBanNoticeDue(banUid)) await sendMessage(env, update.message.chat.id, AOV_BAN_TEXT).catch(() => null);
     return;
+  }
+  if (update.message_reaction || update.message_reaction_count) {
+    // a user's reaction to one of the AI's answers becomes context for the next answer (reactions.js); never answered
+    if (update.message_reaction?.user && aovBanned(env, update.message_reaction.user.id)) return;
+    return rxOnUpdate(update, env);
   }
   if (update.inline_query) return handleInlineQuery(update.inline_query, env);
   if (update.callback_query) {
@@ -6745,26 +6758,53 @@ async function proAiMessage(env, ctx, message, row, text) {
     return sendMessage(env, chatId, AI_GUARD_REFUSAL);
   }
   const msg = inGuard.text;
-  const sysText = PRO_AI_SYS + "\n\n" + AI_GUARD_SYS + (brief ? `\n\nخلاصه‌ی داده‌ی واقعی دانش‌آموز:\n${brief}` : "");
+  // reactions & replies (reactions.js): the student's recent messages (numbered) and their reaction to our last answer
+  const rx = rxNoteUser(await rxLoad(env, uid), message, msg);
+  const rxLines = aiqK ? "" : rxPrompt(rx.st); // a cacheable answer stays independent of this chat
+  const sysText =
+    PRO_AI_SYS + "\n\n" + AI_GUARD_SYS + (brief ? `\n\nخلاصه‌ی داده‌ی واقعی دانش‌آموز:\n${brief}` : "") + "\n\n" + RX_SYS + (rxLines ? `\n${rxLines}` : "");
   const out = await geminiChat(env, {
     system: sysText,
     history: aiqK ? [] : history, // a cacheable answer must not depend on this chat's earlier turns
     message: msg,
   });
   await Promise.all([typing.stop(), seen]);
-  if (!out.ok) return sendMessage(env, chatId, `⚠️ ${aiErrorText(out.error)}`);
+  if (!out.ok) {
+    rx.st.bot = Date.now();
+    await rxSave(env, uid, rx.st);
+    return sendMessage(env, chatId, `⚠️ ${aiErrorText(out.error)}`);
+  }
+  const tags = rxParse(out.text);
+  out.text = tags.text;
   if (out.text) out.text = aiGuardOutput(out.text, sysText);
+  if (rxLines) rxMarkUsed(rx.st);
+  const replyTo = rxReplyTarget(rx.st, tags.replyTo, message.message_id, rx.burst);
+  const replyExtra = replyTo ? { reply_parameters: { message_id: replyTo, allow_sending_without_reply: true } } : {};
+  const finish = async (sent, shown) => {
+    rxNoteBot(rx.st, sent, shown);
+    const d = rxDecide(rx.st.th, tags.reaction, msg);
+    rx.st.th = d.state;
+    if (d.emoji) await rxSetReaction(env, chatId, message.message_id, d.emoji); // replaces the 👀; silent on failure
+    await rxSave(env, uid, rx.st);
+  };
   if (out.call) {
     await store.put("chat", [...history, { role: "user", content: msg }].slice(-6)).catch(() => {});
-    if (out.text) await sendMessage(env, chatId, cleanAiText(out.text)).catch(() => null);
+    if (out.text) {
+      const shown = cleanAiText(out.text);
+      const sent = await sendMessage(env, chatId, shown, replyExtra).catch(() => null);
+      await finish(sent, shown);
+    } else await rxSave(env, uid, rx.st);
     return proRunAction(env, ctx, chatId, uid, row, out.call);
   }
   const answer = cleanAiText(out.text);
   if (aiqK && answer) await aiqPut(infraBotIo(env), aiqK, answer, guard);
   await store.put("chat", [...history, { role: "user", content: msg }, { role: "assistant", content: answer.slice(0, 900) }].slice(-6)).catch(() => {});
-  return sendMessage(env, chatId, answer || AI_MSG.ai_unavailable, {
+  const sent = await sendMessage(env, chatId, answer || AI_MSG.ai_unavailable, {
+    ...replyExtra,
     reply_markup: await kb(env, uid, [[{ t: "🎯 یک سؤال از همین مبحث", a: "ps", g: "auto" }, { t: "🏠 منو", a: "h" }]]),
   });
+  await finish(sent, answer);
+  return sent;
 }
 
 function bytesToB64(u8) {
@@ -11599,6 +11639,213 @@ async function exwCallback(env, cb, p, chatId, mid, uid) {
   await answerCallback(env, cb.id, st.missing ? "به‌زودی" : p.action === "wo" ? "خاموش شد" : "روشن شد", false);
   const rows = st.missing || !st.linked ? [[{ t: "🏠 منوی اصلی", a: "h" }]] : [[st.off ? { t: "🔔 روشن کن", a: "wn" } : { t: "🔕 خاموش کن", a: "wo" }], [{ t: "🏠 منوی اصلی", a: "h" }]];
   return sendMessage(env, chatId, exwStateText(st), { reply_markup: await kb(env, uid, rows) });
+}
+
+// ---------------------------------------------------------------------------
+// Reactions & replies (Telegram Bot API) — the AI chat's sense of how its answers land, and its own small gestures.
+//  1) Users' reactions: `message_reaction` updates (private chats; groups need the bot to be an admin) on the AI's recent answers
+//     are kept per user (actor storage, one small key, no SQL) and handed to the model once, as a short context line:
+//     👎/💔/… → ask what was wrong and do better; ❤️/🔥/… → keep that style. `message_reaction_count` (anonymous counts in
+//     groups/channels) is accepted and ignored.
+//  2) The AI may react to the student's message, only when it truly fits: the model adds an optional tail tag ⟦r=EMOJI⟧,
+//     the server checks it against Telegram's reaction list AND a small kind subset, requires an emotionally notable message
+//     (thanks, good news, a correct answer, frustration → ❤️ only) and throttles (≥ 3 plain turns between two reactions:
+//     at most ~1 in 4, never two in a row). Failures are silent.
+//  3) Replies: the model may add ⟦re=N⟧ (N = the short number of one of the student's recent messages, listed in the prompt)
+//     when replying to that message removes ambiguity. Default: reply to the current message only when the student sent
+//     several messages in a row; otherwise a plain send. Always allow_sending_without_reply.
+// Tags are stripped before anything is shown, cached or stored. Maintenance mode drops reaction updates (mtGateUpdate).
+// ---------------------------------------------------------------------------
+
+// Telegram's standard reaction emoji (ReactionTypeEmoji). Compared without variation selectors (U+FE0F).
+const RX_TELEGRAM = [
+  "👍", "👎", "❤", "🔥", "🥰", "👏", "😁", "🤔", "🤯", "😱", "🤬", "😢", "🎉", "🤩", "🤮", "💩", "🙏", "👌", "🕊", "🤡", "🥱",
+  "🥴", "😍", "🐳", "❤‍🔥", "🌚", "🌭", "💯", "🤣", "⚡", "🍌", "🏆", "💔", "🤨", "😐", "🍓", "🍾", "💋", "🖕", "😈", "😴",
+  "😭", "🤓", "👻", "👨‍💻", "👀", "🎃", "🙈", "😇", "😨", "🤝", "✍", "🤗", "🫡", "🎅", "🎄", "☃", "💅", "🤪", "🗿", "🆒",
+  "💘", "🙉", "🦄", "😘", "💊", "🙊", "😎", "👾", "🤷‍♂", "🤷", "🤷‍♀", "😡",
+];
+// what the AI itself may put on a student's message: warm, never mocking or crude
+const RX_AI_OK = ["❤", "🔥", "👏", "🎉", "💯", "🙏", "🤗", "🏆", "😍", "🤩", "👍", "👌", "✍", "🫡", "🥰", "⚡", "🤝", "😁", "❤‍🔥"];
+const RX_SUPPORT = ["❤", "🤗", "🙏"]; // the only answers to frustration / sadness
+const RX_NEG = new Set(["👎", "💔", "🤬", "😡", "🤮", "💩", "😢", "😭", "🤨", "😐", "🥱", "😴", "🤡", "🖕", "🤦"]);
+const RX_POS = new Set(["❤", "🔥", "👍", "👏", "😍", "🥰", "💯", "🤩", "🏆", "🎉", "❤‍🔥", "🙏", "👌", "🤗", "😁", "⚡", "🫡", "🤝", "😘", "💘"]);
+const RX_GAP = 3; // plain turns needed between two AI reactions (≈ at most 1 in 4)
+const RX_KEEP = 6; // recent student messages / AI answers / reactions kept per user
+const RX_FRESH_MS = 24 * 3600_000; // a reaction older than this is no longer "about the last answer"
+const RX_BURST_S = 120; // two student messages this close, the second written before our reply arrived = "several in a row"
+
+const rxNorm = (e) => String(e || "").replace(/\uFE0F/g, "").trim();
+const RX_TG_SET = new Set(RX_TELEGRAM.map(rxNorm));
+const RX_AI_SET = new Set(RX_AI_OK.map(rxNorm));
+function rxAllowed(e) {
+  const n = rxNorm(e);
+  return RX_TG_SET.has(n) ? n : "";
+}
+// the model's choice → a valid, kind emoji or ""
+function rxValidAi(e) {
+  const n = rxAllowed(e);
+  return n && RX_AI_SET.has(n) ? n : "";
+}
+
+// Is this message emotionally notable? → "thanks" | "good" | "frustrated" | "" (lightweight, Persian + a little English)
+const RX_RE = {
+  frustrated:
+    /(?:خسته\s*شدم|ناامید|نا\s*امید|دیگه\s*نمی\s*‌?(?:کشم|تونم)|بریدم|اعصابم|استرس|می\s*‌?ترسم|گریه|حالم\s*بده|افتضاح|داغونم|حوصله\s*ندارم|قبول\s*نمی\s*‌?شم|نمی\s*‌?فهمم\s*اصلا|😢|😭|😞|😔|💔|\bfrustrat|\bgive up\b)/i,
+  thanks: /(?:ممنون|مرسی|متشکر|سپاس|دمت\s*گرم|دستت\s*درد\s*نکنه|قربونت|عالی\s*بود|خیلی\s*خوب\s*بود|\bthanks?\b|\bthx\b|🙏|❤|😍|🥰)/i,
+  good:
+    /(?:قبول\s*شدم|رتبه(?:‌|\s)?(?:م|ام)\s|تراز(?:‌|\s)?(?:م|ام)\s|نمره(?:‌|\s)?(?:م|ام)\s|بیست\s*شدم|۲۰\s*گرفتم|درست\s*(?:زدم|بود|گفتم|شد)|جواب(?:‌|\s)?(?:م|ام)?\s*درست|بالاخره|فهمیدم|یاد\s*گرفتم|موفق\s*شدم|تموم\s*کردم|خبر\s*خوب|خوشحالم|ایول|هورا|🎉|🔥|💪|\bpassed\b|\bgot it\b)/i,
+};
+function rxNotable(text) {
+  const t = String(text || "").slice(0, 600);
+  if (RX_RE.frustrated.test(t)) return "frustrated";
+  if (RX_RE.good.test(t)) return "good";
+  if (RX_RE.thanks.test(t)) return "thanks";
+  return "";
+}
+
+// The server's final word on the model's proposed reaction. state.since = plain AI turns since the last AI reaction.
+// → { emoji: "" | "❤", state: next state }
+function rxDecide(state, proposed, text) {
+  const st = { since: Number.isFinite(state?.since) ? state.since : RX_GAP, last: !!state?.last };
+  const kind = rxNotable(text);
+  let e = rxValidAi(proposed);
+  if (e && kind === "frustrated" && !RX_SUPPORT.map(rxNorm).includes(e)) e = "❤"; // frustration gets support, never 🔥/🎉
+  const ok = !!e && !!kind && st.since >= RX_GAP && !st.last;
+  if (ok) return { emoji: e, state: { since: 0, last: true } };
+  return { emoji: "", state: { since: Math.min(99, st.since + 1), last: false } };
+}
+
+// The model's tail tags → { text (tags removed), reaction, replyTo (the short number N or 0) }
+const RX_TAG_RE = /[⟦\[]{1,2}\s*(r|re)\s*[=:]\s*([^\]⟧\n]{0,24})[\]⟧]{1,2}/gi;
+function rxParse(raw) {
+  let reaction = "";
+  let replyTo = 0;
+  const text = String(raw || "")
+    .replace(RX_TAG_RE, (_, k, v) => {
+      const key = k.toLowerCase();
+      const val = String(v || "").trim();
+      if (key === "r" && !reaction) reaction = rxNorm(val);
+      if (key === "re" && !replyTo) replyTo = parseInt(val.replace(/[#\s]/g, "").replace(/[۰-۹]/g, (d) => "۰۱۲۳۴۵۶۷۸۹".indexOf(d)), 10) || 0;
+      return "";
+    })
+    .replace(/[⟦⟧]/g, "")
+    .replace(/[ \t]+\n/g, "\n")
+    .trim();
+  return { text, reaction, replyTo };
+}
+
+// ---- per-user state: { ri: [{n, id, d, x}] student messages, bm: [{id, x}] AI answers, fb: [{e, x, t, used}] reactions,
+//      th: {since, last} throttle, bot: ms of our last AI answer, seq: next short number }
+function rxEmpty() {
+  return { ri: [], bm: [], fb: [], th: { since: RX_GAP, last: false }, bot: 0, seq: 1 };
+}
+function rxState(v) {
+  const s = v && typeof v === "object" ? v : {};
+  const e = rxEmpty();
+  return {
+    ri: Array.isArray(s.ri) ? s.ri.slice(-RX_KEEP) : e.ri,
+    bm: Array.isArray(s.bm) ? s.bm.slice(-RX_KEEP) : e.bm,
+    fb: Array.isArray(s.fb) ? s.fb.slice(-RX_KEEP) : e.fb,
+    th: s.th && typeof s.th === "object" ? s.th : e.th,
+    bot: Number(s.bot) || 0,
+    seq: Number(s.seq) > 0 ? Number(s.seq) : 1,
+  };
+}
+const rxSnip = (t, n = 70) => String(t || "").replace(/\s+/g, " ").trim().slice(0, n);
+
+// a student's message enters the short index; returns { st, n (its number), burst }
+function rxNoteUser(st, message, text) {
+  const id = Number(message?.message_id) || 0;
+  const d = Number(message?.date) || Math.floor(Date.now() / 1000);
+  const prev = st.ri.at(-1);
+  const burst = !!(prev && d - prev.d <= RX_BURST_S && (st.bot < prev.d * 1000 || d * 1000 < st.bot));
+  const n = st.seq > 99 ? 1 : st.seq;
+  st.seq = n + 1;
+  st.ri = [...st.ri.filter((r) => r.n !== n), { n, id, d, x: rxSnip(text, 60) }].slice(-RX_KEEP);
+  return { st, n, burst };
+}
+// the prompt lines: recent student messages with their numbers (only when there is more than one), unused reaction feedback
+function rxPrompt(st, now = Date.now()) {
+  const lines = [];
+  const recent = st.ri.filter((r) => now - r.d * 1000 < 30 * 60_000);
+  if (recent.length > 1) lines.push("پیام‌های اخیر دانش‌آموز (شماره برای ⟦re=N⟧): " + recent.map((r) => `#${r.n} «${r.x}»`).join(" · "));
+  const fb = st.fb.filter((f) => !f.used && now - f.t < RX_FRESH_MS).at(-1);
+  if (fb) {
+    const e = (fb.e || []).join("");
+    const neg = (fb.e || []).some((x) => RX_NEG.has(x));
+    const pos = !neg && (fb.e || []).some((x) => RX_POS.has(x));
+    const how = neg
+      ? "یعنی راضی نبوده: کوتاه بپرس کجای جوابت مشکل داشت و این بار بهتر و دقیق‌تر جواب بده."
+      : pos
+        ? "یعنی پسندیده: همین سبک و لحن را ادامه بده."
+        : "";
+    if (how) lines.push(`دانش‌آموز به جواب قبلی‌ات («${fb.x}») واکنش ${e} داد؛ ${how}`);
+  }
+  return lines.join("\n");
+}
+function rxMarkUsed(st) {
+  st.fb = st.fb.map((f) => ({ ...f, used: true }));
+  return st;
+}
+// which message_id our answer replies to (or 0 = plain send)
+function rxReplyTarget(st, chosen, currentId, burst) {
+  if (chosen) {
+    const r = st.ri.find((x) => x.n === chosen);
+    if (r && r.id) return r.id;
+  }
+  return burst && currentId ? currentId : 0;
+}
+// our answer was sent: remember its id (to recognise reactions on it) and when
+function rxNoteBot(st, sent, text, now = Date.now()) {
+  const id = Number(sent?.message_id) || 0;
+  if (id) st.bm = [...st.bm, { id, x: rxSnip(text) }].slice(-RX_KEEP);
+  st.bot = now;
+  return st;
+}
+// a message_reaction on one of our recent answers → kept (newest wins per message); anything else is ignored
+function rxNoteReaction(st, mr, now = Date.now()) {
+  const id = Number(mr?.message_id) || 0;
+  const b = st.bm.find((x) => x.id === id);
+  if (!b) return false;
+  const e = (Array.isArray(mr.new_reaction) ? mr.new_reaction : [])
+    .filter((r) => r && r.type === "emoji")
+    .map((r) => rxAllowed(r.emoji))
+    .filter(Boolean)
+    .slice(0, 3);
+  st.fb = st.fb.filter((f) => f.m !== id);
+  if (e.length) st.fb = [...st.fb, { m: id, e, x: b.x, t: now, used: false }].slice(-RX_KEEP);
+  return true;
+}
+
+// the system prompt addition (compact) — the tags the model may add at the very end of its answer
+const RX_SYS =
+  "در صورت تناسب واقعی، در انتهای جواب (بعد از متن) می‌توانی این برچسب‌ها را بگذاری: " +
+  "⟦r=EMOJI⟧ یعنی واکنش روی پیام دانش‌آموز، فقط برای خبر خوب، تشکر، جواب درست یا دلگرمی وقتی ناامید است (❤ 🔥 👏 🎉 💯 🙏 🤗 🏆)؛ بیشتر وقت‌ها نگذار. " +
+  "⟦re=N⟧ یعنی جوابت به پیام شماره‌ی N از فهرست پیام‌های اخیر است؛ فقط وقتی ابهام را رفع می‌کند.";
+
+async function rxLoad(env, uid) {
+  return rxState(await ustore(env, uid).get("rx").catch(() => null));
+}
+async function rxSave(env, uid, st) {
+  await ustore(env, uid).put("rx", st).catch(() => {});
+}
+
+// webhook: message_reaction / message_reaction_count (allowed_updates). Never answers, never throws.
+async function rxOnUpdate(update, env) {
+  try {
+    const mr = update.message_reaction;
+    if (!mr || !mr.user || mr.user.is_bot || mr.chat?.type !== "private") return null; // counts, anonymous, groups: ignored
+    const uid = String(mr.user.id);
+    const st = await rxLoad(env, uid);
+    if (rxNoteReaction(st, mr)) await rxSave(env, uid, st);
+  } catch {}
+  return null;
+}
+// the AI's own reaction (replaces the 👀 acknowledgement); silent on any failure
+function rxSetReaction(env, chatId, messageId, emoji) {
+  const e = rxAllowed(emoji);
+  if (!e || !chatId || !messageId) return Promise.resolve(null);
+  return tgRaw(env, "setMessageReaction", { chat_id: chatId, message_id: messageId, reaction: [{ type: "emoji", emoji: e }] }, 4000).catch(() => null);
 }
 
 // ============================================================================
