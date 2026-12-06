@@ -299,10 +299,11 @@ details{margin:8px 0}summary{cursor:pointer;color:var(--mu)}
  </div>
 
  <div class="card">
-  <h2>همگام‌سازی پیوسته بدون وب‌هوک</h2>
-  <p class="mu" style="margin:0 0 10px">ربات بدون نیاز به وب‌هوک، پیام‌ها را به‌صورت مداوم همراه با صف تضمین‌شده همگام‌سازی می‌کند. با دکمه زیر دریافت فوری اجرا می‌شود.</p>
+  <h2>اتصال ربات به تلگرام</h2>
+  <p class="mu" style="margin:0 0 10px">حالت عادی و سریع ربات «وب‌هوک» است. «همگام‌سازی فوری» پیام‌های جامونده رو یک بار می‌خونه و ربات رو در همون حالت سریع نگه می‌داره.</p>
   <div class="mu" id="bs"></div>
-  <div class="row" style="margin-top:10px"><button id="b1" class="p">همگام‌سازی فوری و فعال‌سازی بدون وب‌هوک</button><button id="b2">ثبت وب‌هوک (پیشرفته)</button></div>
+  <div id="bpw" hidden style="margin-top:10px;padding:10px 12px;border-radius:12px;border:1px solid #e5484d;background:rgba(229,72,77,.12);color:#e5484d"><b>⚠️ ربات در حالت کُند (بدون وب‌هوک) است.</b><div id="bpwt" style="margin:4px 0 8px"></div><button id="bfast" class="p">برگردوندن به حالت سریع (وب‌هوک)</button></div>
+  <div class="row" style="margin-top:10px"><button id="b1" class="p">همگام‌سازی فوری</button><button id="b2">ثبت وب‌هوک (پیشرفته)</button><button id="bemg">حالت اضطراری بدون وب‌هوک</button></div>
  </div>
 
  <div class="card">
@@ -1072,6 +1073,7 @@ function settings(){
   L2("کانال رسمی: "+(d.required_channel||"@CaspierChannel"));
   L2((d.public_url?"✓ نشانی مینی‌اپ: "+d.public_url:"! نشانی عمومی ورکر ربات هنوز ثبت نشده است."));
   if(d.bot_last_error)L2("! آخرین خطای ثبت‌شده: "+d.bot_last_error);
+  var pw=$("#bpw");pw.hidden=d.bot_mode==="webhook";$("#bpwt").textContent=d.poll_lock_until?"حالت اضطراری روشنه و ربات فقط هر یک دقیقه پیام‌ها رو می‌خونه؛ خودکار ساعت "+new Date(d.poll_lock_until).toLocaleTimeString("fa-IR",{hour:"2-digit",minute:"2-digit",timeZone:"Asia/Tehran"})+" خاموش می‌شه.":"ربات فقط هر یک دقیقه پیام‌ها رو می‌خونه و جواب‌ها دیر می‌رسن.";
   $("#ac").value=d.admin_chat||"";$("#appu").value=d.app_download_url||"";$("#rch").value=d.required_channel||"@CaspierChannel";if(d.github_repo)$("#ghrepo").value=d.github_repo;
  }).catch(fail);
 }
@@ -1088,7 +1090,9 @@ function captchaPanel(){
 $("#cps").onclick=function(){api("/api/captcha",{json:{enabled:$("#cpen").checked,fail_action:$("#cpfa").value,when_off:$("#cpwo").value,channel_ids:$("#cpch").value.trim()}}).then(function(){toast("تنظیمات کپچا ذخیره شد ✓");captchaPanel()}).catch(fail)};
 $("#cpl").onclick=function(){var b=this,m=$("#cpm");b.disabled=true;m.textContent="در حال ساخت لینک…";api("/api/captcha/link",{json:{channel:($("#cpch").value.split(/[\s,،]+/)[0]||"").trim()}}).then(function(d){m.textContent="لینک آماده‌ست؛ همین رو همه‌جا تبلیغ کن: "+d.link;m.style.color="var(--ok)";captchaPanel()}).catch(function(e){m.textContent=e.message||"نشد لینک بسازم";m.style.color="var(--bad)"}).then(function(){b.disabled=false})};
 function act(path,body,ok){return api(path,{json:body||{}}).then(function(d){toast(typeof ok==="function"?ok(d):(ok||"انجام شد ✓"));settings();return d}).catch(fail)}
-$("#b1").onclick=function(){act("/api/bot/polling",{},function(d){return d.synced?"بدون وب‌هوک فعال و همگام شد ("+fa(d.processed)+" پیام بررسی شد) ✓":"حالت بدون وب‌هوک فعال شد ✓"})};
+$("#b1").onclick=function(){act("/api/bot/polling",{},function(d){return d.synced?"همگام شد ("+fa(d.processed)+" پیام بررسی شد)"+(d.mode==="webhook"?"؛ ربات در حالت سریع ✓":""):"درخواست همگام‌سازی فرستاده شد"})};
+$("#bfast").onclick=function(){act("/api/bot/fast",{},"ربات برگشت به حالت سریع (وب‌هوک) ✓")};
+$("#bemg").onclick=function(){if(!confirm("حالت اضطراری بدون وب‌هوک ربات رو کُند می‌کنه (جواب‌ها تا یک دقیقه دیر می‌رسن). فقط وقتی وب‌هوک کار نمی‌کنه روشنش کن؛ بعد از ۲ ساعت خودش خاموش می‌شه. روشن بشه؟"))return;act("/api/bot/emergency-poll",{},"حالت اضطراری روشن شد؛ ۲ ساعت دیگه خودش خاموش می‌شه")};
 $("#b2").onclick=function(){
  openTextModal("ثبت وب‌هوک ربات (اختیاری)","فقط در صورت استفاده از وب‌هوک، آدرس کامل Worker ربات را با https:// وارد کنید.","https://casper-bot.example.workers.dev",false,$("#bs").textContent.indexOf("https://")>=0?"":"","ثبت وب‌هوک",function(u){
   if(u)act("/api/bot/webhook",{url:u},"وب‌هوک ثبت شد ✓");
