@@ -79,3 +79,18 @@ test('CS5 the guide\'s local record keeps only real section names, once each', (
   assert.deepEqual(JSON.parse(JSON.stringify(St.load('tour'))), { done: ['home', 'coach'], at: 5 });
   assert.equal(St.save('tour', 'x').invalid, true);
 });
+
+test('CS6 tutor / counselor chats: the newest of each kind comes back from the server and is kept there with its kind', async () => {
+  const { w, calls } = mk(() => ({ status: 200, ok: true, body: { ok: true, next: null, threads: [
+    { id: UUID, kind: 'tutor', title: 'معلم', at: 1, up: 9, m: [{ r: 'u', t: 'سؤال', at: 1 }] },
+    { id: UUID2, kind: 'coach', title: 'گفتگو', at: 1, up: 5, m: [{ r: 'u', t: 'سلام', at: 1 }] }] } }));
+  await w.ChatSync.ready();
+  assert.equal(w.ChatSync.latest('tutor').title, 'معلم');
+  assert.equal(w.ChatSync.latest('counselor'), null);
+  assert.deepEqual(JSON.parse(JSON.stringify(w.CaspierMemory.list().map((t) => t.title))), ['گفتگو'], 'only coach chats join the coach history');
+  assert.equal(w.ChatSync.put('tutor', UUID, 'معلم', [{ r: 'u', t: 'سؤال' }, { r: 'a', t: 'راهنمایی' }]), true);
+  assert.equal(w.ChatSync.put('evil', UUID, 'x', []), false);
+  w.ChatSync._test.push(); await tick(10);
+  const put = calls.find((c) => c.method === 'PUT' && c.path === '/api/chats/' + UUID);
+  assert.equal(put.body.kind, 'tutor'); assert.equal(put.body.m.length, 2);
+});
