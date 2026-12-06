@@ -398,7 +398,7 @@ async function webhookLocked(env) {
   if (String(env.BOT_MODE || "").toLowerCase() === "poll") return true;
   const kv = await kvGetMany(env, ["bot_mode_lock", "bot_mode_lock_until"]).catch(() => ({}));
   if (kv.bot_mode_lock !== "poll") return false;
-  const until = Number(kv.bot_mode_lock_until || 0);
+  const until = Date.parse(kv.bot_mode_lock_until || "") || 0;
   const now = Date.now();
   if (until > now && until <= now + BOT_POLL_LOCK_MS) return true;
   await kvSetMany(env, { bot_mode_lock: "", bot_mode_lock_until: "" }).catch(() => {});
@@ -406,7 +406,7 @@ async function webhookLocked(env) {
   return false;
 }
 async function setPollLock(env) {
-  await kvSetMany(env, { bot_mode: "poll", bot_mode_lock: "poll", bot_mode_lock_until: String(Date.now() + BOT_POLL_LOCK_MS) });
+  await kvSetMany(env, { bot_mode: "poll", bot_mode_lock: "poll", bot_mode_lock_until: new Date(Date.now() + BOT_POLL_LOCK_MS).toISOString() });
 }
 
 async function ensureWebhook(env, force = false) {
@@ -1642,7 +1642,7 @@ async function handlePollNow(request, env, ctx, url) {
     ]);
     // a one-off sync: put the fast webhook straight back (no lock is ever set here)
     const wh = locked ? { ok: false, reason: "locked_poll" } : await ensureWebhook(env, true).catch((e) => ({ ok: false, reason: e?.message || "wh_error" }));
-    return J({ ok: true, ...res, outbox_attempted: ob.attempted, outbox_sent: ob.sent, mode: wh.ok ? "webhook" : "poll", emergency, ...(emergency ? { lock_until: Date.now() + BOT_POLL_LOCK_MS } : {}) });
+    return J({ ok: true, ...res, outbox_attempted: ob.attempted, outbox_sent: ob.sent, mode: wh.ok ? "webhook" : "poll", emergency, ...(emergency ? { lock_until: new Date(Date.now() + BOT_POLL_LOCK_MS).toISOString() } : {}) });
   } catch (e) {
     console.error("poll-now error:", e?.message || "unknown");
     return J({ error: e?.message || "خطا در بررسی صف پیام‌ها" }, 500);

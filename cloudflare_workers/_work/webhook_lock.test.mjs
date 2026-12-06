@@ -79,12 +79,12 @@ test("W3 the emergency mode locks polling for 2 hours, the cron respects it, and
   const r = await pollNow("?emergency=1");
   assert.equal(r.body.emergency, true); assert.equal(r.body.mode, "poll");
   assert.ok(locked());
-  const until = Number(S.kv.get("bot_mode_lock_until"));
+  const until = Date.parse(S.kv.get("bot_mode_lock_until"));
   assert.ok(Math.abs(until - (Date.now() + 2 * 3600_000)) < 60_000, "expires in 2 h");
   assert.equal(S.hook, "");
   await cron();
   assert.equal(S.hook, "", "still polling while the lock is valid");
-  S.kv.set("bot_mode_lock_until", String(Date.now() - 1000)); // 2 hours later
+  S.kv.set("bot_mode_lock_until", new Date(Date.now() - 1000).toISOString()); // 2 hours later
   await cron();
   assert.equal(locked(), false); assert.equal(S.hook, "https://bot.caspier.test/"); assert.equal(S.kv.get("bot_mode"), "webhook");
 });
@@ -98,7 +98,7 @@ test("W4 «برگردوندن به حالت سریع» clears an active emergenc
 });
 
 test("W5 a lock with an expiry beyond 2 hours is not trusted (cleared)", async () => {
-  S.kv.set("bot_mode_lock", "poll"); S.kv.set("bot_mode_lock_until", String(Date.now() + 30 * 864e5)); S.hook = "";
+  S.kv.set("bot_mode_lock", "poll"); S.kv.set("bot_mode_lock_until", new Date(Date.now() + 30 * 864e5).toISOString()); S.hook = "";
   await cron();
   assert.equal(locked(), false); assert.equal(S.hook, "https://bot.caspier.test/");
 });

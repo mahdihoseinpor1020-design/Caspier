@@ -2367,7 +2367,7 @@ async function apiSettingsGet(env) {
     bot_last_error: kv.bot_last_error || null,
     cron_alive,
     bot_alive: kv.bot_mode === "webhook" || pollFresh,
-    poll_lock_until: kv.bot_mode_lock === "poll" && Number(kv.bot_mode_lock_until || 0) > Date.now() ? Number(kv.bot_mode_lock_until) : null,
+    poll_lock_until: kv.bot_mode_lock === "poll" && (Date.parse(kv.bot_mode_lock_until || "") || 0) > Date.now() ? kv.bot_mode_lock_until : null,
   });
 }
 
