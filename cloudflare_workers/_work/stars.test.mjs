@@ -18,6 +18,7 @@ const env = {
   PUBLIC_URL: "https://bot.caspier.test",
   PLATFORM_URL: "https://platform.caspier.test",
   REQUIRED_CHANNEL: "",
+  LEGAL_NOTICE: "0", // legal.test.mjs covers the one-time legal notice
 };
 const S = { members: new Map(), kv: new Map(), tg: [], rpc: [], payments: new Map(), premium: new Map(), dbDown: false, tgFail: {} };
 const member = (id, extra) => ({ telegram_user_id: id, status: "verified", first_name: "T", screening_stage: "admitted", app_access_granted: false, policy_version: "x", screening_invited: false, ...extra });
@@ -136,13 +137,13 @@ test("S7 /premium sends a Stars invoice only to access holders; /paysupport and 
   const n = S.tg.filter((c) => c.method === "sendInvoice").length;
   await hook(msg(WAITING, { text: "/premium" }));
   assert.equal(S.tg.filter((c) => c.method === "sendInvoice").length, n); assert.match(textsTo(WAITING).pop(), /فقط برای اعضایی/);
-  await hook(msg(STRANGER, { text: "/paysupport" })); assert.match(textsTo(STRANGER).pop(), /پشتیبانی پرداخت/); assert.match(textsTo(ADMIN).pop(), /درخواست پشتیبانی پرداخت/);
+  await hook(msg(STRANGER, { text: "/paysupport" })); assert.match(textsTo(STRANGER).pop(), /توسط تیم کاسپیر بررسی/); assert.match(textsTo(ADMIN).pop(), /درخواست بازپرداخت \/ مشکل پرداخت/); // owner only
   await hook(msg(STRANGER, { text: "/terms" })); assert.match(textsTo(STRANGER).pop(), /۳۰ روز پرمیوم/);
 });
 
-test("S8 /refund: admins only; calls refundStarPayment and takes the days back", async () => {
+test("S8 /refund: owner only (a student's /refund becomes a queued request); calls refundStarPayment and takes the days back", async () => {
   await hook(msg(HOLDER, { text: "/refund charge_B" }));
-  assert.equal(S.tg.filter((c) => c.method === "refundStarPayment").length, 0); assert.match(textsTo(HOLDER).pop(), /فقط برای مدیران/);
+  assert.equal(S.tg.filter((c) => c.method === "refundStarPayment").length, 0); assert.match(textsTo(HOLDER).pop(), /درخواستت ثبت شد/);
   await hook(msg(ADMIN, { text: "/refund charge_B" }));
   const r = S.tg.filter((c) => c.method === "refundStarPayment").pop();
   assert.deepEqual([r.user_id, r.telegram_payment_charge_id], [Number(HOLDER), "charge_B"]);

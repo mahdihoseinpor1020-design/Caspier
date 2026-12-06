@@ -101,7 +101,7 @@ jobs:
         # only the owner keeps access (admins get a Telegram message); a held session (maintenance.yml hold) is never ended by a deploy; it switches itself off after 30 minutes even if this run dies.
         # Skipped without failing when the live workers cannot be reached (e.g. the very first deploy of this feature).
         id: mt_on
-        if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
+        if: github.ref == 'refs/heads/main'   # manual runs deploy only from main
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           APP_SECRET: ${{ secrets.APP_SECRET }}
@@ -115,7 +115,7 @@ jobs:
         # wrangler rollback without an id would only undo the LAST version — and every "secret put" below makes a new one.
         # So the version that was live BEFORE this deploy is written down here and is what a failed smoke test returns to.
         id: prev
-        if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
+        if: github.ref == 'refs/heads/main'   # manual runs deploy only from main
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
@@ -138,7 +138,7 @@ jobs:
         id: deploy_app
         # *.pages.dev is filtered in Iran; *.workers.dev is not. The SAME build (dist/_worker.js + static assets) runs as the Worker
         # "caspier-app" (platform/caspier-server/wrangler.app.toml). Deployed BEFORE the bot, so the bot's links never point at nothing.
-        if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
+        if: github.ref == 'refs/heads/main'   # manual runs deploy only from main
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
@@ -203,7 +203,7 @@ jobs:
       - name: Deploy Bot & Admin Workers to Cloudflare
         id: deploy_bot
         # Only production branch (or a manual run) deploys; other branches just build + test.
-        if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
+        if: github.ref == 'refs/heads/main'   # manual runs deploy only from main
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
@@ -296,7 +296,7 @@ jobs:
         id: bind
         # The bot now exports GeminiEgress, so caspier-app can bind it (idempotent; secrets are kept). A failure only warns:
         # the platform then reaches Gemini through the bot's signed endpoint or directly.
-        if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
+        if: github.ref == 'refs/heads/main'   # manual runs deploy only from main
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
@@ -309,7 +309,7 @@ jobs:
       - name: Smoke tests against the live endpoints
         # read-only: bot /health (+ egress, Mini App), platform /api/health + gate page, admin panel — retried for propagation
         id: smoke
-        if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
+        if: github.ref == 'refs/heads/main'   # manual runs deploy only from main
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           ADMIN_URL: ${{ secrets.ADMIN_URL }}
@@ -362,7 +362,7 @@ jobs:
 
       - name: Deploy learning platform (Cloudflare Pages, free plan)
         # Same rule as the workers: only main (or a manual run) deploys. The platform never sets a Telegram webhook.
-        if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
+        if: github.ref == 'refs/heads/main'   # manual runs deploy only from main
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}

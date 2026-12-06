@@ -9,7 +9,7 @@
 'use strict';
 const fs = require('fs'), path = require('path');
 const ROOT = path.join(__dirname, '..', 'app');
-const FILES = ['v10.css', 'refined.css', 'v12.css', 'v13.css'];
+const FILES = ['v10.css', 'refined.css', 'v12.css', 'v13.css', 'profile.css', 'exams.css', 'tutor.css', 'ux17.css', 'unify18.css'];
 const json = process.argv.includes('--json'), strict = process.argv.includes('--strict');
 
 /* tokens whose curve overshoots (y outside 0..1) */

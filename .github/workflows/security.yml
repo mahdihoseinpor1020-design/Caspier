@@ -82,3 +82,5 @@ jobs:
           node platform/caspier-server/tools/brand-scan.mjs
       - name: RLS lock-down SQL (local throw-away PostgreSQL, applied twice)
         run: bash cloudflare_workers/_work/security_sql_check.sh
+      - name: RLS lock-down round 2 (RUN_THIS_SECURITY2_IN_SUPABASE.sql)
+        run: bash cloudflare_workers/_work/security2_sql_check.sh

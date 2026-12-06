@@ -140,8 +140,10 @@ test('E6 error details: Google status word + redacted reason; broadened region d
 test('E7 /api/health?ai=1 probes Gemini through the object and returns only diagnostics', async () => {
   google = (u) => (u.pathname.includes('gemini-flash-latest') ? Response.json({ error: { code: 404, status: 'NOT_FOUND', message: 'models/gemini-flash-latest is not found' } }, { status: 404 }) : okJson('pong'));
   const app = createApp({ fetch: directMock(), log: () => {} });
-  const env = { GEMINI_API_KEY: KEY, GEMINI_EGRESS: fakeNs({ GEMINI_API_KEY: BOT_KEY }) };
-  const res = await app.fetch(new Request('https://platform.test/api/health?ai=1'), env, { waitUntil() {} });
+  const env = { GEMINI_API_KEY: KEY, ENGINEER_TOKEN: 'e'.repeat(32), GEMINI_EGRESS: fakeNs({ GEMINI_API_KEY: BOT_KEY }) };
+  const pub = await (await app.fetch(new Request('https://platform.test/api/health?ai=1'), env, { waitUntil() {} })).json();
+  assert.equal(pub.ai, undefined, 'the paid probe needs the engineer header'); assert.equal(pub.config.upstreamEgress, undefined, 'no provider/egress details in public');
+  const res = await app.fetch(new Request('https://platform.test/api/health?ai=1', { headers: { 'x-caspier-engineer': 'e'.repeat(32) } }), env, { waitUntil() {} });
   const j = await res.json();
   assert.equal(j.config.upstreamEgress, 'durable_object');
   assert.equal(j.ai.ok, true); assert.equal(j.ai.via, 'egress'); assert.equal(j.ai.proxy_colo, 'LAX');

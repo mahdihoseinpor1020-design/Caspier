@@ -120,6 +120,15 @@
   "app/modules/tutor.js": [
    "CaspierTutor"
   ],
+  "app/modules/chat-sync.js": [
+   "ChatSync"
+  ],
+  "app/modules/tour.js": [
+   "CaspierTour"
+  ],
+  "app/modules/ux-minimal.js": [
+   "UxMore"
+  ],
   "app/modules/premium.js": [
    "CaspierPremium",
    "CaspierVoice",
