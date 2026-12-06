@@ -47,7 +47,9 @@
       { sel: '#ph-guide', text: 'هر وقت خواستی اینو بزن تا این راهنما دوباره نشون داده بشه.' }
     ]
   };
-  var BLOCKERS = '.onboarding-overlay.open, .modal-overlay.open, .ac-overlay, .cvl, .kdlg, #toolsScreen.open, .ks-sheet.open, .acc-sheet.open';
+  /* bump TOUR_V to show the guide again to everyone (existing accounts too): progress of an older version is ignored */
+  var TOUR_V = 1;
+  var BLOCKERS = '.sp-onb, .exh.open, .onboarding-overlay.open, .modal-overlay.open, .ac-overlay, .cvl, .kdlg, #toolsScreen.open, .ks-sheet.open, .acc-sheet.open';
 
   function fa(n) { return String(n).replace(/[0-9]/g, function (d) { return '۰۱۲۳۴۵۶۷۸۹'[+d]; }); }
   function still() {
@@ -64,15 +66,15 @@
   /* ------------------------------------------------------------------ progress (local + server) */
   var done = {}, serverKnown = false, serverAsked = false;
   function store() { return root.CaspierStore; }
-  function loadLocal() { try { var t = store() && store().load('tour'); if (t && Array.isArray(t.done)) t.done.forEach(function (s) { done[s] = 1; }); } catch (e) {} }
-  function saveLocal() { try { if (store()) { var k = store(); k.save('tour', { done: Object.keys(done), at: Date.now() }); } } catch (e) {} }
+  function loadLocal() { try { var t = store() && store().load('tour'); if (t && t.v === TOUR_V && Array.isArray(t.done)) t.done.forEach(function (s) { done[s] = 1; }); } catch (e) {} }
+  function saveLocal() { try { if (store()) { var k = store(); k.save('tour', { v: TOUR_V, done: Object.keys(done), at: Date.now() }); } } catch (e) {} }
   function account() { var a = root.CaspierAccount; return a && a.phase === 'user' && a.request ? a : null; }
   function online() { return !!root.CaspierAccount; }
   function askServer() {
     if (serverAsked) return; var a = account(); if (!a) return;
     serverAsked = true;
     a.request('GET', '/api/learn/ui', undefined, 6000).then(function (r) {
-      if (r.ok && r.body && r.body.ui && r.body.ui.tour && Array.isArray(r.body.ui.tour.done)) {
+      if (r.ok && r.body && r.body.ui && r.body.ui.tour && Array.isArray(r.body.ui.tour.done) && (r.body.ui.tour.v || 0) === TOUR_V) {
         r.body.ui.tour.done.forEach(function (s) { if (SECTIONS.indexOf(s) >= 0) done[s] = 1; });
         saveLocal();
       }
@@ -82,7 +84,7 @@
   }
   function markDone(sec) {
     if (done[sec]) return; done[sec] = 1; saveLocal();
-    var a = account(); if (a) a.request('POST', '/api/learn/ui', { tourDone: sec }, 8000);
+    var a = account(); if (a) a.request('POST', '/api/learn/ui', { tourDone: sec, tourV: TOUR_V }, 8000);
   }
 
   /* ------------------------------------------------------------------ overlay */
@@ -170,12 +172,15 @@
     var sec = current(); if (!sec || done[sec] || run) return;
     if (online() && !serverKnown) { askServer(); if (tries++ < 20) { waitT = setTimeout(attempt, 600); return; } serverKnown = true; }
     if (done[sec]) return;
-    if (doc.querySelector(BLOCKERS) || doc.hidden) { if (tries++ < 60) waitT = setTimeout(attempt, 1000); return; }
+    var prof = root.CaspierProfile && root.CaspierProfile.state ? root.CaspierProfile.state() : null;
+    if (prof && prof.waiting && tries++ < 25) { waitT = setTimeout(attempt, 600); return; }      // the grade/stream step decides first
+    if (doc.querySelector('.sp-onb')) { waitT = setTimeout(attempt, 1200); return; }               // onboarding open: wait as long as it takes
+    if (doc.querySelector(BLOCKERS) || doc.hidden) { if (tries++ < 120) waitT = setTimeout(attempt, 1000); return; }
     start(sec);
   }
   function replay() {
     done = {}; saveLocal();
-    var a = account(); if (a) a.request('POST', '/api/learn/ui', { tourReset: true }, 8000);
+    var a = account(); if (a) a.request('POST', '/api/learn/ui', { tourReset: true, tourV: TOUR_V }, 8000);
     if (run) finish(); done = {}; saveLocal();
     setTimeout(function () { var sec = current(); if (sec) start(sec); }, 250);
   }
@@ -190,10 +195,19 @@
     b.addEventListener('click', function () { if (typeof root.goto === 'function') root.goto('home'); replay(); });
     card.appendChild(b); host.appendChild(card);
   }
+  /* «راهنما» inside «بیشتر» on home (ux-minimal.js builds #mx-home); added once, re-checked when the view changes */
+  function addMoreEntry() {
+    var box = doc.getElementById('mx-home'); if (!box || doc.getElementById('mx-guide')) return;
+    var b = el('button', 'btn btn-ghost btn-block ctour-replay-btn', { type: 'button', id: 'mx-guide' });
+    b.textContent = 'راهنما';
+    b.addEventListener('click', function () { replay(); });
+    box.appendChild(b);
+  }
 
   function boot() {
-    loadLocal(); addReplayEntry();
-    try { new root.MutationObserver(function () { if (!run) consider(); else place(); }).observe(doc.body, { attributes: true, attributeFilter: ['data-view'] }); } catch (e) {}
+    loadLocal(); addReplayEntry(); addMoreEntry(); setTimeout(addMoreEntry, 1500);
+    doc.addEventListener('caspier:onboarding-closed', function () { if (!run) consider(); });
+    try { new root.MutationObserver(function () { addMoreEntry(); if (!run) consider(); else place(); }).observe(doc.body, { attributes: true, attributeFilter: ['data-view'] }); } catch (e) {}
     root.addEventListener('resize', place); root.addEventListener('scroll', place, true);
     try { if (root.CaspierAccount && root.CaspierAccount.onChange) root.CaspierAccount.onChange(function () { if (!run) consider(); }); } catch (e) {}
     consider();

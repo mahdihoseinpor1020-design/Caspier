@@ -23,7 +23,8 @@ function uiView(raw) {
     .map((d) => ({ fp: d.fp, t: d.t, at: uiNum(d.at), up: uiNum(d.up), src: uiSrc(d.src) }));
   const t = raw && typeof raw === 'object' && raw.tour && typeof raw.tour === 'object' && !Array.isArray(raw.tour) ? raw.tour : {};
   const done = (Array.isArray(t.done) ? t.done : []).filter((x, i, a) => UI_TOURS.has(x) && a.indexOf(x) === i);
-  return { gfx: { pick: UI_PICKS.has(g.pick) ? g.pick : 'auto', pickAt: uiNum(g.pickAt), dev }, tour: { done, at: uiNum(t.at) } };
+  const tv = Number.isInteger(t.v) && t.v > 0 && t.v < 100 ? t.v : 0;
+  return { gfx: { pick: UI_PICKS.has(g.pick) ? g.pick : 'auto', pickAt: uiNum(g.pickAt), dev }, tour: { done, at: uiNum(t.at), v: tv } };
 }
 /* body = { pick? } and/or { fp, t, up?, src? }; anything else is a 400. Returns the new ui object. */
 function uiMerge(raw, body, now) {
@@ -32,6 +33,7 @@ function uiMerge(raw, body, now) {
   if (!hasPick && !hasDev && !hasTour) throw new HttpError(400, 'validation');
   if (b.tourDone !== undefined && !UI_TOURS.has(b.tourDone)) throw new HttpError(400, 'validation');
   if (b.tourReset !== undefined && b.tourReset !== true) throw new HttpError(400, 'validation');
+  if (b.tourV !== undefined && !(Number.isInteger(b.tourV) && b.tourV > 0 && b.tourV < 100)) throw new HttpError(400, 'validation');
   if (hasPick && !UI_PICKS.has(b.pick)) throw new HttpError(400, 'validation');
   if (hasDev && (typeof b.fp !== 'string' || !UI_FP.test(b.fp) || !UI_TIERS.has(b.t))) throw new HttpError(400, 'validation');
   const v = uiView(raw), g = v.gfx;
@@ -40,7 +42,9 @@ function uiMerge(raw, body, now) {
     const up = Math.min(uiNum(b.up), now + UI_UP_MAX);
     g.dev = [{ fp: b.fp, t: b.t, at: now, up: up > now ? up : 0, src: uiSrc(b.src) }, ...g.dev.filter((d) => d.fp !== b.fp)].slice(0, UI_MAX_DEV);
   }
-  if (b.tourReset === true) v.tour = { done: [], at: now };
+  /* a newer guide version starts the account's progress over (so existing students see the new guide once) */
+  if (b.tourV !== undefined && v.tour.v !== b.tourV) v.tour = { done: [], at: now, v: b.tourV };
+  if (b.tourReset === true) v.tour = { done: [], at: now, v: b.tourV !== undefined ? b.tourV : v.tour.v };
   if (b.tourDone !== undefined && v.tour.done.indexOf(b.tourDone) < 0) { v.tour.done.push(b.tourDone); v.tour.at = now; }
   return v;
 }
