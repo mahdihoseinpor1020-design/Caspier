@@ -563,9 +563,8 @@ function createLearn({ fetchImpl, log, limit, aiCore, aiFail, cur = null }) {
       return { reply: learnInsightLine(S), actions: ['تمرین «' + weakest[0] + '»', 'برنامه‌ی من چیه؟', 'اشتباهات تکراری'], source: 'data' };
     }
     /* free text: Gemini is the brain, with the student's real progress summary */
-    const recent = await db.rpc('learn_recent_attempts', { user_id: s.user_id, limit: 20 }).catch(() => []);
     const msgs = [];
-    for (const m of (Array.isArray(body.history) ? body.history : []).slice(-6)) {
+    for (const m of (Array.isArray(body.history) ? body.history : []).slice(-12)) {
       if (!m || (m.role !== 'user' && m.role !== 'assistant') || typeof m.content !== 'string') continue;
       const t = deid(cleanText(m.content, m.role === 'user' ? 600 : 900)); if (t) msgs.push({ role: m.role, content: t });
     }
@@ -574,7 +573,11 @@ function createLearn({ fetchImpl, log, limit, aiCore, aiFail, cur = null }) {
     msgs.push({ role: 'user', content: msg });
     let out;
     /* textbook grounding: the official book pages (and licensed passages) that match the question, so the answer can cite «کتاب X، صفحه Y» */
-    const g = (await curOn(db)) ? await cur.grounding(db, msg).catch(() => null) : null;
+    /* the two reads the answer needs do not depend on each other: run them side by side instead of one after the other */
+    const [recent, g] = await Promise.all([
+      db.rpc('learn_recent_attempts', { user_id: s.user_id, limit: 20 }).catch(() => []),
+      (async () => ((await curOn(db)) ? cur.grounding(db, msg).catch(() => null) : null))().catch(() => null),
+    ]);
     try { out = await aiCore(env, db, { system: PERSONA.LLM_SYS + LEARN_COACH_SYS + (g && g.text ? g.text : ''), msgs, brief: learnBrief(S, recent), userId: s.user_id, ih, cacheable: false, premium: !!s.premium_active, noGuests: true }); }
     catch (e) {
       if (e instanceof HttpError && e.status === 429 && !e.extra.message) throw new HttpError(429, e.code, { ...e.extra, message: AI_MSG.rate_limited });

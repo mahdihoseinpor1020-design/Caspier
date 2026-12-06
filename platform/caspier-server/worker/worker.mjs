@@ -2586,9 +2586,8 @@ function createLearn({ fetchImpl, log, limit, aiCore, aiFail, cur = null }) {
       return { reply: learnInsightLine(S), actions: ['تمرین «' + weakest[0] + '»', 'برنامه‌ی من چیه؟', 'اشتباهات تکراری'], source: 'data' };
     }
     /* free text: Gemini is the brain, with the student's real progress summary */
-    const recent = await db.rpc('learn_recent_attempts', { user_id: s.user_id, limit: 20 }).catch(() => []);
     const msgs = [];
-    for (const m of (Array.isArray(body.history) ? body.history : []).slice(-6)) {
+    for (const m of (Array.isArray(body.history) ? body.history : []).slice(-12)) {
       if (!m || (m.role !== 'user' && m.role !== 'assistant') || typeof m.content !== 'string') continue;
       const t = deid(cleanText(m.content, m.role === 'user' ? 600 : 900)); if (t) msgs.push({ role: m.role, content: t });
     }
@@ -2597,7 +2596,11 @@ function createLearn({ fetchImpl, log, limit, aiCore, aiFail, cur = null }) {
     msgs.push({ role: 'user', content: msg });
     let out;
     /* textbook grounding: the official book pages (and licensed passages) that match the question, so the answer can cite «کتاب X، صفحه Y» */
-    const g = (await curOn(db)) ? await cur.grounding(db, msg).catch(() => null) : null;
+    /* the two reads the answer needs do not depend on each other: run them side by side instead of one after the other */
+    const [recent, g] = await Promise.all([
+      db.rpc('learn_recent_attempts', { user_id: s.user_id, limit: 20 }).catch(() => []),
+      (async () => ((await curOn(db)) ? cur.grounding(db, msg).catch(() => null) : null))().catch(() => null),
+    ]);
     try { out = await aiCore(env, db, { system: PERSONA.LLM_SYS + LEARN_COACH_SYS + (g && g.text ? g.text : ''), msgs, brief: learnBrief(S, recent), userId: s.user_id, ih, cacheable: false, premium: !!s.premium_active, noGuests: true }); }
     catch (e) {
       if (e instanceof HttpError && e.status === 429 && !e.extra.message) throw new HttpError(429, e.code, { ...e.extra, message: AI_MSG.rate_limited });
@@ -3760,15 +3763,21 @@ function createApp(deps = {}) {
     const pick = pickAi(env, aiProviders);
     if (!pick || pick.missing.length || !pick.p) throw new HttpError(503, 'ai_disabled', { message: AI_MSG.ai_disabled });
     const ih = await hmacHex(sec, 'ip|' + clientIp(request));
+    let sess = null;
     if (bridged(env)) {                                       /* access holders only: no session or no live access → no AI at all */
-      const s0 = await requireAuth(request, env, db, new URL(request.url), false);   /* the app's proxy call carries no CSRF header; Origin is already checked for every POST and the cookie is SameSite=Lax */
-      await requireApproved(env, db, s0);
+      sess = await requireAuth(request, env, db, new URL(request.url), false);   /* the app's proxy call carries no CSRF header; Origin is already checked for every POST and the cookie is SameSite=Lax */
+      await requireApproved(env, db, sess);
+    } else {
+      try { sess = await getSession(request, env, db); } catch (e) { sess = null; }
+      if (sess) await requireApproved(env, db, sess);
     }
-    await limit(db, 'ip:ai:' + ih, 600, 30);                              /* cheap burst guard, cache hits included */
+    /* cheap burst guard, cache hits included. Per ACCOUNT when signed in: students behind one carrier NAT / school Wi-Fi / VPN exit share an
+       IP, and a per-IP window made ten of them block each other. Guests are still counted per IP. */
+    if (sess) await limit(db, 'u:ai:' + sess.user_id, 600, 30); else await limit(db, 'ip:ai:' + ih, 600, 30);
 
     const raw = Array.isArray(body.messages) ? body.messages : [];
     const msgs = [];
-    for (const m of raw.slice(-8)) {
+    for (const m of raw.slice(-13)) {
       if (!m || (m.role !== 'user' && m.role !== 'assistant') || typeof m.content !== 'string') continue;   /* client "system" turns are dropped on purpose */
       const t = deid(cleanText(m.content, 1500));
       if (t) msgs.push({ role: m.role, content: t });
@@ -3777,8 +3786,6 @@ function createApp(deps = {}) {
     if (!msgs.length || msgs[msgs.length - 1].role !== 'user') throw new HttpError(400, 'bad_messages');
     const brief = typeof body.brief === 'string' ? deid(cleanText(body.brief, 900)) : '';
 
-    let sess = null; try { sess = await getSession(request, env, db); } catch (e) { sess = null; }
-    if (sess) await requireApproved(env, db, sess);
     const out = await aiCore(env, db, { system: PERSONA.LLM_SYS, msgs, brief, userId: sess ? sess.user_id : null, ih, cacheable: true, premium: !!(sess && sess.premium_active), noGuests: bridged(env) });
     return { ok: true, text: cleanText(out.text, 1800), provider: out.provider, cached: out.cached };
   }
@@ -3897,14 +3904,29 @@ function createApp(deps = {}) {
      live bot's decision (caspier_session_get), so a member without access gets a session that only ever sees the waiting gate. */
   async function tgWebAppBridged(request, env, db, v, ih) {
     const id = String(v.user.id);
+    /* The webview may still carry the cookie of ANOTHER Telegram account used on this phone. The signed initData says who is here now,
+       so the cookie is only kept when it belongs to that same account; any other session is ended here and never reused. */
+    const cur = await getSession(request, env, db).catch(() => null);
+    const dropCur = async () => { if (cur) await db.rpc('session_revoke', { user_id: cur.user_id, token_hash: cur.tokenHash }).catch(() => null); };
     const r = await db.rpc('caspier_platform_link', { tg_id: id, phone_hash: await hmacHex(secret(env), 'tg|' + id), phone_mask: 'TG ••' + id.slice(-4) });
-    if (!r || !r.ok) { await audit(db, 'tg_webapp_not_member', { ih }); return { ok: true, linked: false, bot: botUsername(env) }; }
-    if (r.status === 'suspended') throw new HttpError(403, 'not_approved', { status: 'suspended' });
+    if (!r || !r.ok) {
+      await audit(db, 'tg_webapp_not_member', { ih });
+      if (cur) { await dropCur(); return { ok: true, linked: false, bot: botUsername(env), switched: true, _cookie: cookieHeader('', 0) }; }
+      return { ok: true, linked: false, bot: botUsername(env) };
+    }
+    const same = !!cur && String(cur.user_id) === String(r.user_id);
+    if (r.status === 'suspended') { if (cur && !same) await dropCur(); throw new HttpError(403, 'not_approved', { status: 'suspended' }); }
+    const owner = await ownerTag(env, { user_id: r.user_id });
+    if (same) {                                                              /* same account, live session: nothing to create (one read instead of four writes) */
+      if (cur.status === 'approved') await db.rpc('caspier_premium_grant_trial', { tg_id: id }).catch(() => null);
+      return { ok: true, linked: true, csrf: cur.csrf, owner, switched: false, user: { phoneMask: cur.phone_mask, status: cur.status || 'pending', position: null } };
+    }
+    await dropCur();
     const s = await startSession(request, env, db, r.user_id, ih);
-    await audit(db, 'login_ok', { uid8: String(r.user_id).slice(0, 8), ih, meta: { via: 'miniapp', access: !!r.access } });
+    await audit(db, 'login_ok', { uid8: String(r.user_id).slice(0, 8), ih, meta: { via: 'miniapp', access: !!r.access, ...(cur ? { switched: true } : {}) } });
     const me = await db.rpc('caspier_session_get', { token_hash: await sha256Hex(s.token), idle_seconds: cfg(env).idle });
     if (me && me.status === 'approved') await db.rpc('caspier_premium_grant_trial', { tg_id: id }).catch(() => null);   /* once per user; idempotent */
-    return { ok: true, linked: true, csrf: s.csrf, user: { phoneMask: me && me.phone_mask, status: (me && me.status) || 'pending', position: null }, _cookie: s.cookie };
+    return { ok: true, linked: true, csrf: s.csrf, owner, switched: !!cur, user: { phoneMask: me && me.phone_mask, status: (me && me.status) || 'pending', position: null }, _cookie: s.cookie };
   }
   /* In "open" mode a waiting account can already use everything, so the app must not show it a waiting list (standalone only). */
   const effStatus = async (env, db, st) => (!bridged(env) && st === 'pending' && (await settings(env, db)).mode === 'open' ? 'approved' : st);
@@ -4096,10 +4118,10 @@ function createApp(deps = {}) {
          so the browser console stays free of red 401 lines. Everything else keeps the strict 401. */
       if (url.searchParams.get('soft') === '1') {
         const s0 = await getSession(request, env, db);
-        return json(200, s0 ? { ok: true, user: await userView(env, db, s0), csrf: s0.csrf } : { ok: true, user: null });
+        return json(200, s0 ? { ok: true, user: await userView(env, db, s0), csrf: s0.csrf, owner: await ownerTag(env, s0) } : { ok: true, user: null });
       }
       const s = await requireAuth(request, env, db, url, false);
-      return json(200, { ok: true, user: await userView(env, db, s), csrf: s.csrf });
+      return json(200, { ok: true, user: await userView(env, db, s), csrf: s.csrf, owner: await ownerTag(env, s) });
     }
     if (method === 'POST' && path === '/api/auth/logout') {
       const s = await requireAuth(request, env, db, url, true);

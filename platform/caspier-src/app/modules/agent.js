@@ -609,8 +609,8 @@
   function cleanMem(o){
     if(!o||typeof o!=='object'||!memoryAllowed())return null;
     var h=[],tot=0,i,it;
-    if(Array.isArray(o.history))for(i=Math.max(0,o.history.length-6);i<o.history.length;i++){it=o.history[i];
-      if(!it||(it.role!=='user'&&it.role!=='assistant'))continue;var c=scrubQ(it.content).slice(0,it.role==='assistant'?500:300);if(!c)continue;tot+=c.length;if(tot>2600)break;h.push({role:it.role,content:c});}
+    if(Array.isArray(o.history))for(i=Math.max(0,o.history.length-12);i<o.history.length;i++){it=o.history[i];
+      if(!it||(it.role!=='user'&&it.role!=='assistant'))continue;var c=scrubQ(it.content).slice(0,it.role==='assistant'?500:300);if(!c)continue;tot+=c.length;if(tot>5200)break;h.push({role:it.role,content:c});}
     while(h.length&&h[0].role!=='user')h.shift();
     var b=typeof o.brief==='string'?String(o.brief).replace(/[\w.+-]+@[\w-]+\.[\w.-]+/g,'[ایمیل]').replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g,'').slice(0,1100):'';
     return (h.length||b)?{history:h,brief:b}:null;}

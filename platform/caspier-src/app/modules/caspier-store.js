@@ -107,6 +107,8 @@
       });
       return o;
     },
+    /* which account the per-account records on this device belong to (a one-way 12-hex tag from the server, never an id) */
+    owner: function (d) { return typeof d === 'string' && /^[0-9a-f]{12}$/.test(d) ? d : null; },
     settings: function (d) {
       if (!plain(d)) return null; var o = {}, n = 0;
       Object.keys(d).forEach(function (k) { var v = d[k]; if (n < 60 && /^[A-Za-z][A-Za-z0-9]{0,31}$/.test(k) && (typeof v === 'boolean' || (typeof v === 'number' && isFinite(v)) || (typeof v === 'string' && v.length <= 24))) { o[k] = v; n++; } });
@@ -120,7 +122,24 @@
     return env ? conform(key, K.clean(env.data)) : null;       // never hand out raw parsed data; schema-checked
   }
 
+  var frozen = false;
+  /* Another account signed in on this device: everything that belonged to the previous account is removed and nothing more is written
+     until the page reloads (a module flushing its in-memory copy on the way out must not bring the old account's data back). */
+  var ACCOUNT_KEYS = ['learner-state', 'tasks', 'island-timer', 'profile', 'quick-notes', 'chat', 'memory', 'panel-meta',
+    'kv:coach_user_name', 'kv:coach_goal_minutes', 'kv:coach_onboarded'];
+  function switchOwner(tag) {
+    if (typeof tag !== 'string' || !/^[0-9a-f]{12}$/.test(tag)) return false;
+    var prev = load('owner');
+    if (prev === tag) return false;
+    if (!prev) { save('owner', tag); return false; }          // first time this device learns its account: nothing to remove
+    ACCOUNT_KEYS.forEach(function (k) { remove(k); });
+    known.owner = (readEnv('owner') || { rev: 0 }).rev; save('owner', tag);
+    frozen = true;
+    return true;
+  }
+
   function save(key, data) {
+    if (frozen) return { ok: false, frozen: true };
     if (!K.isAllowedKey(PREFIX + key)) return { ok: false, rejected: true };   // never persist unknown keys
     data = conform(key, K.clean(data));
     if (data === null) return { ok: false, invalid: true };     // wrong shape for this key: refuse, never persist
@@ -182,7 +201,7 @@
     get mode() { return mode; },          // 'local' | 'memory'
     get reason() { return reason; },      // why we fell back, if we did
     schema: SCHEMA,
-    load: load, save: save, remove: remove, kv: kv,
+    load: load, save: save, remove: remove, kv: kv, switchOwner: switchOwner,
     wipe: function () {
       if (backend) {
         var del = [];

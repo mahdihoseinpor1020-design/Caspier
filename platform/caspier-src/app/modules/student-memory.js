@@ -22,7 +22,7 @@
 (function (root) {
   'use strict';
   var KS = root.KSafe, DAY = 864e5;
-  var LIM = { threads: 30, msgs: 80, text: 1600, title: 56, ctxMsgs: 6, ctxChars: 2600, topics: 40, mood: 12 };
+  var LIM = { threads: 30, msgs: 80, text: 1600, title: 56, ctxMsgs: 12, ctxChars: 5200, topics: 40, mood: 12 };
   var MIN_LIVE = 6;
 
   var threads = [], cur = null, mem = blank(), saveT = 0, ready = false;
