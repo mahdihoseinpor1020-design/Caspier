@@ -138,8 +138,10 @@ async function handleRequest(request, env, ctx) {
   }
 
   const admin = await authenticateAdmin(request, env);
+  const mtBlocked = await admMtBlocked(env, admin);
 
   if (method === "GET" && (path === "/" || path === "/classic")) {
+    if (mtBlocked) return admMtPage();
     return new Response(path === "/" ? PRO_HTML : HTML, {
       status: 200,
       headers: {
@@ -158,6 +160,7 @@ async function handleRequest(request, env, ctx) {
   if (!admin) {
     return jsonErr("نشست مدیریتی فعال نیست؛ در ربات تلگرام دستور /panel را بفرستید.", 401);
   }
+  if (mtBlocked) return admMtJson(); // maintenance: only the owner uses the panel
 
   if (method === "POST") {
     if (request.headers.get("X-Caspier-Admin") !== "1") {
@@ -3138,6 +3141,7 @@ function admIpLimited(request, bucket, maxPerMin) {
 // ---- Maintenance mode (same casper_kv record the bot and the platform read; see _work/maintenance.js) ----
 const ADM_MT_KEY = "maintenance";
 const ADM_MT_MAX_MIN = 120;
+const ADM_MT_HOLD_MAX_MIN = 360; // a held session (integrator / manual pin) — see _work/maintenance.js mtPlan
 function admMtIds(raw) {
   const list = Array.isArray(raw) ? raw : String(raw || "").split(/[\s,;]+/);
   return list.map((x) => String(x).trim()).filter((x) => /^\d{3,20}$/.test(x));
@@ -3145,13 +3149,37 @@ function admMtIds(raw) {
 function admMtParse(raw) {
   try {
     const o = typeof raw === "string" ? JSON.parse(raw) : raw;
-    return o && typeof o === "object" ? { on: o.on === true, at: Number(o.at) || 0, until: Number(o.until) || 0, allow: admMtIds(o.allow), by: String(o.by || "") } : null;
+    return o && typeof o === "object" ? { on: o.on === true, at: Number(o.at) || 0, until: Number(o.until) || 0, allow: admMtIds(o.allow), by: String(o.by || ""), since: Number(o.since) || Number(o.at) || 0, hold: o.hold === true, owner: admMtIds([o.owner])[0] || "" } : null;
   } catch {
     return null;
   }
 }
 function admMtActive(rec, now = Date.now()) {
-  return !!(rec && rec.on && rec.until > now && rec.until - (rec.at || now) <= ADM_MT_MAX_MIN * 60000 + 60000);
+  const cap = rec && rec.hold ? ADM_MT_HOLD_MAX_MIN : ADM_MT_MAX_MIN;
+  return !!(rec && rec.on && rec.until > now && rec.until - (rec.at || now) <= cap * 60000 + 60000);
+}
+// While maintenance is on, only the owner (ADMIN_OWNER_ID, else the first of ADMIN_TELEGRAM_IDS) uses the panel; other admins and
+// support staff see the update notice like everyone else. Read once per isolate every few seconds; a database hiccup = open.
+let admMtCache = { at: 0, rec: null };
+const ADM_MT_TEXT = "کاسپیر داره به‌روز می‌شه 🛠 شرمنده بابت این وقفه، خیلی زود برمی‌گردیم!";
+async function admMtBlocked(env, admin, now = Date.now()) {
+  if (!admin) return false;
+  if (now - admMtCache.at > 5000) {
+    let rec = null;
+    try { rec = admMtParse(await kvGet(env, ADM_MT_KEY)); } catch { rec = null; }
+    admMtCache = { at: now, rec };
+  }
+  const rec = admMtCache.rec;
+  if (!admMtActive(rec, now)) return false;
+  const owner = proOwnerId(env) || rec.owner || "";
+  return !(owner && String(admin.id) === owner);
+}
+function admMtJson() {
+  return new Response(JSON.stringify({ ok: false, error: ADM_MT_TEXT, maintenance: true }), { status: 503, headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", "Retry-After": "30" } });
+}
+function admMtPage() {
+  const body = `<!doctype html><html lang="fa" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><title>کاسپیر</title><style>body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;font-family:system-ui,Tahoma,sans-serif;background:#0b1020;color:#f3f5ff;text-align:center;padding:24px}p{max-width:380px;line-height:1.9;font-size:17px}</style></head><body><p>${ADM_MT_TEXT}</p></body></html>`;
+  return new Response(body, { status: 200, headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store", "Retry-After": "30", "X-Caspier-Maintenance": "1", "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'" } });
 }
 async function apiMaintenanceGet(env) {
   const rec = admMtParse(await kvGet(env, ADM_MT_KEY).catch(() => null));
@@ -3162,12 +3190,19 @@ async function apiMaintenanceSet(request, env, admin) {
   const parsed = await readJsonBounded(request, 2048);
   if (!parsed.ok) return jsonErr(parsed.error, parsed.status);
   const on = parsed.data?.on === true;
-  const min = Math.min(ADM_MT_MAX_MIN, Math.max(1, Math.round(Number(parsed.data?.minutes) || 30)));
   const prev = admMtParse(await kvGet(env, ADM_MT_KEY).catch(() => null));
-  const allow = [...new Set([...allowedAdminIds(env).filter((x) => /^\d{3,20}$/.test(x)), ...admMtIds(env.MAINTENANCE_ALLOW_IDS), ...(prev ? prev.allow : [])])].slice(0, 50);
   const now = Date.now();
-  const rec = on ? { on: true, at: now, until: now + min * 60000, msg: "", by: `tg:${admin.id}`, allow } : { on: false, at: now, until: 0, msg: "", by: `tg:${admin.id}`, allow };
+  const prevHeld = !!(prev && prev.hold && admMtActive(prev, now));
+  const min = Math.min(prevHeld ? ADM_MT_HOLD_MAX_MIN : ADM_MT_MAX_MIN, Math.max(1, Math.round(Number(parsed.data?.minutes) || 30)));
+  const owner = proOwnerId(env) || (prev && prev.owner) || "";
+  const allow = owner ? [owner] : [];
+  const since = on && admMtActive(prev, now) ? prev.since || prev.at : now;
+  // "on" inside a held session keeps the pin and never shortens it; "off" from the panel ends it
+  const rec = on
+    ? { on: true, at: prevHeld ? prev.at : now, since, until: prevHeld ? Math.max(prev.until, now + min * 60000) : now + min * 60000, msg: "", by: `tg:${admin.id}`, hold: prevHeld, owner, allow }
+    : { on: false, at: now, until: 0, msg: "", by: `tg:${admin.id}`, hold: false, owner, allow };
   await kvSet(env, ADM_MT_KEY, JSON.stringify(rec));
+  admMtCache = { at: 0, rec: null };
   return J({ ok: true, on, until: on ? new Date(rec.until).toISOString() : null });
 }
 

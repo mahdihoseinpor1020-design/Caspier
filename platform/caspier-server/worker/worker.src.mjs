@@ -782,16 +782,16 @@ function createApp(deps = {}) {
     }
     if (!ok) throw new HttpError(404, 'not_found');
     let b; try { b = JSON.parse(raw || '{}'); } catch (e) { throw new HttpError(400, 'bad_json'); }
-    const rec = await mtpSet(env, fetchImpl, { on: b.on === true, minutes: b.minutes, msg: b.msg, by: String(b.by || 'ops') }, nowMs()).catch(() => null);
+    const rec = await mtpSet(env, fetchImpl, { on: b.on === true, minutes: b.minutes, msg: b.msg, by: String(b.by || 'ops'), hold: b.hold === true }, nowMs()).catch(() => null);
     if (!rec) throw new HttpError(503, 'db_unreachable');
-    mtpSeen.clear();
-    return json(200, { ok: true, on: rec.on, until: rec.on ? new Date(rec.until).toISOString() : null, allow_count: rec.allow.length });
+    if (!rec.kept) mtpSeen.clear();
+    return json(200, { ok: true, on: rec.on, hold: !!rec.hold, kept: !!rec.kept, until: rec.on ? new Date(rec.until).toISOString() : null, allow_count: rec.allow.length });
   }
   async function maintGate(request, env, path, method) {
     if (path === '/api/maintenance' && (method === 'GET' || method === 'HEAD')) {
       const st = await mtpState(env, fetchImpl, nowMs());
       const allowed = st.on && dbConfigured(env) ? mtpAllowed(env, st, await mtpCaller(request, env)) : false;
-      return json(200, { ok: true, on: st.on, until: st.on && st.rec ? new Date(st.rec.until).toISOString() : null, retryAfter: st.on ? MTP_RETRY : 0, ...(allowed ? { allowed: true } : {}) });
+      return json(200, { ok: true, on: st.on, hold: !!(st.on && st.rec && st.rec.hold), until: st.on && st.rec ? new Date(st.rec.until).toISOString() : null, retryAfter: st.on ? MTP_RETRY : 0, ...(allowed ? { allowed: true } : {}) });
     }
     if (path === '/api/ops/maintenance') return maintOps(request, env, method);
     const isDoc = path === '/' && (method === 'GET' || method === 'HEAD');

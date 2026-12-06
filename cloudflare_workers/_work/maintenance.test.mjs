@@ -101,12 +101,12 @@ test("M1 off by default: nothing is blocked and no notice is sent", async () => 
   const r = await get("/api/maintenance"); assert.equal((await r.json()).on, false);
 });
 
-test("M2 /maintenance_on is admins only; an admin turns it on (30 min default, admins stored as the allowlist)", async () => {
+test("M2 /maintenance_on is admins only; an admin turns it on (30 min default, only the owner stored as the allowlist)", async () => {
   await hook(msg(STRANGER, { text: "/maintenance_on" }));
   assert.ok(!S.kv.has("maintenance"), "a stranger cannot switch it on");
   await hook(msg(ADMIN, { text: "/maintenance_on" }));
   const rec = JSON.parse(S.kv.get("maintenance"));
-  assert.equal(rec.on, true); assert.deepEqual(rec.allow.sort(), [ADMIN, EXTRA].sort());
+  assert.equal(rec.on, true); assert.deepEqual(rec.allow, [ADMIN]); assert.equal(rec.owner, ADMIN);
   assert.ok(Math.abs(rec.until - rec.at - 30 * 60000) < 1000);
   assert.match(textsTo(ADMIN).pop(), /حالت به‌روزرسانی روشن شد/);
 });
@@ -141,21 +141,36 @@ test("M5 payments: pre_checkout declined politely for blocked users; successful_
   assert.ok(S.payments.has("charge_M"), "the paid update was recorded during maintenance");
 });
 
-test("M6 the allowlist passes straight through (admin from env, MAINTENANCE_ALLOW_IDS, and the stored allow list)", async () => {
-  for (const who of [ADMIN, EXTRA]) {
-    const before = textsTo(who).length;
-    await hook(msg(who, { text: "/start" }));
-    const got = textsTo(who).slice(before);
-    assert.ok(got.length >= 1, who); assert.ok(!got.some((t) => NOTICE.test(t)), who);
-  }
-  // an admin pre_checkout goes through the normal checks (not the maintenance decline)
+test("M6 only the owner passes: MAINTENANCE_ALLOW_IDS, a hand-added allow entry, other admins and access holders all get the notice", async () => {
+  const before = textsTo(ADMIN).length;
+  await hook(msg(ADMIN, { text: "/start" }));
+  const got = textsTo(ADMIN).slice(before);
+  assert.ok(got.length >= 1); assert.ok(!got.some((t) => NOTICE.test(t)));
+  // the owner's pre_checkout goes through the normal checks (not the maintenance decline)
   await hook({ pre_checkout_query: { id: "pq2", from: { id: Number(ADMIN) }, currency: "XTR", total_amount: 50, invoice_payload: `cpm1:${ADMIN}:30:50:abcDEF123` } });
   const a = S.tg.filter((c) => c.method === "answerPreCheckoutQuery").pop();
   assert.equal(a.pre_checkout_query_id, "pq2"); assert.ok(!/چیزی ازت کم نشد/.test(a.error_message || ""));
-  // the stored allow list alone is enough (the platform relies on it when its own env has no admin ids)
-  const rec = JSON.parse(S.kv.get("maintenance")); rec.allow.push(HOLDER); S.kv.set("maintenance", JSON.stringify(rec)); later(6000);
-  const b = textsTo(HOLDER).length; await hook(msg(HOLDER, { text: "/start" }));
-  assert.ok(!textsTo(HOLDER).slice(b).some((t) => NOTICE.test(t)));
+  // an id in MAINTENANCE_ALLOW_IDS and one hand-added to the stored list are NOT exempt any more
+  const rec = JSON.parse(S.kv.get("maintenance")); rec.allow.push("500011"); S.kv.set("maintenance", JSON.stringify(rec)); later(6000);
+  for (const who of [EXTRA, "500011"]) {
+   
+    const b = textsTo(who).length; await hook(msg(who, { text: "/start" }));
+    assert.ok(textsTo(who).slice(b).some((t) => NOTICE.test(t)), who);
+  }
+  // a second admin (not the owner) is stopped too; ADMIN_OWNER_ID wins over the first id of the list
+  const keep = { ids: env.ADMIN_TELEGRAM_IDS, own: env.ADMIN_OWNER_ID };
+  try {
+    env.ADMIN_TELEGRAM_IDS = `${ADMIN},500012`;
+    let b = textsTo("500012").length; await hook(msg("500012", { text: "/start" }));
+    assert.ok(textsTo("500012").slice(b).some((t) => NOTICE.test(t)), "second admin sees the notice");
+    env.ADMIN_OWNER_ID = "500012";
+    b = textsTo("500012").length; await hook(msg("500012", { text: "/start" }));
+    assert.ok(!textsTo("500012").slice(b).some((t) => NOTICE.test(t)), "ADMIN_OWNER_ID passes");
+    b = textsTo(ADMIN).length; await hook(msg(ADMIN, { text: "/start" }));
+    assert.ok(textsTo(ADMIN).slice(b).some((t) => NOTICE.test(t)), "the first listed admin is no longer the owner");
+  } finally {
+    env.ADMIN_TELEGRAM_IDS = keep.ids; if (keep.own === undefined) delete env.ADMIN_OWNER_ID; else env.ADMIN_OWNER_ID = keep.own;
+  }
 });
 
 test("M7 Mini App: blocked users get the RTL maintenance page (200) and API 503 + Retry-After; /health stays open", async () => {
@@ -327,4 +342,58 @@ test("M16 back-to-back deploys: 'on' while on extends the expiry, keeps the star
     env.ADMIN_TELEGRAM_IDS = ADMIN;
     S.kv.set("maintenance", JSON.stringify({ on: false, at: Date.now(), until: 0, allow: [] }));
   }
+});
+
+test("M17 hold: a held session survives deploys (their 'off' is ignored, their 'on' never shortens it), lasts past 2 h, and only a real 'off' ends it", async () => {
+  S.kv.delete("maintenance"); later(6000);
+  let r = await ops({ on: true, minutes: 300, by: "integrator", hold: true });
+  assert.equal(r.status, 200);
+  let rec = JSON.parse(S.kv.get("maintenance"));
+  assert.equal(rec.on, true); assert.equal(rec.hold, true); assert.ok(Math.abs(rec.until - Date.now() - 300 * 60000) < 2000, "up to 6 h when held");
+  const until0 = rec.until;
+  // a deploy switches it "on" for 30 min → the held expiry is kept
+  assert.equal((await ops({ on: true, minutes: 30, by: "deploy" })).status, 200);
+  rec = JSON.parse(S.kv.get("maintenance")); assert.equal(rec.hold, true); assert.equal(rec.until, until0);
+  // the deploy's "off" (success or always) is ignored
+  r = await ops({ on: false, by: "deploy" }); assert.equal(r.status, 200);
+  rec = JSON.parse(S.kv.get("maintenance")); assert.equal(rec.on, true); assert.equal(rec.hold, true);
+  // still on after 2.5 h (the plain cap is 2 h)
+  later(150 * 60000);
+  const b = textsTo(STRANGER).length; await hook(msg(STRANGER, { text: "/start" }));
+  assert.ok(textsTo(STRANGER).slice(b).some((t) => NOTICE.test(t)), "held session still on after 2.5 h");
+  // a held session can never be stretched beyond 6 h
+  rec = JSON.parse(S.kv.get("maintenance")); rec.until = rec.at + 7 * 3600e3; S.kv.set("maintenance", JSON.stringify(rec)); later(6000);
+  const st = await (await get("/api/maintenance")).json(); assert.equal(st.on, false, "a held record longer than 6 h is not honoured");
+  // re-pin, then a real "off" (GitHub switch) ends it
+  await ops({ on: true, minutes: 60, by: "integrator", hold: true });
+  r = await ops({ on: false, by: "github" }); assert.equal(r.status, 200);
+  rec = JSON.parse(S.kv.get("maintenance")); assert.equal(rec.on, false); assert.equal(rec.hold, false);
+  // without hold, a deploy's "off" still switches it off as before
+  await ops({ on: true, minutes: 20, by: "deploy" }); await ops({ on: false, by: "deploy" });
+  assert.equal(JSON.parse(S.kv.get("maintenance")).on, false);
+});
+
+test("M18 admin panel during maintenance: only the owner gets in; other admins / support get the update notice (API 503 + page)", async () => {
+  const admin = (await import(pathToFileURL(path.join(__dirname, "..", "3_admin_worker", "admin.js")).href)).default;
+  const SECRET = "s".repeat(40), SECOND = "500012";
+  const aenv = { SUPABASE_URL: "https://mock.supabase.co", SUPABASE_SECRET_KEY: "sb_secret_mock", ADMIN_SESSION_SECRET: SECRET, ADMIN_TELEGRAM_IDS: `${ADMIN},${SECOND}`, TELEGRAM_BOT_TOKEN: env.TELEGRAM_BOT_TOKEN };
+  const b64u = (b) => Buffer.from(b).toString("base64").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  const tok = (u) => { const body = b64u(JSON.stringify({ k: "admin_sess", u, e: Math.floor(Date.now() / 1000) + 3600 })); return body + "." + b64u(crypto.createHmac("sha256", SECRET).update(body).digest()); };
+  const call = (u, p = "/api/maintenance", method = "GET", body) => admin.fetch(new Request("https://admin.caspier.test" + p, { method, headers: { Authorization: "Bearer " + tok(u), "X-Caspier-Admin": "1", "content-type": "application/json" }, body: body ? JSON.stringify(body) : undefined }), aenv, { waitUntil() {} });
+  S.kv.delete("maintenance"); later(6000);
+  assert.equal((await call(SECOND)).status, 200, "off: every admin works");
+  await ops({ on: true, minutes: 240, by: "integrator", hold: true }); later(6000);
+  const blocked = await call(SECOND);
+  assert.equal(blocked.status, 503); assert.equal((await blocked.json()).maintenance, true);
+  const page = await call(SECOND, "/");
+  assert.equal(page.headers.get("x-caspier-maintenance"), "1"); assert.match(await page.text(), /کاسپیر داره به‌روز می‌شه/);
+  const own = await call(ADMIN); assert.equal(own.status, 200); assert.equal((await own.json()).on, true, "the owner sees the panel; a held 4 h session counts as on");
+  // the owner's panel "on" keeps the hold and never shortens it
+  const u0 = JSON.parse(S.kv.get("maintenance")).until;
+  await call(ADMIN, "/api/maintenance", "POST", { on: true, minutes: 30 });
+  let rec = JSON.parse(S.kv.get("maintenance")); assert.equal(rec.hold, true); assert.equal(rec.until, u0); assert.deepEqual(rec.allow, [ADMIN]);
+  // the owner switches it off → everyone back
+  await call(ADMIN, "/api/maintenance", "POST", { on: false }); later(6000);
+  rec = JSON.parse(S.kv.get("maintenance")); assert.equal(rec.on, false); assert.equal(rec.hold, false);
+  assert.equal((await call(SECOND)).status, 200);
 });
