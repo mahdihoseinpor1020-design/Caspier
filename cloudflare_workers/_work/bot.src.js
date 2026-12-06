@@ -391,14 +391,23 @@ let webhookOkUntil = 0;
 const BOT_ALLOWED_UPDATES = ["message", "callback_query", "pre_checkout_query", "inline_query", "chat_join_request", "message_reaction", "message_reaction_count"]; // reactions: reactions.js
 const TG_SECRET_RE = /^[A-Za-z0-9_-]{1,256}$/;
 
+// «حالت اضطراری بدون وب‌هوک» (admin panel) keeps the bot on polling — slow: the 1-minute cron is the only reader.
+// It always expires: a lock older than its expiry, or one with no expiry recorded (older panels), is cleared here and
+// the next ensureWebhook puts the fast webhook back.
+const BOT_POLL_LOCK_MS = 2 * 60 * 60_000;
 async function webhookLocked(env) {
   if (String(env.BOT_MODE || "").toLowerCase() === "poll") return true;
-  // A KV poll lock only holds while it has an unexpired bot_mode_lock_until (emergency mode, max 2h).
-  // A lock with no expiry (old admin "sync now" button) is ignored so the bot returns to the fast webhook.
   const kv = await kvGetMany(env, ["bot_mode_lock", "bot_mode_lock_until"]).catch(() => ({}));
   if (kv.bot_mode_lock !== "poll") return false;
   const until = Date.parse(kv.bot_mode_lock_until || "") || 0;
-  return until > Date.now();
+  const now = Date.now();
+  if (until > now && until <= now + BOT_POLL_LOCK_MS) return true;
+  await kvSetMany(env, { bot_mode_lock: "", bot_mode_lock_until: "" }).catch(() => {});
+  webhookOkUntil = 0;
+  return false;
+}
+async function setPollLock(env) {
+  await kvSetMany(env, { bot_mode: "poll", bot_mode_lock: "poll", bot_mode_lock_until: new Date(Date.now() + BOT_POLL_LOCK_MS).toISOString() });
 }
 
 // Telegram only sends these when they are listed explicitly (an empty allowed_updates = every type EXCEPT these)
@@ -423,6 +432,13 @@ async function ensureWebhook(env, force = false) {
   const updOk = webhookUpdatesOk(curUpd); // empty = Telegram's default set (has pre_checkout_query, NOT the opt-in reaction updates)
   if (cur.url === desired && Number(cur.max_connections || 40) >= 80 && updOk) {
     webhookOkUntil = Date.now() + 5 * 60_000;
+    if (modeCacheVal !== "webhook") {
+      // the webhook is right but the recorded mode may still say poll (e.g. after a one-off sync): /health reads it
+      const km = await kvGetMany(env, ["bot_mode"]).catch(() => ({}));
+      if (km.bot_mode !== "webhook") await kvSetMany(env, { bot_mode: "webhook" }).catch(() => {});
+      modeCacheVal = "webhook";
+      modeCacheAt = Date.now();
+    }
     return { ok: true, pending: cur.pending_update_count || 0 };
   }
   const set = await tgRaw(
@@ -1613,16 +1629,28 @@ async function handlePollNow(request, env, ctx, url) {
       return J({ ok: true, queued: true }, 202);
     }
 
-    await tgRaw(env, "deleteWebhook", { drop_pending_updates: false });
-    await kvSetMany(env, { bot_mode: "poll", bot_mode_lock: "poll" });
+    // ?mode=webhook — «برگردوندن به حالت سریع»: clear any poll lock and register the webhook now
+    if (url?.searchParams?.get("mode") === "webhook") {
+      await kvSetMany(env, { bot_mode_lock: "", bot_mode_lock_until: "" });
+      webhookOkUntil = 0;
+      const wh = await ensureWebhook(env, true);
+      return J({ ok: !!wh.ok, mode: wh.ok ? "webhook" : "poll", webhook: wh }, wh.ok ? 200 : 502);
+    }
+    // ?emergency=1 — «حالت اضطراری بدون وب‌هوک»: polling only, slow, expires by itself after 2 hours
+    const emergency = url?.searchParams?.get("emergency") === "1";
+    const locked = emergency || (await webhookLocked(env));
+    await tgRaw(env, "deleteWebhook", { drop_pending_updates: false }); // getUpdates only works without a webhook
     webhookOkUntil = 0;
+    if (emergency) await setPollLock(env);
     modeCacheVal = "poll";
     modeCacheAt = Date.now();
     const [res, ob] = await Promise.all([
       pollLoop(env, { budgetMs: 8000, maxLoops: 3, timeoutSec: 0, forcePoll: true }, ctx),
       drainOutbox(env, 25, 3),
     ]);
-    return J({ ok: true, ...res, outbox_attempted: ob.attempted, outbox_sent: ob.sent });
+    // a one-off sync: put the fast webhook straight back (no lock is ever set here)
+    const wh = locked ? { ok: false, reason: "locked_poll" } : await ensureWebhook(env, true).catch((e) => ({ ok: false, reason: e?.message || "wh_error" }));
+    return J({ ok: true, ...res, outbox_attempted: ob.attempted, outbox_sent: ob.sent, mode: wh.ok ? "webhook" : "poll", emergency, ...(emergency ? { lock_until: new Date(Date.now() + BOT_POLL_LOCK_MS).toISOString() } : {}) });
   } catch (e) {
     console.error("poll-now error:", e?.message || "unknown");
     return J({ error: e?.message || "خطا در بررسی صف پیام‌ها" }, 500);
