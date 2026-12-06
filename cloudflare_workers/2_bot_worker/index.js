@@ -10172,6 +10172,7 @@ const MT_ALLOW_KEY = "maintenance_allow_ids";
 const MT_SEEN_KEY = "maintenance_seen"; // the last state the admins were told about ("on:<at>" / "off:<at>" / "off:exp:<at>")
 const MT_DEFAULT_MIN = 30;
 const MT_MAX_MIN = 120;
+const MT_HOLD_MAX_MIN = 360; // a held session (integrator / manual pin) may last up to 6 h; deploys never switch it off
 const MT_CACHE_MS = 5000;
 const MT_STALE_MS = 60000;
 const MT_NOTICE_MS = 600000;
@@ -10205,13 +10206,16 @@ function mtParse(raw) {
     since: Number(o.since) || Number(o.at) || 0,
     msg: typeof o.msg === "string" ? o.msg.slice(0, 300) : "",
     by: typeof o.by === "string" ? o.by.slice(0, 40) : "",
+    hold: o.hold === true,
+    owner: mtIds([o.owner])[0] || "",
     allow: mtIds(o.allow),
   };
 }
 
 // on only while switched on, not yet expired, and never longer than the hard cap (guards against a hand-edited record too)
 function mtActive(rec, now = Date.now()) {
-  return !!(rec && rec.on && rec.until > now && rec.until - (rec.at || now) <= MT_MAX_MIN * 60000 + 60000);
+  const cap = rec && rec.hold ? MT_HOLD_MAX_MIN : MT_MAX_MIN;
+  return !!(rec && rec.on && rec.until > now && rec.until - (rec.at || now) <= cap * 60000 + 60000);
 }
 
 async function mtState(env, force = false, now = Date.now()) {
@@ -10235,26 +10239,50 @@ function mtAdminIds(env) {
   return [...new Set([...mtIds(env.ADMIN_TELEGRAM_IDS), ...mtIds(env.ADMIN_TG_IDS)])];
 }
 
+// The owner: ADMIN_OWNER_ID, else the first id of ADMIN_TELEGRAM_IDS (then ADMIN_TG_IDS). The ONLY account that passes the gate.
+function mtOwnerId(env) {
+  const o = mtIds([env.ADMIN_OWNER_ID])[0];
+  return o || mtIds(env.ADMIN_TELEGRAM_IDS)[0] || mtIds(env.ADMIN_TG_IDS)[0] || "";
+}
+
 // the owner controls: ADMIN_TELEGRAM_IDS (the bot's admin list, also what /panel uses) or ADMIN_TG_IDS
 function mtIsAdmin(env, uid) {
   return mtAdminIds(env).includes(String(uid || ""));
 }
 
+// While maintenance is on EVERYONE sees the update notice — users, access holders, other admins and support staff — except the owner.
 function mtAllowed(env, st, uid) {
   const id = String(uid || "");
   if (!/^\d{3,20}$/.test(id)) return false;
-  return mtAdminIds(env).includes(id) || mtIds(env.MAINTENANCE_ALLOW_IDS).includes(id) || (st?.allow || []).includes(id);
+  const owner = mtOwnerId(env) || st?.rec?.owner || "";
+  return !!owner && id === owner;
 }
 
-async function mtSet(env, { on, minutes, msg, by } = {}, now = Date.now()) {
-  const prev = mtParse(await kvGet(env, MT_KEY).catch(() => null));
-  const min = Math.min(MT_MAX_MIN, Math.max(1, Math.round(Number(minutes) || MT_DEFAULT_MIN)));
-  const allow = [...new Set([...mtAdminIds(env), ...mtIds(env.MAINTENANCE_ALLOW_IDS), ...(prev ? prev.allow : [])])].slice(0, 50);
+// hold = a manual pin (the integrator / the owner): deploys never switch it off and their "on" never shortens it; up to 6 h.
+// Only an explicit "off" from someone other than a deploy (GitHub switch, the owner's buttons, the admin panel) ends it.
+function mtPlan(prev, { on, minutes, msg, by, hold } = {}, owner = "", now = Date.now()) {
+  const who = String(by || "").slice(0, 40);
+  const prevHeld = !!(prev && prev.hold && mtActive(prev, now));
+  if (!on && prevHeld && who === "deploy") return { rec: prev, kept: true };
+  const held = !!on && (hold === true || prevHeld);
+  const min = Math.min(held ? MT_HOLD_MAX_MIN : MT_MAX_MIN, Math.max(1, Math.round(Number(minutes) || MT_DEFAULT_MIN)));
+  const own = owner || (prev && prev.owner) || "";
+  const allow = own ? [own] : [];
   // switching on while it is already on EXTENDS it (back-to-back deploys): "since" keeps the original start, so admins are told once
   const since = on && mtActive(prev, now) ? prev.since || prev.at : now;
+  let until = now + min * 60000;
+  if (on && prevHeld && hold !== true) until = Math.max(until, prev.until); // a deploy's "on" inside a held session never shortens it
+  const at = on && prevHeld && hold !== true ? prev.at : now;
   const rec = on
-    ? { on: true, at: now, since, until: now + min * 60000, msg: typeof msg === "string" ? msg.slice(0, 300) : "", by: String(by || "").slice(0, 40), allow }
-    : { on: false, at: now, until: 0, msg: "", by: String(by || "").slice(0, 40), allow };
+    ? { on: true, at, since, until, msg: typeof msg === "string" ? msg.slice(0, 300) : "", by: held && prevHeld && hold !== true ? prev.by : who, hold: held, owner: own, allow }
+    : { on: false, at: now, until: 0, msg: "", by: who, hold: false, owner: own, allow };
+  return { rec, kept: false };
+}
+
+async function mtSet(env, { on, minutes, msg, by, hold } = {}, now = Date.now()) {
+  const prev = mtParse(await kvGet(env, MT_KEY).catch(() => null));
+  const { rec, kept } = mtPlan(prev, { on, minutes, msg, by, hold }, mtOwnerId(env), now);
+  if (kept) return { ...rec, kept: true };
   await kvSet(env, MT_KEY, JSON.stringify(rec));
   mtCache = { at: 0, okAt: 0, v: null };
   return rec;
@@ -10310,7 +10338,7 @@ function mtKeyboard() {
 }
 function mtStatusText(st, now = Date.now()) {
   return st.on
-    ? `🛠 حالت به‌روزرسانی روشنه؛ حدود ${fa(mtMinutesLeft(st, now))} دقیقهٔ دیگه خودش خاموش می‌شه.\n👤 الان فقط مدیرها کاسپیر رو می‌بینن؛ بقیه پیام «داریم به‌روز می‌کنیم» می‌گیرن.\n\nبرای خاموش کردن، دکمهٔ «✅ خاموش» رو بزن.`
+    ? `🛠 حالت به‌روزرسانی روشنه؛ حدود ${fa(mtMinutesLeft(st, now))} دقیقهٔ دیگه خودش خاموش می‌شه.\n👤 الان فقط مالک کاسپیر رو می‌بینه؛ بقیه پیام «داریم به‌روز می‌کنیم» می‌گیرن.\n\nبرای خاموش کردن، دکمهٔ «✅ خاموش» رو بزن.`
     : `✅ حالت به‌روزرسانی خاموشه؛ کاسپیر برای همه بازه.\n\nدکمهٔ «🛠 روشن» اون رو ${fa(MT_DEFAULT_MIN)} دقیقه روشن می‌کنه (با /maintenance_on و یه عدد، زمان دلخواه هم می‌شه؛ حداکثر ${fa(MT_MAX_MIN)} دقیقه).`;
 }
 function mtSig(rec, now = Date.now()) {
@@ -10346,7 +10374,7 @@ async function mtAnnounce(env, { skip = "", now = Date.now() } = {}) {
   let text;
   if (sig.startsWith("on:")) {
     const mins = Math.max(1, Math.round((rec.until - now) / 60000));
-    text = `🛠 حالت به‌روزرسانی کاسپیر${mtSource(rec.by)} روشن شد.\n⏳ حدود ${fa(mins)} دقیقهٔ دیگه خودش خاموش می‌شه.\n👤 الان فقط مدیرها کاسپیر رو می‌بینن؛ بقیه پیام «داریم به‌روز می‌کنیم» می‌گیرن.`;
+    text = `🛠 حالت به‌روزرسانی کاسپیر${mtSource(rec.by)} روشن شد.\n⏳ حدود ${fa(mins)} دقیقهٔ دیگه خودش خاموش می‌شه.\n👤 الان فقط مالک کاسپیر رو می‌بینه؛ بقیه پیام «داریم به‌روز می‌کنیم» می‌گیرن.`;
   } else if (last.startsWith("on:")) {
     text = sig.startsWith("off:exp:")
       ? "✅ زمان حالت به‌روزرسانی تموم شد و خودش خاموش شد؛ کاسپیر دوباره برای همه بازه."
@@ -10382,7 +10410,7 @@ async function mtCommand(message, env, text) {
       return sendMessage(
         env,
         message.chat.id,
-        `🛠 حالت به‌روزرسانی روشن شد.\n\n⏳ خودکار بعد از ${fa(mins)} دقیقه خاموش می‌شه.\n👤 فقط مدیرها (${fa(rec.allow.length)} نفر) ربات و پلتفرم رو می‌بینن؛ بقیه پیام «داریم به‌روز می‌کنیم» می‌گیرن.\n\nخاموش کردن: دکمهٔ «✅ خاموش» یا /maintenance_off`,
+        `🛠 حالت به‌روزرسانی روشن شد.\n\n⏳ خودکار بعد از ${fa(mins)} دقیقه خاموش می‌شه.\n👤 فقط مالک ربات و پلتفرم رو می‌بینه؛ بقیه پیام «داریم به‌روز می‌کنیم» می‌گیرن.\n\nخاموش کردن: دکمهٔ «✅ خاموش» یا /maintenance_off`,
         { reply_markup: mtKeyboard() }
       );
     }
@@ -10464,7 +10492,7 @@ function mtHtml(st) {
 // GET /api/maintenance → { on, until, allowed?, pass? }   (the page polls it every 30 s; initData proves an allowlisted account)
 async function mtStatusEndpoint(request, env) {
   const st = await mtState(env);
-  const out = { ok: true, on: st.on, until: st.on && st.rec ? new Date(st.rec.until).toISOString() : null, retryAfter: st.on ? 30 : 0 };
+  const out = { ok: true, on: st.on, hold: !!(st.on && st.rec && st.rec.hold), until: st.on && st.rec ? new Date(st.rec.until).toISOString() : null, retryAfter: st.on ? 30 : 0 };
   if (st.on) {
     let init = "";
     const b64 = request.headers.get("X-Tg-InitData-B64");
@@ -10502,10 +10530,10 @@ async function mtOpsEndpoint(request, env) {
   } catch {
     return J({ error: "bad_json" }, 400);
   }
-  const rec = await mtSet(env, { on: body.on === true, minutes: body.minutes, msg: body.msg, by: String(body.by || "ops") }).catch(() => null);
+  const rec = await mtSet(env, { on: body.on === true, minutes: body.minutes, msg: body.msg, by: String(body.by || "ops"), hold: body.hold === true }).catch(() => null);
   if (!rec) return J({ ok: false, error: "db_unreachable" }, 503);
-  await mtAnnounce(env).catch(() => null); // the admins hear about a deploy / GitHub toggle at once
-  return J({ ok: true, on: rec.on, until: rec.on ? new Date(rec.until).toISOString() : null, allow_count: rec.allow.length });
+  if (!rec.kept) await mtAnnounce(env).catch(() => null); // the admins hear about a deploy / GitHub toggle at once
+  return J({ ok: true, on: rec.on, hold: !!rec.hold, kept: !!rec.kept, until: rec.on ? new Date(rec.until).toISOString() : null, allow_count: rec.allow.length });
 }
 
 // Called at the top of route(): returns a Response when the request is stopped by maintenance, else null.
