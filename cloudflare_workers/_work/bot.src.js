@@ -393,8 +393,12 @@ const TG_SECRET_RE = /^[A-Za-z0-9_-]{1,256}$/;
 
 async function webhookLocked(env) {
   if (String(env.BOT_MODE || "").toLowerCase() === "poll") return true;
-  const kv = await kvGetMany(env, ["bot_mode_lock"]).catch(() => ({}));
-  return kv.bot_mode_lock === "poll";
+  // A KV poll lock only holds while it has an unexpired bot_mode_lock_until (emergency mode, max 2h).
+  // A lock with no expiry (old admin "sync now" button) is ignored so the bot returns to the fast webhook.
+  const kv = await kvGetMany(env, ["bot_mode_lock", "bot_mode_lock_until"]).catch(() => ({}));
+  if (kv.bot_mode_lock !== "poll") return false;
+  const until = Date.parse(kv.bot_mode_lock_until || "") || 0;
+  return until > Date.now();
 }
 
 // Telegram only sends these when they are listed explicitly (an empty allowed_updates = every type EXCEPT these)
