@@ -15,6 +15,8 @@ $P -d ks_all -v ON_ERROR_STOP=1 -f "$LEARN" >/dev/null
 CUR="$PWD/../../cloudflare_workers/RUN_THIS_CURRICULUM_IN_SUPABASE.sql"   # the curriculum goes on top of both, and must also apply twice
 $P -d ks_all -v ON_ERROR_STOP=1 -f "$CUR" >/dev/null
 $P -d ks_all -v ON_ERROR_STOP=1 -f "$CUR" >/dev/null
+CHATS="$PWD/../../cloudflare_workers/RUN_THIS_CHATS_IN_SUPABASE.sql"   # v17 chats on the server (tests/run.sh puts it in ks_test too): applies twice
+if [ -f "$CHATS" ]; then $P -d ks_all -v ON_ERROR_STOP=1 -f "$CHATS" >/dev/null; $P -d ks_all -v ON_ERROR_STOP=1 -f "$CHATS" >/dev/null; fi
 CB=$($P -d ks_all -At -c "select count(*) from public.cur_books")
 [ "$CB" = "$(node -e "console.log(require('./data/curriculum/summary.json').books)")" ] || { echo "curriculum seed: wrong book count $CB"; exit 1; }
 CL=$($P -d ks_all -At -c "select count(*) from public.cur_chapters where legacy")
