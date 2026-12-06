@@ -33,6 +33,15 @@ jobs:
         with:
           gradle-version: "8.11.1"
 
+      - name: Validate build secrets presence
+        env:
+          CASPER_WORKER_URL: ${{ secrets.CASPER_WORKER_URL }}
+          TELEGRAM_BOT_USERNAME: ${{ secrets.TELEGRAM_BOT_USERNAME }}
+        run: |
+          if [ -z "$CASPER_WORKER_URL" ]; then
+            echo "::warning::CASPER_WORKER_URL secret is not set in GitHub Repository Secrets. Add CASPER_WORKER_URL and TELEGRAM_BOT_USERNAME so the APK connects to your server without any URL in source code."
+          fi
+
       - name: Prepare release signing keystore
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -66,8 +75,12 @@ jobs:
             echo "KEYSTORE_MODE=ephemeral" >> "$GITHUB_ENV"
           fi
 
-      - name: Build signed release APK (R8 enabled)
+      - name: Build signed native release APK (R8 full mode + Sealed runtime config)
         working-directory: android
+        env:
+          CASPER_WORKER_URL: ${{ secrets.CASPER_WORKER_URL }}
+          TELEGRAM_BOT_USERNAME: ${{ secrets.TELEGRAM_BOT_USERNAME }}
+          CASPIER_PLATFORM_URL: ${{ secrets.CASPIER_PLATFORM_URL }}
         run: gradle assembleRelease --no-daemon
 
       - name: Verify APK signature & compute SHA-256
@@ -103,7 +116,7 @@ jobs:
           make_latest: true
           files: dist-apk/Casper-Release.apk
           body: |
-            Signed release APK for **کاسپیر (Caspier)** (`com.caspier.app`, `v1.0.0`).
+            Signed 100% native release APK for **کاسپیر (Caspier)** (`com.caspier.app`, `v1.0.0`).
 
             - **Direct APK Download:** `https://github.com/${{ github.repository }}/releases/download/latest-apk/Casper-Release.apk`
             - **SHA-256:** `${{ steps.verify.outputs.apk_sha256 }}`
@@ -112,7 +125,7 @@ jobs:
       - name: Write GitHub Actions Summary
         run: |
           {
-            echo "## کاسپیر (Caspier) — Signed Android APK"
+            echo "## کاسپیر (Caspier) — Signed Native Android APK"
             echo ""
             echo "- **Direct APK URL:** https://github.com/${{ github.repository }}/releases/download/latest-apk/Casper-Release.apk"
             echo "- **Releases Page:** https://github.com/${{ github.repository }}/releases/tag/latest-apk"
@@ -121,6 +134,6 @@ jobs:
             echo "- **Signing Key Mode:** \`$KEYSTORE_MODE\`"
             if [ "$KEYSTORE_MODE" = "ephemeral" ]; then
               echo ""
-              echo "> **نکته مهم درباره گوگل پلی پروتکت:** برای اینکه در آپدیت‌های بعدی گوشی خطای تغییر امضا ندهد و هشدار کمتری از Play Protect بگیرید، یک keystore دائمی بسازید و آن را در Secrets با نام \`ANDROID_KEYSTORE_BASE64\` ذخیره کنید."
+              echo "> **نکته مهم برای نصب راحت‌تر و Play Protect:** برای اینکه در آپدیت‌های بعدی گوشی خطای تغییر امضا ندهد و هشدار کمتری از Play Protect بگیرید، یک keystore دائمی بسازید و آن را در Secrets با نام \`ANDROID_KEYSTORE_BASE64\` ذخیره کنید."
             fi
           } >> "$GITHUB_STEP_SUMMARY"

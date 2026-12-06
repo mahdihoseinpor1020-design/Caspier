@@ -161,3 +161,73 @@ test('W10 first paint loads nothing from third-party hosts (fonts are embedded; 
     for (const src of dir('connect-src').split(/\s+/).filter(Boolean)) assert.ok(["'self'", 'https://fa.wikipedia.org', 'https://en.wikipedia.org'].includes(src), f + ' connect-src ' + src);
   }
 });
+
+test('W11 native Android bridge exchange verifies ticket signature, blocks waitlist/replay, and supports Bearer+CSRF without Cookie', async () => {
+  const TOKEN = '123456789:AAFakeTokenForTestsOnly_abcdefghijklmn';
+  const bridgeKey = crypto.createHash('sha256').update('caspier_native_bridge_v1|' + TOKEN).digest('base64url');
+  const signTicket = (payload, k = bridgeKey) => {
+    const body = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+    const sig = crypto.createHmac('sha256', k).update(body).digest('base64url');
+    return body + '.' + sig;
+  };
+  const now = Math.floor(Date.now() / 1000);
+  const usedJti = new Set();
+  const sessions = new Map();
+  let memberStatus = 'approved';
+  const env = { TELEGRAM_BOT_TOKEN: TOKEN, TELEGRAM_BOT_USERNAME: 'YourCaspierbot', APP_SECRET: 'x'.repeat(40), SUPABASE_URL: 'https://db.example.supabase.co', SUPABASE_SECRET_KEY: 'sb_secret_test' };
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (u, init) => {
+    const name = String(u).split('/rpc/')[1] || '';
+    const args = init && init.body ? JSON.parse(init.body).p || {} : {};
+    if (name === 'rate_hit') {
+      if (String(args.key || '').startsWith('nbridge:jti:')) {
+        if (usedJti.has(args.key)) return new Response('{"allowed":false,"retry_after":60}', { status: 200, headers: { 'content-type': 'application/json' } });
+        usedJti.add(args.key);
+      }
+      return new Response('{"allowed":true}', { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    if (name === 'caspier_platform_link') return new Response(JSON.stringify({ ok: true, user_id: '00000000-0000-4000-8000-000000000701', status: memberStatus }), { status: 200, headers: { 'content-type': 'application/json' } });
+    if (name === 'session_create') { sessions.set(args.token_hash, { user_id: args.user_id, tg_id: '701' }); return new Response('{"ok":true}', { status: 200, headers: { 'content-type': 'application/json' } }); }
+    if (name === 'caspier_session_get') {
+      const s = sessions.get(args.token_hash);
+      return new Response(JSON.stringify(s ? { user_id: s.user_id, session_id: '00000000-0000-4000-8000-000000000001', tg_id: s.tg_id, status: memberStatus, phone_mask: 'TG ••701', premium_active: true } : null), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    if (name === 'caspier_premium_grant_trial' || name === 'audit') return new Response('{"ok":true}', { status: 200, headers: { 'content-type': 'application/json' } });
+    return new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } });
+  };
+  try {
+    // 1. Cookie present without Origin -> still refused (403 bad_origin)
+    const ckNoOrig = await edge('POST', '/api/auth/native/exchange', { env, headers: { cookie: '__Host-sid=aaaaaaaaaaaaaaaaaaaaaaaaaaaa', 'content-type': 'application/json' }, body: JSON.stringify({ ticket: 'a.b' }) });
+    assert.equal(ckNoOrig.res.status, 403);
+
+    // 2. Forged ticket -> 401
+    const badSig = await edge('POST', '/api/auth/native/exchange', { env, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ticket: signTicket({ k: 'caspier_native_bridge_v1', sub: '701', iat: now, exp: now + 90, jti: '00112233445566778899aabb' }, 'wrong-key') }) });
+    assert.equal(badSig.res.status, 401);
+
+    // 3. Valid ticket -> 200 + Bearer token + CSRF; replay rejected with 401
+    const validTicket = signTicket({ k: 'caspier_native_bridge_v1', sub: '701', iat: now, exp: now + 90, jti: '00112233445566778899aabb' });
+    const ex1 = await edge('POST', '/api/auth/native/exchange', { env, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ticket: validTicket }) });
+    assert.equal(ex1.res.status, 200);
+    const j1 = await ex1.res.json();
+    assert.equal(j1.ok, true);
+    assert.ok(typeof j1.token === 'string' && j1.token.length >= 20);
+    assert.ok(typeof j1.csrf === 'string' && j1.csrf.length >= 20);
+    assert.equal(j1.user.status, 'approved');
+
+    const replay = await edge('POST', '/api/auth/native/exchange', { env, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ticket: validTicket }) });
+    assert.equal(replay.res.status, 401);
+
+    // 4. Native Bearer session works on GET and requires x-csrf-token on mutating POST
+    const meOk = await edge('GET', '/api/me', { env, headers: { authorization: 'Bearer ' + j1.token } });
+    assert.equal(meOk.res.status, 200);
+    const noCsrf = await edge('POST', '/api/profile/update', { env, headers: { authorization: 'Bearer ' + j1.token, 'content-type': 'application/json' }, body: '{}' });
+    assert.equal(noCsrf.res.status, 403);
+
+    // 5. Waitlist status never receives a native session
+    memberStatus = 'pending';
+    const pendingTicket = signTicket({ k: 'caspier_native_bridge_v1', sub: '701', iat: now, exp: now + 90, jti: '11112233445566778899aabb' });
+    const waitEx = await edge('POST', '/api/auth/native/exchange', { env, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ticket: pendingTicket }) });
+    assert.equal(waitEx.res.status, 403);
+  } finally { globalThis.fetch = realFetch; }
+});
+

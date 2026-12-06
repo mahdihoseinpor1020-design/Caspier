@@ -1888,5 +1888,66 @@ test("Priority outbox claiming (casper_claim_outbox RPC), 429 Retry-After circui
   }
 });
 
+test("Native App Bridge (/api/app/bridge) isolates waitlisted users (403) and issues signed bridge ticket for unlocked members", async () => {
+  const { env, waitlist, channelMembers, trackCtx, drainWaitTasks, mockFetch } = makeMockBackend();
+  const prevFetch = globalThis.fetch;
+  globalThis.fetch = mockFetch;
+  try {
+    const bridgeEnv = { ...env, PLATFORM_URL: "https://caspier-app.mahdi-hoseinpor1020.workers.dev" };
+    channelMembers.add("811223344");
+    waitlist.set("811223344", {
+      telegram_user_id: "811223344",
+      first_name: "کیان",
+      status: "verified",
+      policy_version: "2026-11",
+      policy_accepted_at: new Date().toISOString(),
+      policy_signature: "کیان محمدی",
+      screening_stage: "under_review",
+      app_access_granted: false,
+      session_version: 1,
+      created_at: new Date().toISOString(),
+    });
+    const initWaiting = buildTelegramInitData(env.TELEGRAM_BOT_TOKEN, { id: 811223344, first_name: "کیان" });
+
+    // Waitlisted user MUST NOT obtain a bridge ticket or platform_url
+    const blocked = await bot.fetch(
+      new Request("https://bot.casper.test/api/app/bridge", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Tg-InitData": initWaiting },
+        body: JSON.stringify({}),
+      }),
+      bridgeEnv,
+      trackCtx
+    );
+    assert.equal(blocked.status, 403);
+    const blockedJson = await blocked.json();
+    assert.equal(blockedJson.ticket, undefined);
+    assert.equal(blockedJson.platform_url, undefined);
+
+    // Unlock user and verify ticket issuance
+    waitlist.get("811223344").screening_stage = "admitted";
+    waitlist.get("811223344").app_access_granted = true;
+    const allowed = await bot.fetch(
+      new Request("https://bot.casper.test/api/app/bridge", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Tg-InitData": initWaiting },
+        body: JSON.stringify({}),
+      }),
+      bridgeEnv,
+      trackCtx
+    );
+    assert.equal(allowed.status, 200);
+    const okJson = await allowed.json();
+    assert.equal(okJson.ok, true);
+    assert.equal(okJson.platform_url, "https://caspier-app.mahdi-hoseinpor1020.workers.dev");
+    assert.ok(typeof okJson.ticket === "string" && okJson.ticket.split(".").length === 2);
+    assert.equal(okJson.expires_in, 90);
+  } finally {
+    await drainWaitTasks();
+    globalThis.fetch = prevFetch;
+  }
+});
+
+
 
 

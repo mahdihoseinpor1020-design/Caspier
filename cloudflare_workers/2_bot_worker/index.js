@@ -299,6 +299,7 @@ const ACTOR_API_PATHS = new Set([
   "/api/captcha/start",
   "/api/captcha/refresh",
   "/api/captcha/verify",
+  "/api/app/bridge",
 ]);
 function isActorApiPath(pathname) {
   return ACTOR_API_PATHS.has(pathname) || /^\/api\/workspace\/notes\/\d+$/.test(pathname);
@@ -989,6 +990,7 @@ async function route(request, env, ctx, local = false) {
   if (request.method === "POST" && url.pathname === "/api/poll-now") return handlePollNow(request, env, ctx, url);
   if (request.method === "POST" && url.pathname === "/api/bc/kick") return handleBcKick(request, env, ctx, url);
   if (request.method === "POST" && url.pathname === "/api/bot/profile") return handleBotProfileApply(request, env);
+  if (request.method === "POST" && url.pathname === "/api/app/bridge") return handleAppBridge(request, env);
 
   const delMatch = url.pathname.match(/^\/api\/workspace\/notes\/(\d+)$/);
   if (request.method === "DELETE" && delMatch) {
@@ -4400,6 +4402,81 @@ async function handleAppOptOut(request, env) {
     return J({ ok: true, status: "declined", message: "اطلاعاتت کامل پاک شد." });
   } catch (e) {
     console.error("api/optout error:", e?.message || "unknown");
+    return J({ error: RETRY }, 500);
+  }
+}
+
+async function nativeBridgeSecret(env) {
+  if (env.NATIVE_BRIDGE_SECRET && String(env.NATIVE_BRIDGE_SECRET).trim().length >= 24) {
+    return String(env.NATIVE_BRIDGE_SECRET).trim();
+  }
+  if (!env.TELEGRAM_BOT_TOKEN) return null;
+  const raw = await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(`caspier_native_bridge_v1|${env.TELEGRAM_BOT_TOKEN}`)
+  );
+  return b64u(new Uint8Array(raw));
+}
+
+async function handleAppBridge(request, env) {
+  try {
+    const rawBody = await readBoundedText(request, 8192);
+    if (rawBody === null) return J({ error: "درخواست نامعتبر است." }, 400);
+    let body = {};
+    try {
+      body = rawBody.trim() ? JSON.parse(rawBody) : {};
+    } catch {
+      return J({ error: "ساختار JSON نامعتبر است." }, 400);
+    }
+
+    const auth = await authenticateClient(request, env, body?.initData || null);
+    if (auth.error) return auth.error;
+    const { id, row } = auth;
+    if (!row || row.status !== "verified") {
+      return J({ error: "ابتدا احراز حساب خود را در ربات تکمیل کنید." }, 403);
+    }
+    if (limited(`bridge:${id}`, 20)) return J({ error: RETRY }, 429);
+
+    const memberRaw = await checkChannelMembership(env, id, false);
+    const member =
+      !memberRaw.ok && memberRaw.configError && isAdminUser(env, id)
+        ? { ...memberRaw, ok: true, adminConfigWarning: true }
+        : memberRaw;
+    if (!member.ok) {
+      return J({ error: `ابتدا عضویت در ${member.channel} را تکمیل کنید.`, channel_required: true }, 403);
+    }
+
+    const access = await resolveAccessContext(env, row);
+    if (!access.policyAccepted || !access.mainAppUnlocked) {
+      return J({ error: "دسترسی به نسخه اصلی هنوز برای پرونده شما فعال نشده است." }, 403);
+    }
+
+    const bridgeSec = await nativeBridgeSecret(env);
+    if (!bridgeSec) {
+      return J({ error: "پیکربندی پل ارتباطی روی سرور کامل نیست." }, 503);
+    }
+    const platUrl = (await platformUrl(env).catch(() => "")) || "";
+    if (!platUrl) {
+      return J({ error: "نشانی سرور یادگیری هنوز تنظیم نشده است." }, 503);
+    }
+
+    const nowSec = Math.floor(Date.now() / 1000);
+    const ticket = await signToken(bridgeSec, {
+      k: "caspier_native_bridge_v1",
+      sub: id,
+      iat: nowSec,
+      exp: nowSec + 90,
+      jti: randomHex(12),
+    });
+
+    return J({
+      ok: true,
+      platform_url: platUrl,
+      ticket,
+      expires_in: 90,
+    });
+  } catch (e) {
+    console.error("app/bridge error:", e?.message || "unknown");
     return J({ error: RETRY }, 500);
   }
 }

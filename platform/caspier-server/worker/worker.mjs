@@ -47,9 +47,14 @@ const COOKIE = '__Host-sid';
 const enc = new TextEncoder();
 const hex = (buf) => [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('');
 const b64u = (u8) => btoa(String.fromCharCode(...u8)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const b64uDec = (s) => { const pad = s.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((s.length + 3) % 4); return Uint8Array.from(atob(pad), (c) => c.charCodeAt(0)); };
 async function hmacHex(secret, msg) {
   const key = await crypto.subtle.importKey('raw', enc.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
   return hex(await crypto.subtle.sign('HMAC', key, enc.encode(msg)));
+}
+async function hmacB64u(secret, msg) {
+  const key = await crypto.subtle.importKey('raw', enc.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  return b64u(new Uint8Array(await crypto.subtle.sign('HMAC', key, enc.encode(msg))));
 }
 async function sha256Hex(s) { return hex(await crypto.subtle.digest('SHA-256', enc.encode(s))); }
 const randomToken = (n = 32) => b64u(crypto.getRandomValues(new Uint8Array(n)));
@@ -6170,11 +6175,27 @@ function createApp(deps = {}) {
     try { const v = JSON.parse(txt); if (v === null || typeof v !== 'object' || Array.isArray(v)) throw 0; return v; } catch (e) { throw new HttpError(400, 'bad_json'); }
   }
 
+  function extractSessionToken(request) {
+    const ck = parseCookies(request.headers.get('cookie'))[COOKIE];
+    if (ck && ck.length >= 20 && ck.length <= 100) return { tok: ck, via: 'cookie' };
+    const auth = request.headers.get('authorization') || '';
+    if (auth.startsWith('Bearer ')) {
+      const bt = auth.slice(7).trim();
+      if (bt && bt.length >= 20 && bt.length <= 100) return { tok: bt, via: 'bearer' };
+    }
+    return null;
+  }
+
   function originOk(request, env, url) {
     const o = request.headers.get('origin');
-    if (!o) return false;
-    if (o === url.origin) return true;
-    return String(env.ALLOWED_ORIGINS || '').split(',').map((x) => x.trim()).filter(Boolean).includes(o);
+    if (o) {
+      if (o === url.origin) return true;
+      return String(env.ALLOWED_ORIGINS || '').split(',').map((x) => x.trim()).filter(Boolean).includes(o);
+    }
+    /* Native Android client sends no Origin header and no Cookie header; Bearer token + CSRF or native bridge ticket exchange is verified downstream. */
+    if (request.headers.get('cookie')) return false;
+    if (url.pathname === '/api/auth/native/exchange') return true;
+    return !!extractSessionToken(request)?.via && extractSessionToken(request).via === 'bearer';
   }
 
   const secret = (env) => { if (!env.APP_SECRET || String(env.APP_SECRET).length < 32) throw new HttpError(503, 'not_configured'); return env.APP_SECRET; };
@@ -6183,8 +6204,9 @@ function createApp(deps = {}) {
      nothing is kept after it answers, so every later request still sees the live access decision */
   const sessionFlight = new Map();
   async function getSession(request, env, db) {
-    const tok = parseCookies(request.headers.get('cookie'))[COOKIE];
-    if (!tok || tok.length < 20 || tok.length > 100) return null;
+    const ext = extractSessionToken(request);
+    if (!ext) return null;
+    const tok = ext.tok;
     const th = await sha256Hex(tok);
     /* bridged (production): caspier_session_get = the session + the LIVE bot's access decision, on every request, no cache */
     const fkey = (bridged(env) ? 'b|' : 's|') + th;
@@ -6541,6 +6563,72 @@ function createApp(deps = {}) {
     if (me && me.status === 'approved') await db.rpc('caspier_premium_grant_trial', { tg_id: id }).catch(() => null);   /* once per user; idempotent */
     return { ok: true, linked: true, csrf: s.csrf, owner, switched: !!cur, user: { phoneMask: me && me.phone_mask, status: (me && me.status) || 'pending', position: null }, _cookie: s.cookie };
   }
+
+  async function nativeBridgeKey(env) {
+    if (env.NATIVE_BRIDGE_SECRET && String(env.NATIVE_BRIDGE_SECRET).trim().length >= 24) {
+      return String(env.NATIVE_BRIDGE_SECRET).trim();
+    }
+    if (!env.TELEGRAM_BOT_TOKEN) return null;
+    const raw = await crypto.subtle.digest('SHA-256', enc.encode('caspier_native_bridge_v1|' + env.TELEGRAM_BOT_TOKEN));
+    return b64u(new Uint8Array(raw));
+  }
+  async function verifyBridgeTicket(env, ticket) {
+    const key = await nativeBridgeKey(env);
+    if (!key) throw new HttpError(503, 'not_configured');
+    const parts = String(ticket || '').split('.');
+    if (parts.length !== 2 || !parts[0] || !parts[1] || parts[0].length > 1024) throw new HttpError(401, 'bad_bridge_ticket');
+    const expected = await hmacB64u(key, parts[0]);
+    if (!safeEqual(expected, parts[1])) throw new HttpError(401, 'bad_bridge_ticket');
+    let p;
+    try { p = JSON.parse(new TextDecoder().decode(b64uDec(parts[0]))); } catch (e) { throw new HttpError(401, 'bad_bridge_ticket'); }
+    const nowSec = Math.floor(nowMs() / 1000);
+    if (!p || p.k !== 'caspier_native_bridge_v1' || !/^\d{1,20}$/.test(String(p.sub || '')) || !/^[0-9a-f]{16,48}$/i.test(String(p.jti || ''))) {
+      throw new HttpError(401, 'bad_bridge_ticket');
+    }
+    if (!Number.isFinite(p.exp) || !Number.isFinite(p.iat) || p.exp < nowSec || p.iat > nowSec + 30 || p.exp - p.iat > 180) {
+      throw new HttpError(401, 'bridge_ticket_expired');
+    }
+    return { id: String(p.sub), jti: String(p.jti) };
+  }
+  async function nativeExchange(request, env, db, body) {
+    if (!bridged(env)) throw new HttpError(404, 'not_found');
+    const sec = secret(env), ih = await hmacHex(sec, 'ip|' + clientIp(request));
+    await limit(db, 'nbridge:ip:' + ih, 600, 40);
+    const v = await verifyBridgeTicket(env, body && body.ticket);
+    await limit(db, 'nbridge:u:' + v.id, 600, 20);
+    const jtiUse = await db.rpc('rate_hit', { key: 'nbridge:jti:' + v.jti, window_seconds: 300, limit: 1 });
+    if (!jtiUse || !jtiUse.allowed) throw new HttpError(401, 'bridge_ticket_used');
+
+    const r = await db.rpc('caspier_platform_link', { tg_id: v.id, phone_hash: await hmacHex(sec, 'tg|' + v.id), phone_mask: 'TG ••' + v.id.slice(-4) });
+    if (!r || !r.ok) { await audit(db, 'native_bridge_not_member', { ih }); throw new HttpError(403, 'not_approved', { status: 'pending' }); }
+    if (r.status === 'suspended') throw new HttpError(403, 'not_approved', { status: 'suspended' });
+    if (r.status !== 'approved') throw new HttpError(403, 'not_approved', { status: r.status || 'pending' });
+
+    const s = await startSession(request, env, db, r.user_id, ih);
+    await audit(db, 'login_ok', { uid8: String(r.user_id).slice(0, 8), ih, meta: { via: 'android_native' } });
+    const me = await db.rpc('caspier_session_get', { token_hash: await sha256Hex(s.token), idle_seconds: cfg(env).idle });
+    if (!me || me.status !== 'approved') {
+      await db.rpc('session_revoke', { user_id: r.user_id, token_hash: await sha256Hex(s.token) }).catch(() => null);
+      throw new HttpError(403, 'not_approved', { status: (me && me.status) || 'pending' });
+    }
+    await db.rpc('caspier_premium_grant_trial', { tg_id: v.id }).catch(() => null);
+    const meFinal = await db.rpc('caspier_session_get', { token_hash: await sha256Hex(s.token), idle_seconds: cfg(env).idle }).catch(() => me);
+    const cur = meFinal || me;
+    return {
+      ok: true,
+      linked: true,
+      token: s.token,
+      csrf: s.csrf,
+      owner: await ownerTag(env, { user_id: r.user_id }),
+      user: {
+        phoneMask: cur.phone_mask,
+        status: cur.status,
+        position: null,
+        premium: !!cur.premium_active,
+        premiumUntil: cur.premium_until || null,
+      },
+    };
+  }
   /* In "open" mode a waiting account can already use everything, so the app must not show it a waiting list (standalone only). */
   const effStatus = async (env, db, st) => (!bridged(env) && st === 'pending' && (await settings(env, db)).mode === 'open' ? 'approved' : st);
   const userView = async (env, db, s) => ({ phoneMask: s.phone_mask, createdAt: s.created_at, status: await effStatus(env, db, s.status), position: s.position || null, tgLinked: !!s.tg_linked,
@@ -6571,9 +6659,9 @@ function createApp(deps = {}) {
   const MTP_OPEN = new Set(['/api/health', '/api/config', '/api/maintenance', '/api/ops/maintenance', '/api/client-error', '/api/learn/topup', '/api/auth/logout', '/api/auth/logout-all']);
   const mtpSeen = new Map();                                                 /* session token hash -> { tg, at }: one lookup per 30 s */
   async function mtpCaller(request, env) {
-    const tok = parseCookies(request.headers.get('cookie'))[COOKIE];
-    if (!tok || tok.length < 20 || tok.length > 100) return '';
-    const th = await sha256Hex(tok), now = nowMs(), hit = mtpSeen.get(th);
+    const ext = extractSessionToken(request);
+    if (!ext) return '';
+    const th = await sha256Hex(ext.tok), now = nowMs(), hit = mtpSeen.get(th);
     if (hit && now - hit.at < 30000) return hit.tg;
     let tg = '';
     try { const s = await getSession(request, env, makeDb(env)); tg = s && s.tg_id ? String(s.tg_id) : ''; } catch (e) { tg = ''; }
@@ -6613,6 +6701,11 @@ function createApp(deps = {}) {
       try { const b = await request.clone().json(); const v = await verifyInitData(b && b.initData, env.TELEGRAM_BOT_TOKEN); if (v.ok) id = String(v.user.id); } catch (e) { id = ''; }
       return mtpAllowed(env, st, id) ? null : mtpJson(st);
     }
+    if (method === 'POST' && path === '/api/auth/native/exchange') {
+      let id = '';
+      try { const b = await request.clone().json(); const v = await verifyBridgeTicket(env, b && b.ticket); id = v.id; } catch (e) { id = ''; }
+      return mtpAllowed(env, st, id) ? null : mtpJson(st);
+    }
     if (mtpAllowed(env, st, await mtpCaller(request, env))) return null;
     return isDoc ? mtpHtml(st, method) : mtpJson(st);
   }
@@ -6624,7 +6717,7 @@ function createApp(deps = {}) {
     /* anti-abuse on the public API (memory only): per session when signed in (+ a large per-address backstop: many students share one
        address in Iran), per address otherwise. Telegram and the signed server-to-server calls are not counted. */
     if (path.startsWith('/api/') && !path.startsWith('/api/telegram/') && path !== '/api/learn/topup') {
-      const tok = parseCookies(request.headers.get('cookie'))[COOKIE], sk = tok && tok.length >= 20 && tok.length <= 100 ? tok.slice(0, 32) : '';
+      const ext = extractSessionToken(request), sk = ext ? ext.tok.slice(0, 32) : '';
       const num = (v, d) => (Number(v) > 0 ? Number(v) : d);
       const strict = path.startsWith('/api/auth/') || path.startsWith('/api/ai/');
       if (strict ? guardRequestLimited(request, 'auth', sk, num(env.SESSION_AUTH_RATE_PER_MIN, 60), num(env.IP_AUTH_RATE_PER_MIN, 1200), num(env.IP_AUTH_ANON_PER_MIN, Math.min(120, num(env.IP_AUTH_RATE_PER_MIN, 120))))
@@ -6818,6 +6911,9 @@ function createApp(deps = {}) {
     if (method === 'POST' && path === '/api/auth/tg/webapp') {
       const out = await tgWebApp(request, env, db, await readJson(request, 6 * 1024)); const ck = out._cookie; delete out._cookie;
       return json(200, out, ck ? { 'set-cookie': ck } : {});
+    }
+    if (method === 'POST' && path === '/api/auth/native/exchange') {
+      return json(200, await nativeExchange(request, env, db, await readJson(request, 4 * 1024)));
     }
     if (method === 'GET' && path === '/api/panel') {
       const s = await requireAuth(request, env, db, url, false); await requireApproved(env, db, s);
