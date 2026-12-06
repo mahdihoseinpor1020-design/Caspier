@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- 4-point knowledge spark centered above the open book -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M54,27.5 C54.7,32.2 56.8,34.3 61.5,35 C56.8,35.7 54.7,37.8 54,42.5 C53.3,37.8 51.2,35.7 46.5,35 C51.2,34.3 53.3,32.2 54,27.5 Z" />
+
+    <!-- Open book left page -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:fillAlpha="0.96"
+        android:pathData="M52.5,47.5 C46.5,44.2 38.8,43.5 31.5,45.4 C30.1,45.8 29,47.0 29,48.5 L29,71.2 C29,72.9 30.6,74.1 32.3,73.7 C39.0,72.0 46.2,72.8 52.5,76.0 L52.5,47.5 Z" />
+
+    <!-- Open book right page -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:fillAlpha="0.88"
+        android:pathData="M55.5,47.5 C61.5,44.2 69.2,43.5 76.5,45.4 C77.9,45.8 79,47.0 79,48.5 L79,71.2 C79,72.9 77.4,74.1 75.7,73.7 C69.0,72.0 61.8,72.8 55.5,76.0 L55.5,47.5 Z" />
+</vector>

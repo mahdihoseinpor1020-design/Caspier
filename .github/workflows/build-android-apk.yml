@@ -1,0 +1,126 @@
+name: Build & Sign Android APK
+
+on:
+  push:
+    branches:
+      - main
+      - master
+    paths:
+      - "android/**"
+      - ".github/workflows/build-android-apk.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-apk:
+    name: Build Signed Release APK
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.11.1"
+
+      - name: Prepare release signing keystore
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          CASPIER_KEYSTORE_PASSWORD: ${{ secrets.CASPIER_KEYSTORE_PASSWORD }}
+          CASPIER_KEY_ALIAS: ${{ secrets.CASPIER_KEY_ALIAS }}
+          CASPIER_KEY_PASSWORD: ${{ secrets.CASPIER_KEY_PASSWORD }}
+        run: |
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ] && [ -n "$CASPIER_KEYSTORE_PASSWORD" ]; then
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > android/release.keystore
+            echo "CASPIER_KEYSTORE_PATH=release.keystore" >> "$GITHUB_ENV"
+            echo "CASPIER_KEYSTORE_PASSWORD=$CASPIER_KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
+            echo "CASPIER_KEY_ALIAS=${CASPIER_KEY_ALIAS:-caspier}" >> "$GITHUB_ENV"
+            echo "CASPIER_KEY_PASSWORD=${CASPIER_KEY_PASSWORD:-$CASPIER_KEYSTORE_PASSWORD}" >> "$GITHUB_ENV"
+            echo "KEYSTORE_MODE=persistent" >> "$GITHUB_ENV"
+          else
+            echo "::warning::ANDROID_KEYSTORE_BASE64 secret not set; generating a temporary release keystore. Add ANDROID_KEYSTORE_BASE64 for consistent app updates and fewer Play Protect warnings."
+            PASS="caspier_$(openssl rand -hex 12)"
+            keytool -genkeypair -v \
+              -keystore android/release.keystore \
+              -alias caspier \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -storepass "$PASS" \
+              -keypass "$PASS" \
+              -dname "CN=Caspier, O=Caspier, C=IR"
+            echo "CASPIER_KEYSTORE_PATH=release.keystore" >> "$GITHUB_ENV"
+            echo "CASPIER_KEYSTORE_PASSWORD=$PASS" >> "$GITHUB_ENV"
+            echo "CASPIER_KEY_ALIAS=caspier" >> "$GITHUB_ENV"
+            echo "CASPIER_KEY_PASSWORD=$PASS" >> "$GITHUB_ENV"
+            echo "KEYSTORE_MODE=ephemeral" >> "$GITHUB_ENV"
+          fi
+
+      - name: Build signed release APK (R8 enabled)
+        working-directory: android
+        run: gradle assembleRelease --no-daemon
+
+      - name: Verify APK signature & compute SHA-256
+        id: verify
+        run: |
+          mkdir -p dist-apk
+          cp android/app/build/outputs/apk/release/app-release.apk dist-apk/Casper-Release.apk
+          rm -f android/release.keystore
+
+          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n1)
+          if [ -n "$APKSIGNER" ]; then
+            "$APKSIGNER" verify --verbose --print-certs dist-apk/Casper-Release.apk
+          fi
+
+          APK_SHA256=$(sha256sum dist-apk/Casper-Release.apk | awk '{print $1}')
+          APK_SIZE=$(du -h dist-apk/Casper-Release.apk | awk '{print $1}')
+          echo "apk_sha256=$APK_SHA256" >> "$GITHUB_OUTPUT"
+          echo "apk_size=$APK_SIZE" >> "$GITHUB_OUTPUT"
+
+      - name: Upload APK workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Casper-Release-APK
+          path: dist-apk/Casper-Release.apk
+          retention-days: 30
+
+      - name: Publish latest-apk GitHub Release
+        uses: softprops/action-gh-release@v2
+        if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch) || github.event_name == 'workflow_dispatch'
+        with:
+          tag_name: latest-apk
+          name: Caspier Android Release
+          make_latest: true
+          files: dist-apk/Casper-Release.apk
+          body: |
+            Signed release APK for **کاسپیر (Caspier)** (`com.caspier.app`, `v1.0.0`).
+
+            - **Direct APK Download:** `https://github.com/${{ github.repository }}/releases/download/latest-apk/Casper-Release.apk`
+            - **SHA-256:** `${{ steps.verify.outputs.apk_sha256 }}`
+            - **Size:** `${{ steps.verify.outputs.apk_size }}`
+
+      - name: Write GitHub Actions Summary
+        run: |
+          {
+            echo "## کاسپیر (Caspier) — Signed Android APK"
+            echo ""
+            echo "- **Direct APK URL:** https://github.com/${{ github.repository }}/releases/download/latest-apk/Casper-Release.apk"
+            echo "- **Releases Page:** https://github.com/${{ github.repository }}/releases/tag/latest-apk"
+            echo "- **File Size:** \`${{ steps.verify.outputs.apk_size }}\`"
+            echo "- **SHA-256:** \`${{ steps.verify.outputs.apk_sha256 }}\`"
+            echo "- **Signing Key Mode:** \`$KEYSTORE_MODE\`"
+            if [ "$KEYSTORE_MODE" = "ephemeral" ]; then
+              echo ""
+              echo "> **نکته مهم درباره گوگل پلی پروتکت:** برای اینکه در آپدیت‌های بعدی گوشی خطای تغییر امضا ندهد و هشدار کمتری از Play Protect بگیرید، یک keystore دائمی بسازید و آن را در Secrets با نام \`ANDROID_KEYSTORE_BASE64\` ذخیره کنید."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
