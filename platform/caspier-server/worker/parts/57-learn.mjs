@@ -378,7 +378,7 @@ const LEARN_MSG = {
 };
 
 /* ------------------------------------------------------------------ the routes */
-function createLearn({ fetchImpl, log, limit, aiCore, aiFail, cur = null }) {
+function createLearn({ fetchImpl, log, limit, aiCore, aiFail, aiSched = null, cur = null }) {
   const curOn = async (db) => !!(cur && await cur.ready(db));             /* the curriculum SQL is in (else: the Tajrobi flow exactly as before) */
   async function loadState(db, uid) { const r = await db.rpc('learn_state_get', { user_id: uid }); return { version: (r && r.version) | 0, S: learnState(r && r.data) }; }
   /* optimistic write: recompute on a version conflict (two tabs answering at once) */
@@ -393,12 +393,31 @@ function createLearn({ fetchImpl, log, limit, aiCore, aiFail, cur = null }) {
     }
     throw new HttpError(409, 'busy', { message: LEARN_MSG.busy });
   }
+  /* questions per chapter: the same answer for everyone, read by every «next question» → shared per isolate for 20 s, one read in flight */
+  let countsMemo = { at: 0, v: null, p: null };
+  function bankCounts(db) {
+    const now = Date.now();
+    if (countsMemo.v && now - countsMemo.at < 20000) return Promise.resolve(countsMemo.v);
+    if (countsMemo.p) return countsMemo.p;
+    const p = db.rpc('learn_bank_counts', {}).then((v) => { countsMemo = { at: Date.now(), v: v || {}, p: null }; return countsMemo.v; },
+      (e) => { countsMemo.p = null; if (countsMemo.v) return countsMemo.v; throw e; });
+    countsMemo.p = p;
+    return p;
+  }
+  const bankChanged = () => { countsMemo = { at: 0, v: null, p: null }; };
   const inFlight = new Map();                                            // topic id → the running generation (one per topic per isolate)
   async function ensurePool(env, db, topic, opts = {}) {
     const c = learnCfg(env);
     if (!geminiKey(env) || c.genDaily <= 0) return { ok: false, skipped: true };
     /* a second request for the same topic never starts a second job: a waiting (sync) caller joins the running one */
     if (inFlight.has(topic.id)) return opts.sync ? inFlight.get(topic.id).catch(() => ({ ok: false, error: 'exception' })) : { ok: false, skipped: true, reason: 'running' };
+    /* students first: background top-up only takes an AI slot when a reserve is free; a student waiting on an empty chapter queues fairly */
+    let rel = null;
+    if (aiSched) {
+      if (opts.sync) { try { rel = await aiSched.acquire('~gen'); } catch (e) { return { ok: false, skipped: true, reason: 'busy' }; } }
+      else if (!(rel = aiSched.tryBackground())) return { ok: false, skipped: true, reason: 'yield' };
+    }
+    if (inFlight.has(topic.id)) { if (rel) rel(); return opts.sync ? inFlight.get(topic.id).catch(() => ({ ok: false, error: 'exception' })) : { ok: false, skipped: true, reason: 'running' }; }
     const job = (async () => {
       try {
         await limit(db, 'learn:gen:t:' + topic.id, 120, 1);                  // one batch per topic per two minutes, across isolates
@@ -415,7 +434,7 @@ function createLearn({ fetchImpl, log, limit, aiCore, aiFail, cur = null }) {
       } catch (e) { log('learn_gen_error', { topic: topic.id, kind: (e && e.name) || 'Error' }); return { ok: false, error: 'exception' }; }
     })();
     inFlight.set(topic.id, job);
-    try { return await job; } finally { inFlight.delete(topic.id); }
+    try { const r = await job; if (r && r.inserted) bankChanged(); return r; } finally { inFlight.delete(topic.id); if (rel) rel(); }
   }
   /* fill the emptiest topics (scheduled / traffic top-up) */
   async function topup(env, db, batches = 1, subjects, scope) {
@@ -455,14 +474,12 @@ function createLearn({ fetchImpl, log, limit, aiCore, aiFail, cur = null }) {
   }
 
   async function question(env, db, s, body, ctx) {
-    await limit(db, 'learn:q:' + s.user_id, 600, 150);
-    const { S } = await loadState(db, s.user_id);
-    const ct = await curTopic(db, body);
+    /* independent reads in parallel: one round trip instead of four */
+    const [, { S }, ct, counts] = await Promise.all([limit(db, 'learn:q:' + s.user_id, 600, 150), loadState(db, s.user_id), curTopic(db, body), bankCounts(db).catch(() => null)]);
     const { topics, forced } = ct ? { topics: [ct], forced: true } : scopeTopics(S, body);
     const ranked = forced ? [{ t: topics[0], m: S.mastery[topics[0].title] }] : learnRankTopics(S, topics);
     const concept = body && typeof body.concept === 'string' ? body.concept.slice(0, 80) : null;
-    const counts = (await db.rpc('learn_bank_counts', {})) || {};
-    const order = ranked.filter((x) => (counts[x.t.id] | 0) > 0);
+    const order = counts ? ranked.filter((x) => (counts[x.t.id] | 0) > 0) : ranked;   /* counts unknown (database hiccup): let the pick decide */
     const first = ranked[0];
     let pick = order.length ? await db.rpc('learn_pick', { user_id: s.user_id, topic_ids: order.map((x) => x.t.id), difficulty: learnTargetDiff(order[0].m), concept })
       : { ok: false, reason: 'empty' };
@@ -474,7 +491,7 @@ function createLearn({ fetchImpl, log, limit, aiCore, aiFail, cur = null }) {
     const q = pick.question, topic = LEARN_TOPIC_BY_ID.get(q.topic_id);
     const c = learnCfg(env);
     if (topic && (pick.pool | 0) < c.poolMin) bg(ctx, () => ensurePool(env, db, topic));              // this topic is running low: refill in the background
-    if (topic && first.t.id !== topic.id && (counts[first.t.id] | 0) < c.poolMin) bg(ctx, () => ensurePool(env, db, first.t));   // the best topic for this learner has few questions yet
+    if (topic && first.t.id !== topic.id && counts && (counts[first.t.id] | 0) < c.poolMin) bg(ctx, () => ensurePool(env, db, first.t));   // the best topic for this learner has few questions yet
     else if (c.topupEvery && randomInt(c.topupEvery) === 0) bg(ctx, () => topup(env, db, 1));
     const m = S.mastery[q.topic];
     const reasons = [];
@@ -489,10 +506,9 @@ function createLearn({ fetchImpl, log, limit, aiCore, aiFail, cur = null }) {
   }
 
   async function answer(env, db, s, body) {
-    await limit(db, 'learn:a:' + s.user_id, 600, 200);
     const sid = String((body && body.questionId) || '');
     if (!UUID.test(sid)) throw new HttpError(404, 'question_not_found', { message: LEARN_MSG.question_gone });
-    const sv = await db.rpc('learn_serve_get', { user_id: s.user_id, serve_id: sid });
+    const [, sv] = await Promise.all([limit(db, 'learn:a:' + s.user_id, 600, 200), db.rpc('learn_serve_get', { user_id: s.user_id, serve_id: sid })]);
     if (!sv || !sv.found) throw new HttpError(404, 'question_not_found', { message: LEARN_MSG.question_gone });
     if (sv.answered && sv.result) return { ...sv.result, duplicate: true };
     const q = sv.question, pickedIdx = learnLetterIndex(body.pickedLetter);
@@ -563,7 +579,9 @@ function createLearn({ fetchImpl, log, limit, aiCore, aiFail, cur = null }) {
       return { reply: learnInsightLine(S), actions: ['تمرین «' + weakest[0] + '»', 'برنامه‌ی من چیه؟', 'اشتباهات تکراری'], source: 'data' };
     }
     /* free text: Gemini is the brain, with the student's real progress summary */
-    const recent = await db.rpc('learn_recent_attempts', { user_id: s.user_id, limit: 20 }).catch(() => []);
+    /* recent attempts and the textbook grounding are independent: read them together */
+    const [recent, g] = await Promise.all([db.rpc('learn_recent_attempts', { user_id: s.user_id, limit: 20 }).catch(() => []),
+      curOn(db).then((on) => (on ? cur.grounding(db, msg).catch(() => null) : null))]);
     const msgs = [];
     for (const m of (Array.isArray(body.history) ? body.history : []).slice(-6)) {
       if (!m || (m.role !== 'user' && m.role !== 'assistant') || typeof m.content !== 'string') continue;
@@ -574,7 +592,6 @@ function createLearn({ fetchImpl, log, limit, aiCore, aiFail, cur = null }) {
     msgs.push({ role: 'user', content: msg });
     let out;
     /* textbook grounding: the official book pages (and licensed passages) that match the question, so the answer can cite «کتاب X، صفحه Y» */
-    const g = (await curOn(db)) ? await cur.grounding(db, msg).catch(() => null) : null;
     try { out = await aiCore(env, db, { system: PERSONA.LLM_SYS + LEARN_COACH_SYS + (g && g.text ? g.text : ''), msgs, brief: learnBrief(S, recent), userId: s.user_id, ih, cacheable: false, premium: !!s.premium_active, noGuests: true }); }
     catch (e) {
       if (e instanceof HttpError && e.status === 429 && !e.extra.message) throw new HttpError(429, e.code, { ...e.extra, message: AI_MSG.rate_limited });

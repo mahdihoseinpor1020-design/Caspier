@@ -75,7 +75,7 @@ function cfg(env) {
     otpMaxAttempts: 5, otpPerWindow: int(env.OTP_PER_WINDOW, 3, 1, 10), otpWindow: 900, otpDaily: int(env.OTP_DAILY, 10, 3, 50),
     smsGlobalDaily: int(env.SMS_GLOBAL_DAILY, 500, 10, 100000),
     idle: int(env.SESSION_IDLE_DAYS, 14, 1, 60) * 86400, abs: int(env.SESSION_ABS_DAYS, 60, 1, 365) * 86400,
-    aiAnon: env.AI_ANON_DAILY === undefined || env.AI_ANON_DAILY === '' ? null : int(env.AI_ANON_DAILY, 0, 0, 1000), aiUser: int(env.AI_USER_DAILY, 20, 0, 5000), aiGlobal: int(env.AI_GLOBAL_DAILY, 240, 1, 1000000),
+    aiAnon: env.AI_ANON_DAILY === undefined || env.AI_ANON_DAILY === '' ? null : int(env.AI_ANON_DAILY, 0, 0, 1000), aiUser: int(env.AI_USER_DAILY, 20, 0, 5000), aiGlobal: int(env.AI_GLOBAL_DAILY, 1200, 1, 1000000),
     /* free-tier friendly defaults (Gemini free tier is a few hundred requests a day per project); premium gets more */
     aiPremium: int(env.AI_PREMIUM_DAILY, 80, 0, 5000), voiceUser: int(env.AI_VOICE_DAILY, 15, 0, 500), voicePremium: int(env.AI_VOICE_PREMIUM_DAILY, 60, 0, 500),   /* live voice needs room for a real conversation */
     ttsDaily: int(env.AI_TTS_DAILY, 15, 0, 500), ttsPremium: int(env.AI_TTS_PREMIUM_DAILY, 60, 0, 500),
@@ -2401,7 +2401,7 @@ const LEARN_MSG = {
 };
 
 /* ------------------------------------------------------------------ the routes */
-function createLearn({ fetchImpl, log, limit, aiCore, aiFail, cur = null }) {
+function createLearn({ fetchImpl, log, limit, aiCore, aiFail, aiSched = null, cur = null }) {
   const curOn = async (db) => !!(cur && await cur.ready(db));             /* the curriculum SQL is in (else: the Tajrobi flow exactly as before) */
   async function loadState(db, uid) { const r = await db.rpc('learn_state_get', { user_id: uid }); return { version: (r && r.version) | 0, S: learnState(r && r.data) }; }
   /* optimistic write: recompute on a version conflict (two tabs answering at once) */
@@ -2416,12 +2416,31 @@ function createLearn({ fetchImpl, log, limit, aiCore, aiFail, cur = null }) {
     }
     throw new HttpError(409, 'busy', { message: LEARN_MSG.busy });
   }
+  /* questions per chapter: the same answer for everyone, read by every «next question» → shared per isolate for 20 s, one read in flight */
+  let countsMemo = { at: 0, v: null, p: null };
+  function bankCounts(db) {
+    const now = Date.now();
+    if (countsMemo.v && now - countsMemo.at < 20000) return Promise.resolve(countsMemo.v);
+    if (countsMemo.p) return countsMemo.p;
+    const p = db.rpc('learn_bank_counts', {}).then((v) => { countsMemo = { at: Date.now(), v: v || {}, p: null }; return countsMemo.v; },
+      (e) => { countsMemo.p = null; if (countsMemo.v) return countsMemo.v; throw e; });
+    countsMemo.p = p;
+    return p;
+  }
+  const bankChanged = () => { countsMemo = { at: 0, v: null, p: null }; };
   const inFlight = new Map();                                            // topic id → the running generation (one per topic per isolate)
   async function ensurePool(env, db, topic, opts = {}) {
     const c = learnCfg(env);
     if (!geminiKey(env) || c.genDaily <= 0) return { ok: false, skipped: true };
     /* a second request for the same topic never starts a second job: a waiting (sync) caller joins the running one */
     if (inFlight.has(topic.id)) return opts.sync ? inFlight.get(topic.id).catch(() => ({ ok: false, error: 'exception' })) : { ok: false, skipped: true, reason: 'running' };
+    /* students first: background top-up only takes an AI slot when a reserve is free; a student waiting on an empty chapter queues fairly */
+    let rel = null;
+    if (aiSched) {
+      if (opts.sync) { try { rel = await aiSched.acquire('~gen'); } catch (e) { return { ok: false, skipped: true, reason: 'busy' }; } }
+      else if (!(rel = aiSched.tryBackground())) return { ok: false, skipped: true, reason: 'yield' };
+    }
+    if (inFlight.has(topic.id)) { if (rel) rel(); return opts.sync ? inFlight.get(topic.id).catch(() => ({ ok: false, error: 'exception' })) : { ok: false, skipped: true, reason: 'running' }; }
     const job = (async () => {
       try {
         await limit(db, 'learn:gen:t:' + topic.id, 120, 1);                  // one batch per topic per two minutes, across isolates
@@ -2438,7 +2457,7 @@ function createLearn({ fetchImpl, log, limit, aiCore, aiFail, cur = null }) {
       } catch (e) { log('learn_gen_error', { topic: topic.id, kind: (e && e.name) || 'Error' }); return { ok: false, error: 'exception' }; }
     })();
     inFlight.set(topic.id, job);
-    try { return await job; } finally { inFlight.delete(topic.id); }
+    try { const r = await job; if (r && r.inserted) bankChanged(); return r; } finally { inFlight.delete(topic.id); if (rel) rel(); }
   }
   /* fill the emptiest topics (scheduled / traffic top-up) */
   async function topup(env, db, batches = 1, subjects, scope) {
@@ -2478,14 +2497,12 @@ function createLearn({ fetchImpl, log, limit, aiCore, aiFail, cur = null }) {
   }
 
   async function question(env, db, s, body, ctx) {
-    await limit(db, 'learn:q:' + s.user_id, 600, 150);
-    const { S } = await loadState(db, s.user_id);
-    const ct = await curTopic(db, body);
+    /* independent reads in parallel: one round trip instead of four */
+    const [, { S }, ct, counts] = await Promise.all([limit(db, 'learn:q:' + s.user_id, 600, 150), loadState(db, s.user_id), curTopic(db, body), bankCounts(db).catch(() => null)]);
     const { topics, forced } = ct ? { topics: [ct], forced: true } : scopeTopics(S, body);
     const ranked = forced ? [{ t: topics[0], m: S.mastery[topics[0].title] }] : learnRankTopics(S, topics);
     const concept = body && typeof body.concept === 'string' ? body.concept.slice(0, 80) : null;
-    const counts = (await db.rpc('learn_bank_counts', {})) || {};
-    const order = ranked.filter((x) => (counts[x.t.id] | 0) > 0);
+    const order = counts ? ranked.filter((x) => (counts[x.t.id] | 0) > 0) : ranked;   /* counts unknown (database hiccup): let the pick decide */
     const first = ranked[0];
     let pick = order.length ? await db.rpc('learn_pick', { user_id: s.user_id, topic_ids: order.map((x) => x.t.id), difficulty: learnTargetDiff(order[0].m), concept })
       : { ok: false, reason: 'empty' };
@@ -2497,7 +2514,7 @@ function createLearn({ fetchImpl, log, limit, aiCore, aiFail, cur = null }) {
     const q = pick.question, topic = LEARN_TOPIC_BY_ID.get(q.topic_id);
     const c = learnCfg(env);
     if (topic && (pick.pool | 0) < c.poolMin) bg(ctx, () => ensurePool(env, db, topic));              // this topic is running low: refill in the background
-    if (topic && first.t.id !== topic.id && (counts[first.t.id] | 0) < c.poolMin) bg(ctx, () => ensurePool(env, db, first.t));   // the best topic for this learner has few questions yet
+    if (topic && first.t.id !== topic.id && counts && (counts[first.t.id] | 0) < c.poolMin) bg(ctx, () => ensurePool(env, db, first.t));   // the best topic for this learner has few questions yet
     else if (c.topupEvery && randomInt(c.topupEvery) === 0) bg(ctx, () => topup(env, db, 1));
     const m = S.mastery[q.topic];
     const reasons = [];
@@ -2512,10 +2529,9 @@ function createLearn({ fetchImpl, log, limit, aiCore, aiFail, cur = null }) {
   }
 
   async function answer(env, db, s, body) {
-    await limit(db, 'learn:a:' + s.user_id, 600, 200);
     const sid = String((body && body.questionId) || '');
     if (!UUID.test(sid)) throw new HttpError(404, 'question_not_found', { message: LEARN_MSG.question_gone });
-    const sv = await db.rpc('learn_serve_get', { user_id: s.user_id, serve_id: sid });
+    const [, sv] = await Promise.all([limit(db, 'learn:a:' + s.user_id, 600, 200), db.rpc('learn_serve_get', { user_id: s.user_id, serve_id: sid })]);
     if (!sv || !sv.found) throw new HttpError(404, 'question_not_found', { message: LEARN_MSG.question_gone });
     if (sv.answered && sv.result) return { ...sv.result, duplicate: true };
     const q = sv.question, pickedIdx = learnLetterIndex(body.pickedLetter);
@@ -2586,7 +2602,9 @@ function createLearn({ fetchImpl, log, limit, aiCore, aiFail, cur = null }) {
       return { reply: learnInsightLine(S), actions: ['تمرین «' + weakest[0] + '»', 'برنامه‌ی من چیه؟', 'اشتباهات تکراری'], source: 'data' };
     }
     /* free text: Gemini is the brain, with the student's real progress summary */
-    const recent = await db.rpc('learn_recent_attempts', { user_id: s.user_id, limit: 20 }).catch(() => []);
+    /* recent attempts and the textbook grounding are independent: read them together */
+    const [recent, g] = await Promise.all([db.rpc('learn_recent_attempts', { user_id: s.user_id, limit: 20 }).catch(() => []),
+      curOn(db).then((on) => (on ? cur.grounding(db, msg).catch(() => null) : null))]);
     const msgs = [];
     for (const m of (Array.isArray(body.history) ? body.history : []).slice(-6)) {
       if (!m || (m.role !== 'user' && m.role !== 'assistant') || typeof m.content !== 'string') continue;
@@ -2597,7 +2615,6 @@ function createLearn({ fetchImpl, log, limit, aiCore, aiFail, cur = null }) {
     msgs.push({ role: 'user', content: msg });
     let out;
     /* textbook grounding: the official book pages (and licensed passages) that match the question, so the answer can cite «کتاب X، صفحه Y» */
-    const g = (await curOn(db)) ? await cur.grounding(db, msg).catch(() => null) : null;
     try { out = await aiCore(env, db, { system: PERSONA.LLM_SYS + LEARN_COACH_SYS + (g && g.text ? g.text : ''), msgs, brief: learnBrief(S, recent), userId: s.user_id, ih, cacheable: false, premium: !!s.premium_active, noGuests: true }); }
     catch (e) {
       if (e instanceof HttpError && e.status === 429 && !e.extra.message) throw new HttpError(429, e.code, { ...e.extra, message: AI_MSG.rate_limited });
@@ -3329,20 +3346,35 @@ function setupResult(steps, origin) {
 /* ---------------------------------------------------------------- parts/61-guard.mjs */
 /* ---- security guard: per-IP limiter for the public API + prompt-injection guard for every AI call (aiCore, voice) ----
    Same rules as the live bot (cloudflare_workers/_work/security_guard.js):
-   • guardIpLimited: memory-only sliding window per isolate; never limits an unknown client (tests, internal calls).
+   • guardIpLimited / guardRequestLimited: memory-only sliding window per isolate (per session when signed in, per address otherwise);
+     never limits an unknown client (tests, internal calls).
    • aiGuardInput: caps the text, strips fake role tags and "ignore your rules" phrases, and flags requests for keys or
      the hidden instructions (answered with AI_GUARD_REFUSAL, no model call, no quota).
    • aiGuardOutput: key-shaped strings are redacted; a verbatim chunk of the hidden instructions replaces the answer. */
 const GUARD_HITS = new Map();
-function guardIpLimited(request, bucket, maxPerMin) {
-  const raw = request.headers.get('cf-connecting-ip') || '';
-  if (!raw) return false;
-  const ip = raw.includes(':') ? raw.split(':').slice(0, 4).join(':') : raw;
-  const key = bucket + '|' + ip, now = Date.now();
-  const list = (GUARD_HITS.get(key) || []).filter((t) => now - t < 60000);
-  list.push(now); GUARD_HITS.set(key, list);
+/* approximate sliding window (current + previous minute, weighted): O(1) memory and CPU per key, unlike a list of timestamps */
+function guardHit(key, maxPerMin, now = Date.now()) {
+  const w = Math.floor(now / 60000);
+  let e = GUARD_HITS.get(key);
+  if (!e || e.w < w - 1) e = { w, cur: 0, prev: 0 };
+  else if (e.w === w - 1) e = { w, cur: 0, prev: e.cur };
+  e.cur++; GUARD_HITS.set(key, e);
   if (GUARD_HITS.size > 20000) GUARD_HITS.clear();
-  return list.length > maxPerMin;
+  return e.cur + e.prev * (1 - (now % 60000) / 60000) > maxPerMin;
+}
+const guardIp = (request) => { const raw = request.headers.get('cf-connecting-ip') || ''; return raw.includes(':') ? raw.split(':').slice(0, 4).join(':') : raw; };
+function guardIpLimited(request, bucket, maxPerMin) {
+  const ip = guardIp(request);
+  if (!ip) return false;
+  return guardHit(bucket + '|' + ip, maxPerMin);
+}
+/* Many students share ONE address (carrier NAT, a VPN exit, Telegram's in-app network): a signed-in request is limited per SESSION,
+   with a much larger per-address backstop; a request without a session keeps the strict per-address limit. */
+function guardRequestLimited(request, bucket, sessionKey, perSession, perIpBackstop, perIpAnon) {
+  const ip = guardIp(request);
+  if (!ip) return false;
+  if (sessionKey) return guardHit(bucket + '|s|' + sessionKey, perSession) || guardHit(bucket + '|b|' + ip, perIpBackstop);
+  return guardHit(bucket + '|' + ip, perIpAnon);
 }
 
 const AI_GUARD_MAX = 1500;
@@ -4167,6 +4199,62 @@ function uiMerge(raw, body, now) {
   return v;
 }
 
+/* ---------------------------------------------------------------- parts/63-sched.mjs */
+/* ------------------------------------------------------------ fair AI scheduling (per isolate, memory only)
+   Interactive AI (chat, coach, voice, speech) waits in a FAIR queue instead of failing: at most SCHED_PER_USER calls of one student run
+   at once, at most SCHED_GLOBAL in the whole isolate, and a free slot goes round-robin to the next STUDENT (not the next request), so
+   one busy student never starves the class. Background work (question-bank top-up) runs only while a reserve of slots is free and
+   never waits: it yields to students. A student who waited too long gets a friendly «صف» answer with retryAfter (the app retries). */
+const SCHED_GLOBAL = 8, SCHED_PER_USER = 2, SCHED_BG_RESERVE = 3, SCHED_WAIT_MS = 20000;
+const SCHED_FA = { queue: 'الان چند نفر هم‌زمان دارن از کاسپیر می‌پرسن 🙂 سؤالت تو صف بود و نوبتش نرسید؛ چند ثانیه دیگه دوباره بفرست.' };
+function createAiSched({ global = SCHED_GLOBAL, perUser = SCHED_PER_USER, bgReserve = SCHED_BG_RESERVE, waitMs = SCHED_WAIT_MS, now = () => Date.now() } = {}) {
+  let active = 0;
+  const perActive = new Map();              /* user → running calls */
+  const waiting = new Map();                /* user → [{ grant, timer }] (insertion order = round-robin order) */
+  const stats = { granted: 0, queued: 0, timedOut: 0, bgSkipped: 0, maxWait: 0 };
+  const userActive = (u) => perActive.get(u) || 0;
+  function release(u) {
+    active--; const n = userActive(u) - 1; if (n > 0) perActive.set(u, n); else perActive.delete(u);
+    pump();
+  }
+  function start(u) { active++; perActive.set(u, userActive(u) + 1); stats.granted++; let done = false; return () => { if (!done) { done = true; release(u); } }; }
+  function pump() {
+    while (active < global) {
+      let picked = null;
+      for (const [u, q] of waiting) { if (q.length && userActive(u) < perUser) { picked = u; break; } }
+      if (picked === null) return;
+      const q = waiting.get(picked), item = q.shift();
+      waiting.delete(picked); if (q.length) waiting.set(picked, q);            /* to the back of the line: the next student goes first */
+      clearTimeout(item.timer); item.grant(start(picked));
+    }
+  }
+  /* interactive: resolves with release() once a slot is free; rejects with HttpError 429 ai_queue after waitMs */
+  function acquire(user) {
+    const u = String(user || 'anon');
+    if (active < global && userActive(u) < perUser && !waiting.size) return Promise.resolve(start(u));
+    stats.queued++;
+    const t0 = now();
+    return new Promise((resolve, reject) => {
+      const item = { grant: (rel) => { stats.maxWait = Math.max(stats.maxWait, now() - t0); resolve(rel); }, timer: null };
+      item.timer = setTimeout(() => {
+        const q = waiting.get(u); if (q) { const i = q.indexOf(item); if (i >= 0) q.splice(i, 1); if (!q.length) waiting.delete(u); }
+        stats.timedOut++;
+        reject(new HttpError(429, 'ai_queue', { retryAfter: 5, queue: true, message: SCHED_FA.queue }));
+      }, waitMs);
+      if (!waiting.has(u)) waiting.set(u, []);
+      waiting.get(u).push(item);
+      pump();
+    });
+  }
+  /* background: a slot only when students leave a reserve free; null = skip now (the next top-up tries again) */
+  function tryBackground() {
+    if (waiting.size || active >= global - bgReserve) { stats.bgSkipped++; return null; }
+    return start('~bg');
+  }
+  async function run(user, fn) { const rel = await acquire(user); try { return await fn(); } finally { rel(); } }
+  return { acquire, tryBackground, run, stats, get active() { return active; }, get waiting() { let n = 0; for (const q of waiting.values()) n += q.length; return n; } };
+}
+
 /* =================================================================== the app */
 function createApp(deps = {}) {
   const fetchImpl = deps.fetch || ((...a) => fetch(...a));
@@ -4175,6 +4263,7 @@ function createApp(deps = {}) {
   const log = deps.log || ((evt, f) => { try { console.log(JSON.stringify({ evt, ...f })); } catch (e) { /* ignore */ } });
 
   const sleep = deps.sleep || ((ms) => new Promise((r) => setTimeout(r, ms)));
+  const aiSched = deps.aiSched || createAiSched();                    /* fair AI queue: interactive first, per-student caps (parts/63-sched.mjs) */
 
   /* AI-only bootstrap mode: before Supabase is connected, the AI proxy still works with per-isolate (weak, non-persistent) counters
      and a small cache. Login, sync and every other route need the real database. */
@@ -4215,22 +4304,40 @@ function createApp(deps = {}) {
   }
   async function setSetting(env, db, key, value, by) { await db.rpc('setting_set', { key, value, by }); settingsCache = { t: 0, v: null }; }
 
+  /* database calls: a time limit, ONE retry for reads that hit a passing network/overload error, and a circuit breaker so a struggling
+     database is not hammered (callers get a quick friendly "busy, retrying" instead of waiting 8 s each) */
+  const dbBreaker = { fails: 0, openUntil: 0 };
+  const DB_READ = /(_get|_list|_counts|_candidates|_status|_stats|_tree|_search|_targets|_medals|settings_all|^ping)$/;
   function makeDb(env) {
     const base = String(env.SUPABASE_URL || '').replace(/\/+$/, ''); const key = String(env.SUPABASE_SECRET_KEY || '');
     if (!/^https:\/\/|^http:\/\/(127\.0\.0\.1|localhost)/.test(base) || !key) throw new HttpError(503, 'not_configured');
+    async function once(name, p) {
+      infraCountP('app.db');
+      const t = timeout(8000);
+      try {
+        const headers = { 'content-type': 'application/json', apikey: key };
+        if (key.startsWith('eyJ')) headers.authorization = 'Bearer ' + key;            /* legacy JWT service_role key */
+        const r = await fetchImpl(base + '/rest/v1/rpc/' + name, { method: 'POST', headers, body: JSON.stringify({ p: p || {} }), signal: t.signal });
+        if (!r.ok) throw new DbError(name, r.status);
+        const txt = await r.text();
+        return txt ? JSON.parse(txt) : null;
+      } catch (e) { if (e instanceof DbError) throw e; throw new DbError(name, e && e.name === 'AbortError' ? 'timeout' : 'network'); }
+      finally { t.done(); }
+    }
+    const transient = (e) => /_(network|timeout|429|502|503|504|520|522|524)$/.test(String(e && e.message));
     return {
       async rpc(name, p) {
-        infraCountP('app.db');
-        const t = timeout(8000);
-        try {
-          const headers = { 'content-type': 'application/json', apikey: key };
-          if (key.startsWith('eyJ')) headers.authorization = 'Bearer ' + key;            /* legacy JWT service_role key */
-          const r = await fetchImpl(base + '/rest/v1/rpc/' + name, { method: 'POST', headers, body: JSON.stringify({ p: p || {} }), signal: t.signal });
-          if (!r.ok) throw new DbError(name, r.status);
-          const txt = await r.text();
-          return txt ? JSON.parse(txt) : null;
-        } catch (e) { if (e instanceof DbError) throw e; throw new DbError(name, e && e.name === 'AbortError' ? 'timeout' : 'network'); }
-        finally { t.done(); }
+        if (dbBreaker.openUntil > Date.now()) throw new DbError(name, 'circuit');
+        try { const v = await once(name, p); dbBreaker.fails = 0; return v; }
+        catch (e) {
+          if (!transient(e)) throw e;
+          if (DB_READ.test(name) && !/_timeout$/.test(e.message)) {
+            await sleep(60 + randomInt(140));
+            try { const v = await once(name, p); dbBreaker.fails = 0; return v; } catch (e2) { e = e2; }
+          }
+          if (transient(e) && ++dbBreaker.fails >= 8) { dbBreaker.openUntil = Date.now() + 5000; dbBreaker.fails = 0; log('db_circuit_open', {}); }
+          throw e;
+        }
       },
     };
   }
@@ -4254,12 +4361,23 @@ function createApp(deps = {}) {
 
   const secret = (env) => { if (!env.APP_SECRET || String(env.APP_SECRET).length < 32) throw new HttpError(503, 'not_configured'); return env.APP_SECRET; };
 
+  /* identical session reads that are IN FLIGHT at the same moment (the app opens with several parallel calls) share one database call;
+     nothing is kept after it answers, so every later request still sees the live access decision */
+  const sessionFlight = new Map();
   async function getSession(request, env, db) {
     const tok = parseCookies(request.headers.get('cookie'))[COOKIE];
     if (!tok || tok.length < 20 || tok.length > 100) return null;
     const th = await sha256Hex(tok);
     /* bridged (production): caspier_session_get = the session + the LIVE bot's access decision, on every request, no cache */
-    const s = await db.rpc(bridged(env) ? 'caspier_session_get' : 'session_get', { token_hash: th, idle_seconds: cfg(env).idle });
+    const fkey = (bridged(env) ? 'b|' : 's|') + th;
+    let pending = sessionFlight.get(fkey);
+    if (!pending) {
+      pending = db.rpc(bridged(env) ? 'caspier_session_get' : 'session_get', { token_hash: th, idle_seconds: cfg(env).idle });
+      sessionFlight.set(fkey, pending);
+      const drop = () => { if (sessionFlight.get(fkey) === pending) sessionFlight.delete(fkey); };
+      pending.then(drop, drop);
+    }
+    const s = await pending;
     if (!s) return null;
     return { ...s, token: tok, tokenHash: th, csrf: await hmacHex(secret(env), 'csrf|' + tok) };
   }
@@ -4401,11 +4519,12 @@ function createApp(deps = {}) {
     await limit(db, 'ai:all', 86400, c.aiGlobal);
 
     const system = o.system + '\n\n' + AI_IDENTITY + (o.brief && !cacheable ? '\n\n' + PERSONA.MEM_SYS + '\nپروفایل دانش‌آموز:\n' + o.brief : '');
+    const rel = await aiSched.acquire(o.userId || o.ih);
     const t = timeout(15000);
     let out;
     try { out = await prov.chat({ env, fetchImpl, system, messages: o.msgs, signal: t.signal }); }
     catch (e) { out = { ok: false, error: e && e.name === 'AbortError' ? 'timeout' : 'network' }; }
-    finally { t.done(); }
+    finally { t.done(); rel(); }
     if (!out.ok) {
       log('ai_failed', { provider: pick.name, error: out.error });
       throw aiFail(out.error);
@@ -4428,32 +4547,34 @@ function createApp(deps = {}) {
     const pick = pickAi(env, aiProviders);
     if (!pick || pick.missing.length || !pick.p) throw new HttpError(503, 'ai_disabled', { message: AI_MSG.ai_disabled });
     const ih = await hmacHex(sec, 'ip|' + clientIp(request));
+    let sess = null;
     if (bridged(env)) {                                       /* access holders only: no session or no live access → no AI at all */
-      const s0 = await requireAuth(request, env, db, new URL(request.url), false);   /* the app's proxy call carries no CSRF header; Origin is already checked for every POST and the cookie is SameSite=Lax */
-      await requireApproved(env, db, s0);
-    }
-    await limit(db, 'ip:ai:' + ih, 600, 30);                              /* cheap burst guard, cache hits included */
+      sess = await requireAuth(request, env, db, new URL(request.url), false);   /* the app's proxy call carries no CSRF header; Origin is already checked for every POST and the cookie is SameSite=Lax */
+      await requireApproved(env, db, sess);
+    } else { try { sess = await getSession(request, env, db); } catch (e) { sess = null; } if (sess) await requireApproved(env, db, sess); }
+    /* cheap burst guard, cache hits included: per student when signed in (a shared address must not lock a class out), per address for guests */
+    await limit(db, sess ? 'ai:burst:' + sess.user_id : 'ip:ai:' + ih, 600, 30);
 
     const raw = Array.isArray(body.messages) ? body.messages : [];
     const msgs = [];
-    for (const m of raw.slice(-8)) {
+    const recent = raw.slice(-6);
+    for (let i = 0; i < recent.length; i++) {
+      const m = recent[i];
       if (!m || (m.role !== 'user' && m.role !== 'assistant') || typeof m.content !== 'string') continue;   /* client "system" turns are dropped on purpose */
-      const t = deid(cleanText(m.content, 1500));
+      const t = deid(cleanText(m.content, i === recent.length - 1 ? 1500 : m.role === 'assistant' ? 500 : 700));   /* older turns are context only: shortened */
       if (t) msgs.push({ role: m.role, content: t });
     }
     while (msgs.length && msgs[0].role !== 'user') msgs.shift();
     if (!msgs.length || msgs[msgs.length - 1].role !== 'user') throw new HttpError(400, 'bad_messages');
     const brief = typeof body.brief === 'string' ? deid(cleanText(body.brief, 900)) : '';
 
-    let sess = null; try { sess = await getSession(request, env, db); } catch (e) { sess = null; }
-    if (sess) await requireApproved(env, db, sess);
     const out = await aiCore(env, db, { system: PERSONA.LLM_SYS, msgs, brief, userId: sess ? sess.user_id : null, ih, cacheable: true, premium: !!(sess && sess.premium_active), noGuests: bridged(env) });
     return { ok: true, text: cleanText(out.text, 1800), provider: out.provider, cached: out.cached };
   }
 
   const bot = createBot({ fetchImpl, log, sleep, settings, setSetting, aiRun: aiCore });
   const curriculum = createCurriculum({ log });
-  const learn = createLearn({ fetchImpl, log, limit, aiCore, aiFail, cur: curriculum });
+  const learn = createLearn({ fetchImpl, log, limit, aiCore, aiFail, aiSched, cur: curriculum });
   const tutor = createTutor({ log, limit, aiCore, aiFail, cur: curriculum, learn, secret, fetchImpl, settings,
     quotaGuard: async (env) => (dbConfigured(env) ? infraQuotaP(await infraUsageP(infraIoP(env, fetchImpl)).catch(() => null), infraLimitsP(env), infraMeterP.pending) : null) });   /* parts/63-tutor.mjs: Socratic tutor, counselor, placement, weekly plan, mistakes */
 
@@ -4552,9 +4673,10 @@ function createApp(deps = {}) {
   async function tgWebApp(request, env, db, body) {
     if (!tgConfigured(env)) throw new HttpError(503, 'telegram_not_configured');
     const sec = secret(env), ih = await hmacHex(sec, 'ip|' + clientIp(request));
-    await limit(db, 'ip:tgweb:' + ih, 600, 40);
     const v = await verifyInitData(body.initData, env.TELEGRAM_BOT_TOKEN);
-    if (!v.ok) { await audit(db, 'tg_webapp_denied', { ih, meta: { reason: v.reason } }); throw new HttpError(401, 'bad_init_data'); }
+    if (!v.ok) { await limit(db, 'ip:tgweb:' + ih, 600, 40); await audit(db, 'tg_webapp_denied', { ih, meta: { reason: v.reason } }); throw new HttpError(401, 'bad_init_data'); }
+    /* signed by Telegram: limited per account; the address only gets a large backstop (many students share one address) */
+    await Promise.all([limit(db, 'tgweb:u:' + v.user.id, 600, 30), limit(db, 'ip:tgweb2:' + ih, 600, 600)]);
     if (bridged(env)) return tgWebAppBridged(request, env, db, v, ih);
     const r = await db.rpc('tg_user_by_tg', { tg_id: v.user.id });
     if (!r || !r.linked) return { ok: true, linked: false, bot: botUsername(env) };
@@ -4594,9 +4716,14 @@ function createApp(deps = {}) {
     } catch (e) { approved = false; }                                        /* fail closed: any doubt shows the gate */
     const res = await env.ASSETS.fetch(new Request(new URL(approved ? APP_ASSET : GATE_ASSET, url.origin), { method: 'GET' }));
     if (!res.ok) throw new HttpError(503, 'asset_missing');
-    return new Response(method === 'HEAD' ? null : res.body, { status: 200, headers: {
-      'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', vary: 'Cookie', 'content-security-policy': "frame-ancestors 'none'",
-      'x-caspier-doc': approved ? 'app' : 'gate', ...SEC } });
+    /* the app (~1.6 MB) is the same file for every approved student: after the live access check above, a copy the phone already has is
+       confirmed with 304 (a few hundred bytes) instead of sent again. private + no-cache: only the student's own device keeps it and it
+       asks every time, so access revoked in the bot still turns the next open into the gate. The gate itself is never stored. */
+    const etag = approved ? res.headers.get('etag') : null;
+    const head = { 'content-type': 'text/html; charset=utf-8', 'cache-control': approved && etag ? 'private, no-cache' : 'no-store', vary: 'Cookie',
+      'content-security-policy': "frame-ancestors 'none'", 'x-caspier-doc': approved ? 'app' : 'gate', ...(etag ? { etag } : {}), ...SEC };
+    if (etag && (request.headers.get('if-none-match') || '').split(/\s*,\s*/).includes(etag)) { try { res.body && res.body.cancel(); } catch (e) { /* nothing to free */ } return new Response(null, { status: 304, headers: head }); }
+    return new Response(method === 'HEAD' ? null : res.body, { status: 200, headers: head });
   }
   /* ----- maintenance mode (parts/58-maintenance.mjs): while the team updates, only the allowlist (admins) gets through ----- */
   const MTP_OPEN = new Set(['/api/health', '/api/config', '/api/maintenance', '/api/ops/maintenance', '/api/client-error', '/api/learn/topup', '/api/auth/logout', '/api/auth/logout-all']);
@@ -4652,12 +4779,16 @@ function createApp(deps = {}) {
     const url = new URL(request.url);
     const path = url.pathname.replace(/\/+$/, '') || '/';
     const method = request.method;
-    /* per-IP anti-abuse on the public API (memory only). Telegram and the signed server-to-server calls are not counted. */
-    if (path.startsWith('/api/') && !path.startsWith('/api/telegram/') && path !== '/api/learn/topup'
-      && (path.startsWith('/api/auth/') || path.startsWith('/api/ai/')
-        ? guardIpLimited(request, 'auth', Number(env.IP_AUTH_RATE_PER_MIN) > 0 ? Number(env.IP_AUTH_RATE_PER_MIN) : 120)
-        : guardIpLimited(request, 'api', Number(env.IP_RATE_PER_MIN) > 0 ? Number(env.IP_RATE_PER_MIN) : 600))) {
-      throw new HttpError(429, 'rate_limited', { retryAfter: 60, message: 'درخواست‌ها زیاد بود؛ یه دقیقه صبر کن و دوباره امتحان کن.' });
+    /* anti-abuse on the public API (memory only): per session when signed in (+ a large per-address backstop: many students share one
+       address in Iran), per address otherwise. Telegram and the signed server-to-server calls are not counted. */
+    if (path.startsWith('/api/') && !path.startsWith('/api/telegram/') && path !== '/api/learn/topup') {
+      const tok = parseCookies(request.headers.get('cookie'))[COOKIE], sk = tok && tok.length >= 20 && tok.length <= 100 ? tok.slice(0, 32) : '';
+      const num = (v, d) => (Number(v) > 0 ? Number(v) : d);
+      const strict = path.startsWith('/api/auth/') || path.startsWith('/api/ai/');
+      if (strict ? guardRequestLimited(request, 'auth', sk, num(env.SESSION_AUTH_RATE_PER_MIN, 60), num(env.IP_AUTH_RATE_PER_MIN, 1200), num(env.IP_AUTH_ANON_PER_MIN, Math.min(120, num(env.IP_AUTH_RATE_PER_MIN, 120))))
+        : guardRequestLimited(request, 'api', sk, num(env.SESSION_RATE_PER_MIN, 240), num(env.IP_RATE_PER_MIN, 4000), num(env.IP_ANON_RATE_PER_MIN, Math.min(600, num(env.IP_RATE_PER_MIN, 600))))) {
+        throw new HttpError(429, 'rate_limited', { retryAfter: 20, message: 'درخواست‌ها زیاد بود؛ چند ثانیه صبر کن، خودش دوباره امتحان می‌کنه.' });
+      }
     }
 
     { const mt = await maintGate(request, env, path, method); if (mt) return mt; }
@@ -4952,9 +5083,10 @@ function createApp(deps = {}) {
       try { await limit(db, 'ai:v:' + s.user_id, 86400, s.premium_active ? c.voicePremium : c.voiceUser); }
       catch (e) { if (e instanceof HttpError && e.status === 429) throw new HttpError(429, 'rate_limited', { ...e.extra, message: AI_MSG.rate_limited }); throw e; }
       await limit(db, 'ai:all', 86400, c.aiGlobal);
+      const rel = await aiSched.acquire(s.user_id);
       const t = timeout(25000); let out;
       try { out = await geminiVoice({ env, fetchImpl, system: PERSONA.LLM_SYS + '\n\n' + AI_IDENTITY + '\n\n' + AI_GUARD_SYS, mime, b64, signal: t.signal, history, live }); }
-      catch (e) { out = { ok: false, error: e && e.name === 'AbortError' ? 'timeout' : 'network' }; } finally { t.done(); }
+      catch (e) { out = { ok: false, error: e && e.name === 'AbortError' ? 'timeout' : 'network' }; } finally { t.done(); rel(); }
       if (!out.ok) { log('ai_voice_failed', { error: out.error }); throw aiFail(out.error); }
       return json(200, { ok: true, transcript: aiGuardOutput(cleanText(out.transcript, 1200)), text: aiGuardOutput(cleanText(brandSafe(out.answer), 1800)) });
     }
@@ -4964,8 +5096,9 @@ function createApp(deps = {}) {
       if (!ttsModel(env) || !geminiKey(env) || !(await settings(env, db)).ai) throw new HttpError(503, 'tts_off', { message: AI_MSG.tts_off });
       const text = cleanText(body.text, 900); if (!text) throw new HttpError(400, 'bad_request');
       await limit(db, 'ai:tts:' + s.user_id, 86400, s.premium_active ? cfg(env).ttsPremium : cfg(env).ttsDaily); await limit(db, 'ai:all', 86400, cfg(env).aiGlobal);
+      const rel = await aiSched.acquire(s.user_id);
       const t = timeout(25000); let out;
-      try { out = await geminiTts({ env, fetchImpl, text, signal: t.signal }); } catch (e) { out = { ok: false, error: 'network' }; } finally { t.done(); }
+      try { out = await geminiTts({ env, fetchImpl, text, signal: t.signal }); } catch (e) { out = { ok: false, error: 'network' }; } finally { t.done(); rel(); }
       if (!out.ok) { log('ai_tts_failed', { error: out.error }); throw aiFail(out.error); }
       return json(200, { ok: true, mime: 'audio/wav', audio: out.wav });
     }
@@ -5015,6 +5148,9 @@ function createApp(deps = {}) {
       catch (e) {
         if (e instanceof HttpError) return json(e.status, { ok: false, error: e.code, ...e.extra }, e.extra && e.extra.retryAfter ? { 'retry-after': String(e.extra.retryAfter) } : {});
         log('error', { kind: e instanceof DbError ? e.message : (e && e.name) || 'Error' });   /* never the message of unknown errors: it could carry data */
+        if (e instanceof DbError && /_(network|timeout|circuit|429|502|503|504|520|522|524)$/.test(e.message)) {
+          return json(503, { ok: false, error: 'busy', retryAfter: 3, message: 'کاسپیر یه لحظه شلوغه؛ چند ثانیه دیگه خودش دوباره امتحان می‌کنه 🙏' }, { 'retry-after': '3' });
+        }
         return json(500, { ok: false, error: 'server_error' });
       }
     },
@@ -5026,6 +5162,7 @@ export default { fetch: (request, env, ctx) => app.fetch(request, env, ctx) };
 export { tehranDayWindow, TEHRAN_DAY_WIN, LEARN_TOPICS, LEARN_SUBJECTS, LEARN_LETTERS, learnNorm, learnStemHash, learnValidate, learnState, learnApply, learnScoreExam, learnSchedule, learnDiagnose, learnHomeView, learnMistakesView, learnBrief, learnSubjectScope, learnPublicQ, learnGenerateBatch, LEARN_GEN_SCHEMA, CASPIER_MEDALS, medalView, trialDaysFor, premiumPayload, parsePremiumPayload, invoiceSlug, pcmToWavB64, bridged, legacyStandalone, STARS, geminiVoice, geminiTts, voiceHistory, ttsModel, VOICE_LIVE_STYLE, VOICE_MAX_B64, VOICE_MAX_B64_WAV, bcParseMessage, bcParseFilterText, bcCleanFilter, bcDescribe, bcRender, bcClassify, bcView, createBroadcaster, createBroadcastConsole, BC_CFG, brainRoute, brainNorm, createApp, normalizePhone, cfg, VERSION, deid, cleanText, deviceLabel, toJalali, fromJalali, jalaliLabel, parseDateFa, daysUntil, tehranToday, validIso,
   brandSafe, AI_IDENTITY, DEFAULT_TEXT_MODEL, textModel, aiqNormP, aiqEligibleP, aiqKeyP, aiqScopeP, infraScrubP, infraClientErrorP, infraQuotaP, infraLimitsP, infraFlushP, infraCountP, INFRA_FA, geminiFetch, geminiProbe, egressMode, egressErrorInfo, egressIsRegion, egressSign, geminiError,
   verifyInitData, sanitizePanel, mergePanel, panelBrief, planText, progressText, splitText, tgWebhookSecret, contactToPhone };
+export { createAiSched, guardRequestLimited };
 export { curNorm, curCite, curTargetCite, curGroundingText, curGenerateBatch, curContext, createCurriculum, CUR_SUBJECT_FA, CUR_REPORT_REASONS, CUR_VERIFY_SCHEMA };
 export { tcNorm, tcCrisis, tcJustTell, tcDistress, tcPlaceNext, tcPlaceResult, tcPlaceTotal, tcWeekPlan, tcWeekAdjust, tcWeekStart, tcReviewQueue, tcInterleave, tcCoachPlan, tcPlanLines, tcLessonClean, tcLessonPrompt, TC_CRISIS_REPLY, TC_SOCRATIC_SYS, TC_REVEAL_SYS, TC_COUNSEL_SYS, tutorProfile, createTutor };
 export { uiView, uiMerge, UI_MAX_DEV };

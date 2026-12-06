@@ -6361,7 +6361,7 @@ function aiLimits(env) {
     premium: proInt(env.AI_PREMIUM_DAILY, 80, 0, 5000),
     voiceUser: proInt(env.AI_VOICE_DAILY, 15, 0, 500),
     voicePremium: proInt(env.AI_VOICE_PREMIUM_DAILY, 60, 0, 500),
-    global: proInt(env.AI_GLOBAL_DAILY, 240, 1, 1000000),
+    global: proInt(env.AI_GLOBAL_DAILY, 1200, 1, 1000000),
   };
 }
 let platformSettingsCache = { at: 0, v: null };
