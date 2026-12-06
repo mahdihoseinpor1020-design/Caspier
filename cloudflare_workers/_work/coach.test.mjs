@@ -263,7 +263,7 @@ test("brand rule: every template, in every variant, names only کاسپیر", ()
 
 // ------------------------------------------------------------------ the bot world (cron, buttons, chat)
 function installLearning(w, data) {
-  const L = { state: { version: 1, data: JSON.parse(JSON.stringify(data)) }, attempts: [], puts: [] };
+  const L = { state: { version: 1, data: { personal: { grade: 12, stream: "tajrobi" }, ...JSON.parse(JSON.stringify(data)) } }, attempts: [], puts: [] };
   const ok = (J, v) => J(v);
   const P = (b) => b.p || {};
   const Q = { id: "aaaaaaa0-0000-4000-8000-000000000000", subject: "biology", topic_id: "b11-1", topic: "تنظیم عصبی", concept: "سیناپس", difficulty: "easy", stem: "سؤال سیناپس؟", options: ["الف1", "ب1", "ج1", "د1"] };

@@ -22,6 +22,8 @@
                                                    exams & analytics (parts/64-exams.mjs): mock Konkur, school finals, adaptive practice, dashboard
      GET  /api/learn/curriculum|search|blueprint   POST /api/learn/report   GET|POST /api/learn/admin/reports|report-resolve
                                                    the textbook map, grounded search, error reports + admin queue (parts/57-curriculum.mjs)
+     GET  /api/profile   POST /api/profile/onboarding|update|memory|memory/update|memory/delete|memory/clear|erase   GET /api/profile/admin/nightly
+                                                   «پروندهٔ من»: grade/stream onboarding, the student's file and memory (parts/58-profile.mjs)
      GET  /api/maintenance    POST /api/ops/maintenance   maintenance mode status / signed toggle (parts/58-maintenance.mjs)
 
    Secrets (Pages -> Settings -> Variables and Secrets), NAMES only here:
@@ -244,7 +246,9 @@ const timeout = (ms) => { const c = new AbortController(); const t = setTimeout(
 //#include parts/56-egress.mjs
 //#include parts/57-learn.mjs
 //#include parts/57-curriculum.mjs
+//#include parts/58-learner-model.mjs
 //#include parts/58-maintenance.mjs
+//#include parts/58-profile.mjs
 //#include parts/59-infra.mjs
 //#include parts/60-setup.mjs
 //#include parts/61-guard.mjs
@@ -600,8 +604,9 @@ function createApp(deps = {}) {
   }
 
   const bot = createBot({ fetchImpl, log, sleep, settings, setSetting, aiRun: aiCore });
+  const prof = createProfile({ log, limit });
   const curriculum = createCurriculum({ log });
-  const learn = createLearn({ fetchImpl, log, limit, aiCore, aiFail, aiSched, cur: curriculum, secretOf: secret });
+  const learn = createLearn({ fetchImpl, log, limit, aiCore, aiFail, aiSched, cur: curriculum, secretOf: secret, prof });
   const tutor = createTutor({ log, limit, aiCore, aiFail, cur: curriculum, learn, secret, fetchImpl, settings,
     quotaGuard: async (env) => (dbConfigured(env) ? infraQuotaP(await infraUsageP(infraIoP(env, fetchImpl)).catch(() => null), infraLimitsP(env), infraMeterP.pending) : null) });   /* parts/63-tutor.mjs: Socratic tutor, counselor, placement, weekly plan, mistakes */
 
@@ -1041,6 +1046,14 @@ function createApp(deps = {}) {
       if (out === undefined) throw new HttpError(404, 'not_found');
       return json(200, out);
     }
+    /* ---- «پروندهٔ من» (parts/58-profile.mjs): onboarding, the student's file and memory. Same gate as the learning core. ---- */
+    if (path === '/api/profile' || path.startsWith('/api/profile/')) {
+      const mutating = method !== 'GET' && method !== 'HEAD';
+      const s = await requireAuth(request, env, db, url, mutating); await requireApproved(env, db, s);
+      const out = await prof.route({ method, path, request, env, db, s, readJson });
+      if (out === undefined) throw new HttpError(404, 'not_found');
+      return json(200, out);
+    }
     /* ---- the AI tutor & counselor (parts/63-tutor.mjs): same rules as the learning core — session + live access, CSRF on writes ---- */
     if (path.startsWith('/api/tutor/')) {
       const mutating = method !== 'GET' && method !== 'HEAD';
@@ -1194,5 +1207,6 @@ export { tehranDayWindow, TEHRAN_DAY_WIN, LEARN_TOPICS, LEARN_SUBJECTS, LEARN_LE
 export { EX_KONKUR, EX_FINALS, exMockPlan, exSign, exVerify, exMockScore, exTaraz, exRankBand, exStrategy, exStrategyFromState, exCauses, exBestHour, exWeekCompare, exAnalytics, exAbilityLabel, exTarget, exDueConcept, exReviewPlan, exFinalPlan, exFinalValidate, exFinalScore, exSeal, exOpen, learnElo, learnStatsAdd, learnStatsOf, LEARN_ELO_DIFF };
 export { createAiSched, guardRequestLimited };
 export { curNorm, curCite, curTargetCite, curGroundingText, curGenerateBatch, curContext, createCurriculum, CUR_SUBJECT_FA, CUR_REPORT_REASONS, CUR_VERIFY_SCHEMA };
+export { LM_GRADES, LM_STREAMS, LM_TARGETS, LM_CUR_SUBJECTS, lmProfile, lmProfilePatch, lmApplyPatch, lmOnboarded, lmNeedsOnboarding, lmDefaultExamDate, lmGrades, lmScopeTopics, lmScopeSubjects, lmScopeBooks, lmLabel, lmSubjectLabel, lmMemText, lmMemItem, lmMemAdd, lmChatFacts, lmRows, lmAbility, lmForgetting, lmRetune, lmHabits, lmRankTopics, lmWeekPlan, lmNightly, lmAiEligible, lmValidConsolidation, lmConsolidatePrompt, lmConsolidateLine, lmParseConsolidation, lmPromptSummary, lmFileView, lmNightWindow, lmJalaliToGregorian, createProfile };
 export { tcNorm, tcCrisis, tcJustTell, tcDistress, tcPlaceNext, tcPlaceResult, tcPlaceTotal, tcWeekPlan, tcWeekAdjust, tcWeekStart, tcReviewQueue, tcInterleave, tcCoachPlan, tcPlanLines, tcLessonClean, tcLessonPrompt, TC_CRISIS_REPLY, TC_SOCRATIC_SYS, TC_REVEAL_SYS, TC_COUNSEL_SYS, tutorProfile, createTutor };
 export { uiView, uiMerge, UI_MAX_DEV };

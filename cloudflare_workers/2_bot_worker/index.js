@@ -175,6 +175,10 @@ export default {
       );
       return;
     }
+    // «پروندهٔ من» nightly learning: Tehran 02:00–05:00 only, a small batch every few minutes on this same trigger (personal.js)
+    ctx.waitUntil(
+      personalNightTick(env, event?.scheduledTime).catch((e) => console.error("personal night error:", String(e?.message || "unknown").slice(0, 160)))
+    );
     // infrastructure watchdog: every 15 minutes on this same every-minute trigger (no extra cron)
     if (infraIsWatchdogMinute(event?.scheduledTime)) {
       ctx.waitUntil(infraRunWatchdog(env).catch((e) => console.error("watchdog error:", String(e?.message || "unknown").slice(0, 160))));
@@ -5327,6 +5331,8 @@ function learnState(raw) {
       since: r.provenance && typeof r.provenance.since === 'string' ? r.provenance.since : null },
     exams: { count: learnNum(r.exams && r.exams.count, 0, 1e6, 0) | 0, lastPct: r.exams && Number.isFinite(r.exams.lastPct) ? r.exams.lastPct : null },
     adaptive: null,
+    /* grade / stream / goal («پروندهٔ من», parts/58-profile.mjs): whitelisted keys only, normalised again by lmProfile where it is read */
+    personal: learnObj(r.personal) ? ((j) => (j.length <= 12000 ? JSON.parse(j) : null))(JSON.stringify(r.personal, ['grade', 'stream', 'target', 'examDateISO', 'examDateAuto', 'prefs', 'style', 'pace', 'onboardedAt', 'skippedAt', 'nudgedAt', 'memo', 'id', 'kind', 'text', 'source', 'at'])) : null,
     stats: learnStatsOf(r.stats), ability: learnAbilityOf(r.ability),
     ui: learnObj(r.ui) ? r.ui : {},                                                          // graphics memory (parts/63-ui.mjs), validated where it is written
   };
@@ -5727,7 +5733,7 @@ async function proHomeMarkup(env, uid, row, access) {
   if (access?.mainAppUnlocked) {
     rows.push([{ t: "🎯 تمرین هوشمند", a: "pr" }, { t: "📝 آزمون کوتاه", a: "ex" }]);
     rows.push([{ t: "📈 پیشرفت من", a: "pg" }, { t: "🤖 دستیار هوشمند", a: "ai" }]);
-    if (coachAllowed(env, uid)) rows.push([{ t: "🧭 مربی من", a: "cs" }]);
+    rows.push(coachAllowed(env, uid) ? [{ t: "🧭 مربی من", a: "cs" }, { t: "🗂 پایه و رشته", a: "ob" }] : [{ t: "🗂 پایه و رشته", a: "ob" }]);
     if (plat) rows.push([{ t: "🎓 ورود به پلتفرم یادگیری", web: `${plat}/` }]);
     rows.push([{ t: "⭐ پرمیوم", a: "pm" }, { t: "📊 پرونده من", a: "st" }]);
   } else if (base && base.startsWith("https://")) {
@@ -5767,6 +5773,10 @@ async function proHome(env, chatId, messageId, uid, name, ctx, lead = "") {
   }
   await syncMenuButton(env, chatId, access, ctx);
   const head = lead || `✨ ${greeting()}، ${name || nameOf({ first_name: row.first_name })}\n\n`;
+  if (access.mainAppUnlocked && !messageId && !lead && (await personalShouldAsk(env, uid))) {
+    // «پروندهٔ من»: the first open after admission asks the grade and stream (two taps, skippable) — personal.js
+    return personalOnboardStart(env, chatId, null, uid, `✨ ${greeting()}، ${name || nameOf({ first_name: row.first_name })}\n\n`);
+  }
   if (access.mainAppUnlocked && !messageId) {
     // the coach's single invitation, right after the home menu the student asked for
     const inv = (async () => {
@@ -5789,11 +5799,10 @@ async function proPracticeMenu(env, chatId, messageId, uid) {
     env,
     chatId,
     messageId,
-    "🎯 تمرین هوشمند\n\nکدام درس؟ «انتخاب خودکار» سراغ ضعیف‌ترین مبحث تو می‌رود.",
+    "🎯 تمرین هوشمند\n\nکدام درس؟ «انتخاب خودکار» سراغ ضعیف‌ترین مبحث تو می‌رود." + (await personalMenuNote(env, uid)),
     await kb(env, uid, [
       [{ t: "✨ انتخاب خودکار", a: "ps", g: "auto" }],
-      [{ t: "🧬 زیست", a: "ps", g: "biology" }, { t: "⚗️ شیمی", a: "ps", g: "chemistry" }],
-      [{ t: "🧲 فیزیک", a: "ps", g: "physics" }, { t: "📐 ریاضی", a: "ps", g: "math" }],
+      ...(await personalSubjectRows(env, uid, "ps")),
       [{ t: "🏠 منوی اصلی", a: "h" }],
     ])
   );
@@ -5809,7 +5818,7 @@ async function proPracticeStart(env, chatId, messageId, uid, subject = "auto", t
     const counts = (await lrpc(env, "learn_bank_counts", {})) || {};
     let order = tp && (counts[tp.id] | 0) > 0 ? learnRankTopics(S, [tp]) : [];
     // an optional topic (coach plan, review card); without questions for it, its subject's weakest topic
-    if (!order.length) order = learnRankTopics(S, learnTopicsOf(subj === "auto" ? learnSubjectScope(S.subject) : [subj])).filter((x) => (counts[x.t.id] | 0) > 0);
+    if (!order.length) order = learnRankTopics(S, personalTopics(S, subj === "auto" ? null : [subj])).filter((x) => (counts[x.t.id] | 0) > 0);
     if (!order.length) {
       return showView(env, chatId, messageId, PRO_MSG.bank_empty, await kb(env, uid, [[{ t: "🎯 درس دیگر", a: "pr" }, { t: "🏠 منو", a: "h" }]]));
     }
@@ -5955,8 +5964,7 @@ async function proExamMenu(env, chatId, messageId, uid) {
   const rows = [];
   if (active && active.id) rows.push([{ t: `▶️ ادامه آزمون نیمه‌تمام (سؤال ${fa((active.i | 0) + 1)})`, a: "er" }]);
   rows.push(
-    [{ t: "🧬 زیست", a: "eS", g: "biology" }, { t: "⚗️ شیمی", a: "eS", g: "chemistry" }],
-    [{ t: "🧲 فیزیک", a: "eS", g: "physics" }, { t: "📐 ریاضی", a: "eS", g: "math" }],
+    ...(await personalSubjectRows(env, uid, "eS")),
     [{ t: "🌐 ترکیبی (هدف من)", a: "eS", g: "all" }],
     [{ t: "🏠 منوی اصلی", a: "h" }]
   );
@@ -5985,7 +5993,7 @@ async function proExamStart(env, chatId, messageId, uid, subj, count, topicId = 
   const n = Math.max(3, Math.min(20, Number(count) || 10));
   try {
     const { S } = await learnLoad(env, pu.user_id);
-    const topics = learnTopicsOf(s === "all" ? learnSubjectScope(S.subject) : [s]);
+    const topics = personalTopics(S, s === "all" ? null : [s]);
     let cands = null;
     if (tp) {
       // an optional single topic; too few questions there → the whole subject
@@ -6632,6 +6640,8 @@ async function proAiMessage(env, ctx, message, row, text) {
         lrpc(env, "learn_recent_attempts", { user_id: platformUid, limit: 20 }).catch(() => []),
       ]);
       brief = learnBrief(S, recent);
+      const mine = await personalSummary(env, platformUid, S); // «پروندهٔ من»: grade/stream, preferences, what was learned (≤ ~480 chars)
+      if (mine) brief += `\n${mine}`;
     } catch {}
   }
   const store = ustore(env, uid);
@@ -6757,6 +6767,12 @@ async function handleProCallback(cb, env, ctx) {
   if (!member.ok && !(member.configError && isAdminUser(env, uid))) {
     await answerCallback(env, cb.id);
     return sendChannelGate(env, chatId, nameOf(cb.from), "", member, uid);
+  }
+
+  if (PERSONAL_ACTIONS.has(p.action)) {
+    const a = await proAccess(env, uid);
+    if (!a.ok) return answerCallback(env, cb.id, PRO_NO_ACCESS.slice(0, 190), true);
+    return personalCallback(env, ctx, cb, p, chatId, mid, uid);
   }
 
   if (COACH_ACTIONS.has(p.action)) {
@@ -11618,6 +11634,762 @@ async function eraseExtendedUserData(env, userId) {
   try {
     await clearPremiumCache(env, uid);
   } catch {}
+}
+
+/* ============================================================================================================================
+   Learner model — the student's profile («پروندهٔ من»), grade/stream scope, memory items and the nightly learning algorithms.
+   SHARED and PURE: no I/O, no globals from other files, every top-level name starts with lm / LM_.
+     • the platform worker includes it (worker.src.mjs → parts/58-learner-model.mjs)
+     • the bot bundle appends the SAME file (cloudflare_workers/_work/build.py), so both read and write one profile shape
+     • other features (tutor, exams, coach) may call these functions; please add new ones here rather than copying them.
+   Storage (not here): cloudflare_workers/RUN_THIS_PROFILE_IN_SUPABASE.sql (student_profile, student_memory, student_nightly_runs);
+   before that file is run, the scope part of the profile lives in learn_state.data.personal (see learnState in 57-learn.mjs).
+   Brand rule: only «کاسپیر» reaches students; nothing here names a model or a provider.
+   ============================================================================================================================ */
+
+const LM_GRADES = Object.freeze({ 10: 'دهم', 11: 'یازدهم', 12: 'دوازدهم', 13: 'فارغ‌التحصیل' });
+const LM_STREAMS = Object.freeze({ tajrobi: 'تجربی', riazi: 'ریاضی', ensani: 'انسانی' });
+const LM_TARGETS = Object.freeze({ konkur: 'کنکور', final: 'امتحان نهایی', both: 'کنکور و امتحان نهایی' });
+const LM_STYLES = Object.freeze({ simple: 'ساده و قدم‌به‌قدم', normal: 'معمولی', deep: 'عمیق و کامل' });
+const LM_PACES = Object.freeze({ slow: 'آرام', normal: 'متعادل', fast: 'تند' });
+const LM_MEM_KINDS = Object.freeze({ goal: 'هدف', struggle: 'جای سخت', strength: 'نقطهٔ قوت', pref: 'سلیقه', habit: 'عادت', note: 'یادداشت', fact: 'دربارهٔ من' });
+const LM_MEM_SOURCES = Object.freeze({ student: 'خودت نوشتی', chat: 'از گفت‌وگو', nightly: 'جمع‌بندی شبانه', coach: 'مربی', onboarding: 'شروع کار' });
+const LM_MEM_MAX = 60;            // items per student (oldest non-student items are dropped first)
+const LM_MEM_TEXT = 200;          // characters per item
+/* subjects of the original question bank (LEARN_TOPICS) each stream studies. Physics of the riazi stream has its own books; the
+   chapter titles of grades 10–12 match the tajrobi ones closely, so they share the original chapters until the textbook map is in. */
+const LM_LEGACY_SUBJECTS = Object.freeze({ tajrobi: ['biology', 'chemistry', 'physics', 'math'], riazi: ['physics', 'chemistry', 'math'], ensani: [] });
+/* core subjects of each stream in the official textbook map (data/curriculum/books-1405.json, kind = core) */
+const LM_CUR_SUBJECTS = Object.freeze({
+  tajrobi: ['biology', 'chemistry', 'physics', 'math', 'geology', 'persian_lit', 'arabic', 'religion', 'english'],
+  riazi: ['physics', 'chemistry', 'math', 'calculus', 'geometry', 'discrete', 'statistics', 'geology', 'persian_lit', 'arabic', 'religion', 'english'],
+  ensani: ['literary_arts', 'math_stats', 'economics', 'logic', 'philosophy', 'psychology', 'sociology', 'history', 'geography', 'persian_lit', 'arabic', 'religion', 'english'],
+});
+const LM_BOX_MS = Object.freeze([10 * 60e3, 24 * 3600e3, 3 * 24 * 3600e3, 7 * 24 * 3600e3, 14 * 24 * 3600e3, 30 * 24 * 3600e3]);   // = LEARN_BOX_MS
+const LM_TZ_MS = 210 * 60000;     // Asia/Tehran, UTC+03:30, no DST
+const LM_HALF_LIFE_H = 72;        // default memory half-life the review boxes assume (hours)
+
+const lmObj = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
+const lmClamp = (x, lo, hi) => Math.min(hi, Math.max(lo, x));
+const lmFa = (v) => String(v == null ? '' : v).replace(/[0-9]/g, (d) => '۰۱۲۳۴۵۶۷۸۹'[d]);
+const lmTehranDay = (ms) => new Date(ms + LM_TZ_MS).toISOString().slice(0, 10);
+const lmTehranHour = (ms) => new Date(ms + LM_TZ_MS).getUTCHours();
+
+/* ------------------------------------------------------------------ profile shape */
+function lmGrade(v) { const n = typeof v === 'number' ? v : parseInt(String(v == null ? '' : v).replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 0x6f0)), 10); return LM_GRADES[n] ? n : null; }
+function lmIso(v) { if (typeof v !== 'string' || !v) return null; const t = Date.parse(v); return Number.isFinite(t) ? new Date(t).toISOString() : null; }
+/* any stored / sent value → the canonical profile (unknown keys dropped) */
+function lmProfile(raw) {
+  const r = lmObj(raw) ? raw : {}, prefs = lmObj(r.prefs) ? r.prefs : {};
+  return {
+    v: 1,
+    grade: lmGrade(r.grade),
+    stream: LM_STREAMS[r.stream] ? r.stream : null,
+    target: LM_TARGETS[r.target] ? r.target : null,
+    examDateISO: lmIso(r.examDateISO),
+    examDateAuto: r.examDateAuto === true,
+    prefs: { style: LM_STYLES[prefs.style] ? prefs.style : null, pace: LM_PACES[prefs.pace] ? prefs.pace : null },
+    onboardedAt: lmIso(r.onboardedAt), skippedAt: lmIso(r.skippedAt), nudgedAt: lmIso(r.nudgedAt),
+  };
+}
+const lmOnboarded = (p) => !!(p && p.grade && p.stream);
+/* onboarding is asked on the first open; after «بعداً» it is nudged again (a gentle card) every 3 days, never blocked */
+function lmNeedsOnboarding(p, now = Date.now()) {
+  if (lmOnboarded(p)) return { ask: false, nudge: false };
+  const skipped = p && p.skippedAt ? Date.parse(p.skippedAt) : 0;
+  if (!skipped) return { ask: true, nudge: true };
+  return { ask: now - skipped > 3 * 864e5, nudge: true };
+}
+/* a patch from the student (onboarding, settings) → validated fields, or {error} */
+function lmProfilePatch(body) {
+  const b = lmObj(body) ? body : {}, out = {};
+  if ('grade' in b) { const g = lmGrade(b.grade); if (!g) return { error: 'grade' }; out.grade = g; }
+  if ('stream' in b) { if (!LM_STREAMS[b.stream]) return { error: 'stream' }; out.stream = b.stream; }
+  if ('target' in b) { if (b.target !== null && !LM_TARGETS[b.target]) return { error: 'target' }; out.target = b.target || null; }
+  if ('examDateISO' in b) {
+    if (b.examDateISO === null || b.examDateISO === '') out.examDateISO = null;
+    else { const t = lmIso(b.examDateISO); if (!t) return { error: 'exam_date' }; const ms = Date.parse(t); if (ms < Date.now() - 864e5 || ms > Date.now() + 4 * 366 * 864e5) return { error: 'exam_date' }; out.examDateISO = t; out.examDateAuto = false; }
+  }
+  if (lmObj(b.prefs)) {
+    out.prefs = {};
+    if ('style' in b.prefs) { if (b.prefs.style !== null && !LM_STYLES[b.prefs.style]) return { error: 'style' }; out.prefs.style = b.prefs.style || null; }
+    if ('pace' in b.prefs) { if (b.prefs.pace !== null && !LM_PACES[b.prefs.pace]) return { error: 'pace' }; out.prefs.pace = b.prefs.pace || null; }
+  }
+  return { patch: out };
+}
+function lmApplyPatch(p, patch, now = Date.now()) {
+  const n = lmProfile({ ...p, ...patch, prefs: { ...(p && p.prefs), ...((patch && patch.prefs) || {}) } });
+  if (lmOnboarded(n) && !n.onboardedAt) n.onboardedAt = new Date(now).toISOString();
+  if (!n.target && lmOnboarded(n)) n.target = n.grade >= 12 ? 'konkur' : 'both';
+  if (lmOnboarded(n) && (!n.examDateISO || n.examDateAuto) && !(patch && 'examDateISO' in patch)) { n.examDateISO = lmDefaultExamDate(n, now); n.examDateAuto = true; }
+  return n;
+}
+
+/* ------------------------------------------------------------------ Jalali (only what the default exam date needs) */
+function lmJalaliToGregorian(jy, jm, jd) {
+  jy += 1595;
+  let days = -355668 + 365 * jy + Math.floor(jy / 33) * 8 + Math.floor(((jy % 33) + 3) / 4) + jd + (jm < 7 ? (jm - 1) * 31 : (jm - 7) * 30 + 186);
+  let gy = 400 * Math.floor(days / 146097); days %= 146097;
+  if (days > 36524) { gy += 100 * Math.floor(--days / 36524); days %= 36524; if (days >= 365) days++; }
+  gy += 4 * Math.floor(days / 1461); days %= 1461;
+  if (days > 365) { gy += Math.floor((days - 1) / 365); days = (days - 1) % 365; }
+  let gd = days + 1;
+  const ml = [0, 31, (gy % 4 === 0 && gy % 100 !== 0) || gy % 400 === 0 ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+  let gm = 1; for (; gm <= 12 && gd > ml[gm]; gm++) gd -= ml[gm];
+  return Date.UTC(gy, gm - 1, gd);
+}
+function lmJalaliYear(ms) { const d = new Date(ms + LM_TZ_MS); const gy = d.getUTCFullYear(); return Date.UTC(gy, d.getUTCMonth(), d.getUTCDate()) >= lmJalaliToGregorian(gy - 621, 1, 1) ? gy - 621 : gy - 622; }
+/* an honest, editable default: Konkur around mid-Ordibehesht, the final exams from the start of Khordad (09:00 Tehran) */
+function lmDefaultExamDate(p, now = Date.now()) {
+  const final = p && p.target === 'final', jm = final ? 3 : 2, jd = final ? 1 : 15;
+  const at = (jy) => lmJalaliToGregorian(jy, jm, jd) + (9 * 60 - 210) * 60000;
+  let jy = lmJalaliYear(now); if (at(jy) <= now) jy++;
+  const g = p && p.grade;
+  if (!final && (g === 10 || g === 11)) jy += 12 - g;              // Konkur comes after grade 12
+  return new Date(at(jy)).toISOString();
+}
+
+/* ------------------------------------------------------------------ scope: what this student studies */
+/* grades whose books are in scope: the final exam is the current grade only; Konkur covers everything up to the current grade */
+function lmGrades(p) {
+  const g = p && p.grade;
+  if (!g) return [10, 11, 12];
+  if (p.target === 'final') return [Math.min(12, g)];
+  return [10, 11, 12].filter((x) => x <= Math.min(12, g));
+}
+function lmLegacyTopicOk(t, p) {
+  if (!p || !p.stream || !t) return true;
+  if (!LM_LEGACY_SUBJECTS[p.stream].includes(t.subject)) return false;
+  if (p.stream === 'riazi' && t.subject === 'math' && t.grade > 10) return false;   // ریاضی ۲ و ۳ تجربی ≠ حسابان/هندسهٔ ریاضی
+  return lmGrades(p).includes(t.grade);
+}
+/* topics of the original bank in this student's scope (falls back to the list unchanged when nothing is set) */
+function lmScopeTopics(topics, p) {
+  if (!p || !p.stream) return topics;
+  return topics.filter((t) => lmLegacyTopicOk(t, p));
+}
+function lmScopeSubjects(p) { return p && p.stream ? LM_LEGACY_SUBJECTS[p.stream].slice() : ['biology', 'chemistry', 'physics', 'math']; }
+/* the curriculum books of this student's scope (rows shaped like data/curriculum books or cur_tree) */
+function lmScopeBooks(books, p) {
+  if (!p || !p.stream) return books;
+  const grades = lmGrades(p), subj = LM_CUR_SUBJECTS[p.stream];
+  return books.filter((b) => b && Array.isArray(b.streams) && b.streams.includes(p.stream) && grades.includes(b.grade) && (b.kind !== 'core' || subj.includes(b.subject)));
+}
+/* the learning goal text the older screens show (learn_state.subject) */
+function lmSubjectLabel(p) {
+  if (!lmOnboarded(p)) return null;
+  if (p.target === 'final') return 'امتحان نهایی ' + LM_GRADES[Math.min(12, p.grade)];
+  return 'کنکور ' + LM_STREAMS[p.stream];
+}
+function lmLabel(p) {
+  if (!lmOnboarded(p)) return '';
+  return 'پایهٔ ' + LM_GRADES[p.grade] + ' · ' + LM_STREAMS[p.stream] + (p.target ? ' · ' + LM_TARGETS[p.target] : '');
+}
+
+/* ------------------------------------------------------------------ memory items (short facts the student can see / fix / delete) */
+/* nothing that identifies a person: no e-mail, phone-like digit runs, links or @handles; one line, ≤ 200 characters */
+function lmMemText(t) {
+  const s = String(t == null ? '' : t).normalize('NFC').replace(/[\u0000-\u001f\u007f]+/g, ' ')
+    .replace(/[\w.+-]+@[\w-]+\.[\w.-]+/g, '').replace(/https?:\/\/\S+|www\.\S+|t\.me\/\S+/gi, '').replace(/@\w{3,}/g, '')
+    .replace(/[+]?[\d۰-۹٠-٩][\d۰-۹٠-٩\s-]{6,}[\d۰-۹٠-٩]/g, '').replace(/\s+/g, ' ').trim();
+  return s.slice(0, LM_MEM_TEXT);
+}
+function lmMemItem(raw) {
+  if (!lmObj(raw)) return null;
+  const text = lmMemText(raw.text);
+  if (text.length < 2) return null;
+  return { id: typeof raw.id === 'string' ? raw.id.slice(0, 40) : null, kind: LM_MEM_KINDS[raw.kind] ? raw.kind : 'note', text,
+    source: LM_MEM_SOURCES[raw.source] ? raw.source : 'student', at: lmIso(raw.at || raw.created_at) || null };
+}
+const lmMemNorm = (t) => lmMemText(t).replace(/[يى]/g, 'ی').replace(/ك/g, 'ک').replace(/[\s\u200c.،,!?؟]+/g, '').toLowerCase();
+/* add to a list (fallback storage): dedupe by text, newest last, keep student-written items over automatic ones when full */
+function lmMemAdd(list, item, max = 20) {
+  const it = lmMemItem(item); if (!it) return { list, added: null };
+  const arr = (Array.isArray(list) ? list : []).map(lmMemItem).filter(Boolean);
+  const k = lmMemNorm(it.text);
+  if (arr.some((x) => lmMemNorm(x.text) === k)) return { list: arr, added: null, duplicate: true };
+  arr.push(it);
+  while (arr.length > max) { const i = arr.findIndex((x) => x.source !== 'student'); arr.splice(i >= 0 ? i : 0, 1); }
+  return { list: arr, added: it };
+}
+/* a few facts the student says about themself in chat, kept as short sentences they can see and delete (never raw chat text) */
+const LM_CHAT_FACTS = [
+  [/(?:^|\s)(?:من\s+)?(?:تو|در)\s+(.{2,30}?)\s+(?:رو|را)?\s*(?:نمی[‌ ]?فهمم|مشکل دارم|ضعیفم|گیر دارم)/, (m) => 'در «' + m[1].trim() + '» احساس ضعف می‌کنی.', 'struggle'],
+  [/(?:ساده[‌ ]?تر|ساده)\s+(?:توضیح بده|بگو)/, () => 'توضیح ساده و قدم‌به‌قدم را بیشتر دوست داری.', 'pref'],
+  [/(?:کامل[‌ ]?تر|مفصل[‌ ]?تر|عمیق[‌ ]?تر)\s+(?:توضیح بده|بگو)/, () => 'توضیح کامل و عمیق را بیشتر دوست داری.', 'pref'],
+  [/(?:شب[‌ ]?ها|آخر شب)\s+(?:درس می[‌ ]?خونم|می[‌ ]?خونم|تمرکزم بیشتره)/, () => 'شب‌ها بهتر درس می‌خوانی.', 'habit'],
+  [/(?:صبح[‌ ]?ها|صبح زود)\s+(?:درس می[‌ ]?خونم|می[‌ ]?خونم|تمرکزم بیشتره)/, () => 'صبح‌ها بهتر درس می‌خوانی.', 'habit'],
+  [/(?:می[‌ ]?خوام|هدفم)\s+(?:پزشکی|دندان[‌ ]?پزشکی|داروسازی|مهندسی\s+\S+|حقوق|روان[‌ ]?شناسی)\s*(?:قبول بشم|بخونم)?/, (m) => 'هدفت: ' + m[0].replace(/^(?:می[‌ ]?خوام|هدفم)\s+/, '').trim() + '.', 'goal'],
+];
+function lmChatFacts(text) {
+  const t = String(text || '').slice(0, 600), out = [];
+  for (const [re, make, kind] of LM_CHAT_FACTS) { const m = t.match(re); if (m) { const s = lmMemText(make(m)); if (s.length >= 6 && s.length <= 120) out.push({ kind, text: s, source: 'chat' }); } }
+  return out.slice(0, 2);
+}
+
+/* ------------------------------------------------------------------ nightly algorithms (deterministic; rows = compact attempts) */
+/* rows: [[tSec, ok(0|1), diff(0 easy,1 medium,2 hard), concept, topic, elapsedSec, mode(0 practice,1 exam)]] oldest → newest */
+function lmRows(raw) {
+  return (Array.isArray(raw) ? raw : []).map((r) => (Array.isArray(r) ? r : [])).filter((r) => Number.isFinite(+r[0]) && +r[0] > 0)
+    .map((r) => [+r[0], +r[1] ? 1 : 0, lmClamp(+r[2] | 0, 0, 2), String(r[3] || '').slice(0, 80), String(r[4] || '').slice(0, 80), Math.max(0, +r[5] || 0), +r[6] ? 1 : 0])
+    .sort((a, b) => a[0] - b[0]);
+}
+const lmSig = (x) => 1 / (1 + Math.exp(-x));
+/* ability per concept and per topic: an Elo / one-parameter IRT update (question difficulty from its level), shrinking steps */
+function lmAbility(rows) {
+  const C = {}, B = [-1, 0, 1];
+  for (const r of rows) {
+    const key = r[3] || r[4]; if (!key) continue;
+    const c = C[key] || (C[key] = { theta: 0, n: 0, ok: 0, topic: r[4] || null, last: 0 });
+    const p = lmSig(c.theta - B[r[2]]), k = 1.2 / Math.sqrt(1 + c.n);
+    c.theta = lmClamp(c.theta + k * (r[1] - p), -3, 3); c.n++; c.ok += r[1]; c.last = r[0];
+  }
+  const T = {};
+  for (const c of Object.values(C)) {
+    if (!c.topic) continue;
+    const t = T[c.topic] || (T[c.topic] = { w: 0, s: 0, n: 0 });
+    const w = Math.min(c.n, 8); t.w += w; t.s += w * c.theta; t.n += c.n;
+  }
+  const topics = {};
+  for (const [k, t] of Object.entries(T)) topics[k] = { m: Math.round(lmSig(t.s / t.w) * 100), n: t.n };
+  const concepts = {};
+  for (const [k, c] of Object.entries(C)) concepts[k] = { m: Math.round(lmSig(c.theta) * 100), n: c.n, topic: c.topic, last: c.last };
+  return { concepts, topics };
+}
+/* personal forgetting: P(recall after gap g) = 0.1 + 0.85·2^(−g/h); h by maximum likelihood over a grid, shrunk toward the default */
+function lmForgetting(rows) {
+  const lastBy = {}, pairs = [];
+  for (const r of rows) {
+    const key = r[3] || r[4]; if (!key) continue;
+    if (lastBy[key] && lastBy[key].ok) { const gapH = (r[0] - lastBy[key].t) / 3600; if (gapH >= 1 && gapH <= 120 * 24) pairs.push([gapH, r[1]]); }
+    lastBy[key] = { t: r[0], ok: r[1] };
+  }
+  const n = pairs.length;
+  if (n < 6) return { halfLifeH: LM_HALF_LIFE_H, factor: 1, pairs: n, fitted: false };
+  let best = LM_HALF_LIFE_H, bestLL = -Infinity;
+  for (let h = 6; h <= 60 * 24; h *= 1.15) {
+    let ll = 0;
+    for (const [g, ok] of pairs) { const p = 0.1 + 0.85 * Math.pow(2, -g / h); ll += ok ? Math.log(p) : Math.log(1 - p); }
+    if (ll > bestLL) { bestLL = ll; best = h; }
+  }
+  const w = n / (n + 12), h = Math.exp(w * Math.log(best) + (1 - w) * Math.log(LM_HALF_LIFE_H));
+  return { halfLifeH: Math.round(h), factor: Math.round(lmClamp(h / LM_HALF_LIFE_H, 0.6, 1.8) * 100) / 100, pairs: n, fitted: true };
+}
+/* re-time the spaced-repetition boxes with the personal factor (only future reviews move; nothing is lost). Returns the count changed. */
+function lmRetune(history, factor, now = Date.now()) {
+  if (!lmObj(history) || !(factor > 0) || Math.abs(factor - 1) < 0.05) return 0;
+  let changed = 0;
+  for (const h of Object.values(history)) {
+    if (!lmObj(h) || !(h.lastAt > 0) || !((h.box | 0) > 0)) continue;
+    const due = Math.round(h.lastAt + LM_BOX_MS[Math.min(LM_BOX_MS.length - 1, h.box | 0)] * factor);
+    if (h.dueAt > now && due !== h.dueAt) { h.dueAt = Math.max(now + 10 * 60e3, due); changed++; }
+  }
+  return changed;
+}
+/* study habits from the attempt times (Tehran clock): best hours, session length, consistency, favourite day */
+function lmHabits(rows, now = Date.now()) {
+  const hours = Array.from({ length: 24 }, () => ({ n: 0, ok: 0 })), days = {}, dows = [0, 0, 0, 0, 0, 0, 0];
+  const sessions = []; let cur = null;
+  for (const r of rows) {
+    const ms = r[0] * 1000, h = lmTehranHour(ms); hours[h].n++; hours[h].ok += r[1];
+    const d = lmTehranDay(ms); days[d] = (days[d] | 0) + 1; dows[new Date(ms + LM_TZ_MS).getUTCDay()]++;
+    if (cur && ms - cur.end <= 30 * 60e3) { cur.end = ms; cur.n++; } else { if (cur) sessions.push(cur); cur = { start: ms, end: ms, n: 1 }; }
+  }
+  if (cur) sessions.push(cur);
+  /* the best hour is the platform's one definition (exBestHour, parts/64-exams.mjs: the most accurate hour with enough answers), over this student's hour table */
+  const best = exBestHour({ stats: { h: hours.map((x) => [x.n, x.ok]) } });
+  const lens = sessions.map((s) => Math.round((s.end - s.start) / 60e3 + s.n * 1.5)).sort((a, b) => a - b);
+  const med = lens.length ? lens[lens.length >> 1] : null;
+  const within = (k) => { let c = 0; for (let i = 0; i < k; i++) if (days[lmTehranDay(now - i * 864e5)]) c++; return c; };
+  const bestDow = dows.some((x) => x > 0) ? dows.indexOf(Math.max(...dows)) : null;
+  const peak = best ? best.h : null;
+  return { bestHour: peak, bestHours: peak === null ? null : [peak, (peak + 2) % 24], sessionMin: med === null ? null : lmClamp(med, 5, 180),
+    sessions: sessions.length, active14: within(14), active28: within(28), consistency: Math.round(within(14) / 14 * 100), bestDow };
+}
+/* weak and strong topics: low ability, open mistakes and little evidence first */
+function lmRankTopics(S, ability) {
+  const misses = lmObj(S && S.misses) ? S.misses : {}, mastery = lmObj(S && S.mastery) ? S.mastery : {}, open = {};
+  for (const m of Object.values(misses)) if (m && !m.resolved && m.topic) open[m.topic] = (open[m.topic] | 0) + (m.miss | 0);
+  const names = new Set([...Object.keys(mastery), ...Object.keys((ability && ability.topics) || {})]);
+  const rows = [...names].map((t) => {
+    const a = ability && ability.topics[t], ms = typeof mastery[t] === 'number' ? mastery[t] : null;
+    const m = a && a.n >= 3 ? Math.round(ms === null ? a.m : (a.m + ms) / 2) : ms !== null ? ms : a ? a.m : 50;
+    const n = a ? a.n : 0, o = open[t] | 0;
+    return { topic: t, m, n, open: o, score: (100 - m) / 100 * 3 + Math.min(o, 6) / 6 * 2 + (n < 5 ? 0.4 : 0) };
+  });
+  const weak = rows.filter((r) => r.m < 70 || r.open > 0).sort((a, b) => b.score - a.score).slice(0, 6).map(({ topic, m, n, open: o }) => ({ topic, m, n, open: o }));
+  const strong = rows.filter((r) => r.m >= 75 && r.n >= 5 && !r.open).sort((a, b) => b.m - a.m).slice(0, 4).map(({ topic, m, n }) => ({ topic, m, n }));
+  return { weak, strong };
+}
+function lmMistakes(S) {
+  const kinds = {}, rec = [];
+  for (const [c, m] of Object.entries(lmObj(S && S.misses) ? S.misses : {})) {
+    if (!m || !(m.miss > 0)) continue;
+    for (const [k, n] of Object.entries(m.kinds || {})) kinds[k] = (kinds[k] | 0) + (n | 0);
+    if (!m.resolved && m.miss >= 2) rec.push({ concept: c, topic: m.topic || null, miss: m.miss | 0 });
+  }
+  const total = Object.values(kinds).reduce((s, x) => s + x, 0);
+  return { total, kinds, top: Object.entries(kinds).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([k]) => k), recurring: rec.sort((a, b) => b.miss - a.miss).slice(0, 5) };
+}
+/* next week's plan: the tutor's weekly planner (tcWeekPlan, tutor_core.js) is the one implementation — the weakest topics of this
+   student's scope (the nightly ability ranking first), reviews and mixed practice — shown for the next 7 days at the student's best hour */
+function lmWeekPlan(p, weak, habits, S, now = Date.now()) {
+  const examMs = p && p.examDateISO ? Date.parse(p.examDateISO) : NaN;
+  const daysLeft = Number.isFinite(examMs) ? Math.max(0, Math.ceil((examMs - now) / 864e5)) : null;
+  const base = habits && habits.sessionMin ? lmClamp(habits.sessionMin, 20, 60) : 30;
+  const pace = p && p.prefs && p.prefs.pace === 'fast' ? 1.2 : p && p.prefs && p.prefs.pace === 'slow' ? 0.8 : 1;
+  const mins = Math.round(lmClamp(base * pace * (daysLeft !== null && daysLeft <= 60 ? 1.3 : 1), 15, 90) / 5) * 5;
+  const hour = habits && habits.bestHour !== null && habits.bestHour !== undefined ? habits.bestHour : 18;
+  let due = 0; for (const h of Object.values(lmObj(S && S.history) ? S.history : {})) if (h && h.dueAt && h.dueAt <= now + 7 * 864e5) due++;
+  const byTitle = new Map(LEARN_TOPICS.map((t) => [t.title, t])), topics = lmScopeTopics(LEARN_TOPICS, p).slice();
+  const mastery = { ...(lmObj(S && S.mastery) ? S.mastery : {}) };
+  for (const w of weak || []) { mastery[w.topic] = w.m; const t = byTitle.get(w.topic); if (t && !topics.includes(t)) topics.push(t); }
+  const today = lmTehranDay(now), days = [];
+  for (const at of [now, now + 7 * 864e5]) {
+    const tp = tcWeekPlan({ topics, mastery, misses: S && S.misses, history: S && S.history, dailyMin: mins, now: at });
+    for (const d of tp.days) {
+      if (d.iso <= today || days.length >= 7 || days.some((x) => x.day === d.iso)) continue;
+      const learn = d.blocks.find((b) => b.kind === 'learn'), review = d.blocks.find((b) => b.kind === 'review');
+      days.push({ day: d.iso, hour, minutes: d.total || mins, kind: d.off ? 'rest' : learn ? 'learn' : review ? 'review' : 'practice', topic: learn ? learn.title : null });
+    }
+  }
+  return { daysLeft, minutes: mins, hour, dueReviews: due, days };
+}
+/* one night of learning for one student → the compact model stored in student_profile.model (≤ ~12 KB) */
+function lmNightly({ profile, S, rows, now = Date.now() }) {
+  const R = lmRows(rows), p = lmProfile(profile);
+  const ability = lmAbility(R), forget = lmForgetting(R), habits = lmHabits(R, now), rank = lmRankTopics(S, ability);
+  const cut7 = now / 1000 - 7 * 86400, cut28 = now / 1000 - 28 * 86400;
+  const r7 = R.filter((r) => r[0] >= cut7), r28 = R.filter((r) => r[0] >= cut28);
+  const acc = (rs) => (rs.length ? Math.round(rs.reduce((s, r) => s + r[1], 0) / rs.length * 100) : null);
+  const conceptsWeak = Object.entries(ability.concepts).filter(([, c]) => c.n >= 2).sort((a, b) => a[1].m - b[1].m).slice(0, 8).map(([concept, c]) => ({ concept, topic: c.topic, m: c.m, n: c.n }));
+  const topicMap = Object.entries(ability.topics).sort((a, b) => b[1].n - a[1].n).slice(0, 40).reduce((o, [k, v]) => { o[k] = v; return o; }, {});
+  const lastAt = R.length ? R[R.length - 1][0] * 1000 : null;
+  const model = {
+    v: 1, at: new Date(now).toISOString(), night: lmTehranDay(now),
+    stats: { attempts: R.length, n7: r7.length, n28: r28.length, acc7: acc(r7), acc28: acc(r28), lastAt: lastAt ? new Date(lastAt).toISOString() : null },
+    ability: topicMap, weakConcepts: conceptsWeak, weak: rank.weak, strong: rank.strong,
+    srs: forget, habits, mistakes: lmMistakes(S), plan: lmWeekPlan(p, rank.weak, habits, S, now),
+  };
+  return { model, retuned: 0 };
+}
+/* the AI memory consolidation is only for students who are really studying, and at most weekly */
+function lmAiEligible(model, prev, now = Date.now()) {
+  if (!model || !model.stats || model.stats.n7 < 10) return false;
+  if (!model.stats.lastAt || now - Date.parse(model.stats.lastAt) > 3 * 864e5) return false;
+  const last = prev && prev.aiAt ? Date.parse(prev.aiAt) : 0;
+  return !(last && now - last < 6 * 864e5);
+}
+/* ONE short call per tick for several students (minimal tokens): each student is one compact line of facts (no names, no numbers
+   beyond hours), the answer is two short sentences per student, "<n>| sentence | sentence" — parsed and validated below. */
+const LM_CONSOLIDATE_SYS = 'برای هر دانش‌آموز دو جملهٔ کوتاه فارسی و خودمانی خطاب به خودش (با «تو») دربارهٔ روش درس‌خواندنش بنویس، فقط از همین داده‌ها. '
+  + 'قالب هر خط دقیقاً: شماره| جملهٔ اول | جملهٔ دوم. هیچ عدد، نام، لینک یا ایموجی در جمله‌ها ننویس؛ هر جمله حداکثر ۱۰۰ نویسه.';
+function lmConsolidateLine(p, model) {
+  const f = [], h = (model && model.habits) || {}, mk = (model && model.mistakes) || {};
+  if (model && model.weak && model.weak.length) f.push('ضعف:' + model.weak.slice(0, 2).map((w) => w.topic).join('،'));
+  if (model && model.strong && model.strong.length) f.push('قوت:' + model.strong[0].topic);
+  if (h.bestHours) f.push('ساعت:' + h.bestHours[0] + '-' + h.bestHours[1]);
+  if (h.consistency !== undefined) f.push(h.consistency >= 60 ? 'منظم' : h.consistency >= 30 ? 'نیمه‌منظم' : 'نامنظم');
+  if (mk.top && mk.top.length) f.push('خطا:' + mk.top[0]);
+  if (model && model.srs && model.srs.fitted) f.push(model.srs.factor < 0.9 ? 'فراموشی‌سریع' : model.srs.factor > 1.1 ? 'حافظه‌قوی' : 'فراموشی‌عادی');
+  return f.join('؛ ').slice(0, 200);
+}
+function lmConsolidatePrompt(lines) { return lines.map((l, i) => (i + 1) + ') ' + l).join('\n'); }
+/* "<n>| a | b" lines → {n: [a, b]} (each sentence validated: Persian, no digits/links/markup/brand words) */
+function lmParseConsolidation(text, n, brand = (t) => t) {
+  const out = {};
+  for (const raw of String(text || '').split(/\n+/)) {
+    const m = raw.match(/^\s*([0-9۰-۹]+)\s*[|)\-:]\s*(.+)$/); if (!m) continue;
+    const k = parseInt(m[1].replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 0x6f0)), 10);
+    if (!(k >= 1 && k <= n) || out[k]) continue;
+    const ok = lmValidConsolidation(m[2].split('|').join('\n'), brand).slice(0, 2);
+    if (ok.length) out[k] = ok;
+  }
+  return out;
+}
+function lmValidConsolidation(text, brand = (t) => t) {
+  const out = [];
+  for (const raw of String(text || '').split(/\n+/)) {
+    const s = raw.replace(/^[\s\-•*\d۰-۹.)]+/, '').replace(/\s+/g, ' ').trim();
+    if (s.length < 10 || s.length > 140) continue;
+    if (/[0-9۰-۹٠-٩]/.test(s) || /[*_`#<>[\]{}|\\]/.test(s) || /https?:|www\./i.test(s)) continue;
+    if (!/[\u0600-\u06FF]/.test(s) || brand(s) !== s || /کاسپیر|هوش مصنوعی|مدل زبانی/.test(s)) continue;
+    out.push(s); if (out.length === 3) break;
+  }
+  return out;
+}
+
+/* ------------------------------------------------------------------ the compact summary the tutor / coach / chat read (token budget) */
+function lmPromptSummary(p, model, memory, max = 480) {
+  const parts = [];
+  if (lmOnboarded(p)) parts.push('پایه و رشته: ' + lmLabel(p));
+  if (p && p.examDateISO) { const d = Math.ceil((Date.parse(p.examDateISO) - Date.now()) / 864e5); if (d >= 0) parts.push(d + ' روز تا ' + (p.target === 'final' ? 'امتحان نهایی' : 'آزمون')); }
+  if (p && p.prefs && p.prefs.style) parts.push('سبک توضیح دلخواه: ' + LM_STYLES[p.prefs.style]);
+  if (p && p.prefs && p.prefs.pace) parts.push('سرعت دلخواه: ' + LM_PACES[p.prefs.pace]);
+  if (model && model.habits && model.habits.bestHours) parts.push('بهترین ساعت تمرکز: ' + model.habits.bestHours[0] + ' تا ' + model.habits.bestHours[1]);
+  if (model && model.weak && model.weak.length) parts.push('نیازمند تمرین: ' + model.weak.slice(0, 3).map((w) => w.topic).join('، '));
+  if (model && model.strong && model.strong.length) parts.push('قوی در: ' + model.strong.slice(0, 2).map((w) => w.topic).join('، '));
+  const mem = (Array.isArray(memory) ? memory : []).map(lmMemItem).filter(Boolean).slice(-5).map((m) => m.text.slice(0, 70));
+  if (mem.length) parts.push('دربارهٔ دانش‌آموز: ' + mem.join(' | '));
+  let s = parts.join('\n');
+  if (s.length > max) s = s.slice(0, max - 1) + '…';
+  return s;
+}
+
+/* ------------------------------------------------------------------ «پروندهٔ من»: what the student sees */
+function lmFileView({ profile, model, memory, S, now = Date.now() }) {
+  const p = lmProfile(profile), st = S || {}, m = lmObj(model) ? model : null;
+  const acc = st.attempts ? Math.round((st.correct || 0) / st.attempts * 100) : null;
+  const mastery = Object.entries(lmObj(st.mastery) ? st.mastery : {}).filter(([, v]) => typeof v === 'number').sort((a, b) => a[1] - b[1]).slice(0, 30).map(([topic, v]) => ({ topic, m: v }));
+  const live = lmRankTopics(st, null);
+  return {
+    profile: p, label: lmLabel(p), onboarded: lmOnboarded(p),
+    options: { grades: LM_GRADES, streams: LM_STREAMS, targets: LM_TARGETS, styles: LM_STYLES, paces: LM_PACES, memKinds: LM_MEM_KINDS, memSources: LM_MEM_SOURCES },
+    stats: { attempts: st.attempts | 0, accuracy: acc, streak: st.streak ? st.streak.current | 0 : 0, studyMinutes: st.studyMinutes | 0, exams: st.exams ? st.exams.count | 0 : 0 },
+    mastery, weak: m && m.weak ? m.weak : live.weak, strong: m && m.strong ? m.strong : live.strong,
+    habits: m ? m.habits : null, srs: m ? m.srs : null, plan: m ? m.plan : null, mistakes: m ? m.mistakes : lmMistakes(st),
+    learnedAt: m ? m.at : null,
+    memory: (Array.isArray(memory) ? memory : []).map(lmMemItem).filter(Boolean),
+  };
+}
+
+/* ------------------------------------------------------------------ the off-peak window (Tehran night) */
+/* default 02:00–05:00 Tehran = 22:30–01:30 UTC. night = the Tehran date the window belongs to. */
+function lmNightWindow(nowMs, startH = 2, endH = 5) {
+  const h = lmTehranHour(nowMs), m = new Date(nowMs + LM_TZ_MS).getUTCMinutes();
+  const mins = h * 60 + m, inWin = startH <= endH ? mins >= startH * 60 && mins < endH * 60 : mins >= startH * 60 || mins < endH * 60;
+  return { in: inWin, night: lmTehranDay(nowMs - (startH > endH && h < endH ? 864e5 : 0)), hour: h, minute: m };
+}
+
+// ============================================================================
+// Caspier Bot · «پروندهٔ من» — grade/stream onboarding in the bot and the nightly learning job
+// ----------------------------------------------------------------------------
+//  • Uses the SHARED learner model (platform/caspier-server/worker/parts/58-learner-model.mjs, lm*), appended to this bundle by
+//    build.py, so the bot and the platform read and write exactly the same profile.
+//  • Onboarding: an admitted student who has not chosen yet gets two tiny steps on /start or /menu (پایه → رشته, then the goal with
+//    a skip). «بعداً» is respected: asked again after 3 days, never blocking the menu. Editable later from the menu (🗂 پایه و رشته).
+//  • Storage: student_profile (RUN_THIS_PROFILE_IN_SUPABASE.sql) + a mirror in learn_state.data.personal (practice, exams and the
+//    platform read the scope from the state they already load). Before the SQL is run only the mirror is written.
+//  • Nightly learning (off-peak, Tehran 02:00–05:00 = 22:30–01:30 UTC): on the EXISTING every-minute trigger (no new cron), every
+//    PERSONAL_NIGHT_EVERY minutes (default 2) one small batch: claim (lease) → deterministic algorithms → commit. A dead tick's
+//    students are claimed again when the lease runs out (resumable); a student studying at 3 a.m. keeps their newer state.
+//    Unchanged students are skipped (no recompute, no AI). Optional AI memory consolidation (two short sentences): active students
+//    only, at most weekly, ONE batched call per tick for all of them, only while the shared AI quota guard is far from its limit,
+//    capped per night. Each tick stays under ~8 subrequests (Workers Free: 50).
+//  • PERSONAL_NIGHT: unset = on, "0" = off. Without the SQL the job is a silent no-op (one call, then skipped for 5 minutes).
+// ============================================================================
+
+const PERSONAL_ACTIONS = new Set(["ob", "og", "os", "ot", "oz"]);
+const PERSONAL_SKIP_MINUTES = new Set([7, 22, 37, 52]); // the infrastructure watchdog's minutes stay light
+let personalMissingUntil = 0;
+
+const personalInt = (v, d, lo, hi) => {
+  const x = parseInt(v, 10);
+  return Number.isFinite(x) ? Math.min(hi, Math.max(lo, x)) : d;
+};
+function personalCfg(env) {
+  return {
+    on: String(env?.PERSONAL_NIGHT ?? "1") !== "0",
+    every: personalInt(env?.PERSONAL_NIGHT_EVERY, 2, 1, 30), // minutes between two ticks inside the window
+    batch: personalInt(env?.PERSONAL_NIGHT_BATCH, 4, 1, 12), // students per tick (CPU: 10 ms on the free plan)
+    start: personalInt(env?.PERSONAL_NIGHT_START, 2, 0, 23), // Tehran hour
+    end: personalInt(env?.PERSONAL_NIGHT_END, 5, 0, 23),
+    aiOn: String(env?.PERSONAL_AI ?? "1") !== "0",
+    aiNightly: personalInt(env?.PERSONAL_AI_NIGHTLY, 40, 0, 2000), // AI consolidations per night, all students together
+    aiMaxRatio: personalInt(env?.PERSONAL_AI_MAX_PCT, 60, 0, 100) / 100, // skip AI when today's AI use is above this share of the daily limit
+    activeDays: personalInt(env?.PERSONAL_ACTIVE_DAYS, 30, 1, 90),
+  };
+}
+async function personalRpc(env, fn, p) {
+  if (personalMissingUntil > Date.now()) return { missing: true };
+  try {
+    return { ok: true, r: await lrpc(env, fn, p) };
+  } catch (e) {
+    if (rpcMissing(e)) {
+      personalMissingUntil = Date.now() + 5 * 60e3;
+      return { missing: true };
+    }
+    return { error: true };
+  }
+}
+
+// ---------------------------------------------------------------------------- profile read / write (bot side)
+async function personalRead(env, puid) {
+  const { version, S } = await learnLoad(env, puid);
+  const g = await personalRpc(env, "student_profile_get", { user_id: puid });
+  if (!g.ok || !g.r) {
+    const per = S.personal || {};
+    return { sql: false, version: 0, profile: lmProfile(per), model: null, memory: (Array.isArray(per.memo) ? per.memo : []).map(lmMemItem).filter(Boolean), S, sVersion: version };
+  }
+  let profile = lmProfile(g.r.profile);
+  if (!lmOnboarded(profile) && S.personal && lmOnboarded(lmProfile(S.personal))) profile = lmProfile(S.personal);
+  return { sql: true, version: g.r.version | 0, profile, model: g.r.model && g.r.model.v ? g.r.model : null, memory: (Array.isArray(g.r.memory) ? g.r.memory : []).map(lmMemItem).filter(Boolean), S, sVersion: version };
+}
+function personalMirror(S, p) {
+  const keepMemo = S.personal && Array.isArray(S.personal.memo) ? S.personal.memo : [];
+  S.personal = {
+    grade: p.grade, stream: p.stream, target: p.target, examDateISO: p.examDateISO, examDateAuto: p.examDateAuto,
+    prefs: { style: p.prefs.style, pace: p.prefs.pace }, onboardedAt: p.onboardedAt, skippedAt: p.skippedAt, nudgedAt: p.nudgedAt, memo: keepMemo,
+  };
+  const label = lmSubjectLabel(p);
+  if (label) S.subject = label;
+  if (p.examDateISO) S.examDateISO = p.examDateISO;
+}
+async function personalWrite(env, puid, change) {
+  for (let i = 0; i < 4; i++) {
+    const cur = await personalRead(env, puid);
+    const next = change(cur.profile);
+    if (cur.sql) {
+      const w = await personalRpc(env, "student_profile_put", { user_id: puid, profile: next, expected_version: cur.version });
+      if (w.ok && w.r && w.r.ok === false && w.r.reason === "conflict") continue;
+    }
+    const S = cur.S;
+    personalMirror(S, next);
+    const r = await lrpc(env, "learn_state_put", { user_id: puid, state: S, expected_version: cur.sVersion });
+    if (r && r.ok) return next;
+  }
+  return null;
+}
+// the compact summary the assistant reads (one round trip, never throws)
+async function personalSummary(env, puid, S) {
+  try {
+    const g = await personalRpc(env, "student_profile_get", { user_id: puid });
+    if (g.ok && g.r) {
+      let p = lmProfile(g.r.profile);
+      if (!lmOnboarded(p) && S?.personal) p = lmProfile(S.personal);
+      return lmPromptSummary(p, g.r.model && g.r.model.v ? g.r.model : null, g.r.memory);
+    }
+  } catch {}
+  return S?.personal ? lmPromptSummary(lmProfile(S.personal), null, S.personal.memo) : "";
+}
+// the student's scope inside the bot's practice / exam pickers
+function personalTopics(S, subjects) {
+  const p = lmProfile(S?.personal);
+  if (!p.stream) return learnTopicsOf(subjects || learnSubjectScope(S?.subject));
+  return lmScopeTopics(learnTopicsOf(subjects || lmScopeSubjects(p)), p);
+}
+function personalSubjectKeys(S) {
+  const p = lmProfile(S?.personal);
+  return p.stream ? lmScopeSubjects(p) : SUBJECT_KEYS.slice();
+}
+
+// ---------------------------------------------------------------------------- onboarding in the bot
+const PERSONAL_GRADE_BTNS = [
+  [{ t: "دهم", g: "10" }, { t: "یازدهم", g: "11" }],
+  [{ t: "دوازدهم", g: "12" }, { t: "فارغ‌التحصیل", g: "13" }],
+];
+async function personalOnboardStart(env, chatId, messageId, uid, lead = "") {
+  return showView(
+    env,
+    chatId,
+    messageId,
+    `${lead}🗂 بیا کاسپیر رو مخصوص خودت کنیم!\n\nپایه‌ت چنده؟ (بعداً هم از منو عوضش می‌کنی)`,
+    await kb(env, uid, [
+      ...PERSONAL_GRADE_BTNS.map((row) => row.map((b) => ({ t: b.t, a: "og", g: b.g }))),
+      [{ t: "⏭ بعداً", a: "oz" }],
+    ])
+  );
+}
+async function personalOnboardGrade(env, chatId, messageId, uid, g) {
+  const grade = lmGrade(g);
+  if (!grade) return personalOnboardStart(env, chatId, messageId, uid);
+  return showView(
+    env,
+    chatId,
+    messageId,
+    `✅ پایهٔ ${LM_GRADES[grade]}\n\nرشته‌ت چیه؟`,
+    await kb(env, uid, [
+      [{ t: "🧬 تجربی", a: "os", g: `${grade}~tajrobi` }, { t: "📐 ریاضی", a: "os", g: `${grade}~riazi` }],
+      [{ t: "📚 انسانی", a: "os", g: `${grade}~ensani` }],
+      [{ t: "↩️ برگرد", a: "ob" }, { t: "⏭ بعداً", a: "oz" }],
+    ])
+  );
+}
+async function personalOnboardStream(env, chatId, messageId, uid, arg) {
+  const [g, s] = String(arg || "").split("~");
+  const grade = lmGrade(g);
+  if (!grade || !LM_STREAMS[s]) return personalOnboardStart(env, chatId, messageId, uid);
+  const pu = await platformUser(env, uid);
+  if (!pu.ok) return showView(env, chatId, messageId, PRO_MSG.platform_off, await kb(env, uid, [[{ t: "🏠 منوی اصلی", a: "h" }]]));
+  const p = await personalWrite(env, pu.user_id, (cur) => lmApplyPatch(cur, { grade, stream: s }));
+  if (!p) return showView(env, chatId, messageId, PRO_MSG.busy, await kb(env, uid, [[{ t: "🔁 دوباره", a: "ob" }]]));
+  return showView(
+    env,
+    chatId,
+    messageId,
+    `✅ ${lmLabel({ ...p, target: null })}\n\nهدف اصلیت چیه؟ (اختیاری)`,
+    await kb(env, uid, [
+      [{ t: "🎯 کنکور", a: "ot", g: "konkur" }, { t: "📝 امتحان نهایی", a: "ot", g: "final" }],
+      [{ t: "🔀 هر دو", a: "ot", g: "both" }],
+      [{ t: "⏭ فعلاً نه", a: "h" }],
+    ])
+  );
+}
+async function personalOnboardTarget(env, chatId, messageId, uid, t, ctx) {
+  if (!LM_TARGETS[t]) return proHome(env, chatId, messageId, uid, "", ctx);
+  const pu = await platformUser(env, uid);
+  const p = pu.ok ? await personalWrite(env, pu.user_id, (cur) => lmApplyPatch(cur, { target: t })) : null;
+  const when = p && p.examDateISO ? new Date(p.examDateISO).toLocaleDateString("fa-IR-u-ca-persian", { year: "numeric", month: "long", day: "numeric", timeZone: "Asia/Tehran" }) : "";
+  const lead = p
+    ? `🎉 عالیه! از این به بعد تمرین، آزمون و مربی بر اساس «${lmLabel(p)}» برات تنظیم می‌شه.${when ? `\n📅 تاریخ تقریبی آزمونت: ${when} (توی پلتفرم عوضش می‌کنی)` : ""}\n\n`
+    : "";
+  return proHome(env, chatId, messageId, uid, "", ctx, lead);
+}
+async function personalOnboardSkip(env, chatId, messageId, uid, ctx) {
+  const pu = await platformUser(env, uid);
+  if (pu.ok) await personalWrite(env, pu.user_id, (cur) => ({ ...cur, skippedAt: new Date().toISOString() })).catch(() => null);
+  return proHome(env, chatId, messageId, uid, "", ctx, "👌 باشه، هر وقت خواستی از منو «🗂 پایه و رشته» رو بزن.\n\n");
+}
+// proHome asks this before drawing the menu for an access holder (fresh /start or /menu only)
+async function personalShouldAsk(env, uid) {
+  try {
+    const pu = await platformUser(env, uid);
+    if (!pu.ok) return false;
+    const { S } = await learnLoad(env, pu.user_id);
+    const p = lmProfile(S.personal);
+    if (lmOnboarded(p)) return false;
+    if (!(S.personal && S.personal.skippedAt)) {
+      // chosen on the platform after the SQL was run but before the mirror? one more read settles it
+      const g = await personalRpc(env, "student_profile_get", { user_id: pu.user_id });
+      if (g.ok && g.r && lmOnboarded(lmProfile(g.r.profile))) return false;
+    }
+    return lmNeedsOnboarding(p).ask;
+  } catch {
+    return false;
+  }
+}
+async function personalCallback(env, ctx, cb, p, chatId, mid, uid) {
+  await answerCallback(env, cb.id);
+  switch (p.action) {
+    case "ob":
+      return personalOnboardStart(env, chatId, mid, uid);
+    case "og":
+      return personalOnboardGrade(env, chatId, mid, uid, p.arg);
+    case "os":
+      return personalOnboardStream(env, chatId, mid, uid, p.arg);
+    case "ot":
+      return personalOnboardTarget(env, chatId, mid, uid, p.arg, ctx);
+    case "oz":
+      return personalOnboardSkip(env, chatId, mid, uid, ctx);
+    default:
+      return null;
+  }
+}
+
+// ---------------------------------------------------------------------------- the nightly learning job
+// Unchanged student (no new attempt since the last model, same profile): nothing is recomputed and no AI is spent — the row is only
+// marked learned for tonight. AI: ONE call per tick for all eligible students together (compact one-line facts each).
+function personalUnchanged(row) {
+  const m = row.model, rows = Array.isArray(row.rows) ? row.rows : [];
+  if (!m || !m.v || !m.stats || !m.profileKey) return false;
+  const last = rows.length ? new Date(Number(rows[rows.length - 1][0]) * 1000).toISOString() : null;
+  return m.stats.lastAt === last && m.stats.attempts === rows.length && m.profileKey === personalProfileKey(row.profile);
+}
+function personalProfileKey(p) {
+  const x = lmProfile(p);
+  return [x.grade, x.stream, x.target, x.examDateISO, x.prefs.style, x.prefs.pace].join("|");
+}
+// one student: model + re-timed reviews. Pure (no I/O).
+function personalLearnOne(row, now) {
+  if (personalUnchanged(row)) return { item: { user_id: String(row.user_id) }, retuned: 0, unchanged: true };
+  const S = learnState(row.state && row.state.data);
+  const { model } = lmNightly({ profile: row.profile, S, rows: row.rows, now });
+  model.profileKey = personalProfileKey(row.profile);
+  const retuned = lmRetune(S.history, model.srs.factor, now);
+  const item = { user_id: String(row.user_id), model };
+  if (retuned) {
+    item.state = S;
+    item.expected_version = (row.state && row.state.version) | 0;
+  }
+  return { item, retuned, model };
+}
+async function personalAiBatch(env, batch) {
+  if (!batch.length) return {};
+  const r = await geminiChat(env, {
+    system: LM_CONSOLIDATE_SYS,
+    history: [],
+    message: lmConsolidatePrompt(batch.map((b) => lmConsolidateLine(lmProfile(b.row.profile), b.model))),
+    tools: false,
+  }).catch(() => ({ ok: false }));
+  return r && r.ok ? lmParseConsolidation(r.text, batch.length, brandSafe) : {};
+}
+async function personalNightTick(env, scheduledTime = Date.now(), opts = {}) {
+  const c = personalCfg(env);
+  if (!c.on || !env.SUPABASE_URL) return { ok: true, off: true };
+  const now = Number(scheduledTime) || Date.now();
+  const w = lmNightWindow(now, c.start, c.end);
+  if (!w.in) return { ok: true, outside: true };
+  if (!opts.force && (w.minute % c.every !== 0 || PERSONAL_SKIP_MINUTES.has(w.minute))) return { ok: true, waiting: true };
+  const t0 = Date.now();
+  const claim = await personalRpc(env, "student_nightly_claim", { night: w.night, limit: c.batch, lease_sec: 300, active_days: c.activeDays });
+  if (claim.missing) return { ok: true, missing: true };
+  if (!claim.ok || !claim.r || claim.r.ok === false) return { ok: false, error: "claim" };
+  const rows = Array.isArray(claim.r.rows) ? claim.r.rows : [];
+  if (!rows.length) return { ok: true, done: true, claimed: 0 };
+  const items = [], eligible = [];
+  let retuned = 0, unchanged = 0;
+  for (const row of rows) {
+    try {
+      const one = personalLearnOne(row, now);
+      items.push(one.item);
+      retuned += one.retuned;
+      if (one.unchanged) unchanged++;
+      else if (lmAiEligible(one.model, row.model, now)) eligible.push({ row, model: one.model, item: one.item });
+    } catch (e) {
+      console.log(JSON.stringify({ evt: "personal_learn_error", msg: String(e?.message || e).slice(0, 120) }));
+      items.push({ user_id: String(row.user_id), error: true });
+    }
+  }
+  // AI only far from the shared daily limit (quota guard) and within the nightly cap; one call for the whole batch
+  let aiLeft = 0;
+  if (eligible.length && c.aiOn && c.aiNightly > 0) {
+    const guard = await infraGuard(env).catch(() => null);
+    const ratio = guard && guard.ratio ? guard.ratio.ai : 1;
+    if (guard && !guard.degrade.ai && ratio !== null && ratio < c.aiMaxRatio) aiLeft = Math.max(0, c.aiNightly - ((claim.r.run && claim.r.run.ai_used) | 0));
+  }
+  const batch = eligible.slice(0, aiLeft);
+  const notes = await personalAiBatch(env, batch);
+  batch.forEach((b, i) => {
+    if (notes[i + 1]) {
+      b.item.notes = notes[i + 1];
+      b.item.ai = true;
+    }
+  });
+  const commit = await personalRpc(env, "student_nightly_commit", {
+    night: w.night,
+    token: claim.r.token,
+    items,
+    stats: { duration_ms: Date.now() - t0, ai_skipped: eligible.length - batch.length, retuned },
+  });
+  const res = { ok: !!commit.ok, claimed: rows.length, done: commit.ok && commit.r ? commit.r.done | 0 : 0, unchanged, ai: items.filter((x) => x.ai).length, aiCalls: batch.length ? 1 : 0, retuned, ms: Date.now() - t0 };
+  console.log(JSON.stringify({ evt: "personal_night", ...res }));
+  return res;
+}
+
+// ---------------------------------------------------------------------------- the practice / exam pickers show only the student's subjects
+const PERSONAL_SUBJ_BTN = { biology: "🧬 زیست", chemistry: "⚗️ شیمی", physics: "🧲 فیزیک", math: "📐 ریاضی" };
+async function personalScopeState(env, uid) {
+  try {
+    const pu = await platformUser(env, uid);
+    if (!pu.ok) return null;
+    return (await learnLoad(env, pu.user_id)).S;
+  } catch {
+    return null;
+  }
+}
+async function personalSubjectRows(env, uid, action) {
+  const S = await personalScopeState(env, uid);
+  const keys = S ? personalSubjectKeys(S) : SUBJECT_KEYS.slice();
+  const rows = [];
+  for (let i = 0; i < keys.length; i += 2) rows.push(keys.slice(i, i + 2).map((k) => ({ t: PERSONAL_SUBJ_BTN[k] || k, a: action, g: k })));
+  return rows;
+}
+async function personalMenuNote(env, uid) {
+  const S = await personalScopeState(env, uid);
+  const p = lmProfile(S?.personal);
+  if (!lmOnboarded(p)) return "";
+  if (!lmScopeSubjects(p).length) return "\n\n📚 بانک سؤال درس‌های رشتهٔ انسانی به‌زودی اضافه می‌شه؛ فعلاً می‌تونی از پلتفرم یا دستیار کاسپیر کمک بگیری.";
+  return `\n\n🗂 ${lmLabel(p)}`;
 }
 
 // ==== BC_ENGINE (generated from _work/bc_engine.js; do not edit here) ====

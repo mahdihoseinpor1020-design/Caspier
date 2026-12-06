@@ -31,6 +31,9 @@ bot_out_dir = R / "2_bot_worker"
 bot_out_dir.mkdir(parents=True, exist_ok=True)
 # security guard (rate limits, AI prompt-injection guard, payment checks, account erase) — kept on its own line on purpose
 bot_src = bot_src.rstrip("\n") + "\n\n" + (W / "security_guard.js").read_text(encoding="utf-8")
+# «پروندهٔ من»: the SHARED learner model (the platform's own file, one source for both) + the bot's onboarding and nightly job
+LM_SRC = R.parent / "platform" / "caspier-server" / "worker" / "parts" / "58-learner-model.mjs"
+bot_src = bot_src.rstrip("\n") + "\n\n" + LM_SRC.read_text(encoding="utf-8").rstrip("\n") + "\n\n" + (W / "personal.js").read_text(encoding="utf-8")
 (bot_out_dir / "index.js").write_text(
     bot_src + "\n" + BC_START + "\n" + engine + BC_END + "\n" + "\nconst APP_HTML = String.raw`" + app + "`;\n"
     + "\nconst CAPTCHA_HTML = String.raw`" + captcha_html + "`;\n",

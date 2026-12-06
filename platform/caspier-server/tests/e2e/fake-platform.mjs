@@ -57,6 +57,7 @@ export async function startFakePlatform(opts = {}) {
     voiceTurns: [], coach: [], invoices: 0, tutor: [], tutorPlan: { dailyMin: 60, offDays: [] }, place: 0,
     examDurationSec: opts.examDurationSec || null,
     failExamSubmit: 0,
+    profile: W.lmProfile(opts.profile === undefined ? { grade: 12, stream: 'tajrobi', target: 'konkur', onboardedAt: new Date().toISOString() } : opts.profile), memory: [], profileCalls: [],
     mocks: [], mockTokens: new Map(), finals: new Map(), weeklyOn: true,
     uiCalls: [],
   };
@@ -240,6 +241,29 @@ export async function startFakePlatform(opts = {}) {
       case '/api/panel': return J(200, { ok: true, version: 0, doc: {}, owner: 'e2e' });
       case '/api/sync': return J(200, { ok: true, version: 0, blob: null });
       case '/api/sessions': return J(200, { ok: true, sessions: [{ id: crypto.randomUUID(), device: 'Telegram · Android', createdAt: new Date().toISOString(), lastSeenAt: new Date().toISOString(), current: true }] });
+      /* «پروندهٔ من» (parts/58-profile.mjs) with the Worker's own pure functions */
+      case '/api/profile': {
+        const v = W.lmFileView({ profile: state.profile, model: null, memory: state.memory, S });
+        const need = W.lmNeedsOnboarding(state.profile);
+        return J(200, { ok: true, sql: true, ...v, needsOnboarding: need.ask, nudge: need.nudge, scope: { subjects: W.lmScopeSubjects(state.profile), grades: W.lmGrades(state.profile), label: W.lmLabel(state.profile) } });
+      }
+      case '/api/profile/onboarding': case '/api/profile/update': {
+        state.profileCalls.push({ p, body });
+        if (body.skip) { state.profile = { ...state.profile, skippedAt: new Date().toISOString() }; return J(200, { ok: true, skipped: true, profile: state.profile }); }
+        const pt = W.lmProfilePatch(body);
+        if (pt.error) return J(400, { ok: false, error: 'validation', message: 'این مقدار درست نیست؛ دوباره انتخاب کن.' });
+        state.profile = W.lmApplyPatch(state.profile, pt.patch);
+        S.subject = W.lmSubjectLabel(state.profile) || S.subject; S.personal = { grade: state.profile.grade, stream: state.profile.stream, target: state.profile.target };
+        return J(200, { ok: true, profile: state.profile, label: W.lmLabel(state.profile) });
+      }
+      case '/api/profile/memory': {
+        const it = W.lmMemItem({ text: body.text, kind: body.kind, source: 'student' });
+        if (!it) return J(400, { ok: false, error: 'validation', message: 'یادداشت باید بین ۲ تا ۲۰۰ نویسه باشد.' });
+        state.memory.push({ ...it, id: crypto.randomUUID(), at: new Date().toISOString() }); return J(200, { ok: true });
+      }
+      case '/api/profile/memory/update': { const m = state.memory.find((x) => x.id === body.id); if (!m) return J(404, { ok: false }); m.text = W.lmMemText(body.text); m.source = 'student'; return J(200, { ok: true }); }
+      case '/api/profile/memory/delete': state.memory = state.memory.filter((x) => x.id !== body.id); return J(200, { ok: true });
+      case '/api/profile/erase': state.profile = W.lmProfile(null); state.memory = []; return J(200, { ok: true });
       default: return J(404, { ok: false, error: 'not_found' });
     }
   }
