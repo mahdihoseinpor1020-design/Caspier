@@ -4,7 +4,9 @@ function legalDoc(kind) { return kind === 'terms' ? LEGAL_TERMS : LEGAL_PRIVACY;
 function legalHtml(kind, env) {
   const st = STARS(env || {});
   const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
-  const t = (s) => esc(legalFill(s, st.price, st.days));
+  const ch = legalChannelUrl(env), DM = '\u0001dm\u0001';
+  const dmHtml = ch ? '<a href="' + esc(ch) + '" rel="noopener">' + esc(LEGAL_DM_TEXT) + '</a>' : esc(LEGAL_DM_TEXT);
+  const t = (s) => esc(legalFill(s, st.price, st.days, DM)).split(DM).join(dmHtml);
   const doc = legalDoc(kind);
   const other = kind === 'terms' ? ['/privacy', 'سیاست حریم خصوصی'] : ['/terms', 'قوانین و شرایط استفاده'];
   const summary = '<section class="sum" aria-label="خلاصه"><h2>خلاصه در پنج خط</h2><ol>' + doc.summary.map((i) => '<li>' + t(i) + '</li>').join('') + '</ol></section>';
@@ -22,7 +24,7 @@ function legalHtml(kind, env) {
     + '<p class="meta">نسخهٔ ' + esc(LEGAL_VERSION_FA) + ' · تاریخ اجرا: ' + esc(LEGAL_DATE_FA) + ' · ' + esc(LEGAL_OWNER) + '</p>'
     + '<p class="lead">' + t(doc.lead) + '</p><nav><a href="' + other[0] + '">' + esc(other[1]) + '</a></nav>'
     + summary + body
-    + '<footer>سؤالی داشتی؟ از بخش «پشتیبانی» ربات کاسپیر بپرس. پشتیبانی پرداخت: /paysupport</footer></main></body></html>';
+    + '<footer>سؤالی داشتی؟ از بخش «پشتیبانی» ربات کاسپیر (/support) یا ' + dmHtml + ' بپرس. پشتیبانی پرداخت: /paysupport</footer></main></body></html>';
 }
 function legalResponse(kind, method, env) {
   return new Response(method === 'HEAD' ? null : legalHtml(kind, env), { status: 200, headers: {

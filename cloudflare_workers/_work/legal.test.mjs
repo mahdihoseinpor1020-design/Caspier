@@ -59,11 +59,11 @@ test("L2 /privacy: summary, deletion path, minors note, no provider names", asyn
   assert.doesNotMatch(m.text, /gemini|google|openai|جمینی|گوگل/i);
 });
 
-test("L3 /paysupport still answers and reaches the admins", async () => {
+test("L3 /paysupport answers (reviewed by the team) and reaches only the owner", async () => {
   const w = await world();
   await send(w, msg(UID, "/paysupport"));
-  assert.ok(sentTo(w, UID).some((m) => /پشتیبانی پرداخت/.test(m.text)));
-  assert.ok(sentTo(w, ADMIN).some((m) => /درخواست پشتیبانی پرداخت/.test(m.text)));
+  assert.ok(sentTo(w, UID).some((m) => /توسط تیم کاسپیر بررسی/.test(m.text) && /۷ روز کاری/.test(m.text)));
+  assert.ok(sentTo(w, ADMIN).some((m) => /درخواست بازپرداخت \/ مشکل پرداخت/.test(m.text)), "owner notified");
 });
 
 test("L4 one-time notice: after the reply, once per version, accept records it and keeps only the link buttons", async () => {

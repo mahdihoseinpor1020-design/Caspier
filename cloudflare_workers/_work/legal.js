@@ -13,7 +13,8 @@ const legalSeenCache = new Map(); // tg id -> version already handled (per isola
 
 function legalLines(lines, env) {
   const c = premiumCfg(env);
-  return lines.map((l) => `• ${legalFill(l, c.price, c.days)}`).join("\n");
+  const ch = legalChannelUrl(env), dm = ch ? `${LEGAL_DM_TEXT} (${ch})` : LEGAL_DM_TEXT;
+  return lines.map((l) => `• ${legalFill(l, c.price, c.days, dm)}`).join("\n");
 }
 function legalHead(title) {
   return `${title}\nنسخهٔ ${LEGAL_VERSION_FA} · از ${LEGAL_DATE_FA}`;
