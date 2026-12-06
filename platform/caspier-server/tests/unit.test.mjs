@@ -124,3 +124,4 @@ test('U10 old-name guard: catches every old spelling and identifier, never flags
   assert.equal(findOldBrand('QUJD'.repeat(25) + j('ma', 'ze') + 'QUJD'.repeat(25)), null, 'a long base64-like run (an embedded font) is skipped: it can contain any letters');
   assert.ok(findOldBrand('QUJD'.repeat(5) + ' ' + j('ma', 'ze') + ' ' + 'QUJD'.repeat(5)), 'but a short run next to spaces is real text');
 });
+import './chats-unit.test.mjs';   // v17 server-side chats (pure)

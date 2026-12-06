@@ -82,7 +82,7 @@
      asserts they match). CaspierStore maps key 'x' -> 'caspier:x', kv 'y' -> 'caspier:kv:y'. */
   var KEYS = ['caspier:learner-state', 'caspier:kv:coach_user_name', 'caspier:kv:coach_device_id',
     'caspier:kv:coach_goal_minutes', 'caspier:kv:coach_onboarded', 'caspier:tasks', 'caspier:island-timer',
-    'caspier:settings', 'caspier:profile', 'caspier:quick-notes', 'caspier:chat', 'caspier:memory', 'caspier:panel-meta'];
+    'caspier:settings', 'caspier:profile', 'caspier:quick-notes', 'caspier:chat', 'caspier:memory', 'caspier:panel-meta', 'caspier:owner', 'caspier:tour'];
   var LEGACY = ['caspier_tasks', 'caspier_name', 'caspier_island_timer'];   // read once to migrate, then deleted
   var KEYSET = Object.create(null), LEGSET = Object.create(null);
   KEYS.forEach(function (k) { KEYSET[k] = true; });

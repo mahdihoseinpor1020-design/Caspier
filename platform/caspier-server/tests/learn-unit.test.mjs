@@ -150,7 +150,7 @@ test('L9 the seed = the app\'s own 33 hand-written biology questions, valid, map
 test('graphics memory: uiMerge validates, keeps one record per device (newest first), caps devices and the retry time; learnState keeps ui', async () => {
   const W = await import('../worker/worker.mjs');
   const now = 1_800_000_000_000;
-  assert.deepEqual(W.uiView(null), { gfx: { pick: 'auto', pickAt: 0, dev: [] } });
+  assert.deepEqual(W.uiView(null), { gfx: { pick: 'auto', pickAt: 0, dev: [] }, tour: { done: [], at: 0, v: 0 } });
   for (const bad of [{}, { pick: 'ultra' }, { fp: 'x', t: 'lite' }, { fp: 'abcdef123456', t: 'turbo' }, { fp: 'ABCDEF123456', t: 'lite' }, null, []])
     assert.throws(() => W.uiMerge(null, bad, now), (e) => e.status === 400, JSON.stringify(bad));
   let ui = W.uiMerge(null, { pick: 'lite' }, now);
@@ -166,4 +166,54 @@ test('graphics memory: uiMerge validates, keeps one record per device (newest fi
   const S = W.learnState({ ui });
   assert.deepEqual(S.ui, ui);
   assert.deepEqual(W.learnState(null).ui, {});
+});
+
+test('first-run guide: tour progress is kept per account in learner state ui.tour, validated, reset by «replay guide», and keeps the graphics memory', async () => {
+  const W = await import('../worker/worker.mjs');
+  const now = 1_800_000_000_000;
+  for (const bad of [{ tourDone: 'admin' }, { tourDone: 1 }, { tourReset: 'yes' }, { tourDone: '<x>' }])
+    assert.throws(() => W.uiMerge(null, bad, now), (e) => e.status === 400, JSON.stringify(bad));
+  let ui = W.uiMerge(null, { pick: 'lite' }, now);
+  ui = W.uiMerge(ui, { tourDone: 'home' }, now + 1);
+  ui = W.uiMerge(ui, { tourDone: 'home' }, now + 2);
+  ui = W.uiMerge(ui, { tourDone: 'coach' }, now + 3);
+  assert.deepEqual(ui.tour, { done: ['home', 'coach'], at: now + 3, v: 0 });
+  assert.equal(ui.gfx.pick, 'lite', 'a tour step leaves the graphics memory alone');
+  ui = W.uiMerge(ui, { fp: 'abcdef123456', t: 'mid' }, now + 4);
+  assert.deepEqual(ui.tour.done, ['home', 'coach'], 'a graphics record leaves the tour alone');
+  ui = W.uiMerge(ui, { tourReset: true }, now + 5);
+  assert.deepEqual(ui.tour, { done: [], at: now + 5, v: 0 });
+  assert.deepEqual(W.uiView({ tour: { done: ['home', 'home', 'evil', 'profile'], at: -4 } }).tour, { done: ['home', 'profile'], at: 0, v: 0 });
+});
+
+test('first-run guide versions: progress from an older guide is dropped so existing students see the new guide once', async () => {
+  const W = await import('../worker/worker.mjs');
+  const now = 1_800_000_000_000;
+  assert.throws(() => W.uiMerge(null, { tourDone: 'home', tourV: 'x' }, now), (e) => e.status === 400);
+  let ui = W.uiMerge(null, { tourDone: 'home' }, now);                       // the old guide (no version) was finished
+  assert.deepEqual(ui.tour, { done: ['home'], at: now, v: 0 });
+  ui = W.uiMerge(ui, { tourDone: 'practice', tourV: 1 }, now + 1);           // v1: starts over, keeps only what v1 finished
+  assert.deepEqual(ui.tour, { done: ['practice'], at: now + 1, v: 1 });
+  ui = W.uiMerge(ui, { tourDone: 'home', tourV: 1 }, now + 2);
+  assert.deepEqual(ui.tour.done, ['practice', 'home']);
+  ui = W.uiMerge(ui, { tourReset: true, tourV: 1 }, now + 3);
+  assert.deepEqual(ui.tour, { done: [], at: now + 3, v: 1 });
+  const src = (await import('node:fs')).readFileSync(new URL('../../caspier-src/app/modules/tour.js', import.meta.url), 'utf8');
+  assert.match(src, /TOUR_V = \d+/); assert.match(src, /tour\.v \|\| 0\) === TOUR_V/); assert.match(src, /\.sp-onb/, 'never over the grade/stream step');
+  assert.match(src, /'راهنما'/, 'a «راهنما» entry in «بیشتر»');
+});
+
+test('v18 UI pass: one motion language — unify18.css reuses the app keyframes only, motion18.js animates transform/opacity only, both respect reduced motion', async () => {
+  const fs = await import('node:fs');
+  const rd = (p) => fs.readFileSync(new URL('../../caspier-src/app/' + p, import.meta.url), 'utf8');
+  const css = rd('unify18.css'), js = rd('modules/motion18.js'), all = ['index.template.html', 'v12.css', 'v13.css'].map(rd).join('\n');
+  assert.doesNotMatch(css, /@keyframes/, 'no new keyframes: reuse the app ones');
+  for (const k of new Set([...css.matchAll(/animation:\s*([a-z0-9-]+)\s/gi)].map((m) => m[1]).filter((k) => k !== 'none')))
+    assert.match(all, new RegExp('@keyframes ' + k + '\\b'), 'keyframe exists in the app: ' + k);
+  assert.match(css, /prefers-reduced-motion: reduce/); assert.match(css, /motion-still/);
+  for (const m of js.matchAll(/\.animate\(\[([^\]]*)\]/g)) assert.doesNotMatch(m[1], /\b(width|height|top|left|margin|padding)\s*:/, 'GPU-only flight');
+  assert.match(js, /prefers-reduced-motion/); assert.match(js, /passive: true/); assert.match(js, /رفتن به آخرین پیام/); assert.match(js, /برگشت به بالا/);
+  const tpl = rd('index.template.html');
+  assert.ok(tpl.indexOf('unify18.css') > tpl.indexOf('ux17.css'), 'loaded after the v17 styles');
+  assert.match(tpl, /@inline motion18\.js/);
 });

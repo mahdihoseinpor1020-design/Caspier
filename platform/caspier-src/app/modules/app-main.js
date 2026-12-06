@@ -2135,15 +2135,27 @@ function openCoachHistory(){
     <div class="modal-head"><div class="qmeta" id="histTitle" style="font-size:16px;font-weight:700;color:var(--text);">تاریخچه‌ی گفتگوها</div><button type="button" class="close-x" data-act="close-sheet" data-sheet="histModal" aria-label="بستن">×</button></div>
     <button type="button" class="btn btn-primary btn-block hist-new" data-act="coach-new">گفتگوی جدید</button>
     ${list || '<div class="hist-empty">هنوز گفتگویی ذخیره نشده. هر چیزی از کاسپیر بپرسی، همین‌جا می‌ماند و می‌توانی ادامه‌اش بدهی.</div>'}
-    <div class="hist-foot">گفتگوها فقط روی همین دستگاه نگه‌داری می‌شوند. حذف کامل حافظه در «پروفایل ← تنظیمات ← هوش مصنوعی» است.</div>`;
+    ${window.ChatSync && ChatSync.hasMore ? '<button type="button" class="btn btn-ghost btn-block hist-more" data-act="hist-more">گفتگوهای قدیمی‌تر</button>' : ''}
+    ${items.length ? '<button type="button" class="btn btn-ghost btn-block hist-clear" data-act="hist-clear">پاک کردن همه‌ی گفتگوها</button>' : ''}
+    <div class="hist-foot">${window.ChatSync && ChatSync.state === 'ready' ? 'گفتگوهات در حساب خودت نگه‌داری می‌شن و روی هر دستگاهی که وارد بشی هستن. فقط خودت می‌بینیشون.' : 'گفتگوها روی همین دستگاه نگه‌داری می‌شوند.'}</div>`;
   document.getElementById('histModal').classList.add('open');
 }
 KSafe.on('coach-history', () => openCoachHistory());
 KSafe.on('coach-new', () => newCoachThread());
 KSafe.on('hist-open', el => openCoachThread(el.getAttribute('data-id')));
+KSafe.on('hist-more', () => { if(window.ChatSync) ChatSync.more().then(() => openCoachHistory()); });
+KSafe.on('hist-clear', () => {
+  if(!window.CaspierMemory) return;
+  KDialog.confirm({ title: 'پاک کردن همه‌ی گفتگوها', text: 'همه‌ی گفتگوهات برای همیشه پاک می‌شن (روی همه‌ی دستگاه‌ها).', ok: 'پاک کن', cancel: 'نه' }).then(ok => {
+    if(!ok) return;
+    const wipe = () => CaspierMemory.list().forEach(t => CaspierMemory.remove(t.id));
+    if(window.ChatSync) ChatSync.clearAll(wipe); else wipe();
+    renderCoachGreeting(); openCoachHistory(); showToast('همه‌ی گفتگوها پاک شد');
+  });
+});
 KSafe.on('hist-del', el => {
   const id = el.getAttribute('data-id'); if(!window.CaspierMemory || !/^[0-9a-f-]{36}$/.test(String(id))) return;
-  KDialog.confirm({ title: 'حذف گفتگو', text: 'این گفتگو برای همیشه از این دستگاه پاک می‌شود.', ok: 'حذف کن', cancel: 'نه' }).then(ok => {
+  KDialog.confirm({ title: 'حذف گفتگو', text: 'این گفتگو برای همیشه پاک می‌شود.', ok: 'حذف کن', cancel: 'نه' }).then(ok => {
     if(!ok) return;
     CaspierMemory.remove(id);
     if(!CaspierMemory.currentMessages().length && document.getElementById('coachMessages')) renderCoachGreeting();

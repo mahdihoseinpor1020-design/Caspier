@@ -257,6 +257,7 @@ const timeout = (ms) => { const c = new AbortController(); const t = setTimeout(
 //#include ../../../cloudflare_workers/_work/tutor_core.js
 //#include parts/63-tutor.mjs
 //#include parts/63-ui.mjs
+//#include parts/64-chats.mjs
 //#include parts/63-sched.mjs
 //#include parts/64-exams-data.mjs
 //#include parts/64-exams.mjs
@@ -589,7 +590,7 @@ function createApp(deps = {}) {
 
     const raw = Array.isArray(body.messages) ? body.messages : [];
     const msgs = [];
-    const recent = raw.slice(-6);
+    const recent = raw.slice(-13);                                     /* up to 12 earlier turns (older ones shortened) + the new one */
     for (let i = 0; i < recent.length; i++) {
       const m = recent[i];
       if (!m || (m.role !== 'user' && m.role !== 'assistant') || typeof m.content !== 'string') continue;   /* client "system" turns are dropped on purpose */
@@ -723,14 +724,29 @@ function createApp(deps = {}) {
      live bot's decision (caspier_session_get), so a member without access gets a session that only ever sees the waiting gate. */
   async function tgWebAppBridged(request, env, db, v, ih) {
     const id = String(v.user.id);
+    /* The webview may still carry the cookie of ANOTHER Telegram account used on this phone. The signed initData says who is here now,
+       so the cookie is only kept when it belongs to that same account; any other session is ended here and never reused. */
+    const cur = await getSession(request, env, db).catch(() => null);
+    const dropCur = async () => { if (cur) await db.rpc('session_revoke', { user_id: cur.user_id, token_hash: cur.tokenHash }).catch(() => null); };
     const r = await db.rpc('caspier_platform_link', { tg_id: id, phone_hash: await hmacHex(secret(env), 'tg|' + id), phone_mask: 'TG ••' + id.slice(-4) });
-    if (!r || !r.ok) { await audit(db, 'tg_webapp_not_member', { ih }); return { ok: true, linked: false, bot: botUsername(env) }; }
-    if (r.status === 'suspended') throw new HttpError(403, 'not_approved', { status: 'suspended' });
+    if (!r || !r.ok) {
+      await audit(db, 'tg_webapp_not_member', { ih });
+      if (cur) { await dropCur(); return { ok: true, linked: false, bot: botUsername(env), switched: true, _cookie: cookieHeader('', 0) }; }
+      return { ok: true, linked: false, bot: botUsername(env) };
+    }
+    const same = !!cur && String(cur.user_id) === String(r.user_id);
+    if (r.status === 'suspended') { if (cur && !same) await dropCur(); throw new HttpError(403, 'not_approved', { status: 'suspended' }); }
+    const owner = await ownerTag(env, { user_id: r.user_id });
+    if (same) {                                                              /* same account, live session: nothing to create (one read instead of four writes) */
+      if (cur.status === 'approved') await db.rpc('caspier_premium_grant_trial', { tg_id: id }).catch(() => null);
+      return { ok: true, linked: true, csrf: cur.csrf, owner, switched: false, user: { phoneMask: cur.phone_mask, status: cur.status || 'pending', position: null } };
+    }
+    await dropCur();
     const s = await startSession(request, env, db, r.user_id, ih);
-    await audit(db, 'login_ok', { uid8: String(r.user_id).slice(0, 8), ih, meta: { via: 'miniapp', access: !!r.access } });
+    await audit(db, 'login_ok', { uid8: String(r.user_id).slice(0, 8), ih, meta: { via: 'miniapp', access: !!r.access, ...(cur ? { switched: true } : {}) } });
     const me = await db.rpc('caspier_session_get', { token_hash: await sha256Hex(s.token), idle_seconds: cfg(env).idle });
     if (me && me.status === 'approved') await db.rpc('caspier_premium_grant_trial', { tg_id: id }).catch(() => null);   /* once per user; idempotent */
-    return { ok: true, linked: true, csrf: s.csrf, user: { phoneMask: me && me.phone_mask, status: (me && me.status) || 'pending', position: null }, _cookie: s.cookie };
+    return { ok: true, linked: true, csrf: s.csrf, owner, switched: !!cur, user: { phoneMask: me && me.phone_mask, status: (me && me.status) || 'pending', position: null }, _cookie: s.cookie };
   }
   /* In "open" mode a waiting account can already use everything, so the app must not show it a waiting list (standalone only). */
   const effStatus = async (env, db, st) => (!bridged(env) && st === 'pending' && (await settings(env, db)).mode === 'open' ? 'approved' : st);
@@ -931,10 +947,10 @@ function createApp(deps = {}) {
          so the browser console stays free of red 401 lines. Everything else keeps the strict 401. */
       if (url.searchParams.get('soft') === '1') {
         const s0 = await getSession(request, env, db);
-        return json(200, s0 ? { ok: true, user: await userView(env, db, s0), csrf: s0.csrf } : { ok: true, user: null });
+        return json(200, s0 ? { ok: true, user: await userView(env, db, s0), csrf: s0.csrf, owner: await ownerTag(env, s0) } : { ok: true, user: null });
       }
       const s = await requireAuth(request, env, db, url, false);
-      return json(200, { ok: true, user: await userView(env, db, s), csrf: s.csrf });
+      return json(200, { ok: true, user: await userView(env, db, s), csrf: s.csrf, owner: await ownerTag(env, s) });
     }
     if (method === 'POST' && path === '/api/auth/logout') {
       const s = await requireAuth(request, env, db, url, true);
@@ -976,6 +992,7 @@ function createApp(deps = {}) {
       const s = await requireAuth(request, env, db, url, true);
       const body = await readJson(request, 512);
       if (body.confirm !== 'DELETE') throw new HttpError(400, 'confirm_required');
+      await db.rpc('chats_delete', { user_id: s.user_id }).catch(() => null);      /* the chats table cascades too; this also covers an older schema */
       await db.rpc('account_delete', { user_id: s.user_id });
       return json(200, { ok: true }, { 'set-cookie': cookieHeader('', 0) });
     }
@@ -1037,6 +1054,11 @@ function createApp(deps = {}) {
         if (w && w.ok) return json(200, { ok: true, ui });
       }
       throw new HttpError(409, 'busy');
+    }
+    /* ---- v17 conversations kept per account on the server (parts/64-chats.mjs): session + live access, CSRF on writes ---- */
+    if (path === '/api/chats' || path.startsWith('/api/chats/')) {
+      const s = await requireAuth(request, env, db, url, method !== 'GET' && method !== 'HEAD'); await requireApproved(env, db, s);
+      return json(200, await chatsRoute({ method, path, url, request, db, s, readJson, limit }));
     }
     /* ---- the learning core: every route needs a session AND live access (no access => 403 not_approved), mutating ones a CSRF token ---- */
     if (path.startsWith('/api/learn/')) {
@@ -1210,4 +1232,5 @@ export { createAiSched, guardRequestLimited };
 export { curNorm, curCite, curTargetCite, curGroundingText, curGenerateBatch, curContext, createCurriculum, CUR_SUBJECT_FA, CUR_REPORT_REASONS, CUR_VERIFY_SCHEMA };
 export { LM_GRADES, LM_STREAMS, LM_TARGETS, LM_CUR_SUBJECTS, lmProfile, lmProfilePatch, lmApplyPatch, lmOnboarded, lmNeedsOnboarding, lmDefaultExamDate, lmGrades, lmScopeTopics, lmScopeSubjects, lmScopeBooks, lmLabel, lmSubjectLabel, lmMemText, lmMemItem, lmMemAdd, lmChatFacts, lmRows, lmAbility, lmForgetting, lmRetune, lmHabits, lmRankTopics, lmWeekPlan, lmNightly, lmAiEligible, lmValidConsolidation, lmConsolidatePrompt, lmConsolidateLine, lmParseConsolidation, lmPromptSummary, lmFileView, lmNightWindow, lmJalaliToGregorian, createProfile };
 export { tcNorm, tcCrisis, tcJustTell, tcDistress, tcPlaceNext, tcPlaceResult, tcPlaceTotal, tcWeekPlan, tcWeekAdjust, tcWeekStart, tcReviewQueue, tcInterleave, tcCoachPlan, tcPlanLines, tcLessonClean, tcLessonPrompt, TC_CRISIS_REPLY, TC_SOCRATIC_SYS, TC_REVEAL_SYS, TC_COUNSEL_SYS, tutorProfile, createTutor };
-export { uiView, uiMerge, UI_MAX_DEV };
+export { uiView, uiMerge, UI_MAX_DEV, UI_TOURS };
+export { chatsRoute, chatClean, chatView, CHAT_LIM, DbError, HttpError };

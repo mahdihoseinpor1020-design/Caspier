@@ -22,10 +22,13 @@
 (function (root) {
   'use strict';
   var KS = root.KSafe, DAY = 864e5;
-  var LIM = { threads: 30, msgs: 80, text: 1600, title: 56, ctxMsgs: 6, ctxChars: 2600, topics: 40, mood: 12 };
+  var LIM = { threads: 30, msgs: 80, text: 1600, title: 56, ctxMsgs: 12, ctxChars: 5200, topics: 40, mood: 12 };
   var MIN_LIVE = 6;
 
   var threads = [], cur = null, mem = blank(), saveT = 0, ready = false;
+  /* v17: listeners (chat-sync.js keeps every thread on the server too): fn('put', id) | fn('del', id) | fn('clear') */
+  var hooks = [];
+  function emit(type, id) { hooks.forEach(function (f) { try { f(type, id); } catch (e) {} }); }
 
   function blank() {
     return { v: 1, first: 0, last: 0, sessions: 0, turns: 0, pref: {}, topics: {}, struggles: {}, mood: [], goals: [] };
@@ -126,7 +129,7 @@
     if (t.m.length > LIM.msgs) t.m.splice(0, t.m.length - LIM.msgs);
     t.up = now();
     if (m.r === 'u') { if (t.title === 'گفتگوی تازه') t.title = text.replace(/\s+/g, ' ').slice(0, LIM.title); learn(text); mem.turns++; mem.last = now(); }
-    schedule();
+    schedule(); emit('put', t.id);
     return m;
   }
   function list() {
@@ -134,10 +137,25 @@
   }
   function open(id) { var t = find(id); if (!t) return null; cur = t.id; schedule(); return t.m.map(function (m) { return { r: m.r, t: m.t, s: m.s || '', at: m.at }; }); }
   function newThread() { cur = null; }
-  function remove(id) { var gone = find(id); threads = threads.filter(function (t) { return t.id !== id; }); if (cur === id) cur = null; flush(); return gone; }
-  function reinstate(t) { if (t && t.id && Array.isArray(t.m) && !find(t.id)) { threads.push(t); trimAll(); schedule(); } }
+  function remove(id) { var gone = find(id); threads = threads.filter(function (t) { return t.id !== id; }); if (cur === id) cur = null; flush(); emit('del', id); return gone; }
+  /* one whole thread, for the server copy (chat-sync.js) */
+  function get(id) { var t = find(id); return t ? { id: t.id, title: t.title, at: t.at, up: t.up, m: t.m.map(function (m) { var o = { r: m.r, t: m.t, at: m.at }; if (m.s) o.s = m.s; return o; }) } : null; }
+  /* threads from the server: the newer copy of each thread wins; nothing is announced back (it came from there) */
+  function importThreads(list) {
+    if (!Array.isArray(list) || !list.length) return 0;
+    var n = 0, clean = list.filter(function (t) { return t && typeof t.id === 'string' && /^[0-9a-f-]{36}$/i.test(t.id) && Array.isArray(t.m); }).map(function (t) {
+      return { id: t.id, title: String(t.title || 'گفتگوی تازه').slice(0, LIM.title), at: +t.at || 0, up: +t.up || 0,
+        m: t.m.filter(function (m) { return m && typeof m.t === 'string' && m.t; }).slice(-LIM.msgs).map(function (m) {
+          var o = { r: m.r === 'u' ? 'u' : 'a', t: String(m.t).replace(/[<>]/g, '').slice(0, LIM.text), at: +m.at || 0 }; if (typeof m.s === 'string' && m.s) o.s = m.s.slice(0, 40); return o; }) };
+    });
+    clean.forEach(function (t) { var have = find(t.id); if (!have || have.up < t.up) n++; });
+    if (!n) return 0;
+    threads = mergeThreads(threads, clean); trimAll(); schedule();
+    return n;
+  }
+  function reinstate(t) { if (t && t.id && Array.isArray(t.m) && !find(t.id)) { threads.push(t); trimAll(); schedule(); emit('put', t.id); } }
   function currentMessages() { var t = cur && find(cur); return t ? t.m.map(function (m) { return { r: m.r, t: m.t, s: m.s || '', at: m.at }; }) : []; }
-  function forgetAll() { threads = []; cur = null; mem = blank(); mem.first = now(); try { root.CaspierStore && root.CaspierStore.remove('chat'); root.CaspierStore && root.CaspierStore.remove('memory'); } catch (e) {} schedule(); }
+  function forgetAll() { threads = []; cur = null; mem = blank(); mem.first = now(); try { root.CaspierStore && root.CaspierStore.remove('chat'); root.CaspierStore && root.CaspierStore.remove('memory'); } catch (e) {} schedule(); emit('clear'); }
 
   /* The last turns of THIS thread as model messages (the question being asked now is excluded by the caller via `skipLast`). */
   function context(skipLast) {
@@ -406,6 +424,7 @@
     add: add, list: list, open: open, newThread: newThread, remove: remove, currentMessages: currentMessages, context: context,
     analyze: analyze, brief: brief, describe: describe, forModel: forModel, report: report, isSelfAnalysisQ: isSelfAnalysisQ, greeting: greeting,
     preference: preference, forgetAll: forgetAll, reinstate: reinstate, flush: flush, snapshot: snapshot,
+    get: get, importThreads: importThreads, onChange: function (fn) { if (typeof fn === 'function') hooks.push(fn); },
     get ready() { return ready; }, get currentId() { return cur; },
     _test: { reload: function () { threads = []; cur = null; mem = blank(); load(); }, mem: function () { return mem; } }
   };

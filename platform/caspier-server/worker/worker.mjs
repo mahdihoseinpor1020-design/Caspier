@@ -2688,7 +2688,7 @@ function createLearn({ fetchImpl, log, limit, aiCore, aiFail, aiSched = null, cu
     const [recent, g] = await Promise.all([db.rpc('learn_recent_attempts', { user_id: s.user_id, limit: 20 }).catch(() => []),
       curOn(db).then((on) => (on ? cur.grounding(db, msg).catch(() => null) : null))]);
     const msgs = [];
-    for (const m of (Array.isArray(body.history) ? body.history : []).slice(-6)) {
+    for (const m of (Array.isArray(body.history) ? body.history : []).slice(-12)) {
       if (!m || (m.role !== 'user' && m.role !== 'assistant') || typeof m.content !== 'string') continue;
       const t = deid(cleanText(m.content, m.role === 'user' ? 600 : 900)); if (t) msgs.push({ role: m.role, content: t });
     }
@@ -5069,6 +5069,8 @@ const UI_PICKS = new Set(['auto', 'lite', 'full']);
 const UI_MAX_DEV = 6;
 const UI_UP_MAX = 60 * 86400000;
 const UI_FP = /^[a-z0-9]{6,16}$/;
+/* v17 first-run guide: which sections' guided tours this account has finished (or skipped). { tourDone: 'home' } adds one, { tourReset: true } clears all. */
+const UI_TOURS = new Set(['home', 'practice', 'coach', 'progress', 'profile']);
 const uiNum = (v) => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? Math.round(v) : 0);
 const uiSrc = (v) => (typeof v === 'string' ? v.replace(/[^a-z]/g, '').slice(0, 8) : '');
 function uiView(raw) {
@@ -5078,13 +5080,19 @@ function uiView(raw) {
     .filter((d) => d && typeof d === 'object' && typeof d.fp === 'string' && UI_FP.test(d.fp) && UI_TIERS.has(d.t) && !seen.has(d.fp) && seen.add(d.fp))
     .slice(0, UI_MAX_DEV)
     .map((d) => ({ fp: d.fp, t: d.t, at: uiNum(d.at), up: uiNum(d.up), src: uiSrc(d.src) }));
-  return { gfx: { pick: UI_PICKS.has(g.pick) ? g.pick : 'auto', pickAt: uiNum(g.pickAt), dev } };
+  const t = raw && typeof raw === 'object' && raw.tour && typeof raw.tour === 'object' && !Array.isArray(raw.tour) ? raw.tour : {};
+  const done = (Array.isArray(t.done) ? t.done : []).filter((x, i, a) => UI_TOURS.has(x) && a.indexOf(x) === i);
+  const tv = Number.isInteger(t.v) && t.v > 0 && t.v < 100 ? t.v : 0;
+  return { gfx: { pick: UI_PICKS.has(g.pick) ? g.pick : 'auto', pickAt: uiNum(g.pickAt), dev }, tour: { done, at: uiNum(t.at), v: tv } };
 }
 /* body = { pick? } and/or { fp, t, up?, src? }; anything else is a 400. Returns the new ui object. */
 function uiMerge(raw, body, now) {
   const b = body && typeof body === 'object' && !Array.isArray(body) ? body : {};
-  const hasPick = b.pick !== undefined, hasDev = b.fp !== undefined || b.t !== undefined;
-  if (!hasPick && !hasDev) throw new HttpError(400, 'validation');
+  const hasPick = b.pick !== undefined, hasDev = b.fp !== undefined || b.t !== undefined, hasTour = b.tourDone !== undefined || b.tourReset !== undefined;
+  if (!hasPick && !hasDev && !hasTour) throw new HttpError(400, 'validation');
+  if (b.tourDone !== undefined && !UI_TOURS.has(b.tourDone)) throw new HttpError(400, 'validation');
+  if (b.tourReset !== undefined && b.tourReset !== true) throw new HttpError(400, 'validation');
+  if (b.tourV !== undefined && !(Number.isInteger(b.tourV) && b.tourV > 0 && b.tourV < 100)) throw new HttpError(400, 'validation');
   if (hasPick && !UI_PICKS.has(b.pick)) throw new HttpError(400, 'validation');
   if (hasDev && (typeof b.fp !== 'string' || !UI_FP.test(b.fp) || !UI_TIERS.has(b.t))) throw new HttpError(400, 'validation');
   const v = uiView(raw), g = v.gfx;
@@ -5093,7 +5101,74 @@ function uiMerge(raw, body, now) {
     const up = Math.min(uiNum(b.up), now + UI_UP_MAX);
     g.dev = [{ fp: b.fp, t: b.t, at: now, up: up > now ? up : 0, src: uiSrc(b.src) }, ...g.dev.filter((d) => d.fp !== b.fp)].slice(0, UI_MAX_DEV);
   }
+  /* a newer guide version starts the account's progress over (so existing students see the new guide once) */
+  if (b.tourV !== undefined && v.tour.v !== b.tourV) v.tour = { done: [], at: now, v: b.tourV };
+  if (b.tourReset === true) v.tour = { done: [], at: now, v: b.tourV !== undefined ? b.tourV : v.tour.v };
+  if (b.tourDone !== undefined && v.tour.done.indexOf(b.tourDone) < 0) { v.tour.done.push(b.tourDone); v.tour.at = now; }
   return v;
+}
+
+/* ---------------------------------------------------------------- parts/64-chats.mjs */
+/* ---- v17 conversations on the server: every chat with کاسپیر (coach / tutor / counselor / assistant) is kept per ACCOUNT in Supabase,
+   so it follows the student to every device and survives a cleared Telegram webview. Table + functions: cloudflare_workers/RUN_THIS_CHATS_IN_SUPABASE.sql
+   (service_role only, RLS deny-all). Routes (session + live access; CSRF on writes):
+     GET    /api/chats?limit=1..20&before=<ms>   newest first, with messages; { threads, next }  (next = the `before` of the next page, or null)
+     PUT    /api/chats/<uuid>                    upsert one whole thread { kind, title, at, up, m:[{r:'u'|'a', t, at, s?}] }
+     DELETE /api/chats/<uuid>                    one thread          DELETE /api/chats   every thread of this account
+   The user id ALWAYS comes from the session (ctx.s.user_id); nothing in the request can name another account.
+   Before the SQL is run the functions do not exist: every route answers 503 chats_unavailable and the app keeps its chats on the device. */
+const CHAT_KINDS = new Set(['coach', 'tutor', 'counselor', 'assistant']);
+const CHAT_LIM = { msgs: 80, text: 1600, title: 60, page: 20 };
+const chatNum = (v) => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? Math.min(Math.round(v), 8.64e15) : 0);
+/* a thread as the app sends it -> the compact record we store (plain text only, bounded). Returns null when it is not a thread. */
+function chatClean(body) {
+  if (!body || typeof body !== 'object' || Array.isArray(body) || !Array.isArray(body.m)) return null;
+  const m = body.m.filter((x) => x && typeof x === 'object' && typeof x.t === 'string' && x.t.trim()).slice(-CHAT_LIM.msgs).map((x) => {
+    const o = { r: x.r === 'u' ? 'u' : 'a', t: x.t.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, '').slice(0, CHAT_LIM.text), at: chatNum(x.at) };
+    if (typeof x.s === 'string' && x.s) o.s = x.s.slice(0, 40);
+    return o;
+  });
+  return { kind: CHAT_KINDS.has(body.kind) ? body.kind : 'coach', title: typeof body.title === 'string' ? body.title.replace(/\s+/g, ' ').trim().slice(0, CHAT_LIM.title) : '',
+    at: chatNum(body.at), up: chatNum(body.up), m };
+}
+function chatView(t) {
+  if (!t || typeof t !== 'object' || typeof t.id !== 'string') return null;
+  const c = chatClean({ ...t, m: Array.isArray(t.m) ? t.m : [] });
+  return c && { id: t.id, ...c };
+}
+/* ctx = { method, path, url, request, db, s, readJson, limit } — s is the verified session. Returns the JSON body, or undefined (not a chats route). */
+async function chatsRoute(ctx) {
+  const { method, path, url, db, s } = ctx;
+  if (path !== '/api/chats' && !path.startsWith('/api/chats/')) return undefined;
+  const uid = s && s.user_id;
+  if (!uid) throw new HttpError(401, 'unauthenticated');
+  const id = path === '/api/chats' ? '' : decodeURIComponent(path.slice('/api/chats/'.length));
+  if (id && !UUID.test(id)) throw new HttpError(400, 'bad_id');
+  const call = async (fn, p) => {
+    try { return await db.rpc(fn, { ...p, user_id: uid }); }              /* user_id last: it always wins over anything in p */
+    catch (e) { if (e instanceof DbError) throw new HttpError(503, 'chats_unavailable'); throw e; }
+  };
+  if (method === 'GET' && !id) {
+    const lim = Math.min(Math.max(parseInt(url.searchParams.get('limit') || '10', 10) || 10, 1), CHAT_LIM.page);
+    const before = parseInt(url.searchParams.get('before') || '', 10);
+    const r = await call('chats_list', { limit: lim, before: Number.isFinite(before) && before > 0 ? before : null });
+    const threads = (r && Array.isArray(r.threads) ? r.threads : []).map(chatView).filter(Boolean);
+    return { ok: true, threads, next: r && Number.isFinite(+r.next) && r.next !== null ? +r.next : null };
+  }
+  if (method === 'PUT' && id) {
+    const body = await ctx.readJson(ctx.request, 160 * 1024);
+    const t = chatClean(body);
+    if (!t) throw new HttpError(400, 'validation');
+    await ctx.limit(db, 'chats:' + uid, 60, 60);
+    const r = await call('chats_put', { id, ...t });
+    return { ok: !!(r && r.ok), n: (r && r.n) | 0 };
+  }
+  if (method === 'DELETE') {
+    await ctx.limit(db, 'chats:del:' + uid, 60, 30);
+    const r = await call('chats_delete', id ? { id } : {});
+    return { ok: true, deleted: (r && r.deleted) | 0 };
+  }
+  throw new HttpError(405, 'method_not_allowed');
 }
 
 /* ---------------------------------------------------------------- parts/63-sched.mjs */
@@ -6062,7 +6137,7 @@ function createApp(deps = {}) {
 
     const raw = Array.isArray(body.messages) ? body.messages : [];
     const msgs = [];
-    const recent = raw.slice(-6);
+    const recent = raw.slice(-13);                                     /* up to 12 earlier turns (older ones shortened) + the new one */
     for (let i = 0; i < recent.length; i++) {
       const m = recent[i];
       if (!m || (m.role !== 'user' && m.role !== 'assistant') || typeof m.content !== 'string') continue;   /* client "system" turns are dropped on purpose */
@@ -6196,14 +6271,29 @@ function createApp(deps = {}) {
      live bot's decision (caspier_session_get), so a member without access gets a session that only ever sees the waiting gate. */
   async function tgWebAppBridged(request, env, db, v, ih) {
     const id = String(v.user.id);
+    /* The webview may still carry the cookie of ANOTHER Telegram account used on this phone. The signed initData says who is here now,
+       so the cookie is only kept when it belongs to that same account; any other session is ended here and never reused. */
+    const cur = await getSession(request, env, db).catch(() => null);
+    const dropCur = async () => { if (cur) await db.rpc('session_revoke', { user_id: cur.user_id, token_hash: cur.tokenHash }).catch(() => null); };
     const r = await db.rpc('caspier_platform_link', { tg_id: id, phone_hash: await hmacHex(secret(env), 'tg|' + id), phone_mask: 'TG ••' + id.slice(-4) });
-    if (!r || !r.ok) { await audit(db, 'tg_webapp_not_member', { ih }); return { ok: true, linked: false, bot: botUsername(env) }; }
-    if (r.status === 'suspended') throw new HttpError(403, 'not_approved', { status: 'suspended' });
+    if (!r || !r.ok) {
+      await audit(db, 'tg_webapp_not_member', { ih });
+      if (cur) { await dropCur(); return { ok: true, linked: false, bot: botUsername(env), switched: true, _cookie: cookieHeader('', 0) }; }
+      return { ok: true, linked: false, bot: botUsername(env) };
+    }
+    const same = !!cur && String(cur.user_id) === String(r.user_id);
+    if (r.status === 'suspended') { if (cur && !same) await dropCur(); throw new HttpError(403, 'not_approved', { status: 'suspended' }); }
+    const owner = await ownerTag(env, { user_id: r.user_id });
+    if (same) {                                                              /* same account, live session: nothing to create (one read instead of four writes) */
+      if (cur.status === 'approved') await db.rpc('caspier_premium_grant_trial', { tg_id: id }).catch(() => null);
+      return { ok: true, linked: true, csrf: cur.csrf, owner, switched: false, user: { phoneMask: cur.phone_mask, status: cur.status || 'pending', position: null } };
+    }
+    await dropCur();
     const s = await startSession(request, env, db, r.user_id, ih);
-    await audit(db, 'login_ok', { uid8: String(r.user_id).slice(0, 8), ih, meta: { via: 'miniapp', access: !!r.access } });
+    await audit(db, 'login_ok', { uid8: String(r.user_id).slice(0, 8), ih, meta: { via: 'miniapp', access: !!r.access, ...(cur ? { switched: true } : {}) } });
     const me = await db.rpc('caspier_session_get', { token_hash: await sha256Hex(s.token), idle_seconds: cfg(env).idle });
     if (me && me.status === 'approved') await db.rpc('caspier_premium_grant_trial', { tg_id: id }).catch(() => null);   /* once per user; idempotent */
-    return { ok: true, linked: true, csrf: s.csrf, user: { phoneMask: me && me.phone_mask, status: (me && me.status) || 'pending', position: null }, _cookie: s.cookie };
+    return { ok: true, linked: true, csrf: s.csrf, owner, switched: !!cur, user: { phoneMask: me && me.phone_mask, status: (me && me.status) || 'pending', position: null }, _cookie: s.cookie };
   }
   /* In "open" mode a waiting account can already use everything, so the app must not show it a waiting list (standalone only). */
   const effStatus = async (env, db, st) => (!bridged(env) && st === 'pending' && (await settings(env, db)).mode === 'open' ? 'approved' : st);
@@ -6404,10 +6494,10 @@ function createApp(deps = {}) {
          so the browser console stays free of red 401 lines. Everything else keeps the strict 401. */
       if (url.searchParams.get('soft') === '1') {
         const s0 = await getSession(request, env, db);
-        return json(200, s0 ? { ok: true, user: await userView(env, db, s0), csrf: s0.csrf } : { ok: true, user: null });
+        return json(200, s0 ? { ok: true, user: await userView(env, db, s0), csrf: s0.csrf, owner: await ownerTag(env, s0) } : { ok: true, user: null });
       }
       const s = await requireAuth(request, env, db, url, false);
-      return json(200, { ok: true, user: await userView(env, db, s), csrf: s.csrf });
+      return json(200, { ok: true, user: await userView(env, db, s), csrf: s.csrf, owner: await ownerTag(env, s) });
     }
     if (method === 'POST' && path === '/api/auth/logout') {
       const s = await requireAuth(request, env, db, url, true);
@@ -6449,6 +6539,7 @@ function createApp(deps = {}) {
       const s = await requireAuth(request, env, db, url, true);
       const body = await readJson(request, 512);
       if (body.confirm !== 'DELETE') throw new HttpError(400, 'confirm_required');
+      await db.rpc('chats_delete', { user_id: s.user_id }).catch(() => null);      /* the chats table cascades too; this also covers an older schema */
       await db.rpc('account_delete', { user_id: s.user_id });
       return json(200, { ok: true }, { 'set-cookie': cookieHeader('', 0) });
     }
@@ -6510,6 +6601,11 @@ function createApp(deps = {}) {
         if (w && w.ok) return json(200, { ok: true, ui });
       }
       throw new HttpError(409, 'busy');
+    }
+    /* ---- v17 conversations kept per account on the server (parts/64-chats.mjs): session + live access, CSRF on writes ---- */
+    if (path === '/api/chats' || path.startsWith('/api/chats/')) {
+      const s = await requireAuth(request, env, db, url, method !== 'GET' && method !== 'HEAD'); await requireApproved(env, db, s);
+      return json(200, await chatsRoute({ method, path, url, request, db, s, readJson, limit }));
     }
     /* ---- the learning core: every route needs a session AND live access (no access => 403 not_approved), mutating ones a CSRF token ---- */
     if (path.startsWith('/api/learn/')) {
@@ -6683,4 +6779,5 @@ export { createAiSched, guardRequestLimited };
 export { curNorm, curCite, curTargetCite, curGroundingText, curGenerateBatch, curContext, createCurriculum, CUR_SUBJECT_FA, CUR_REPORT_REASONS, CUR_VERIFY_SCHEMA };
 export { LM_GRADES, LM_STREAMS, LM_TARGETS, LM_CUR_SUBJECTS, lmProfile, lmProfilePatch, lmApplyPatch, lmOnboarded, lmNeedsOnboarding, lmDefaultExamDate, lmGrades, lmScopeTopics, lmScopeSubjects, lmScopeBooks, lmLabel, lmSubjectLabel, lmMemText, lmMemItem, lmMemAdd, lmChatFacts, lmRows, lmAbility, lmForgetting, lmRetune, lmHabits, lmRankTopics, lmWeekPlan, lmNightly, lmAiEligible, lmValidConsolidation, lmConsolidatePrompt, lmConsolidateLine, lmParseConsolidation, lmPromptSummary, lmFileView, lmNightWindow, lmJalaliToGregorian, createProfile };
 export { tcNorm, tcCrisis, tcJustTell, tcDistress, tcPlaceNext, tcPlaceResult, tcPlaceTotal, tcWeekPlan, tcWeekAdjust, tcWeekStart, tcReviewQueue, tcInterleave, tcCoachPlan, tcPlanLines, tcLessonClean, tcLessonPrompt, TC_CRISIS_REPLY, TC_SOCRATIC_SYS, TC_REVEAL_SYS, TC_COUNSEL_SYS, tutorProfile, createTutor };
-export { uiView, uiMerge, UI_MAX_DEV };
+export { uiView, uiMerge, UI_MAX_DEV, UI_TOURS };
+export { chatsRoute, chatClean, chatView, CHAT_LIM, DbError, HttpError };
