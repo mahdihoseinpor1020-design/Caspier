@@ -18,6 +18,7 @@ const env = {
   PUBLIC_URL: "https://bot.caspier.test",
   PLATFORM_URL: "https://platform.caspier.test",
   REQUIRED_CHANNEL: "",
+  LEGAL_NOTICE: "0", // legal.test.mjs covers the one-time legal notice
 };
 const S = { members: new Map(), kv: new Map(), tg: [], rpc: [], payments: new Map(), premium: new Map(), dbDown: false, tgFail: {} };
 const member = (id, extra) => ({ telegram_user_id: id, status: "verified", first_name: "T", screening_stage: "admitted", app_access_granted: false, policy_version: "x", screening_invited: false, ...extra });

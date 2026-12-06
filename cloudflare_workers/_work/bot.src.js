@@ -2188,6 +2188,13 @@ async function resolveAccessContext(env, row) {
 // ============================================================================
 
 async function handleUpdate(update, env, ctx = null) {
+  const out = await handleUpdateInner(update, env, ctx);
+  // legal.js: one notice per legal version, after the reply, only for messages that passed maintenance / ban / flood gates
+  if (update.__lgOk && update.message) await legalNoticeMaybe(env, update.message).catch(() => null);
+  return out;
+}
+
+async function handleUpdateInner(update, env, ctx = null) {
   if (update.chat_join_request) return captchaOnJoinRequest(update.chat_join_request, env); // join captcha (captcha.js)
   // a paid update is always recorded first — maintenance mode or not (maintenance.js)
   if (update.message?.successful_payment && update.message.chat?.id && update.message.from) return handleSuccessfulPayment(update.message, env);
@@ -2195,7 +2202,7 @@ async function handleUpdate(update, env, ctx = null) {
   if (update.pre_checkout_query) return handlePreCheckout(update.pre_checkout_query, env);
   await aovRefresh(env); // admin panel: bans, per-user limits, global knobs (cached ~30 s per isolate)
   const banUid = (update.callback_query || update.inline_query || update.message || {}).from?.id;
-  if (banUid && aovBanned(env, banUid) && !update.message?.successful_payment && !/^\/(?:paysupport|terms)(?:@\w+)?(?:\s|$)/i.test(update.message?.text || "")) {
+  if (banUid && aovBanned(env, banUid) && !update.message?.successful_payment && !/^\/(?:paysupport|terms|privacy)(?:@\w+)?(?:\s|$)/i.test(update.message?.text || "")) {
     if (update.callback_query) return tgRaw(env, "answerCallbackQuery", { callback_query_id: update.callback_query.id, text: "⛔️ دسترسیت فعلاً بسته شده.", show_alert: false }).catch(() => null);
     if (update.inline_query) return tgRaw(env, "answerInlineQuery", { inline_query_id: update.inline_query.id, results: [], cache_time: 60, is_personal: true }).catch(() => null);
     if (update.message?.chat?.type === "private" && aovBanNoticeDue(banUid)) await sendMessage(env, update.message.chat.id, AOV_BAN_TEXT).catch(() => null);
@@ -2204,6 +2211,7 @@ async function handleUpdate(update, env, ctx = null) {
   if (update.inline_query) return handleInlineQuery(update.inline_query, env);
   if (update.callback_query) {
     if (String(update.callback_query.data || "").startsWith("mt:")) return mtCallback(update.callback_query, env); // maintenance buttons (admins)
+    if (String(update.callback_query.data || "").startsWith("lg:")) return legalCallback(update.callback_query, env); // legal notice «accept» (legal.js)
     if (String(update.callback_query.data || "").startsWith("x.")) return handleProCallback(update.callback_query, env, ctx);
     return handleCallback(update.callback_query, env, ctx);
   }
@@ -2217,6 +2225,7 @@ async function handleUpdate(update, env, ctx = null) {
   }
   const text = (message.text || "").trim();
   const cmd = (re) => re.test(text);
+  if (message.chat.type === "private") update.__lgOk = true;
 
   if (message.chat.type !== "private") {
     if (cmd(/^\/start(?:@\w+)?(?:\s|$)/i)) {
@@ -2241,7 +2250,8 @@ async function handleUpdate(update, env, ctx = null) {
   }
   // Payments: Telegram requires /paysupport (and terms) to always answer.
   if (cmd(/^\/paysupport(?:@\w+)?(?:\s|$)/i)) return handlePaySupport(message, env);
-  if (cmd(/^\/terms(?:@\w+)?(?:\s|$)/i)) return sendMessage(env, message.chat.id, PREMIUM_TERMS_TEXT.replace("{days}", fa(premiumCfg(env).days)));
+  if (cmd(/^\/terms(?:@\w+)?(?:\s|$)/i)) return handleTermsCommand(message, env); // legal.js
+  if (cmd(/^\/privacy(?:@\w+)?(?:\s|$)/i)) return handlePrivacyCommand(message, env); // legal.js
   if (cmd(/^\/premium(?:@\w+)?(?:\s|$)/i)) return handlePremiumCommand(message, env);
   if (cmd(/^\/platform(?:@\w+)?(?:\s|$)/i)) return handlePlatformCommand(message, env);
   if (cmd(/^\/refund(?:@\w+)?(?:\s|$)/i)) return handleRefundCommand(message, env, text);
@@ -4532,7 +4542,7 @@ const PREMIUM_TERMS_TEXT =
   "۱. پرمیوم یک دسترسی دیجیتال داخل پلتفرم یادگیری کاسپیر است و با ستارهٔ تلگرام (Telegram Stars) پرداخت می‌شود.\n" +
   "۲. هر خرید {days} روز پرمیوم می‌دهد و روی اشتراک فعال قبلی اضافه می‌شود. تمدید خودکار وجود ندارد.\n" +
   "۳. خرید فقط برای اعضایی ممکن است که در ربات کاسپیر پذیرفته شده‌اند.\n" +
-  "۴. اگر مشکلی در پرداخت یا فعال‌سازی داشتید، با /paysupport اطلاع دهید؛ درخواست بازگشت وجه بررسی و در صورت تأیید، ستاره‌ها از طریق خود تلگرام برگردانده می‌شود و روزهای همان خرید کم می‌شود.\n" +
+  "۴. تا ۷ روز بعد از خرید (و برای مشکل فنی یا پرداخت تکراری، هر وقت) با /paysupport درخواست بازگشت وجه بده؛ ستاره‌ها از طریق خود تلگرام به همان حساب برمی‌گردد و روزهای همان خرید کم می‌شود.\n" +
   "۵. پشتیبانی تلگرام و فروشگاه‌ها مسئول خریدهای داخل این ربات نیستند؛ پاسخ‌گوی پرداخت، پشتیبانی کاسپیر است.";
 
 async function handlePaySupport(message, env) {

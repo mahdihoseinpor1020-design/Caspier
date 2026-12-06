@@ -15,6 +15,7 @@ const APP_SECRET = "a".repeat(48);
 const EGRESS = crypto.createHmac("sha256", APP_SECRET).update("caspier-gemini-egress-v1").digest("hex");
 const env = {
   TELEGRAM_BOT_TOKEN: "123456:TEST_TOKEN_MAINT",
+  LEGAL_NOTICE: "0", // legal.test.mjs covers the one-time legal notice
   SUPABASE_URL: "https://mock.supabase.co",
   SUPABASE_SECRET_KEY: "sb_secret_mock",
   WEBHOOK_SECRET: "w".repeat(40),

@@ -2188,6 +2188,13 @@ async function resolveAccessContext(env, row) {
 // ============================================================================
 
 async function handleUpdate(update, env, ctx = null) {
+  const out = await handleUpdateInner(update, env, ctx);
+  // legal.js: one notice per legal version, after the reply, only for messages that passed maintenance / ban / flood gates
+  if (update.__lgOk && update.message) await legalNoticeMaybe(env, update.message).catch(() => null);
+  return out;
+}
+
+async function handleUpdateInner(update, env, ctx = null) {
   if (update.chat_join_request) return captchaOnJoinRequest(update.chat_join_request, env); // join captcha (captcha.js)
   // a paid update is always recorded first — maintenance mode or not (maintenance.js)
   if (update.message?.successful_payment && update.message.chat?.id && update.message.from) return handleSuccessfulPayment(update.message, env);
@@ -2195,7 +2202,7 @@ async function handleUpdate(update, env, ctx = null) {
   if (update.pre_checkout_query) return handlePreCheckout(update.pre_checkout_query, env);
   await aovRefresh(env); // admin panel: bans, per-user limits, global knobs (cached ~30 s per isolate)
   const banUid = (update.callback_query || update.inline_query || update.message || {}).from?.id;
-  if (banUid && aovBanned(env, banUid) && !update.message?.successful_payment && !/^\/(?:paysupport|terms)(?:@\w+)?(?:\s|$)/i.test(update.message?.text || "")) {
+  if (banUid && aovBanned(env, banUid) && !update.message?.successful_payment && !/^\/(?:paysupport|terms|privacy)(?:@\w+)?(?:\s|$)/i.test(update.message?.text || "")) {
     if (update.callback_query) return tgRaw(env, "answerCallbackQuery", { callback_query_id: update.callback_query.id, text: "⛔️ دسترسیت فعلاً بسته شده.", show_alert: false }).catch(() => null);
     if (update.inline_query) return tgRaw(env, "answerInlineQuery", { inline_query_id: update.inline_query.id, results: [], cache_time: 60, is_personal: true }).catch(() => null);
     if (update.message?.chat?.type === "private" && aovBanNoticeDue(banUid)) await sendMessage(env, update.message.chat.id, AOV_BAN_TEXT).catch(() => null);
@@ -2204,6 +2211,7 @@ async function handleUpdate(update, env, ctx = null) {
   if (update.inline_query) return handleInlineQuery(update.inline_query, env);
   if (update.callback_query) {
     if (String(update.callback_query.data || "").startsWith("mt:")) return mtCallback(update.callback_query, env); // maintenance buttons (admins)
+    if (String(update.callback_query.data || "").startsWith("lg:")) return legalCallback(update.callback_query, env); // legal notice «accept» (legal.js)
     if (String(update.callback_query.data || "").startsWith("x.")) return handleProCallback(update.callback_query, env, ctx);
     return handleCallback(update.callback_query, env, ctx);
   }
@@ -2217,6 +2225,7 @@ async function handleUpdate(update, env, ctx = null) {
   }
   const text = (message.text || "").trim();
   const cmd = (re) => re.test(text);
+  if (message.chat.type === "private") update.__lgOk = true;
 
   if (message.chat.type !== "private") {
     if (cmd(/^\/start(?:@\w+)?(?:\s|$)/i)) {
@@ -2241,7 +2250,8 @@ async function handleUpdate(update, env, ctx = null) {
   }
   // Payments: Telegram requires /paysupport (and terms) to always answer.
   if (cmd(/^\/paysupport(?:@\w+)?(?:\s|$)/i)) return handlePaySupport(message, env);
-  if (cmd(/^\/terms(?:@\w+)?(?:\s|$)/i)) return sendMessage(env, message.chat.id, PREMIUM_TERMS_TEXT.replace("{days}", fa(premiumCfg(env).days)));
+  if (cmd(/^\/terms(?:@\w+)?(?:\s|$)/i)) return handleTermsCommand(message, env); // legal.js
+  if (cmd(/^\/privacy(?:@\w+)?(?:\s|$)/i)) return handlePrivacyCommand(message, env); // legal.js
   if (cmd(/^\/premium(?:@\w+)?(?:\s|$)/i)) return handlePremiumCommand(message, env);
   if (cmd(/^\/platform(?:@\w+)?(?:\s|$)/i)) return handlePlatformCommand(message, env);
   if (cmd(/^\/refund(?:@\w+)?(?:\s|$)/i)) return handleRefundCommand(message, env, text);
@@ -4532,7 +4542,7 @@ const PREMIUM_TERMS_TEXT =
   "۱. پرمیوم یک دسترسی دیجیتال داخل پلتفرم یادگیری کاسپیر است و با ستارهٔ تلگرام (Telegram Stars) پرداخت می‌شود.\n" +
   "۲. هر خرید {days} روز پرمیوم می‌دهد و روی اشتراک فعال قبلی اضافه می‌شود. تمدید خودکار وجود ندارد.\n" +
   "۳. خرید فقط برای اعضایی ممکن است که در ربات کاسپیر پذیرفته شده‌اند.\n" +
-  "۴. اگر مشکلی در پرداخت یا فعال‌سازی داشتید، با /paysupport اطلاع دهید؛ درخواست بازگشت وجه بررسی و در صورت تأیید، ستاره‌ها از طریق خود تلگرام برگردانده می‌شود و روزهای همان خرید کم می‌شود.\n" +
+  "۴. تا ۷ روز بعد از خرید (و برای مشکل فنی یا پرداخت تکراری، هر وقت) با /paysupport درخواست بازگشت وجه بده؛ ستاره‌ها از طریق خود تلگرام به همان حساب برمی‌گردد و روزهای همان خرید کم می‌شود.\n" +
   "۵. پشتیبانی تلگرام و فروشگاه‌ها مسئول خریدهای داخل این ربات نیستند؛ پاسخ‌گوی پرداخت، پشتیبانی کاسپیر است.";
 
 async function handlePaySupport(message, env) {
@@ -6966,7 +6976,8 @@ const BOT_COMMANDS = [
   { command: "feedback", description: "نظر و پیشنهادت رو بفرست" },
   { command: "help", description: "راهنمای ربات" },
   { command: "paysupport", description: "پشتیبانی پرداخت" },
-  { command: "terms", description: "شرایط خرید" },
+  { command: "terms", description: "قوانین و شرایط استفاده" },
+  { command: "privacy", description: "حریم خصوصی" },
   { command: "stop", description: "لغو عضویت و حذف اطلاعات" },
   { command: "deleteme", description: "حذف کامل حساب و داده‌های من" },
 ];
@@ -12390,6 +12401,299 @@ async function personalMenuNote(env, uid) {
   if (!lmOnboarded(p)) return "";
   if (!lmScopeSubjects(p).length) return "\n\n📚 بانک سؤال درس‌های رشتهٔ انسانی به‌زودی اضافه می‌شه؛ فعلاً می‌تونی از پلتفرم یا دستیار کاسپیر کمک بگیری.";
   return `\n\n🗂 ${lmLabel(p)}`;
+}
+
+/* ---- the legal documents of Caspier: privacy policy + terms of use, ONE source for the platform pages (/privacy, /terms) and the bot
+   (/terms, /privacy, the one-time «updated» notice). Plain data only: no imports, no backticks, so cloudflare_workers/_work/build.py can
+   paste this same file into the bot bundle. Bump LEGAL_VERSION + LEGAL_DATE_FA on every material change: the bot then tells every user
+   once, with an «accept» button. {price} and {days} are filled from PREMIUM_STARS / PREMIUM_DAYS at render time. ---- */
+const LEGAL_VERSION = '2.0';
+const LEGAL_VERSION_FA = '۲٫۰';
+const LEGAL_DATE_FA = '۱۵ آذر ۱۴۰۵';
+const LEGAL_OWNER = 'تیم کاسپیر';
+
+const LEGAL_PRIVACY = {
+  title: 'سیاست حریم خصوصی کاسپیر',
+  lead: 'کاسپیر (ربات تلگرام، مینی‌اپ و پلتفرم یادگیری) را «تیم کاسپیر» اداره می‌کند. این‌جا با زبان ساده نوشته‌ایم چه داده‌ای از تو نگه می‌داریم، چرا، تا کی، و چطور هر وقت خواستی پاکش کنی.',
+  summary: [
+    'فقط داده‌ای را نگه می‌داریم که کاسپیر برای کار کردن لازم دارد: هویت تلگرام، داده‌های درسی و گفت‌وگوهایت با دستیار.',
+    'داده‌هایت را نمی‌فروشیم، تبلیغات هدفمند نداریم و آن‌ها را به کسی برای بازاریابی نمی‌دهیم.',
+    'پیام صوتی فقط برای ساختن جواب پردازش می‌شود و فایل صدا روی سرور ما ذخیره نمی‌شود.',
+    'داده‌های هر کاربر جدا از بقیه نگه داشته می‌شود و فقط از سمت سرور کاسپیر قابل دسترسی است.',
+    'هر وقت بخواهی با /deleteme در ربات یا «حساب ← حذف حساب» در پلتفرم همه‌چیز پاک می‌شود.',
+  ],
+  sections: [
+    ['۱. این سند دربارهٔ چیست', [
+      'این سیاست برای ربات تلگرام کاسپیر، مینی‌اپ آن و پلتفرم یادگیری کاسپیر است و با استفاده از هر کدام از آن‌ها اجرا می‌شود.',
+      'این سیاست با توجه به قانون تجارت الکترونیکی (مصوب ۱۳۸۲)، به‌ویژه مقررات حمایت از «داده‌پیام‌های شخصی»، و قانون جرایم رایانه‌ای (مصوب ۱۳۸۸) نوشته شده است: داده‌ها فقط با رضایت تو، برای هدف مشخص، به اندازهٔ لازم و تا وقتی لازم است نگه داشته می‌شوند و تو حق دیدن، اصلاح و حذف آن‌ها را داری.',
+    ]],
+    ['۲. چه داده‌هایی نگه می‌داریم', [
+      'هویت تلگرام: شناسهٔ عددی تلگرام، نام و نام کاربری (اگر داشته باشی). رمز یا محتوای چت‌های دیگرت در تلگرام هیچ‌وقت به ما نمی‌رسد.',
+      'شمارهٔ موبایل: فقط اگر خودت با دکمهٔ «ارسال شماره» در تلگرام بفرستی؛ در پلتفرم به شکل رمزشده و نیمه‌پنهان نگه داشته می‌شود.',
+      'پرونده و گزینش: جواب‌هایت به سؤال‌های گزینش، وضعیت پرونده، نشان‌ها و دعوت‌هایی که انجام داده‌ای.',
+      'داده‌های درسی: پایه و رشته، تمرین‌ها و آزمون‌ها و جواب‌هایت، اشتباه‌ها، برنامهٔ مطالعه، تراز تخمینی، یادداشت‌ها و «پروندهٔ من».',
+      'گفت‌وگو با دستیار هوشمند: متن گفت‌وگوهایت برای هر کاربر جداگانه روی سرور کاسپیر ذخیره می‌شود تا دستیار ادامهٔ حرفت را بفهمد و مربی درسی بتواند برایت برنامه بریزد.',
+      'پیام صوتی: صدا فقط برای تبدیل به متن و ساختن جواب پردازش می‌شود و فایل صوتی روی سرور کاسپیر نگه داشته نمی‌شود. متن پرسش و جواب، مثل گفت‌وگوی نوشتاری، در تاریخچهٔ گفت‌وگو می‌ماند.',
+      'پرداخت: شناسهٔ پرداخت تلگرام، تعداد ستاره، تاریخ و وضعیت بازگشت وجه. پرداخت را خود تلگرام انجام می‌دهد و هیچ اطلاعات کارت یا حساب بانکی به کاسپیر نمی‌رسد.',
+      'داده‌های فنی: نشست‌های ورود، شمارنده‌های ضدسوءاستفاده، گزارش خطای برنامه (بدون محتوای گفت‌وگو) و ثبت کارهای مدیریتی.',
+      'موقعیت مکانی، مخاطبان گوشی، عکس‌ها و فایل‌های دیگر دستگاهت را جمع نمی‌کنیم.',
+    ]],
+    ['۳. برای چه استفاده می‌کنیم', [
+      'اجرای خدمت: گزینش، تمرین و آزمون، تصحیح، تراز تخمینی، مربی درسی و دستیار هوشمند.',
+      'شخصی‌سازی آموزش: پیشنهاد تمرین مناسب، مرور اشتباه‌ها و برنامهٔ مطالعه بر اساس پیشرفت خودت.',
+      'پرداخت و پشتیبانی: فعال کردن پرمیوم، پیگیری مشکل پرداخت و بازگشت وجه.',
+      'امنیت: جلوگیری از اسپم، سوءاستفاده و دسترسی غیرمجاز.',
+      'از داده‌هایت برای تبلیغات، پروفایل‌سازی تجاری یا فروش به دیگران استفاده نمی‌کنیم.',
+    ]],
+    ['۴. پردازش هوشمند و سرویس‌های ابری', [
+      'برای ساختن جواب دستیار، تبدیل صدا به متن و تولید و بررسی سؤال، فقط متنی که برای همان کار لازم است به «سرویس‌های پردازش ابری» فرستاده می‌شود؛ شمارهٔ موبایلت همراه آن فرستاده نمی‌شود.',
+      'سرور، پایگاه داده و نسخه‌های پشتیبان کاسپیر هم روی زیرساخت ابری اجرا می‌شوند. از این سرویس‌ها فقط برای اجرای خود کاسپیر استفاده می‌کنیم، نه برای فروش یا تبلیغ.',
+      'لطفاً اطلاعات خیلی شخصی، رمز، شمارهٔ کارت یا اطلاعات سلامت را در گفت‌وگو ننویس.',
+    ]],
+    ['۵. چه کسی به داده‌ها دسترسی دارد', [
+      'داده‌های هر کاربر به حساب خودش گره خورده و از داده‌های کاربران دیگر جداست؛ هیچ کاربری داده‌های کاربر دیگر را نمی‌بیند.',
+      'پایگاه داده از بیرون بسته است و فقط سرور کاسپیر به آن دسترسی دارد.',
+      'فقط اعضای مجاز تیم کاسپیر، آن هم وقتی برای گزینش، پشتیبانی یا امنیت لازم باشد، داده‌ها را می‌بینند و این کارها ثبت می‌شود.',
+      'داده‌ها فقط وقتی به مرجعی بیرون از کاسپیر داده می‌شود که دستور کتبی مرجع قضایی صالح طبق قوانین جمهوری اسلامی ایران وجود داشته باشد.',
+    ]],
+    ['۶. مدت نگهداری', [
+      'حساب، داده‌های درسی و گفت‌وگوها: تا وقتی از کاسپیر استفاده می‌کنی یا تا وقتی درخواست حذف بدهی.',
+      'حافظهٔ کوتاه گفت‌وگوی ربات سقف حجم دارد و گفت‌وگوهای قدیمی‌تر خودکار جای خود را به تازه‌ها می‌دهند.',
+      'نشست‌های منقضی‌شده: ۷ روز؛ حافظهٔ موقت جواب‌ها: ۲ روز؛ گزارش خطای برنامه: ۳۰ روز؛ گزارش هفتگی آزمون: ۶۰ روز؛ ثبت کارهای مدیریتی و رویدادهای «من ربات نیستم»: ۹۰ روز؛ آمار روزانهٔ مربی: ۱۸۰ روز.',
+      'نسخه‌های پشتیبان رمزشده چند روز نگه داشته و بعد خودکار جایگزین می‌شوند؛ داده‌ای که حذف کرده‌ای با چرخش پشتیبان‌ها از آن‌ها هم پاک می‌شود.',
+      'سوابق پرداخت (شناسهٔ پرداخت، مبلغ و تاریخ، بدون داده‌های دیگر) برای پیگیری بازگشت وجه و حسابرسی، حتی بعد از حذف حساب، نگه داشته می‌شود.',
+    ]],
+    ['۷. حقوق تو و راه حذف داده‌ها', [
+      'دیدن و اصلاح: پرونده و پیشرفتت را در ربات و پلتفرم می‌بینی و «پروندهٔ من» را خودت ویرایش می‌کنی.',
+      'حذف در ربات: /deleteme را بزن و تأیید کن؛ پرونده، شماره، یادداشت‌ها، مربی درسی و حساب پلتفرمت پاک می‌شود.',
+      'حذف در پلتفرم: «حساب ← حذف حساب»؛ نشست‌ها، نسخهٔ ابری و پیشرفت درسی‌ات از سرور پاک می‌شود.',
+      'اگر به ربات دسترسی نداری یا سؤالی داری، از بخش «پشتیبانی» ربات کاسپیر (/support) درخواستت را بفرست.',
+      'پس گرفتن رضایت: هر وقت بخواهی استفاده را متوقف و حسابت را حذف کنی، بدون هیچ هزینه‌ای.',
+    ]],
+    ['۸. کاربران زیر ۱۸ سال', [
+      'بیشتر کاربران کاسپیر دانش‌آموزند و ممکن است زیر ۱۸ سال باشند. اگر زیر ۱۸ سال داری، استفاده از کاسپیر و هر خرید داخل آن باید با اطلاع و رضایت پدر، مادر یا سرپرست قانونی‌ات باشد.',
+      'پدر، مادر یا سرپرست قانونی می‌تواند از بخش پشتیبانی ربات درخواست دیدن یا حذف داده‌های فرزندش را بفرستد.',
+      'از کاربران زیر ۱۸ سال هیچ داده‌ای بیشتر از آنچه برای آموزش لازم است نمی‌خواهیم.',
+    ]],
+    ['۹. امنیت', [
+      'همهٔ ارتباط‌ها رمزنگاری‌شده (HTTPS) است و داده‌های ورود از مینی‌اپ با امضای تلگرام بررسی می‌شود.',
+      'شمارهٔ موبایل در پلتفرم رمزشده نگه داشته می‌شود و کلیدهای سرویس فقط روی سرور هستند.',
+      'محدودیت درخواست، محافظ ضدسوءاستفاده، ثبت کارهای مدیریتی و پشتیبان‌گیری رمزشدهٔ روزانه داریم.',
+      'هیچ سیستمی صددرصد امن نیست؛ اگر رخداد امنیتی‌ای داده‌هایت را تحت تأثیر قرار دهد، در اولین فرصت از طریق ربات خبرت می‌کنیم.',
+    ]],
+    ['۱۰. ذخیره‌سازی در مرورگر', [
+      'پلتفرم فقط برای نگه داشتن ورود و تنظیماتت از ذخیره‌سازی ضروری مرورگر استفاده می‌کند. ردیاب تبلیغاتی یا ابزار ردگیری شخص ثالث نداریم.',
+    ]],
+    ['۱۱. تغییر این سیاست', [
+      'هر تغییر مهم با شمارهٔ نسخه و تاریخ تازه منتشر می‌شود و ربات یک بار به همهٔ کاربران خبر می‌دهد. نسخهٔ فعلی همیشه در همین صفحه است.',
+    ]],
+    ['۱۲. تماس', [
+      'سؤال، درخواست یا شکایت دربارهٔ حریم خصوصی را از بخش «پشتیبانی» ربات کاسپیر (/support) بفرست؛ تیم کاسپیر بررسی و جواب می‌دهد.',
+    ]],
+  ],
+};
+
+const LEGAL_TERMS = {
+  title: 'قوانین و شرایط استفاده از کاسپیر',
+  lead: 'این شرایط، توافق بین تو و «تیم کاسپیر» برای استفاده از ربات، مینی‌اپ و پلتفرم یادگیری کاسپیر است. لطفاً قبل از استفاده و قبل از هر خرید آن را بخوان.',
+  summary: [
+    'کاسپیر یک همراه درسی مستقل است و هیچ وابستگی‌ای به سازمان سنجش آموزش کشور ندارد؛ تراز تخمینی فقط یک تخمین است.',
+    'جواب‌های دستیار هوشمند کمک آموزشی‌اند و ممکن است اشتباه باشند؛ با کتاب درسی چک کن.',
+    'حسابت شخصی است: هر نفر یک دسترسی، بدون اشتراک‌گذاری، فروش یا استخراج محتوا.',
+    'پرمیوم: {price} ستارهٔ تلگرام برای {days} روز، بدون تمدید خودکار؛ دورهٔ آزمایشی فقط یک بار.',
+    'بازگشت وجه تا ۷ روز بعد از خرید با /paysupport، به صورت ستاره و از طریق خود تلگرام.',
+  ],
+  sections: [
+    ['۱. پذیرش شرایط', [
+      'با استفاده از کاسپیر یا زدن دکمهٔ «می‌پذیرم» این شرایط و سیاست حریم خصوصی را می‌پذیری. این پذیرش الکترونیکی طبق قانون تجارت الکترونیکی (مصوب ۱۳۸۲) معتبر است.',
+      'اگر با این شرایط موافق نیستی، از کاسپیر استفاده نکن و می‌توانی با /deleteme حسابت را حذف کنی.',
+    ]],
+    ['۲. کاسپیر چیست و چه نیست', [
+      'کاسپیر یک خدمت آموزشی آنلاین برای آمادگی کنکور است: تمرین، آزمون، تصحیح، برنامهٔ مطالعه، مربی و دستیار هوشمند.',
+      'کاسپیر هیچ وابستگی‌ای به سازمان سنجش آموزش کشور، وزارت آموزش و پرورش یا هیچ نهاد رسمی دیگری ندارد و نمایندهٔ آن‌ها نیست. کاسپیر محصول تلگرام هم نیست.',
+    ]],
+    ['۳. شرایط استفاده', [
+      'برای استفاده یک حساب تلگرام لازم است. ورود به پلتفرم یادگیری فقط بعد از پذیرش در گزینش کاسپیر ممکن است و تیم کاسپیر می‌تواند درخواستی را نپذیرد.',
+      'اگر زیر ۱۸ سال داری، استفاده و هر خرید باید با اطلاع و رضایت پدر، مادر یا سرپرست قانونی‌ات باشد.',
+    ]],
+    ['۴. حساب کاربری', [
+      'هر حساب و هر دسترسی فقط برای یک نفر، یعنی صاحب همان حساب تلگرام، است و قابل واگذاری، فروش یا استفادهٔ مشترک نیست.',
+      'امنیت حساب تلگرامت با خودت است؛ هر کاری که با حسابت انجام شود به نام تو ثبت می‌شود.',
+      'ساختن چند حساب برای دور زدن محدودیت‌ها، گزینش یا دورهٔ آزمایشی مجاز نیست.',
+    ]],
+    ['۵. کارهای ممنوع', [
+      'استخراج خودکار محتوا (اسکرپ)، کپی گروهی سؤال‌ها و پاسخ‌ها یا ساختن بانک سؤال از محتوای کاسپیر.',
+      'مهندسی معکوس، دست‌کاری درخواست‌ها، تلاش برای دسترسی غیرمجاز، حمله، اسپم یا ایجاد اختلال در سرویس؛ این کارها طبق قانون جرایم رایانه‌ای هم جرم است.',
+      'به اشتراک گذاشتن حساب یا فروش و انتشار دوبارهٔ محتوای کاسپیر، چه رایگان و چه پولی.',
+      'تلاش برای فریب دستیار هوشمند برای تولید محتوای غیراخلاقی، غیرقانونی یا آزاردهنده.',
+    ]],
+    ['۶. دستیار هوشمند', [
+      'جواب‌های دستیار و مربی کاسپیر کمک آموزشی‌اند، نه جواب قطعی؛ ممکن است گاهی اشتباه یا ناقص باشند. مرجع اصلی، کتاب درسی رسمی و معلم توست.',
+      'دستیار جای مشاور تحصیلی رسمی، پزشک یا روان‌شناس نیست. اگر حالت خوب نیست یا مشکل جدی داری، حتماً با یک بزرگ‌تر مورد اعتماد یا متخصص صحبت کن.',
+    ]],
+    ['۷. آزمون‌ها و تراز تخمینی', [
+      '«تراز تخمینی» و رتبه‌ای که کاسپیر نشان می‌دهد فقط تخمینی بر اساس عملکرد تو در کاسپیر است و نتیجهٔ رسمی سازمان سنجش آموزش کشور نیست.',
+      'کاسپیر هیچ نتیجه، رتبه یا قبولی‌ای را تضمین نمی‌کند.',
+    ]],
+    ['۸. مالکیت فکری', [
+      'سؤال‌ها، توضیح‌ها، آزمون‌ها، طراحی، نرم‌افزار و نام و نشان کاسپیر متعلق به تیم کاسپیر است و طبق قانون حمایت حقوق مؤلفان و مصنفان و هنرمندان و قانون حمایت از حقوق پدیدآورندگان نرم‌افزارهای رایانه‌ای محافظت می‌شود.',
+      'متن کتاب‌های درسی متعلق به صاحبان آن‌هاست؛ کاسپیر متن کتاب را بازنشر نمی‌کند و فقط به فصل و مبحث آن ارجاع می‌دهد.',
+      'استفاده از محتوای کاسپیر فقط برای مطالعهٔ شخصی خودت مجاز است.',
+      'متن‌هایی که خودت می‌نویسی مال خودت است؛ فقط اجازه می‌دهی کاسپیر برای ارائهٔ خدمت به تو آن‌ها را پردازش کند.',
+    ]],
+    ['۹. پرمیوم و پرداخت با ستارهٔ تلگرام', [
+      'پرمیوم یک خدمت دیجیتال داخل کاسپیر است. قیمت فعلی {price} ستارهٔ تلگرام (Telegram Stars) برای {days} روز است و قبل از پرداخت در صورتحساب تلگرام نشان داده می‌شود.',
+      'پرداخت یک‌باره است و تمدید خودکار ندارد؛ هر خرید روی روزهای باقی‌ماندهٔ اشتراک قبلی اضافه می‌شود.',
+      'خرید فقط برای کسانی ممکن است که در گزینش کاسپیر پذیرفته شده‌اند. پرمیوم بلافاصله بعد از پرداخت فعال می‌شود؛ اگر فعال نشد، /paysupport را بزن.',
+      'خرید ستاره تابع قوانین خود تلگرام است. پشتیبانی تلگرام مسئول خریدهای داخل کاسپیر نیست و پاسخ‌گوی هر مشکل پرداخت، تیم کاسپیر است.',
+    ]],
+    ['۱۰. دورهٔ آزمایشی', [
+      'هر حساب تلگرام فقط یک بار می‌تواند دورهٔ آزمایشی رایگان بگیرد. طول آن به تعداد نشان‌هایت بستگی دارد: حداقل ۱ و حداکثر ۵ روز.',
+      'دورهٔ آزمایشی تمدید یا به پول تبدیل نمی‌شود و گرفتن آن با چند حساب، دلیل لغو آن است.',
+    ]],
+    ['۱۱. بازگشت وجه', [
+      'تا ۷ روز بعد از خرید می‌توانی بدون آوردن دلیل، با /paysupport درخواست بازگشت وجه بدهی (هم‌راستا با حق انصراف در قانون تجارت الکترونیکی).',
+      'اگر پرمیوم به خاطر مشکل فنی فعال نشده یا پرداخت تکراری انجام شده، بعد از ۷ روز هم ستاره‌ها کامل برگردانده می‌شود.',
+      'بازگشت وجه فقط به صورت ستاره و از طریق خود تلگرام به همان حسابی است که پرداخت کرده؛ با بازگشت، روزهای پرمیوم همان خرید کم می‌شود. بازگشت به ریال یا کارت بانکی ممکن نیست.',
+      'درخواست‌ها حداکثر تا ۷ روز کاری بررسی می‌شوند و نتیجه در ربات اعلام می‌شود.',
+    ]],
+    ['۱۲. تعلیق و پایان استفاده', [
+      'اگر این شرایط نقض شود، تیم کاسپیر می‌تواند دسترسی را محدود یا بسته کند و تا حد امکان دلیلش را در ربات می‌گوید. اگر فکر می‌کنی اشتباه شده، از /support یا /paysupport اعتراض کن.',
+      'هر وقت بخواهی می‌توانی استفاده را متوقف کنی و با /deleteme حسابت را حذف کنی.',
+      'کاسپیر ممکن است برای به‌روزرسانی یا نگهداری مدت کوتاهی در دسترس نباشد؛ تیم کاسپیر تلاش می‌کند این توقف‌ها کوتاه باشد و از قبل در ربات اطلاع داده شود.',
+    ]],
+    ['۱۳. محدودیت مسئولیت', [
+      'کاسپیر با بیشترین دقت ممکن ارائه می‌شود، اما بدون خطا یا همیشه در دسترس بودن آن تضمین نمی‌شود.',
+      'تیم کاسپیر مسئول نتیجهٔ کنکور، تصمیم‌های تحصیلی‌ای که بر اساس جواب‌های کاسپیر گرفته می‌شود، یا قطعی تلگرام و اینترنت نیست.',
+      'در هر حال، مسئولیت مالی کاسپیر حداکثر به اندازهٔ ستاره‌هایی است که در ۳۰ روز گذشته برای پرمیوم پرداخته‌ای. این محدودیت شامل خسارتی که از تقصیر عمدی تیم کاسپیر باشد یا حقوقی که قانون از تو سلب‌شدنی نمی‌داند نمی‌شود.',
+    ]],
+    ['۱۴. تغییر این شرایط', [
+      'هر تغییر مهم با شمارهٔ نسخه و تاریخ تازه منتشر می‌شود و ربات یک بار به همهٔ کاربران خبر می‌دهد. ادامهٔ استفاده بعد از تاریخ اجرا یعنی پذیرش نسخهٔ تازه.',
+      'اگر تغییری شرایط پرمیوم را به ضرر تو عوض کند، خرید فعال قبلی‌ات تا پایان دوره‌اش با همان شرایط قبلی ادامه پیدا می‌کند.',
+    ]],
+    ['۱۵. قانون حاکم و حل اختلاف', [
+      'این شرایط تابع قوانین جمهوری اسلامی ایران است.',
+      'برای هر اختلاف، اول از /support (یا /paysupport برای پرداخت) با تیم کاسپیر در میان بگذار تا ظرف ۱۵ روز برای حل دوستانه تلاش شود.',
+      'اگر حل نشد، می‌توانی به مراجع حمایت از حقوق مصرف‌کننده یا مراجع صالح قضایی جمهوری اسلامی ایران مراجعه کنی.',
+    ]],
+    ['۱۶. تماس', [
+      'پشتیبانی عمومی: بخش «پشتیبانی» ربات کاسپیر (/support). پشتیبانی پرداخت: /paysupport. متن کامل حریم خصوصی: /privacy.',
+    ]],
+  ],
+};
+
+/* Persian digits + {price}/{days} for any legal line */
+function legalFill(s, price, days) {
+  const fa = (n) => String(n).replace(/[0-9]/g, (d) => '۰۱۲۳۴۵۶۷۸۹'[d]);
+  return String(s).replace(/\{price\}/g, fa(price)).replace(/\{days\}/g, fa(days));
+}
+
+// ============================================================================
+// Legal: /terms /privacy (bot side), and the ONE-TIME notice when the legal version changes.
+// The documents themselves live in platform/caspier-server/worker/parts/62-legal-text.mjs (pasted into this bundle by build.py
+// just before this file), so the bot and the public pages /terms and /privacy never disagree.
+//   • every private user gets the notice once per LEGAL_VERSION, after the reply to their message (never during maintenance,
+//     never to banned users, never on /stop /deleteme /terms /privacy /paysupport), with «✅ خوندم و می‌پذیرم» + links
+//   • casper_kv  legal_seen:<tg id> = version the notice was sent for · legal_ack:<tg id> = {"v","at"} when accepted
+//   • LEGAL_NOTICE = "0" (Dashboard var) turns the notice off; the commands always answer
+// ============================================================================
+
+const LEGAL_SKIP_RE = /^\/(?:stop|deleteme|terms|privacy|paysupport|refund)(?:@\w+)?(?:\s|$)/i;
+const legalSeenCache = new Map(); // tg id -> version already handled (per isolate)
+
+function legalLines(lines, env) {
+  const c = premiumCfg(env);
+  return lines.map((l) => `• ${legalFill(l, c.price, c.days)}`).join("\n");
+}
+function legalHead(title) {
+  return `${title}\nنسخهٔ ${LEGAL_VERSION_FA} · از ${LEGAL_DATE_FA}`;
+}
+async function legalButtons(env, withAccept) {
+  const base = await platformUrl(env).catch(() => "");
+  const rows = [];
+  if (withAccept) rows.push([{ text: "✅ خوندم و می‌پذیرم", callback_data: `lg:ok:${LEGAL_VERSION}` }]);
+  if (base && base.startsWith("https://")) {
+    rows.push([
+      { text: "📜 متن کامل قوانین", url: `${base}/terms` },
+      { text: "🔒 حریم خصوصی", url: `${base}/privacy` },
+    ]);
+  }
+  return rows.length ? { reply_markup: { inline_keyboard: rows } } : {};
+}
+
+function legalTermsText(env) {
+  return (
+    `📜 ${legalHead(LEGAL_TERMS.title)}\n\n` +
+    `خلاصه:\n${legalLines(LEGAL_TERMS.summary, env)}\n\n` +
+    PREMIUM_TERMS_TEXT.replace("{days}", fa(premiumCfg(env).days)) +
+    "\n\nحریم خصوصی: /privacy · پشتیبانی پرداخت: /paysupport"
+  );
+}
+function legalPrivacyText(env) {
+  return (
+    `🔒 ${legalHead(LEGAL_PRIVACY.title)}\n\n` +
+    `خلاصه:\n${legalLines(LEGAL_PRIVACY.summary, env)}\n\n` +
+    "زیر ۱۸ سال داری؟ استفاده از کاسپیر و هر خرید باید با اطلاع و رضایت پدر، مادر یا سرپرست قانونی‌ات باشد.\n" +
+    "حذف همهٔ داده‌ها: /deleteme · سؤال یا درخواست: /support\nقوانین استفاده: /terms"
+  );
+}
+function legalNoticeText(env) {
+  return (
+    `📜 قوانین و حریم خصوصی کاسپیر به‌روز شد\nنسخهٔ ${LEGAL_VERSION_FA} · از ${LEGAL_DATE_FA}\n\n` +
+    `${legalLines(LEGAL_TERMS.summary, env)}\n• ${LEGAL_PRIVACY.summary[1]}\n\n` +
+    "متن کامل: /terms و /privacy\nادامهٔ استفاده از کاسپیر یعنی این نسخه را پذیرفته‌ای."
+  );
+}
+
+async function handleTermsCommand(message, env) {
+  return sendMessage(env, message.chat.id, legalTermsText(env), { disable_web_page_preview: true, ...(await legalButtons(env, false)) });
+}
+async function handlePrivacyCommand(message, env) {
+  return sendMessage(env, message.chat.id, legalPrivacyText(env), { disable_web_page_preview: true, ...(await legalButtons(env, false)) });
+}
+
+function legalNoticeOn(env) {
+  return String(env.LEGAL_NOTICE ?? "1") !== "0";
+}
+// called by handleUpdate AFTER the user's message was answered; only for updates that passed maintenance/ban/flood gates
+async function legalNoticeMaybe(env, message) {
+  if (!legalNoticeOn(env) || message?.chat?.type !== "private" || !message.from || message.from.is_bot) return false;
+  if (LEGAL_SKIP_RE.test(String(message.text || "").trim())) return false;
+  const uid = String(message.from.id);
+  if (legalSeenCache.get(uid) === LEGAL_VERSION) return false;
+  let seen;
+  try {
+    seen = await kvGet(env, `legal_seen:${uid}`);
+  } catch {
+    return false; // database down: try again on a later message, never spam
+  }
+  if (seen === LEGAL_VERSION) {
+    legalCacheSet(uid);
+    return false;
+  }
+  legalCacheSet(uid); // set first: two quick messages never get two notices
+  await kvSet(env, `legal_seen:${uid}`, LEGAL_VERSION).catch(() => null);
+  await sendMessage(env, message.chat.id, legalNoticeText(env), { disable_web_page_preview: true, ...(await legalButtons(env, true)) }).catch(() => null);
+  return true;
+}
+function legalCacheSet(uid) {
+  if (legalSeenCache.size > 20000) legalSeenCache.clear();
+  legalSeenCache.set(uid, LEGAL_VERSION);
+}
+
+async function legalCallback(cb, env) {
+  const uid = String(cb.from.id);
+  const v = String(cb.data || "").split(":")[2] || "";
+  if (v !== LEGAL_VERSION) return answerCallback(env, cb.id, "این نسخه قدیمیه؛ نسخهٔ تازه رو با /terms ببین.", true);
+  await kvSetMany(env, { [`legal_ack:${uid}`]: JSON.stringify({ v: LEGAL_VERSION, at: new Date().toISOString() }), [`legal_seen:${uid}`]: LEGAL_VERSION }).catch(() => null);
+  legalCacheSet(uid);
+  await answerCallback(env, cb.id, "✅ ثبت شد. ممنون که همراه کاسپیری!");
+  const chatId = cb.message?.chat?.id, mid = cb.message?.message_id;
+  if (chatId && mid) {
+    const keep = await legalButtons(env, false);
+    await tgRaw(env, "editMessageReplyMarkup", { chat_id: chatId, message_id: mid, reply_markup: keep.reply_markup || { inline_keyboard: [] } }).catch(() => null);
+  }
+  return true;
 }
 
 // ==== BC_ENGINE (generated from _work/bc_engine.js; do not edit here) ====
