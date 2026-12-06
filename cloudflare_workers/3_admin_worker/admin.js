@@ -200,6 +200,8 @@ async function handleRequest(request, env, ctx) {
     if (method === "POST" && path === "/api/settings/test") return await admAudited(env, ctx, admin, "settings_test", null, apiSettingsTest(env, ctx));
     if (method === "POST" && path === "/api/admin/self-test") return await apiAdminSelfTest(request, env, admin, ctx);
     if (method === "POST" && path === "/api/bot/polling") return await apiBotPolling(env, admin);
+    if (method === "POST" && path === "/api/bot/emergency-poll") return await apiBotPolling(env, admin, true);
+    if (method === "POST" && path === "/api/bot/fast") return await apiBotFast(env, admin);
     if (method === "POST" && path === "/api/bot/webhook") return await apiBotWebhook(request, env, admin);
     if (method === "POST" && path === "/api/bot/menu") return await apiBotMenu(env, admin);
     if (method === "POST" && path === "/api/bot/commands") return await apiBotCommands(env, admin);
@@ -2342,6 +2344,8 @@ async function apiSettingsGet(env) {
     "daily_admission_cap",
     "main_app_release_mode",
     "intake_phase",
+    "bot_mode_lock",
+    "bot_mode_lock_until",
   ]);
   const resolvedPublicUrl = kv.public_url || env.BOT_PUBLIC_URL || "";
   const repoClean = String(env.GITHUB_REPO || "").trim();
@@ -2363,6 +2367,7 @@ async function apiSettingsGet(env) {
     bot_last_error: kv.bot_last_error || null,
     cron_alive,
     bot_alive: kv.bot_mode === "webhook" || pollFresh,
+    poll_lock_until: kv.bot_mode_lock === "poll" && (Date.parse(kv.bot_mode_lock_until || "") || 0) > Date.now() ? kv.bot_mode_lock_until : null,
   });
 }
 
@@ -2545,24 +2550,48 @@ async function apiSettingsTest(env, ctx) {
   return J({ ok: true, delivered_now: delivery.delivered_now, queued: !delivery.delivered_now });
 }
 
-async function apiBotPolling(env, admin) {
-  await telegramCall(env, "deleteWebhook", { drop_pending_updates: false });
-  await kvSet(env, "bot_mode", "poll");
-  await kvSet(env, "bot_mode_lock", "poll");
+// «همگام‌سازی فوری»: the bot reads the waiting messages once and puts the fast webhook straight back (no lock).
+// emergency = «حالت اضطراری بدون وب‌هوک»: polling only (slow — the 1-minute cron reads), expires by itself after 2 hours.
+async function apiBotPolling(env, admin, emergency = false) {
   let synced = false;
   let processed = 0;
+  let mode = null;
+  let lockUntil = null;
   try {
-    const r = await wakeBotPollNow(env, false);
+    const r = await wakeBotPollNow(env, false, 18000, emergency ? "emergency=1" : "");
     if (r) {
       const d = await r.json().catch(() => ({}));
       if (r.ok && d.ok) {
         synced = true;
         processed = Number(d.processed || 0);
+        mode = d.mode || null;
+        lockUntil = d.lock_until || null;
       }
     }
   } catch {}
-  await writeAudit(env, admin.label, "bot_mode_polling", null, { synced, processed });
-  return J({ ok: true, synced, processed });
+  await writeAudit(env, admin.label, emergency ? "bot_mode_emergency_poll" : "bot_sync_now", null, { synced, processed, mode });
+  return J({ ok: true, synced, processed, mode, emergency, lock_until: lockUntil });
+}
+
+// «برگردوندن به حالت سریع (وب‌هوک)»: the bot clears any poll lock and registers its webhook on its own public URL
+async function apiBotFast(env, admin) {
+  await kvSet(env, "bot_mode_lock", "");
+  await kvSet(env, "bot_mode_lock_until", "");
+  let mode = null;
+  let reason = null;
+  try {
+    const r = await wakeBotPollNow(env, false, 18000, "mode=webhook");
+    if (r) {
+      const d = await r.json().catch(() => ({}));
+      mode = d.mode || null;
+      reason = (d.webhook && d.webhook.reason) || null;
+    } else reason = "no_public_url";
+  } catch (e) {
+    reason = "bot_unreachable";
+  }
+  await writeAudit(env, admin.label, "bot_mode_webhook", null, { mode, reason });
+  if (mode !== "webhook") return jsonErr(`حالت سریع فعال نشد (${reason || "نامشخص"}). نشانی عمومی ورکر ربات را بررسی کنید.`, 502);
+  return J({ ok: true, mode });
 }
 
 async function apiBotWebhook(request, env, admin) {
@@ -2578,11 +2607,12 @@ async function apiBotWebhook(request, env, admin) {
     url: safeUrl.replace(/\/$/, ""),
     secret_token: env.WEBHOOK_SECRET,
     max_connections: 100,
-    allowed_updates: ["message", "callback_query"],
+    allowed_updates: ["message", "callback_query", "pre_checkout_query", "inline_query", "chat_join_request"],
     drop_pending_updates: false,
   });
   await kvSet(env, "bot_mode", "webhook");
   await kvSet(env, "bot_mode_lock", "");
+  await kvSet(env, "bot_mode_lock_until", "");
   await kvSet(env, "public_url", new URL(safeUrl).origin);
   await writeAudit(env, admin.label, "bot_mode_webhook", null, { origin: new URL(safeUrl).origin });
   return J({ ok: true });
@@ -3592,10 +3622,11 @@ details{margin:8px 0}summary{cursor:pointer;color:var(--mu)}
  </div>
 
  <div class="card">
-  <h2>همگام‌سازی پیوسته بدون وب‌هوک</h2>
-  <p class="mu" style="margin:0 0 10px">ربات بدون نیاز به وب‌هوک، پیام‌ها را به‌صورت مداوم همراه با صف تضمین‌شده همگام‌سازی می‌کند. با دکمه زیر دریافت فوری اجرا می‌شود.</p>
+  <h2>اتصال ربات به تلگرام</h2>
+  <p class="mu" style="margin:0 0 10px">حالت عادی و سریع ربات «وب‌هوک» است. «همگام‌سازی فوری» پیام‌های جامونده رو یک بار می‌خونه و ربات رو در همون حالت سریع نگه می‌داره.</p>
   <div class="mu" id="bs"></div>
-  <div class="row" style="margin-top:10px"><button id="b1" class="p">همگام‌سازی فوری و فعال‌سازی بدون وب‌هوک</button><button id="b2">ثبت وب‌هوک (پیشرفته)</button></div>
+  <div id="bpw" hidden style="margin-top:10px;padding:10px 12px;border-radius:12px;border:1px solid #e5484d;background:rgba(229,72,77,.12);color:#e5484d"><b>⚠️ ربات در حالت کُند (بدون وب‌هوک) است.</b><div id="bpwt" style="margin:4px 0 8px"></div><button id="bfast" class="p">برگردوندن به حالت سریع (وب‌هوک)</button></div>
+  <div class="row" style="margin-top:10px"><button id="b1" class="p">همگام‌سازی فوری</button><button id="b2">ثبت وب‌هوک (پیشرفته)</button><button id="bemg">حالت اضطراری بدون وب‌هوک</button></div>
  </div>
 
  <div class="card">
@@ -4365,6 +4396,7 @@ function settings(){
   L2("کانال رسمی: "+(d.required_channel||"@CaspierChannel"));
   L2((d.public_url?"✓ نشانی مینی‌اپ: "+d.public_url:"! نشانی عمومی ورکر ربات هنوز ثبت نشده است."));
   if(d.bot_last_error)L2("! آخرین خطای ثبت‌شده: "+d.bot_last_error);
+  var pw=$("#bpw");pw.hidden=d.bot_mode==="webhook";$("#bpwt").textContent=d.poll_lock_until?"حالت اضطراری روشنه و ربات فقط هر یک دقیقه پیام‌ها رو می‌خونه؛ خودکار ساعت "+new Date(d.poll_lock_until).toLocaleTimeString("fa-IR",{hour:"2-digit",minute:"2-digit",timeZone:"Asia/Tehran"})+" خاموش می‌شه.":"ربات فقط هر یک دقیقه پیام‌ها رو می‌خونه و جواب‌ها دیر می‌رسن.";
   $("#ac").value=d.admin_chat||"";$("#appu").value=d.app_download_url||"";$("#rch").value=d.required_channel||"@CaspierChannel";if(d.github_repo)$("#ghrepo").value=d.github_repo;
  }).catch(fail);
 }
@@ -4381,7 +4413,9 @@ function captchaPanel(){
 $("#cps").onclick=function(){api("/api/captcha",{json:{enabled:$("#cpen").checked,fail_action:$("#cpfa").value,when_off:$("#cpwo").value,channel_ids:$("#cpch").value.trim()}}).then(function(){toast("تنظیمات کپچا ذخیره شد ✓");captchaPanel()}).catch(fail)};
 $("#cpl").onclick=function(){var b=this,m=$("#cpm");b.disabled=true;m.textContent="در حال ساخت لینک…";api("/api/captcha/link",{json:{channel:($("#cpch").value.split(/[\s,،]+/)[0]||"").trim()}}).then(function(d){m.textContent="لینک آماده‌ست؛ همین رو همه‌جا تبلیغ کن: "+d.link;m.style.color="var(--ok)";captchaPanel()}).catch(function(e){m.textContent=e.message||"نشد لینک بسازم";m.style.color="var(--bad)"}).then(function(){b.disabled=false})};
 function act(path,body,ok){return api(path,{json:body||{}}).then(function(d){toast(typeof ok==="function"?ok(d):(ok||"انجام شد ✓"));settings();return d}).catch(fail)}
-$("#b1").onclick=function(){act("/api/bot/polling",{},function(d){return d.synced?"بدون وب‌هوک فعال و همگام شد ("+fa(d.processed)+" پیام بررسی شد) ✓":"حالت بدون وب‌هوک فعال شد ✓"})};
+$("#b1").onclick=function(){act("/api/bot/polling",{},function(d){return d.synced?"همگام شد ("+fa(d.processed)+" پیام بررسی شد)"+(d.mode==="webhook"?"؛ ربات در حالت سریع ✓":""):"درخواست همگام‌سازی فرستاده شد"})};
+$("#bfast").onclick=function(){act("/api/bot/fast",{},"ربات برگشت به حالت سریع (وب‌هوک) ✓")};
+$("#bemg").onclick=function(){if(!confirm("حالت اضطراری بدون وب‌هوک ربات رو کُند می‌کنه (جواب‌ها تا یک دقیقه دیر می‌رسن). فقط وقتی وب‌هوک کار نمی‌کنه روشنش کن؛ بعد از ۲ ساعت خودش خاموش می‌شه. روشن بشه؟"))return;act("/api/bot/emergency-poll",{},"حالت اضطراری روشن شد؛ ۲ ساعت دیگه خودش خاموش می‌شه")};
 $("#b2").onclick=function(){
  openTextModal("ثبت وب‌هوک ربات (اختیاری)","فقط در صورت استفاده از وب‌هوک، آدرس کامل Worker ربات را با https:// وارد کنید.","https://casper-bot.example.workers.dev",false,$("#bs").textContent.indexOf("https://")>=0?"":"","ثبت وب‌هوک",function(u){
   if(u)act("/api/bot/webhook",{url:u},"وب‌هوک ثبت شد ✓");
@@ -4757,7 +4791,7 @@ async function bcxRunBatch(env, io, opts = {}) {
 //  • No secret, token, phone number or raw IP ever leaves this file in a response (phones are masked).
 // ============================================================================
 
-const PRO_BUILD = "b8ec541dad";
+const PRO_BUILD = "45bdd7aa82";
 const PRO_LEVEL = { support: 1, admin: 2, owner: 3 };
 const PRO_ROLES_KEY = "admin_roles";
 const PRO_OVR_KEY = "admin_overrides";
