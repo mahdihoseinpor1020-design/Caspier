@@ -260,6 +260,7 @@ const timeout = (ms) => { const c = new AbortController(); const t = setTimeout(
 //#include parts/63-sched.mjs
 //#include parts/64-exams-data.mjs
 //#include parts/64-exams.mjs
+//#include parts/65-agent.mjs
 
 /* =================================================================== the app */
 function createApp(deps = {}) {
@@ -600,8 +601,13 @@ function createApp(deps = {}) {
     if (!msgs.length || msgs[msgs.length - 1].role !== 'user') throw new HttpError(400, 'bad_messages');
     const brief = typeof body.brief === 'string' ? deid(cleanText(body.brief, 900)) : '';
 
-    const out = await aiCore(env, db, { system: PERSONA.LLM_SYS, msgs, brief, userId: sess ? sess.user_id : null, tgId: sess ? sess.tg_id : null, ih, cacheable: true, premium: !!(sess && sess.premium_active), noGuests: bridged(env) });
-    return { ok: true, text: cleanText(out.text, 1800), provider: out.provider, cached: out.cached };
+    /* the agent (parts/65-agent.mjs): the product map rides along only when the student asks about کاسپیر itself; a plain
+       "open <screen>" request also comes back as {agent: {screen, action}} so the app opens it (registry = one source of truth) */
+    const lastQ = msgs[msgs.length - 1].content;
+    const sysA = agrNeedsMap(lastQ) ? PERSONA.LLM_SYS + '\n\n' + agrProductMap(false) : PERSONA.LLM_SYS;
+    const nav = agrNavIntent(lastQ);
+    const out = await aiCore(env, db, { system: sysA, msgs, brief, userId: sess ? sess.user_id : null, tgId: sess ? sess.tg_id : null, ih, cacheable: true, premium: !!(sess && sess.premium_active), noGuests: bridged(env) });
+    return { ok: true, text: cleanText(out.text, 1800), provider: out.provider, cached: out.cached, ...(nav ? { agent: { screen: nav.screen, action: nav.action } } : {}) };
   }
 
   const bot = createBot({ fetchImpl, log, sleep, settings, setSetting, aiRun: aiCore });
@@ -1227,6 +1233,7 @@ export { tehranDayWindow, TEHRAN_DAY_WIN, LEARN_TOPICS, LEARN_SUBJECTS, LEARN_LE
   brandSafe, AI_IDENTITY, DEFAULT_TEXT_MODEL, textModel, aiqNormP, aiqEligibleP, aiqKeyP, aiqScopeP, infraScrubP, infraClientErrorP, infraQuotaP, infraLimitsP, infraFlushP, infraCountP, INFRA_FA, geminiFetch, geminiProbe, egressMode, egressErrorInfo, egressIsRegion, egressSign, geminiError,
   verifyInitData, sanitizePanel, mergePanel, panelBrief, planText, progressText, splitText, tgWebhookSecret, contactToPhone };
 export { EX_KONKUR, EX_FINALS, exMockPlan, exSign, exVerify, exMockScore, exTaraz, exRankBand, exStrategy, exStrategyFromState, exCauses, exBestHour, exWeekCompare, exAnalytics, exAbilityLabel, exTarget, exDueConcept, exReviewPlan, exFinalPlan, exFinalValidate, exFinalScore, exSeal, exOpen, learnElo, learnStatsAdd, learnStatsOf, LEARN_ELO_DIFF };
+export { AGR_ACTIONS, AGR_SCREENS, AGR_PARAMS, AGR_GROUPS, agrResolve, agrToolDecls, agrProductMap, agrNavIntent, agrNeedsMap, agrValidate, agrAllowed, agrIsOwner };
 export { createAiSched, guardRequestLimited };
 export { curNorm, curCite, curTargetCite, curGroundingText, curGenerateBatch, curContext, createCurriculum, CUR_SUBJECT_FA, CUR_REPORT_REASONS, CUR_VERIFY_SCHEMA };
 export { LM_GRADES, LM_STREAMS, LM_TARGETS, LM_CUR_SUBJECTS, lmProfile, lmProfilePatch, lmApplyPatch, lmOnboarded, lmNeedsOnboarding, lmDefaultExamDate, lmGrades, lmScopeTopics, lmScopeSubjects, lmScopeBooks, lmLabel, lmSubjectLabel, lmMemText, lmMemItem, lmMemAdd, lmChatFacts, lmRows, lmAbility, lmForgetting, lmRetune, lmHabits, lmRankTopics, lmWeekPlan, lmNightly, lmAiEligible, lmValidConsolidation, lmConsolidatePrompt, lmConsolidateLine, lmParseConsolidation, lmPromptSummary, lmFileView, lmNightWindow, lmJalaliToGregorian, createProfile };

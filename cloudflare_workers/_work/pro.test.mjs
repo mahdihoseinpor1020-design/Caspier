@@ -296,7 +296,7 @@ test("AI: Gemini tool calls are allow-listed and validated; answers use the shar
   next = { candidates: [{ content: { parts: [{ functionCall: { name: "start_exam", args: { subject: "biology", count: 99 } } }] } }] };
   await send(w, msg(UID, "می‌خوام خودمو محک بزنم"));
   assert.equal(L.exams.size, 1, "model asked for an exam → started (count clamped)");
-  assert.deepEqual(bodies[0].tools[0].functionDeclarations.map((f) => f.name).sort(), ["buy_premium", "coach_plan", "coach_settings", "open_platform", "show_progress", "show_status", "start_exam", "start_practice"]);
+  assert.deepEqual(bodies[0].tools[0].functionDeclarations.map((f) => f.name).sort(), ["app", "chat", "help", "learn", "premium", "profile", "settings"], "the shared registry's group tools; no owner tool for a student");
   assert.ok(w.T.calls.some((c) => c.method === "sendChatAction" && c.body.action === "typing"));
   assert.ok(L.rate.get(`ai:u:${PUID}:d${TDAY()}`) === 1 && L.rate.get(`ai:all:d${TDAY()}`) === 1, "same counters as the platform");
 

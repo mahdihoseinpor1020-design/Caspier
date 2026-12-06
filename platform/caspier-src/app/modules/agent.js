@@ -649,7 +649,7 @@
         if(r.status===503&&e==='ai_disabled')throw oerr('NOLLM');
         if(j&&typeof j.message==='string'&&j.message.length<400)throw Object.assign(oerr('SRV'),{msg:j.message});   /* the server's own Persian sentence (region blocked, daily quota, …) */
         throw oerr('HTTP');});})
-      .then(function(j){var t=cleanModelText(j&&j.ok&&j.text);if(t.length<8)throw oerr('EMPTY');return t;});}
+      .then(function(j){var t=cleanModelText(j&&j.ok&&j.text);if(t.length<8)throw oerr('EMPTY');if(j.agent&&typeof j.agent.screen==='string'&&root.CaspierDeepLink)setTimeout(function(){try{root.CaspierDeepLink.open(j.agent.screen);}catch(e){}},600);return t;});}
   function llmAsk(q,signal,ctx,mem){
     var c=ONLINE_CFG;if(!c||(c.style!=='proxy'&&(!c.key||!c.base)))return Promise.reject(oerr('NOLLM'));
     var ac=new AC(),to=setTimeout(function(){ac.abort();},c.timeoutMs||16000);
