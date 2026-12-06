@@ -200,7 +200,24 @@
   function maintenanceCheck(r) {
     try { if (!maintReload && r && r.status === 503 && r.headers && r.headers.get('x-caspier-maintenance') === '1') { maintReload = true; setTimeout(function () { root.location.reload(); }, 400); } } catch (e) { /* never break a request */ }
   }
+  /* a passing hiccup (no network, «busy», a queue) is retried quietly with growing, randomised pauses so a whole class reconnecting at
+     once does not knock again in the same second. Only reads and requests the server marks as safe to repeat (busy / AI queue) are retried. */
   function api(method, path, body, timeoutMs) {
+    var tries = 0;
+    function go() {
+      return api1(method, path, body, timeoutMs).then(function (r) {
+        var e = r.body && r.body.error, again = (method === 'GET' && (r.status === 0 || r.status === 429 || r.status === 502 || r.status === 503 || r.status === 504) && e !== 'maintenance')
+          || ((e === 'busy' || e === 'ai_queue') && r.body && +r.body.retryAfter > 0);   /* only when the server marked it safe to repeat (retryAfter) */
+        if (!again || tries >= 2 || r.status === 401 || r.status === 403) return r;
+        tries++;
+        var ra = r.body && +r.body.retryAfter > 0 ? Math.min(8, +r.body.retryAfter) * 1000 : 0;
+        var wait = Math.max(ra, 700 * Math.pow(2, tries - 1)) * (0.7 + Math.random() * 0.6);
+        return new Promise(function (res) { setTimeout(res, wait); }).then(go);
+      });
+    }
+    return go();
+  }
+  function api1(method, path, body, timeoutMs) {
     var ac = new root.AbortController(), to = setTimeout(function () { ac.abort(); }, timeoutMs || 15000);
     var init = { method: method, credentials: 'same-origin', cache: 'no-store', referrerPolicy: 'no-referrer', signal: ac.signal, headers: {} };
     if (body !== undefined) { init.headers['Content-Type'] = 'application/json'; init.body = JSON.stringify(body); }
