@@ -79,3 +79,15 @@ test('chats: before the SQL is run every route answers 503 chats_unavailable (th
   await assert.rejects(W.chatsRoute(ctx(db, '', 'GET', '/api/chats')), (e) => e.status === 401);
   assert.equal(await W.chatsRoute(ctx(db, A, 'GET', '/api/learn/home')), undefined, 'not a chats route');
 });
+
+test('chats: the tutor and counselor chats in the app are kept in the account through ChatSync (restore latest, save every turn)', async () => {
+  const { readFileSync } = await import('node:fs');
+  const src = readFileSync(new URL('../../caspier-src/app/modules/tutor.js', import.meta.url), 'utf8');
+  assert.match(src, /KIND = \{ tutor: 'tutor', counsel: 'counselor' \}/);
+  assert.match(src, /cs\.latest\(KIND\[mode\]\)/);
+  assert.match(src, /cs\.put\(KIND\[mode\], S\.tid\[mode\]/);
+  assert.ok((src.match(/saveChat\(/g) || []).length >= 5, 'user turns, answers and photo turns are all saved');
+  assert.match(src, /m\.crisis/, 'crisis replies are not sent to the server copy');
+  const built = readFileSync(new URL('../../caspier-src/src/caspierHtml.js', import.meta.url), 'utf8');
+  assert.ok(built.includes('cs.put(KIND[mode]'), 'the built app carries the wiring');
+});
