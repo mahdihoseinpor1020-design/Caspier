@@ -5,7 +5,7 @@
      the writer stored (the bot and the admin panel store their admin ids, so the owner passes even when this Worker has no admin env).
    • The caller is identified by the platform session (cookie → its Telegram id) or, for the Mini App sign-in, by signed initData. ---- */
 const MTP_KEY = 'maintenance', MTP_ALLOW_KEY = 'maintenance_allow_ids';
-const MTP_DEFAULT_MIN = 30, MTP_MAX_MIN = 120, MTP_CACHE_MS = 5000, MTP_STALE_MS = 60000, MTP_RETRY = 30;
+const MTP_DEFAULT_MIN = 30, MTP_MAX_MIN = 120, MTP_HOLD_MAX_MIN = 360, MTP_CACHE_MS = 5000, MTP_STALE_MS = 60000, MTP_RETRY = 30;
 const MTP_KDF = 'caspier-maintenance-v1';
 const MTP_TABLE = ['c', 'asper_kv'].join('');                        /* the live bot's key/value table (its legacy name is assembled so the brand check stays strict) */
 const MTP_TEXT = 'کاسپیر داره به‌روز می‌شه 🛠 شرمنده بابت این وقفه، خیلی زود برمی‌گردیم!';
@@ -19,10 +19,11 @@ function mtpParse(raw) {
   let o = raw;
   if (typeof raw === 'string') { try { o = JSON.parse(raw); } catch (e) { return null; } }
   if (!o || typeof o !== 'object') return null;
-  return { on: o.on === true, until: Number(o.until) || 0, at: Number(o.at) || 0, since: Number(o.since) || Number(o.at) || 0, msg: typeof o.msg === 'string' ? o.msg.slice(0, 300) : '', by: typeof o.by === 'string' ? o.by.slice(0, 40) : '', allow: mtpIds(o.allow) };
+  return { on: o.on === true, until: Number(o.until) || 0, at: Number(o.at) || 0, since: Number(o.since) || Number(o.at) || 0, msg: typeof o.msg === 'string' ? o.msg.slice(0, 300) : '', by: typeof o.by === 'string' ? o.by.slice(0, 40) : '', hold: o.hold === true, owner: mtpIds([o.owner])[0] || '', allow: mtpIds(o.allow) };
 }
 function mtpActive(rec, now = Date.now()) {
-  return !!(rec && rec.on && rec.until > now && rec.until - (rec.at || now) <= MTP_MAX_MIN * 60000 + 60000);
+  const cap = rec && rec.hold ? MTP_HOLD_MAX_MIN : MTP_MAX_MIN;
+  return !!(rec && rec.on && rec.until > now && rec.until - (rec.at || now) <= cap * 60000 + 60000);
 }
 /* the key/value table over the REST API with the server key (the platform otherwise talks RPC only) */
 function mtpKv(env, fetchImpl) {
@@ -60,19 +61,34 @@ async function mtpState(env, fetchImpl, now = Date.now(), force = false) {
   return v;
 }
 const mtpAdminIds = (env) => [...new Set([...mtpIds(env.ADMIN_TG_IDS), ...mtpIds(env.ADMIN_TELEGRAM_IDS)])];
+/* the owner: ADMIN_OWNER_ID, else the first id of ADMIN_TELEGRAM_IDS / ADMIN_TG_IDS, else the owner the writer stored in the record.
+   While maintenance is on EVERYONE else — access holders, other admins, support staff — sees the update page. */
+function mtpOwnerId(env) {
+  return mtpIds([env.ADMIN_OWNER_ID])[0] || mtpIds(env.ADMIN_TELEGRAM_IDS)[0] || mtpIds(env.ADMIN_TG_IDS)[0] || '';
+}
 function mtpAllowed(env, st, id) {
   const s = String(id || '');
   if (!/^\d{3,20}$/.test(s)) return false;
-  return mtpAdminIds(env).includes(s) || mtpIds(env.MAINTENANCE_ALLOW_IDS).includes(s) || ((st && st.allow) || []).includes(s);
+  const owner = mtpOwnerId(env) || (st && st.rec && st.rec.owner) || '';
+  return !!owner && s === owner;
 }
-async function mtpSet(env, fetchImpl, { on, minutes, msg, by } = {}, now = Date.now()) {
+/* hold = a manual pin (integrator / owner): a deploy's "off" is ignored and its "on" never shortens it; up to 6 h; a real "off" ends it */
+function mtpPlan(prev, { on, minutes, msg, by, hold } = {}, owner = '', now = Date.now()) {
+  const who = String(by || '').slice(0, 40), prevHeld = !!(prev && prev.hold && mtpActive(prev, now));
+  if (!on && prevHeld && who === 'deploy') return { rec: prev, kept: true };
+  const held = !!on && (hold === true || prevHeld), keepPin = on && prevHeld && hold !== true;
+  const min = Math.min(held ? MTP_HOLD_MAX_MIN : MTP_MAX_MIN, Math.max(1, Math.round(Number(minutes) || MTP_DEFAULT_MIN)));
+  const own = owner || (prev && prev.owner) || '', allow = own ? [own] : [];
+  const since = on && mtpActive(prev, now) ? prev.since || prev.at : now;   /* on while on = extend (back-to-back deploys) */
+  const rec = on ? { on: true, at: keepPin ? prev.at : now, since, until: keepPin ? Math.max(now + min * 60000, prev.until) : now + min * 60000, msg: typeof msg === 'string' ? msg.slice(0, 300) : '', by: keepPin ? prev.by : who, hold: held, owner: own, allow }
+    : { on: false, at: now, until: 0, msg: '', by: who, hold: false, owner: own, allow };
+  return { rec, kept: false };
+}
+async function mtpSet(env, fetchImpl, { on, minutes, msg, by, hold } = {}, now = Date.now()) {
   const kv = mtpKv(env, fetchImpl);
   const prev = mtpParse((await kv.getMany([MTP_KEY]).catch(() => ({})))[MTP_KEY]);
-  const min = Math.min(MTP_MAX_MIN, Math.max(1, Math.round(Number(minutes) || MTP_DEFAULT_MIN)));
-  const allow = [...new Set([...mtpAdminIds(env), ...mtpIds(env.MAINTENANCE_ALLOW_IDS), ...(prev ? prev.allow : [])])].slice(0, 50);
-  const since = on && mtpActive(prev, now) ? prev.since || prev.at : now;   /* on while on = extend (back-to-back deploys) */
-  const rec = on ? { on: true, at: now, since, until: now + min * 60000, msg: typeof msg === 'string' ? msg.slice(0, 300) : '', by: String(by || '').slice(0, 40), allow }
-    : { on: false, at: now, until: 0, msg: '', by: String(by || '').slice(0, 40), allow };
+  const { rec, kept } = mtpPlan(prev, { on, minutes, msg, by, hold }, mtpOwnerId(env), now);
+  if (kept) return { ...rec, kept: true };
   await kv.set(MTP_KEY, JSON.stringify(rec));
   mtpCache = { at: 0, okAt: 0, v: null };
   return rec;

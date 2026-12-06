@@ -97,7 +97,7 @@ jobs:
           retention-days: 30
 
       - name: Maintenance mode ON (users see «کاسپیر داره به‌روز می‌شه» while the new version goes live)
-        # admins keep full access and get a Telegram message; it switches itself off after 30 minutes even if this run dies.
+        # only the owner keeps access (admins get a Telegram message); a held session (maintenance.yml hold) is never ended by a deploy; it switches itself off after 30 minutes even if this run dies.
         # Skipped without failing when the live workers cannot be reached (e.g. the very first deploy of this feature).
         id: mt_on
         if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
@@ -325,6 +325,7 @@ jobs:
           APP_SECRET: ${{ secrets.APP_SECRET }}
           ENGINEER_TOKEN: ${{ secrets.ENGINEER_TOKEN }}
           BOT_URL: ${{ secrets.CASPER_WORKER_URL }}
+          MAINT_COMMIT_MSG: ${{ github.event.head_commit.message }}
         run: |
           export APP_URL="${PLATFORM_APP_URL:-}" MAINT_SKIP_IF_NEWER=1 GITHUB_TOKEN="${{ github.token }}"
           bash ops/maintenance.sh off deploy
@@ -428,6 +429,7 @@ jobs:
           APP_SECRET: ${{ secrets.APP_SECRET }}
           ENGINEER_TOKEN: ${{ secrets.ENGINEER_TOKEN }}
           BOT_URL: ${{ secrets.CASPER_WORKER_URL }}
+          MAINT_COMMIT_MSG: ${{ github.event.head_commit.message }}
         run: |
           export APP_URL="${PLATFORM_APP_URL:-}" MAINT_SKIP_IF_NEWER=1 GITHUB_TOKEN="${{ github.token }}"
           bash ops/maintenance.sh off deploy
