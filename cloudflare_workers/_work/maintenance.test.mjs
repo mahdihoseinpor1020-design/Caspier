@@ -237,6 +237,9 @@ const kbOf = (c) => JSON.stringify(c?.reply_markup || {});
 const lastTo = (id) => S.tg.filter((c) => c.method === "sendMessage" && String(c.chat_id) === String(id)).pop();
 async function tick() {
   const jobs = [];
+  // Deterministic: the infra watchdog runs on minutes 7/22/37/52 and would add an unrelated admin alert
+  // (no AI key / platform in the test env) whenever the shifted clock lands there. Keep the tick off that slot.
+  while (Math.floor(Date.now() / 60000) % 15 === 7) later(60000);
   await bot.scheduled({ cron: "* * * * *", scheduledTime: Date.now() }, env, { waitUntil: (p) => jobs.push(p) });
   await Promise.allSettled(jobs);
 }
