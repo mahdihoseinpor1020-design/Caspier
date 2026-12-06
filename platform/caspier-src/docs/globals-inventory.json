@@ -72,11 +72,17 @@
   "app/modules/caspier-store.js": [
    "CaspierStore"
   ],
+  "app/modules/chat-sync.js": [
+   "ChatSync"
+  ],
   "app/modules/concept-graph.js": [
    "ConceptGraph"
   ],
   "app/modules/context-fabric.js": [
    "ContextFabric"
+  ],
+  "app/modules/deeplink.js": [
+   "CaspierDeepLink"
   ],
   "app/modules/demo-backend.js": [
    "CaspierData",
@@ -99,6 +105,9 @@
   "app/modules/island.js": [
    "CaspierIsland"
   ],
+  "app/modules/learn-backend.js": [
+   "CaspierData"
+  ],
   "app/modules/learning-engine.js": [
    "LearningEngine"
   ],
@@ -113,21 +122,6 @@
   ],
   "app/modules/panel-sync.js": [
    "CaspierPanelSync"
-  ],
-  "app/modules/state-sync.js": [
-   "CaspierSync"
-  ],
-  "app/modules/tutor.js": [
-   "CaspierTutor"
-  ],
-  "app/modules/chat-sync.js": [
-   "ChatSync"
-  ],
-  "app/modules/tour.js": [
-   "CaspierTour"
-  ],
-  "app/modules/ux-minimal.js": [
-   "UxMore"
   ],
   "app/modules/premium.js": [
    "CaspierPremium",
@@ -149,24 +143,33 @@
    "CASPIER_SETTINGS",
    "Settings"
   ],
+  "app/modules/state-sync.js": [
+   "CaspierSync"
+  ],
   "app/modules/student-memory.js": [
    "CaspierMemory"
+  ],
+  "app/modules/student-profile.js": [
+   "CaspierProfile",
+   "openStudentOnboarding"
   ],
   "app/modules/timer-alarm.js": [
    "CaspierAlarm"
   ],
-  "app/modules/learn-backend.js": [
-   "CaspierData"
+  "app/modules/tour.js": [
+   "CaspierTour"
+  ],
+  "app/modules/tutor.js": [
+   "CaspierTutor"
+  ],
+  "app/modules/ux-minimal.js": [
+   "UxMore"
   ],
   "app/modules/vad.js": [
    "CaspierVAD"
   ],
   "app/modules/voice-live.js": [
    "CaspierVoiceLive"
-  ],
-  "app/modules/student-profile.js": [
-   "CaspierProfile",
-   "openStudentOnboarding"
   ],
   "app/modules/voice-orb.js": [
    "CaspierOrb"

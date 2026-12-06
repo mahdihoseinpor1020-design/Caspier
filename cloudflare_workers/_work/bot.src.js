@@ -5064,10 +5064,12 @@ const editMessage = (env, chatId, messageId, text) =>
     reply_markup: { inline_keyboard: [] },
   }).catch(() => null);
 const answerCallback = (env, id, text, showAlert = false) =>
-  telegramCall(env, "answerCallbackQuery", {
-    callback_query_id: id,
-    ...(text ? { text, show_alert: !!showAlert } : {}),
-  }).catch(() => null);
+  !id // a callback built by the agent (agent_bot.js) has no Telegram id: nothing to answer
+    ? Promise.resolve(null)
+    : telegramCall(env, "answerCallbackQuery", {
+        callback_query_id: id,
+        ...(text ? { text, show_alert: !!showAlert } : {}),
+      }).catch(() => null);
 
 function supabaseConfig(env) {
   const url = env.SUPABASE_URL?.replace(/\/$/, "");
