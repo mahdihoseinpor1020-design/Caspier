@@ -1317,8 +1317,44 @@ async function proRefund({ request, env, params, admin }) {
       body: JSON.stringify({ refunded_at: new Date().toISOString(), refunded_by: `tg:${admin.id}` }),
     });
   }
+  await proRefundReqClose(env, String(pay.tg_id), pay.charge_id, "refunded", admin).catch(() => null);
+  await telegramRaw(env, "sendMessage", { chat_id: Number(pay.tg_id), text: `↩️ درخواستت تأیید شد و ${Number(pay.amount) || ""} ستارهٔ پرداخت پرمیومت از طریق تلگرام برگردونده شد.` }).catch(() => null);
   const res = J({ ok: true, telegram: already ? "already_refunded" : "refunded", premium_until: out && out.premium_until ? out.premium_until : null });
   proDetails.set(res, { amount: pay.amount, tg_id: String(pay.tg_id) });
+  return res;
+}
+
+// ---- refund requests (bot /paysupport, /refund): the owner's queue. No automatic refund window: the owner reads the payment and
+// usage details here and either refunds (proRefund above, which also closes the request) or declines with a short note to the user.
+async function proRefundReqClose(env, tgId, chargeId, status, admin, note) {
+  const rows = (await proTry(dbRequest(env, `casper_kv?key=like.refreq:*-${encodeURIComponent(tgId)}&select=key,value&order=updated_at.desc&limit=10`))) || [];
+  let n = 0;
+  for (const r of rows) {
+    const v = proParse(r.value, null);
+    if (!v || v.status !== "open" || (chargeId && v.payment && v.payment.charge_id !== chargeId)) continue;
+    v.status = status; v.closed_at = new Date().toISOString(); v.closed_by = `tg:${admin.id}`; if (note) v.note = String(note).slice(0, 300);
+    await kvSet(env, r.key, JSON.stringify(v)); n++;
+  }
+  return n;
+}
+async function proRefundRequests({ env, url }) {
+  const all = url.searchParams.get("all") === "1";
+  const rows = (await proTry(dbRequest(env, `casper_kv?key=like.refreq:*&select=key,value,updated_at&order=updated_at.desc&limit=100`))) || [];
+  const items = rows.map((r) => proParse(r.value, null)).filter((v) => v && v.tg_id && (all || v.status === "open"));
+  return J({ ok: true, items, open: items.filter((v) => v.status === "open").length });
+}
+async function proRefundRequestDecline({ request, env, params, admin }) {
+  const { d, err } = await proBody(request, 2048);
+  if (err) return err;
+  const key = String(params[0]);
+  const v = proParse(await kvGet(env, key).catch(() => null), null);
+  if (!v || v.status !== "open") return jsonErr("این درخواست باز نیست.", 409);
+  const note = typeof d.note === "string" ? d.note.trim().slice(0, 300) : "";
+  v.status = "declined"; v.closed_at = new Date().toISOString(); v.closed_by = `tg:${admin.id}`; if (note) v.note = note;
+  await kvSet(env, key, JSON.stringify(v));
+  await telegramRaw(env, "sendMessage", { chat_id: Number(v.tg_id), text: "🛟 درخواست پرداختت توسط تیم کاسپیر بررسی شد و این بار بازپرداخت انجام نمی‌شه." + (note ? `\n\n${note}` : "") + "\n\nاگه سؤالی داری، با /support بپرس." }).catch(() => null);
+  const res = J({ ok: true });
+  proDetails.set(res, { tg_id: String(v.tg_id) });
   return res;
 }
 
@@ -1640,6 +1676,8 @@ const PRO_ROUTES = [
   { m: "POST", re: /^\/api\/pro\/feedback\/(\d{1,18})$/, need: "support", fn: proFeedbackAction, audit: "feedback_action" },
   { m: "GET", re: /^\/api\/pro\/payments$/, need: "admin", fn: proPayments },
   { m: "POST", re: /^\/api\/pro\/payments\/([A-Za-z0-9_:.-]{6,160})\/refund$/, need: "owner", fn: proRefund, audit: "payment_refund" },
+  { m: "GET", re: /^\/api\/pro\/refund-requests$/, need: "owner", fn: proRefundRequests },
+  { m: "POST", re: /^\/api\/pro\/refund-requests\/(refreq:\d{8}-\d{1,20})\/decline$/, need: "owner", fn: proRefundRequestDecline, audit: "refund_request_decline" },
   { m: "GET", re: /^\/api\/pro\/broadcasts$/, need: "support", fn: proBroadcasts },
   { m: "GET", re: /^\/api\/pro\/broadcasts\/segment-count$/, need: "admin", fn: proSegmentCount },
   { m: "POST", re: /^\/api\/pro\/broadcasts$/, need: "admin", fn: proBroadcastCreate, audit: "broadcast_create" },

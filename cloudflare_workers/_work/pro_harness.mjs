@@ -155,6 +155,7 @@ export function makeWorld(mods, opts = {}) {
     PLATFORM_URL: "https://platform.casper.test",
     POLL_RELAY_DELAY_MS: "0",
     DISABLE_CRON_RELAY: "1",
+    LEGAL_NOTICE: "0", // the one-time legal notice has its own suite (legal.test.mjs); off here so «last reply» checks stay exact
     ...(opts.env || {}),
   };
 

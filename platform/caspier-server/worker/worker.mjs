@@ -2688,7 +2688,7 @@ function createLearn({ fetchImpl, log, limit, aiCore, aiFail, aiSched = null, cu
     const [recent, g] = await Promise.all([db.rpc('learn_recent_attempts', { user_id: s.user_id, limit: 20 }).catch(() => []),
       curOn(db).then((on) => (on ? cur.grounding(db, msg).catch(() => null) : null))]);
     const msgs = [];
-    for (const m of (Array.isArray(body.history) ? body.history : []).slice(-6)) {
+    for (const m of (Array.isArray(body.history) ? body.history : []).slice(-12)) {
       if (!m || (m.role !== 'user' && m.role !== 'assistant') || typeof m.content !== 'string') continue;
       const t = deid(cleanText(m.content, m.role === 'user' ? 600 : 900)); if (t) msgs.push({ role: m.role, content: t });
     }
@@ -4161,55 +4161,229 @@ function guardProviders(table) {
   return out;
 }
 
+/* ---------------------------------------------------------------- parts/62-legal-text.mjs */
+/* ---- the legal documents of Caspier: privacy policy + terms of use, ONE source for the platform pages (/privacy, /terms) and the bot
+   (/terms, /privacy, the one-time «updated» notice). Plain data only: no imports, no backticks, so cloudflare_workers/_work/build.py can
+   paste this same file into the bot bundle. Bump LEGAL_VERSION + LEGAL_DATE_FA on every material change: the bot then tells every user
+   once, with an «accept» button. {price} and {days} are filled from PREMIUM_STARS / PREMIUM_DAYS at render time. ---- */
+const LEGAL_VERSION = '2.0';
+const LEGAL_VERSION_FA = '۲٫۰';
+const LEGAL_DATE_FA = '۱۵ آذر ۱۴۰۵';
+const LEGAL_OWNER = 'تیم کاسپیر';
+
+const LEGAL_PRIVACY = {
+  title: 'سیاست حریم خصوصی کاسپیر',
+  lead: 'کاسپیر (ربات تلگرام، مینی‌اپ و پلتفرم یادگیری) را «تیم کاسپیر» اداره می‌کند. این‌جا با زبان ساده نوشته‌ایم چه داده‌ای از تو نگه می‌داریم، چرا، تا کی، و چطور هر وقت خواستی پاکش کنی.',
+  summary: [
+    'فقط داده‌ای را نگه می‌داریم که کاسپیر برای کار کردن لازم دارد: هویت تلگرام، داده‌های درسی و گفت‌وگوهایت با دستیار.',
+    'داده‌هایت را نمی‌فروشیم، تبلیغات هدفمند نداریم و آن‌ها را به کسی برای بازاریابی نمی‌دهیم.',
+    'پیام صوتی فقط برای ساختن جواب پردازش می‌شود و فایل صدا روی سرور ما ذخیره نمی‌شود.',
+    'داده‌های هر کاربر جدا از بقیه نگه داشته می‌شود و فقط از سمت سرور کاسپیر قابل دسترسی است.',
+    'هر وقت بخواهی با /deleteme در ربات یا «حساب ← حذف حساب» در پلتفرم همه‌چیز پاک می‌شود.',
+  ],
+  sections: [
+    ['۱. این سند دربارهٔ چیست', [
+      'این سیاست برای ربات تلگرام کاسپیر، مینی‌اپ آن و پلتفرم یادگیری کاسپیر است و با استفاده از هر کدام از آن‌ها اجرا می‌شود.',
+      'این سیاست با توجه به قانون تجارت الکترونیکی (مصوب ۱۳۸۲)، به‌ویژه مقررات حمایت از «داده‌پیام‌های شخصی»، و قانون جرایم رایانه‌ای (مصوب ۱۳۸۸) نوشته شده است: داده‌ها فقط با رضایت تو، برای هدف مشخص، به اندازهٔ لازم و تا وقتی لازم است نگه داشته می‌شوند و تو حق دیدن، اصلاح و حذف آن‌ها را داری.',
+    ]],
+    ['۲. چه داده‌هایی نگه می‌داریم', [
+      'هویت تلگرام: شناسهٔ عددی تلگرام، نام و نام کاربری (اگر داشته باشی). رمز یا محتوای چت‌های دیگرت در تلگرام هیچ‌وقت به ما نمی‌رسد.',
+      'شمارهٔ موبایل: فقط اگر خودت با دکمهٔ «ارسال شماره» در تلگرام بفرستی؛ در پلتفرم به شکل رمزشده و نیمه‌پنهان نگه داشته می‌شود.',
+      'پرونده و گزینش: جواب‌هایت به سؤال‌های گزینش، وضعیت پرونده، نشان‌ها و دعوت‌هایی که انجام داده‌ای.',
+      'داده‌های درسی: پایه و رشته، تمرین‌ها و آزمون‌ها و جواب‌هایت، اشتباه‌ها، برنامهٔ مطالعه، تراز تخمینی، یادداشت‌ها و «پروندهٔ من».',
+      'گفت‌وگو با دستیار هوشمند: متن گفت‌وگوهایت برای هر کاربر جداگانه روی سرور کاسپیر ذخیره می‌شود تا دستیار ادامهٔ حرفت را بفهمد و مربی درسی بتواند برایت برنامه بریزد.',
+      'پیام صوتی: صدا فقط برای تبدیل به متن و ساختن جواب پردازش می‌شود و فایل صوتی روی سرور کاسپیر نگه داشته نمی‌شود. متن پرسش و جواب، مثل گفت‌وگوی نوشتاری، در تاریخچهٔ گفت‌وگو می‌ماند.',
+      'پرداخت: شناسهٔ پرداخت تلگرام، تعداد ستاره، تاریخ و وضعیت بازگشت وجه. پرداخت را خود تلگرام انجام می‌دهد و هیچ اطلاعات کارت یا حساب بانکی به کاسپیر نمی‌رسد.',
+      'داده‌های فنی: نشست‌های ورود، شمارنده‌های ضدسوءاستفاده، گزارش خطای برنامه (بدون محتوای گفت‌وگو) و ثبت کارهای مدیریتی.',
+      'موقعیت مکانی، مخاطبان گوشی، عکس‌ها و فایل‌های دیگر دستگاهت را جمع نمی‌کنیم.',
+    ]],
+    ['۳. برای چه استفاده می‌کنیم', [
+      'اجرای خدمت: گزینش، تمرین و آزمون، تصحیح، تراز تخمینی، مربی درسی و دستیار هوشمند.',
+      'شخصی‌سازی آموزش: پیشنهاد تمرین مناسب، مرور اشتباه‌ها و برنامهٔ مطالعه بر اساس پیشرفت خودت.',
+      'پرداخت و پشتیبانی: فعال کردن پرمیوم، پیگیری مشکل پرداخت و بازگشت وجه.',
+      'امنیت: جلوگیری از اسپم، سوءاستفاده و دسترسی غیرمجاز.',
+      'از داده‌هایت برای تبلیغات، پروفایل‌سازی تجاری یا فروش به دیگران استفاده نمی‌کنیم.',
+    ]],
+    ['۴. پردازش هوشمند و سرویس‌های ابری', [
+      'برای ساختن جواب دستیار، تبدیل صدا به متن و تولید و بررسی سؤال، فقط متنی که برای همان کار لازم است به «سرویس‌های پردازش ابری» فرستاده می‌شود؛ شمارهٔ موبایلت همراه آن فرستاده نمی‌شود.',
+      'سرور، پایگاه داده و نسخه‌های پشتیبان کاسپیر هم روی زیرساخت ابری اجرا می‌شوند. از این سرویس‌ها فقط برای اجرای خود کاسپیر استفاده می‌کنیم، نه برای فروش یا تبلیغ.',
+      'لطفاً اطلاعات خیلی شخصی، رمز، شمارهٔ کارت یا اطلاعات سلامت را در گفت‌وگو ننویس.',
+    ]],
+    ['۵. چه کسی به داده‌ها دسترسی دارد', [
+      'داده‌های هر کاربر به حساب خودش گره خورده و از داده‌های کاربران دیگر جداست؛ هیچ کاربری داده‌های کاربر دیگر را نمی‌بیند.',
+      'پایگاه داده از بیرون بسته است و فقط سرور کاسپیر به آن دسترسی دارد.',
+      'فقط اعضای مجاز تیم کاسپیر، آن هم وقتی برای گزینش، پشتیبانی یا امنیت لازم باشد، داده‌ها را می‌بینند و این کارها ثبت می‌شود.',
+      'داده‌ها فقط وقتی به مرجعی بیرون از کاسپیر داده می‌شود که دستور کتبی مرجع قضایی صالح طبق قوانین جمهوری اسلامی ایران وجود داشته باشد.',
+    ]],
+    ['۶. مدت نگهداری', [
+      'حساب، داده‌های درسی و گفت‌وگوها: تا وقتی از کاسپیر استفاده می‌کنی یا تا وقتی درخواست حذف بدهی.',
+      'حافظهٔ کوتاه گفت‌وگوی ربات سقف حجم دارد و گفت‌وگوهای قدیمی‌تر خودکار جای خود را به تازه‌ها می‌دهند.',
+      'نشست‌های منقضی‌شده: ۷ روز؛ حافظهٔ موقت جواب‌ها: ۲ روز؛ گزارش خطای برنامه: ۳۰ روز؛ گزارش هفتگی آزمون: ۶۰ روز؛ ثبت کارهای مدیریتی و رویدادهای «من ربات نیستم»: ۹۰ روز؛ آمار روزانهٔ مربی: ۱۸۰ روز.',
+      'نسخه‌های پشتیبان رمزشده چند روز نگه داشته و بعد خودکار جایگزین می‌شوند؛ داده‌ای که حذف کرده‌ای با چرخش پشتیبان‌ها از آن‌ها هم پاک می‌شود.',
+      'سوابق پرداخت (شناسهٔ پرداخت، مبلغ و تاریخ، بدون داده‌های دیگر) برای پیگیری بازگشت وجه و حسابرسی، حتی بعد از حذف حساب، نگه داشته می‌شود.',
+    ]],
+    ['۷. حقوق تو و راه حذف داده‌ها', [
+      'دیدن و اصلاح: پرونده و پیشرفتت را در ربات و پلتفرم می‌بینی و «پروندهٔ من» را خودت ویرایش می‌کنی.',
+      'حذف در ربات: /deleteme را بزن و تأیید کن؛ پرونده، شماره، یادداشت‌ها، مربی درسی و حساب پلتفرمت پاک می‌شود.',
+      'حذف در پلتفرم: «حساب ← حذف حساب»؛ نشست‌ها، نسخهٔ ابری و پیشرفت درسی‌ات از سرور پاک می‌شود.',
+      'اگر به ربات دسترسی نداری یا سؤالی داری، از بخش «پشتیبانی» ربات کاسپیر (/support) یا {dm} درخواستت را بفرست.',
+      'پس گرفتن رضایت: هر وقت بخواهی استفاده را متوقف و حسابت را حذف کنی، بدون هیچ هزینه‌ای.',
+    ]],
+    ['۸. کاربران زیر ۱۸ سال', [
+      'بیشتر کاربران کاسپیر دانش‌آموزند و ممکن است زیر ۱۸ سال باشند. اگر زیر ۱۸ سال داری، استفاده از کاسپیر و هر خرید داخل آن باید با اطلاع و رضایت پدر، مادر یا سرپرست قانونی‌ات باشد.',
+      'پدر، مادر یا سرپرست قانونی می‌تواند از بخش پشتیبانی ربات درخواست دیدن یا حذف داده‌های فرزندش را بفرستد.',
+      'از کاربران زیر ۱۸ سال هیچ داده‌ای بیشتر از آنچه برای آموزش لازم است نمی‌خواهیم.',
+    ]],
+    ['۹. امنیت', [
+      'همهٔ ارتباط‌ها رمزنگاری‌شده (HTTPS) است و داده‌های ورود از مینی‌اپ با امضای تلگرام بررسی می‌شود.',
+      'شمارهٔ موبایل در پلتفرم رمزشده نگه داشته می‌شود و کلیدهای سرویس فقط روی سرور هستند.',
+      'محدودیت درخواست، محافظ ضدسوءاستفاده، ثبت کارهای مدیریتی و پشتیبان‌گیری رمزشدهٔ روزانه داریم.',
+      'هیچ سیستمی صددرصد امن نیست؛ اگر رخداد امنیتی‌ای داده‌هایت را تحت تأثیر قرار دهد، در اولین فرصت از طریق ربات خبرت می‌کنیم.',
+    ]],
+    ['۱۰. ذخیره‌سازی در مرورگر', [
+      'پلتفرم فقط برای نگه داشتن ورود و تنظیماتت از ذخیره‌سازی ضروری مرورگر استفاده می‌کند. ردیاب تبلیغاتی یا ابزار ردگیری شخص ثالث نداریم.',
+    ]],
+    ['۱۱. تغییر این سیاست', [
+      'هر تغییر مهم با شمارهٔ نسخه و تاریخ تازه منتشر می‌شود و ربات یک بار به همهٔ کاربران خبر می‌دهد. نسخهٔ فعلی همیشه در همین صفحه است.',
+    ]],
+    ['۱۲. تماس', [
+      'سؤال، درخواست یا شکایت دربارهٔ حریم خصوصی را از بخش «پشتیبانی» ربات کاسپیر (/support) یا {dm} بفرست؛ تیم کاسپیر بررسی و جواب می‌دهد.',
+    ]],
+  ],
+};
+
+const LEGAL_TERMS = {
+  title: 'قوانین و شرایط استفاده از کاسپیر',
+  lead: 'این شرایط، توافق بین تو و «تیم کاسپیر» برای استفاده از ربات، مینی‌اپ و پلتفرم یادگیری کاسپیر است. لطفاً قبل از استفاده و قبل از هر خرید آن را بخوان.',
+  summary: [
+    'کاسپیر یک همراه درسی مستقل است و هیچ وابستگی‌ای به سازمان سنجش آموزش کشور ندارد؛ تراز تخمینی فقط یک تخمین است.',
+    'جواب‌های دستیار هوشمند کمک آموزشی‌اند و ممکن است اشتباه باشند؛ با کتاب درسی چک کن.',
+    'حسابت شخصی است: هر نفر یک دسترسی، بدون اشتراک‌گذاری، فروش یا استخراج محتوا.',
+    'پرمیوم: {price} ستارهٔ تلگرام برای {days} روز، بدون تمدید خودکار؛ دورهٔ آزمایشی فقط یک بار.',
+    'درخواست بازپرداخت یا مشکل پرداخت را با /paysupport بفرست؛ تیم کاسپیر بررسی می‌کند و در صورت تأیید، استارز از طریق تلگرام برمی‌گردد.',
+  ],
+  sections: [
+    ['۱. پذیرش شرایط', [
+      'با استفاده از کاسپیر یا زدن دکمهٔ «می‌پذیرم» این شرایط و سیاست حریم خصوصی را می‌پذیری. این پذیرش الکترونیکی طبق قانون تجارت الکترونیکی (مصوب ۱۳۸۲) معتبر است.',
+      'اگر با این شرایط موافق نیستی، از کاسپیر استفاده نکن و می‌توانی با /deleteme حسابت را حذف کنی.',
+    ]],
+    ['۲. کاسپیر چیست و چه نیست', [
+      'کاسپیر یک خدمت آموزشی آنلاین برای آمادگی کنکور است: تمرین، آزمون، تصحیح، برنامهٔ مطالعه، مربی و دستیار هوشمند.',
+      'کاسپیر هیچ وابستگی‌ای به سازمان سنجش آموزش کشور، وزارت آموزش و پرورش یا هیچ نهاد رسمی دیگری ندارد و نمایندهٔ آن‌ها نیست. کاسپیر محصول تلگرام هم نیست.',
+    ]],
+    ['۳. شرایط استفاده', [
+      'برای استفاده یک حساب تلگرام لازم است. ورود به پلتفرم یادگیری فقط بعد از پذیرش در گزینش کاسپیر ممکن است و تیم کاسپیر می‌تواند درخواستی را نپذیرد.',
+      'اگر زیر ۱۸ سال داری، استفاده و هر خرید باید با اطلاع و رضایت پدر، مادر یا سرپرست قانونی‌ات باشد.',
+    ]],
+    ['۴. حساب کاربری', [
+      'هر حساب و هر دسترسی فقط برای یک نفر، یعنی صاحب همان حساب تلگرام، است و قابل واگذاری، فروش یا استفادهٔ مشترک نیست.',
+      'امنیت حساب تلگرامت با خودت است؛ هر کاری که با حسابت انجام شود به نام تو ثبت می‌شود.',
+      'ساختن چند حساب برای دور زدن محدودیت‌ها، گزینش یا دورهٔ آزمایشی مجاز نیست.',
+    ]],
+    ['۵. کارهای ممنوع', [
+      'استخراج خودکار محتوا (اسکرپ)، کپی گروهی سؤال‌ها و پاسخ‌ها یا ساختن بانک سؤال از محتوای کاسپیر.',
+      'مهندسی معکوس، دست‌کاری درخواست‌ها، تلاش برای دسترسی غیرمجاز، حمله، اسپم یا ایجاد اختلال در سرویس؛ این کارها طبق قانون جرایم رایانه‌ای هم جرم است.',
+      'به اشتراک گذاشتن حساب یا فروش و انتشار دوبارهٔ محتوای کاسپیر، چه رایگان و چه پولی.',
+      'تلاش برای فریب دستیار هوشمند برای تولید محتوای غیراخلاقی، غیرقانونی یا آزاردهنده.',
+    ]],
+    ['۶. دستیار هوشمند', [
+      'جواب‌های دستیار و مربی کاسپیر کمک آموزشی‌اند، نه جواب قطعی؛ ممکن است گاهی اشتباه یا ناقص باشند. مرجع اصلی، کتاب درسی رسمی و معلم توست.',
+      'دستیار جای مشاور تحصیلی رسمی، پزشک یا روان‌شناس نیست. اگر حالت خوب نیست یا مشکل جدی داری، حتماً با یک بزرگ‌تر مورد اعتماد یا متخصص صحبت کن.',
+    ]],
+    ['۷. آزمون‌ها و تراز تخمینی', [
+      '«تراز تخمینی» و رتبه‌ای که کاسپیر نشان می‌دهد فقط تخمینی بر اساس عملکرد تو در کاسپیر است و نتیجهٔ رسمی سازمان سنجش آموزش کشور نیست.',
+      'کاسپیر هیچ نتیجه، رتبه یا قبولی‌ای را تضمین نمی‌کند.',
+    ]],
+    ['۸. مالکیت فکری', [
+      'سؤال‌ها، توضیح‌ها، آزمون‌ها، طراحی، نرم‌افزار و نام و نشان کاسپیر متعلق به تیم کاسپیر است و طبق قانون حمایت حقوق مؤلفان و مصنفان و هنرمندان و قانون حمایت از حقوق پدیدآورندگان نرم‌افزارهای رایانه‌ای محافظت می‌شود.',
+      'متن کتاب‌های درسی متعلق به صاحبان آن‌هاست؛ کاسپیر متن کتاب را بازنشر نمی‌کند و فقط به فصل و مبحث آن ارجاع می‌دهد.',
+      'استفاده از محتوای کاسپیر فقط برای مطالعهٔ شخصی خودت مجاز است.',
+      'متن‌هایی که خودت می‌نویسی مال خودت است؛ فقط اجازه می‌دهی کاسپیر برای ارائهٔ خدمت به تو آن‌ها را پردازش کند.',
+    ]],
+    ['۹. پرمیوم و پرداخت با ستارهٔ تلگرام', [
+      'پرمیوم یک خدمت دیجیتال داخل کاسپیر است. قیمت فعلی {price} ستارهٔ تلگرام (Telegram Stars) برای {days} روز است و قبل از پرداخت در صورتحساب تلگرام نشان داده می‌شود.',
+      'پرداخت یک‌باره است و تمدید خودکار ندارد؛ هر خرید روی روزهای باقی‌ماندهٔ اشتراک قبلی اضافه می‌شود.',
+      'خرید فقط برای کسانی ممکن است که در گزینش کاسپیر پذیرفته شده‌اند. پرمیوم بلافاصله بعد از پرداخت فعال می‌شود؛ اگر فعال نشد، /paysupport را بزن.',
+      'خرید ستاره تابع قوانین خود تلگرام است. پشتیبانی تلگرام مسئول خریدهای داخل کاسپیر نیست و پاسخ‌گوی هر مشکل پرداخت، تیم کاسپیر است.',
+    ]],
+    ['۱۰. دورهٔ آزمایشی', [
+      'هر حساب تلگرام فقط یک بار می‌تواند دورهٔ آزمایشی رایگان بگیرد. طول آن به تعداد نشان‌هایت بستگی دارد: حداقل ۱ و حداکثر ۵ روز.',
+      'دورهٔ آزمایشی تمدید یا به پول تبدیل نمی‌شود و گرفتن آن با چند حساب، دلیل لغو آن است.',
+    ]],
+    ['۱۱. بازپرداخت و مشکلات پرداخت', [
+      'درخواست‌های بازپرداخت و مشکلات پرداخت توسط تیم کاسپیر بررسی می‌شود و در صورت تأیید، استارز از طریق تلگرام بازگردانده می‌شود.',
+      'درخواستت را با /paysupport در ربات کاسپیر بفرست (یا از {dm})؛ ثبت شدنش همان لحظه در ربات تأیید می‌شود.',
+      'بررسی هر درخواست حداکثر ۷ روز کاری طول می‌کشد و نتیجه در ربات اعلام می‌شود.',
+      'بازپرداخت فقط به صورت ستاره و از طریق خود تلگرام به همان حسابی است که پرداخت کرده؛ با بازپرداخت، روزهای پرمیوم همان خرید کم می‌شود. بازپرداخت به ریال یا کارت بانکی ممکن نیست.',
+    ]],
+    ['۱۲. تعلیق و پایان استفاده', [
+      'اگر این شرایط نقض شود، تیم کاسپیر می‌تواند دسترسی را محدود یا بسته کند و تا حد امکان دلیلش را در ربات می‌گوید. اگر فکر می‌کنی اشتباه شده، از /support یا /paysupport اعتراض کن.',
+      'هر وقت بخواهی می‌توانی استفاده را متوقف کنی و با /deleteme حسابت را حذف کنی.',
+      'کاسپیر ممکن است برای به‌روزرسانی یا نگهداری مدت کوتاهی در دسترس نباشد؛ تیم کاسپیر تلاش می‌کند این توقف‌ها کوتاه باشد و از قبل در ربات اطلاع داده شود.',
+    ]],
+    ['۱۳. محدودیت مسئولیت', [
+      'کاسپیر با بیشترین دقت ممکن ارائه می‌شود، اما بدون خطا یا همیشه در دسترس بودن آن تضمین نمی‌شود.',
+      'تیم کاسپیر مسئول نتیجهٔ کنکور، تصمیم‌های تحصیلی‌ای که بر اساس جواب‌های کاسپیر گرفته می‌شود، یا قطعی تلگرام و اینترنت نیست.',
+      'در هر حال، مسئولیت مالی کاسپیر حداکثر به اندازهٔ ستاره‌هایی است که در ۳۰ روز گذشته برای پرمیوم پرداخته‌ای. این محدودیت شامل خسارتی که از تقصیر عمدی تیم کاسپیر باشد یا حقوقی که قانون از تو سلب‌شدنی نمی‌داند نمی‌شود.',
+    ]],
+    ['۱۴. تغییر این شرایط', [
+      'هر تغییر مهم با شمارهٔ نسخه و تاریخ تازه منتشر می‌شود و ربات یک بار به همهٔ کاربران خبر می‌دهد. ادامهٔ استفاده بعد از تاریخ اجرا یعنی پذیرش نسخهٔ تازه.',
+      'اگر تغییری شرایط پرمیوم را به ضرر تو عوض کند، خرید فعال قبلی‌ات تا پایان دوره‌اش با همان شرایط قبلی ادامه پیدا می‌کند.',
+    ]],
+    ['۱۵. قانون حاکم و حل اختلاف', [
+      'این شرایط تابع قوانین جمهوری اسلامی ایران است.',
+      'برای هر اختلاف، اول از /support (یا /paysupport برای پرداخت) با تیم کاسپیر در میان بگذار تا ظرف ۱۵ روز برای حل دوستانه تلاش شود.',
+      'اگر حل نشد، می‌توانی به مراجع حمایت از حقوق مصرف‌کننده یا مراجع صالح قضایی جمهوری اسلامی ایران مراجعه کنی.',
+    ]],
+    ['۱۶. تماس', [
+      'پشتیبانی عمومی: بخش «پشتیبانی» ربات کاسپیر (/support) یا {dm}. پشتیبانی پرداخت: /paysupport. متن کامل حریم خصوصی: /privacy.',
+    ]],
+  ],
+};
+
+/* Persian digits + {price}/{days} for any legal line; {dm} = the channel's direct messages (support contact besides the bot) */
+const LEGAL_DM_TEXT = 'دایرکت کانال کاسپیر';
+function legalFill(s, price, days, dm) {
+  const fa = (n) => String(n).replace(/[0-9]/g, (d) => '۰۱۲۳۴۵۶۷۸۹'[d]);
+  return String(s).replace(/\{price\}/g, fa(price)).replace(/\{days\}/g, fa(days)).replace(/\{dm\}/g, dm === undefined ? LEGAL_DM_TEXT : dm);
+}
+/* CHANNEL_URL (Dashboard var) when it is a real https link, else null: then the text names the channel without a link */
+function legalChannelUrl(env) {
+  const u = String((env && env.CHANNEL_URL) || '').trim();
+  return /^https:\/\/t\.me\/[A-Za-z0-9_+\/-]{3,80}$/.test(u) ? u : null;
+}
+
 /* ---------------------------------------------------------------- parts/62-privacy.mjs */
-/* ---- /privacy (and /terms): a short public page about the data Caspier keeps and how to delete it. Static, no script, no cookies. ---- */
-const PRIVACY_SECTIONS = [
-  ['چی نگه می‌داریم؟', [
-    'شناسه و نام تلگرامت، و شماره‌ی موبایلی که خودت فرستادی (در پلتفرم فقط به شکل رمزشده و نیمه‌پنهان نگه داشته می‌شه).',
-    'جواب‌هات به سؤال‌های گزینش، وضعیت پرونده و نشان‌هات.',
-    'پیشرفت درسی: تمرین‌ها، آزمون‌ها، اشتباه‌ها و برنامه‌ی مطالعه‌ات.',
-    'سابقه‌ی خریدهای پرمیوم با ستاره‌ی تلگرام (برای پشتیبانی و بازگشت وجه).',
-  ]],
-  ['برای چی؟', [
-    'فقط برای این‌که کاسپیر بتونه برات کار کنه: گزینش، تمرین هوشمند، مربی درسی و پشتیبانی.',
-    'هیچ‌وقت داده‌هات رو نمی‌فروشیم و برای تبلیغ به کسی نمی‌دیم.',
-  ]],
-  ['دستیار هوشمند', [
-    'وقتی از دستیار هوشمند کاسپیر سؤال می‌پرسی، متن سؤالت (بدون شماره و اطلاعات شناسایی) فقط برای ساختن جواب پردازش می‌شه.',
-    'لطفاً اطلاعات خیلی شخصی، رمز یا شماره‌ی کارت توی گفتگو ننویس.',
-  ]],
-  ['کی می‌بینه؟', [
-    'فقط تیم کوچیک کاسپیر، اون هم وقتی برای گزینش یا پشتیبانی لازم باشه. همه‌ی کارهای مدیریتی ثبت می‌شن.',
-    'دسترسی به پایگاه داده فقط از سمت سرور کاسپیره و از بیرون بسته است.',
-  ]],
-  ['پاک کردن همه‌چیز', [
-    'توی ربات بنویس /deleteme و تأیید کن: پرونده، شماره، یادداشت‌ها، مربی درسی و حساب پلتفرمت پاک می‌شه.',
-    'توی پلتفرم: «حساب» ← «حذف حساب». نشست‌ها، نسخه‌ی ابری و پیشرفت درسیت از سرور پاک می‌شه.',
-    'فقط سابقه‌ی پرداخت‌ها (بدون اطلاعات دیگه) برای پیگیری بازگشت وجه نگه داشته می‌شه.',
-  ]],
-  ['قوانین استفاده و خرید', [
-    'کاسپیر یه همراه درسیه؛ جواب‌های دستیار ممکنه گاهی اشتباه باشه، پس با کتاب درسی چک کن.',
-    'پرمیوم با ستاره‌ی تلگرام خریده می‌شه، تمدید خودکار نداره و روی اشتراک قبلی اضافه می‌شه.',
-    'اگه مشکلی تو پرداخت بود، توی ربات بزن /paysupport؛ اگه درخواستت تأیید شد، ستاره‌ها از خود تلگرام برمی‌گردن.',
-    'سوءاستفاده، اسپم یا تلاش برای دور زدن محدودیت‌ها باعث بسته شدن دسترسی می‌شه.',
-  ]],
-];
-function privacyHtml() {
+/* ---- /privacy and /terms: the public legal pages (text in parts/62-legal-text.mjs, shared with the bot). Static HTML, no script,
+   no cookies, strict CSP. Mobile first: every long word / URL wraps, nothing is wider than the screen. ---- */
+function legalDoc(kind) { return kind === 'terms' ? LEGAL_TERMS : LEGAL_PRIVACY; }
+function legalHtml(kind, env) {
+  const st = STARS(env || {});
   const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
-  const body = PRIVACY_SECTIONS.map(([h, items]) => '<section><h2>' + esc(h) + '</h2><ul>' + items.map((i) => '<li>' + esc(i) + '</li>').join('') + '</ul></section>').join('');
+  const ch = legalChannelUrl(env), DM = '\u0001dm\u0001';
+  const dmHtml = ch ? '<a href="' + esc(ch) + '" rel="noopener">' + esc(LEGAL_DM_TEXT) + '</a>' : esc(LEGAL_DM_TEXT);
+  const t = (s) => esc(legalFill(s, st.price, st.days, DM)).split(DM).join(dmHtml);
+  const doc = legalDoc(kind);
+  const other = kind === 'terms' ? ['/privacy', 'سیاست حریم خصوصی'] : ['/terms', 'قوانین و شرایط استفاده'];
+  const summary = '<section class="sum" aria-label="خلاصه"><h2>خلاصه در پنج خط</h2><ol>' + doc.summary.map((i) => '<li>' + t(i) + '</li>').join('') + '</ol></section>';
+  const body = doc.sections.map(([h, items]) => '<section><h2>' + t(h) + '</h2><ul>' + items.map((i) => '<li>' + t(i) + '</li>').join('') + '</ul></section>').join('');
   return '<!doctype html><html lang="fa" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
-    + '<meta name="color-scheme" content="dark light"><title>حریم خصوصی و قوانین کاسپیر</title><style>'
+    + '<meta name="color-scheme" content="dark light"><meta name="legal-version" content="' + esc(LEGAL_VERSION) + '"><title>' + t(doc.title) + '</title><style>'
     + ':root{--bg:#0b1020;--ink:#f3f5ff;--mute:#a9b2d6;--line:rgba(255,255,255,.12);--card:rgba(255,255,255,.06);--acc:#7dd3fc}'
     + '@media (prefers-color-scheme:light){:root{--bg:#f4f6ff;--ink:#101633;--mute:#4b5578;--line:rgba(16,22,51,.14);--card:#fff;--acc:#0b6aa2}}'
-    + '*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.9 system-ui,-apple-system,"Segoe UI","Vazirmatn","Noto Sans Arabic",Tahoma,sans-serif;padding:24px 16px}'
-    + 'main{max-width:680px;margin:0 auto}h1{font-size:22px;margin:0 0 4px}p.lead{color:var(--mute);margin:0 0 18px}'
-    + 'section{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:14px 18px;margin:0 0 12px}h2{font-size:17px;margin:0 0 6px;color:var(--acc)}'
-    + 'ul{margin:0;padding:0 20px 0 0}li{margin:4px 0}footer{color:var(--mute);font-size:13px;margin-top:18px;text-align:center}</style></head><body><main>'
-    + '<h1>حریم خصوصی و قوانین کاسپیر</h1><p class="lead">کوتاه و خودمونی: چی ازت نگه می‌داریم، چرا، و چطور هر وقت خواستی پاکش کنی.</p>'
-    + body + '<footer>سؤالی داشتی؟ توی ربات کاسپیر از بخش پشتیبانی بپرس. · آخرین به‌روزرسانی: آذر ۱۴۰۵</footer></main></body></html>';
+    + '*{box-sizing:border-box}html,body{max-width:100%;overflow-x:hidden}'
+    + 'body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.95 system-ui,-apple-system,"Segoe UI","Vazirmatn","Noto Sans Arabic",Tahoma,sans-serif;padding:20px 14px;overflow-wrap:anywhere;word-break:break-word}'
+    + 'main{width:100%;max-width:720px;margin:0 auto}h1{font-size:22px;line-height:1.5;margin:0 0 6px}p.meta{color:var(--mute);font-size:14px;margin:0 0 6px}p.lead{color:var(--mute);margin:0 0 16px}'
+    + 'section{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:14px 16px;margin:0 0 12px}section.sum{border-color:var(--acc)}h2{font-size:17px;line-height:1.6;margin:0 0 6px;color:var(--acc)}'
+    + 'ul,ol{margin:0;padding:0 20px 0 0}li{margin:5px 0}nav{margin:0 0 16px;font-size:14px}a{color:var(--acc)}footer{color:var(--mute);font-size:13px;margin-top:18px;text-align:center}</style></head><body><main>'
+    + '<h1>' + t(doc.title) + '</h1>'
+    + '<p class="meta">نسخهٔ ' + esc(LEGAL_VERSION_FA) + ' · تاریخ اجرا: ' + esc(LEGAL_DATE_FA) + ' · ' + esc(LEGAL_OWNER) + '</p>'
+    + '<p class="lead">' + t(doc.lead) + '</p><nav><a href="' + other[0] + '">' + esc(other[1]) + '</a></nav>'
+    + summary + body
+    + '<footer>سؤالی داشتی؟ از بخش «پشتیبانی» ربات کاسپیر (/support) یا ' + dmHtml + ' بپرس. پشتیبانی پرداخت: /paysupport</footer></main></body></html>';
 }
-function privacyResponse(method) {
-  return new Response(method === 'HEAD' ? null : privacyHtml(), { status: 200, headers: {
+function legalResponse(kind, method, env) {
+  return new Response(method === 'HEAD' ? null : legalHtml(kind, env), { status: 200, headers: {
     'content-type': 'text/html; charset=utf-8', 'cache-control': 'public, max-age=3600',
     'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'", ...SEC } });
 }
@@ -4895,6 +5069,8 @@ const UI_PICKS = new Set(['auto', 'lite', 'full']);
 const UI_MAX_DEV = 6;
 const UI_UP_MAX = 60 * 86400000;
 const UI_FP = /^[a-z0-9]{6,16}$/;
+/* v17 first-run guide: which sections' guided tours this account has finished (or skipped). { tourDone: 'home' } adds one, { tourReset: true } clears all. */
+const UI_TOURS = new Set(['home', 'practice', 'coach', 'progress', 'profile']);
 const uiNum = (v) => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? Math.round(v) : 0);
 const uiSrc = (v) => (typeof v === 'string' ? v.replace(/[^a-z]/g, '').slice(0, 8) : '');
 function uiView(raw) {
@@ -4904,13 +5080,19 @@ function uiView(raw) {
     .filter((d) => d && typeof d === 'object' && typeof d.fp === 'string' && UI_FP.test(d.fp) && UI_TIERS.has(d.t) && !seen.has(d.fp) && seen.add(d.fp))
     .slice(0, UI_MAX_DEV)
     .map((d) => ({ fp: d.fp, t: d.t, at: uiNum(d.at), up: uiNum(d.up), src: uiSrc(d.src) }));
-  return { gfx: { pick: UI_PICKS.has(g.pick) ? g.pick : 'auto', pickAt: uiNum(g.pickAt), dev } };
+  const t = raw && typeof raw === 'object' && raw.tour && typeof raw.tour === 'object' && !Array.isArray(raw.tour) ? raw.tour : {};
+  const done = (Array.isArray(t.done) ? t.done : []).filter((x, i, a) => UI_TOURS.has(x) && a.indexOf(x) === i);
+  const tv = Number.isInteger(t.v) && t.v > 0 && t.v < 100 ? t.v : 0;
+  return { gfx: { pick: UI_PICKS.has(g.pick) ? g.pick : 'auto', pickAt: uiNum(g.pickAt), dev }, tour: { done, at: uiNum(t.at), v: tv } };
 }
 /* body = { pick? } and/or { fp, t, up?, src? }; anything else is a 400. Returns the new ui object. */
 function uiMerge(raw, body, now) {
   const b = body && typeof body === 'object' && !Array.isArray(body) ? body : {};
-  const hasPick = b.pick !== undefined, hasDev = b.fp !== undefined || b.t !== undefined;
-  if (!hasPick && !hasDev) throw new HttpError(400, 'validation');
+  const hasPick = b.pick !== undefined, hasDev = b.fp !== undefined || b.t !== undefined, hasTour = b.tourDone !== undefined || b.tourReset !== undefined;
+  if (!hasPick && !hasDev && !hasTour) throw new HttpError(400, 'validation');
+  if (b.tourDone !== undefined && !UI_TOURS.has(b.tourDone)) throw new HttpError(400, 'validation');
+  if (b.tourReset !== undefined && b.tourReset !== true) throw new HttpError(400, 'validation');
+  if (b.tourV !== undefined && !(Number.isInteger(b.tourV) && b.tourV > 0 && b.tourV < 100)) throw new HttpError(400, 'validation');
   if (hasPick && !UI_PICKS.has(b.pick)) throw new HttpError(400, 'validation');
   if (hasDev && (typeof b.fp !== 'string' || !UI_FP.test(b.fp) || !UI_TIERS.has(b.t))) throw new HttpError(400, 'validation');
   const v = uiView(raw), g = v.gfx;
@@ -4919,7 +5101,74 @@ function uiMerge(raw, body, now) {
     const up = Math.min(uiNum(b.up), now + UI_UP_MAX);
     g.dev = [{ fp: b.fp, t: b.t, at: now, up: up > now ? up : 0, src: uiSrc(b.src) }, ...g.dev.filter((d) => d.fp !== b.fp)].slice(0, UI_MAX_DEV);
   }
+  /* a newer guide version starts the account's progress over (so existing students see the new guide once) */
+  if (b.tourV !== undefined && v.tour.v !== b.tourV) v.tour = { done: [], at: now, v: b.tourV };
+  if (b.tourReset === true) v.tour = { done: [], at: now, v: b.tourV !== undefined ? b.tourV : v.tour.v };
+  if (b.tourDone !== undefined && v.tour.done.indexOf(b.tourDone) < 0) { v.tour.done.push(b.tourDone); v.tour.at = now; }
   return v;
+}
+
+/* ---------------------------------------------------------------- parts/64-chats.mjs */
+/* ---- v17 conversations on the server: every chat with کاسپیر (coach / tutor / counselor / assistant) is kept per ACCOUNT in Supabase,
+   so it follows the student to every device and survives a cleared Telegram webview. Table + functions: cloudflare_workers/RUN_THIS_CHATS_IN_SUPABASE.sql
+   (service_role only, RLS deny-all). Routes (session + live access; CSRF on writes):
+     GET    /api/chats?limit=1..20&before=<ms>   newest first, with messages; { threads, next }  (next = the `before` of the next page, or null)
+     PUT    /api/chats/<uuid>                    upsert one whole thread { kind, title, at, up, m:[{r:'u'|'a', t, at, s?}] }
+     DELETE /api/chats/<uuid>                    one thread          DELETE /api/chats   every thread of this account
+   The user id ALWAYS comes from the session (ctx.s.user_id); nothing in the request can name another account.
+   Before the SQL is run the functions do not exist: every route answers 503 chats_unavailable and the app keeps its chats on the device. */
+const CHAT_KINDS = new Set(['coach', 'tutor', 'counselor', 'assistant']);
+const CHAT_LIM = { msgs: 80, text: 1600, title: 60, page: 20 };
+const chatNum = (v) => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? Math.min(Math.round(v), 8.64e15) : 0);
+/* a thread as the app sends it -> the compact record we store (plain text only, bounded). Returns null when it is not a thread. */
+function chatClean(body) {
+  if (!body || typeof body !== 'object' || Array.isArray(body) || !Array.isArray(body.m)) return null;
+  const m = body.m.filter((x) => x && typeof x === 'object' && typeof x.t === 'string' && x.t.trim()).slice(-CHAT_LIM.msgs).map((x) => {
+    const o = { r: x.r === 'u' ? 'u' : 'a', t: x.t.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, '').slice(0, CHAT_LIM.text), at: chatNum(x.at) };
+    if (typeof x.s === 'string' && x.s) o.s = x.s.slice(0, 40);
+    return o;
+  });
+  return { kind: CHAT_KINDS.has(body.kind) ? body.kind : 'coach', title: typeof body.title === 'string' ? body.title.replace(/\s+/g, ' ').trim().slice(0, CHAT_LIM.title) : '',
+    at: chatNum(body.at), up: chatNum(body.up), m };
+}
+function chatView(t) {
+  if (!t || typeof t !== 'object' || typeof t.id !== 'string') return null;
+  const c = chatClean({ ...t, m: Array.isArray(t.m) ? t.m : [] });
+  return c && { id: t.id, ...c };
+}
+/* ctx = { method, path, url, request, db, s, readJson, limit } — s is the verified session. Returns the JSON body, or undefined (not a chats route). */
+async function chatsRoute(ctx) {
+  const { method, path, url, db, s } = ctx;
+  if (path !== '/api/chats' && !path.startsWith('/api/chats/')) return undefined;
+  const uid = s && s.user_id;
+  if (!uid) throw new HttpError(401, 'unauthenticated');
+  const id = path === '/api/chats' ? '' : decodeURIComponent(path.slice('/api/chats/'.length));
+  if (id && !UUID.test(id)) throw new HttpError(400, 'bad_id');
+  const call = async (fn, p) => {
+    try { return await db.rpc(fn, { ...p, user_id: uid }); }              /* user_id last: it always wins over anything in p */
+    catch (e) { if (e instanceof DbError) throw new HttpError(503, 'chats_unavailable'); throw e; }
+  };
+  if (method === 'GET' && !id) {
+    const lim = Math.min(Math.max(parseInt(url.searchParams.get('limit') || '10', 10) || 10, 1), CHAT_LIM.page);
+    const before = parseInt(url.searchParams.get('before') || '', 10);
+    const r = await call('chats_list', { limit: lim, before: Number.isFinite(before) && before > 0 ? before : null });
+    const threads = (r && Array.isArray(r.threads) ? r.threads : []).map(chatView).filter(Boolean);
+    return { ok: true, threads, next: r && Number.isFinite(+r.next) && r.next !== null ? +r.next : null };
+  }
+  if (method === 'PUT' && id) {
+    const body = await ctx.readJson(ctx.request, 160 * 1024);
+    const t = chatClean(body);
+    if (!t) throw new HttpError(400, 'validation');
+    await ctx.limit(db, 'chats:' + uid, 60, 60);
+    const r = await call('chats_put', { id, ...t });
+    return { ok: !!(r && r.ok), n: (r && r.n) | 0 };
+  }
+  if (method === 'DELETE') {
+    await ctx.limit(db, 'chats:del:' + uid, 60, 30);
+    const r = await call('chats_delete', id ? { id } : {});
+    return { ok: true, deleted: (r && r.deleted) | 0 };
+  }
+  throw new HttpError(405, 'method_not_allowed');
 }
 
 /* ---------------------------------------------------------------- parts/63-sched.mjs */
@@ -5888,7 +6137,7 @@ function createApp(deps = {}) {
 
     const raw = Array.isArray(body.messages) ? body.messages : [];
     const msgs = [];
-    const recent = raw.slice(-6);
+    const recent = raw.slice(-13);                                     /* up to 12 earlier turns (older ones shortened) + the new one */
     for (let i = 0; i < recent.length; i++) {
       const m = recent[i];
       if (!m || (m.role !== 'user' && m.role !== 'assistant') || typeof m.content !== 'string') continue;   /* client "system" turns are dropped on purpose */
@@ -6022,14 +6271,29 @@ function createApp(deps = {}) {
      live bot's decision (caspier_session_get), so a member without access gets a session that only ever sees the waiting gate. */
   async function tgWebAppBridged(request, env, db, v, ih) {
     const id = String(v.user.id);
+    /* The webview may still carry the cookie of ANOTHER Telegram account used on this phone. The signed initData says who is here now,
+       so the cookie is only kept when it belongs to that same account; any other session is ended here and never reused. */
+    const cur = await getSession(request, env, db).catch(() => null);
+    const dropCur = async () => { if (cur) await db.rpc('session_revoke', { user_id: cur.user_id, token_hash: cur.tokenHash }).catch(() => null); };
     const r = await db.rpc('caspier_platform_link', { tg_id: id, phone_hash: await hmacHex(secret(env), 'tg|' + id), phone_mask: 'TG ••' + id.slice(-4) });
-    if (!r || !r.ok) { await audit(db, 'tg_webapp_not_member', { ih }); return { ok: true, linked: false, bot: botUsername(env) }; }
-    if (r.status === 'suspended') throw new HttpError(403, 'not_approved', { status: 'suspended' });
+    if (!r || !r.ok) {
+      await audit(db, 'tg_webapp_not_member', { ih });
+      if (cur) { await dropCur(); return { ok: true, linked: false, bot: botUsername(env), switched: true, _cookie: cookieHeader('', 0) }; }
+      return { ok: true, linked: false, bot: botUsername(env) };
+    }
+    const same = !!cur && String(cur.user_id) === String(r.user_id);
+    if (r.status === 'suspended') { if (cur && !same) await dropCur(); throw new HttpError(403, 'not_approved', { status: 'suspended' }); }
+    const owner = await ownerTag(env, { user_id: r.user_id });
+    if (same) {                                                              /* same account, live session: nothing to create (one read instead of four writes) */
+      if (cur.status === 'approved') await db.rpc('caspier_premium_grant_trial', { tg_id: id }).catch(() => null);
+      return { ok: true, linked: true, csrf: cur.csrf, owner, switched: false, user: { phoneMask: cur.phone_mask, status: cur.status || 'pending', position: null } };
+    }
+    await dropCur();
     const s = await startSession(request, env, db, r.user_id, ih);
-    await audit(db, 'login_ok', { uid8: String(r.user_id).slice(0, 8), ih, meta: { via: 'miniapp', access: !!r.access } });
+    await audit(db, 'login_ok', { uid8: String(r.user_id).slice(0, 8), ih, meta: { via: 'miniapp', access: !!r.access, ...(cur ? { switched: true } : {}) } });
     const me = await db.rpc('caspier_session_get', { token_hash: await sha256Hex(s.token), idle_seconds: cfg(env).idle });
     if (me && me.status === 'approved') await db.rpc('caspier_premium_grant_trial', { tg_id: id }).catch(() => null);   /* once per user; idempotent */
-    return { ok: true, linked: true, csrf: s.csrf, user: { phoneMask: me && me.phone_mask, status: (me && me.status) || 'pending', position: null }, _cookie: s.cookie };
+    return { ok: true, linked: true, csrf: s.csrf, owner, switched: !!cur, user: { phoneMask: me && me.phone_mask, status: (me && me.status) || 'pending', position: null }, _cookie: s.cookie };
   }
   /* In "open" mode a waiting account can already use everything, so the app must not show it a waiting list (standalone only). */
   const effStatus = async (env, db, st) => (!bridged(env) && st === 'pending' && (await settings(env, db)).mode === 'open' ? 'approved' : st);
@@ -6138,7 +6402,7 @@ function createApp(deps = {}) {
          rejected, suspended — and anyone when the database is unreachable) gets the tiny gate page and nothing else of the product. ---- */
       let dp; try { dp = decodeURIComponent(path).replace(/[\\/]{2,}/g, '/'); } catch (e) { throw new HttpError(400, 'bad_request'); }   /* decoded + slashes collapsed: the static layer may do the same, so we judge the path the way it would */
       if (/(^|\/)_private(\/|$)/i.test(dp)) throw new HttpError(404, 'not_found');
-      if ((dp === '/privacy' || dp === '/terms') && (method === 'GET' || method === 'HEAD')) return privacyResponse(method);
+      if ((dp === '/privacy' || dp === '/terms') && (method === 'GET' || method === 'HEAD')) return legalResponse(dp.slice(1), method, env);
       if (dp === '/index.html' || dp === '/app' || dp === '/app.html') return new Response(null, { status: 308, headers: { location: '/' + url.search, 'cache-control': 'no-store', ...SEC } });
       if (dp === '/') {
         if (method !== 'GET' && method !== 'HEAD') throw new HttpError(405, 'method_not_allowed');
@@ -6234,10 +6498,10 @@ function createApp(deps = {}) {
          so the browser console stays free of red 401 lines. Everything else keeps the strict 401. */
       if (url.searchParams.get('soft') === '1') {
         const s0 = await getSession(request, env, db);
-        return json(200, s0 ? { ok: true, user: await userView(env, db, s0), csrf: s0.csrf } : { ok: true, user: null });
+        return json(200, s0 ? { ok: true, user: await userView(env, db, s0), csrf: s0.csrf, owner: await ownerTag(env, s0) } : { ok: true, user: null });
       }
       const s = await requireAuth(request, env, db, url, false);
-      return json(200, { ok: true, user: await userView(env, db, s), csrf: s.csrf });
+      return json(200, { ok: true, user: await userView(env, db, s), csrf: s.csrf, owner: await ownerTag(env, s) });
     }
     if (method === 'POST' && path === '/api/auth/logout') {
       const s = await requireAuth(request, env, db, url, true);
@@ -6279,6 +6543,7 @@ function createApp(deps = {}) {
       const s = await requireAuth(request, env, db, url, true);
       const body = await readJson(request, 512);
       if (body.confirm !== 'DELETE') throw new HttpError(400, 'confirm_required');
+      await db.rpc('chats_delete', { user_id: s.user_id }).catch(() => null);      /* the chats table cascades too; this also covers an older schema */
       await db.rpc('account_delete', { user_id: s.user_id });
       return json(200, { ok: true }, { 'set-cookie': cookieHeader('', 0) });
     }
@@ -6340,6 +6605,11 @@ function createApp(deps = {}) {
         if (w && w.ok) return json(200, { ok: true, ui });
       }
       throw new HttpError(409, 'busy');
+    }
+    /* ---- v17 conversations kept per account on the server (parts/64-chats.mjs): session + live access, CSRF on writes ---- */
+    if (path === '/api/chats' || path.startsWith('/api/chats/')) {
+      const s = await requireAuth(request, env, db, url, method !== 'GET' && method !== 'HEAD'); await requireApproved(env, db, s);
+      return json(200, await chatsRoute({ method, path, url, request, db, s, readJson, limit }));
     }
     /* ---- the learning core: every route needs a session AND live access (no access => 403 not_approved), mutating ones a CSRF token ---- */
     if (path.startsWith('/api/learn/')) {
@@ -6513,4 +6783,5 @@ export { createAiSched, guardRequestLimited };
 export { curNorm, curCite, curTargetCite, curGroundingText, curGenerateBatch, curContext, createCurriculum, CUR_SUBJECT_FA, CUR_REPORT_REASONS, CUR_VERIFY_SCHEMA };
 export { LM_GRADES, LM_STREAMS, LM_TARGETS, LM_CUR_SUBJECTS, lmProfile, lmProfilePatch, lmApplyPatch, lmOnboarded, lmNeedsOnboarding, lmDefaultExamDate, lmGrades, lmScopeTopics, lmScopeSubjects, lmScopeBooks, lmLabel, lmSubjectLabel, lmMemText, lmMemItem, lmMemAdd, lmChatFacts, lmRows, lmAbility, lmForgetting, lmRetune, lmHabits, lmRankTopics, lmWeekPlan, lmNightly, lmAiEligible, lmValidConsolidation, lmConsolidatePrompt, lmConsolidateLine, lmParseConsolidation, lmPromptSummary, lmFileView, lmNightWindow, lmJalaliToGregorian, createProfile };
 export { tcNorm, tcCrisis, tcJustTell, tcDistress, tcPlaceNext, tcPlaceResult, tcPlaceTotal, tcWeekPlan, tcWeekAdjust, tcWeekStart, tcReviewQueue, tcInterleave, tcCoachPlan, tcPlanLines, tcLessonClean, tcLessonPrompt, TC_CRISIS_REPLY, TC_SOCRATIC_SYS, TC_REVEAL_SYS, TC_COUNSEL_SYS, tutorProfile, createTutor };
-export { uiView, uiMerge, UI_MAX_DEV };
+export { uiView, uiMerge, UI_MAX_DEV, UI_TOURS };
+export { chatsRoute, chatClean, chatView, CHAT_LIM, DbError, HttpError };

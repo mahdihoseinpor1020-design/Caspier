@@ -341,6 +341,12 @@ function vFb(){var v=$("#v-fb");return api("/api/pro/feedback?page="+FB.page).th
 
 /* ---------------- payments ---------------- */
 var PY={page:0,filter:""};
+function vRefReq(v){var c=el("div","card");add(c,el("h3","","درخواست‌های بازپرداخت"),el("div","mu","بازپرداخت خودکار نداریم: هر درخواست را بررسی کن و تصمیم بگیر."));v.insertBefore(c,v.children[1]||null);
+ api("/api/pro/refund-requests").then(function(d){var l=el("div","list");(d.items||[]).forEach(function(q){var p=q.payment,it=el("div","it"),t=el("div","t");
+  add(t,el("div","",(q.name||"کاربر")+(q.username?" · @"+q.username:"")+" · "+fd(q.tg_id)),el("div","mu",dt(q.at)+" · "+(p?fa(p.amount)+" ستاره · "+fa(p.days)+" روز · استفاده‌شده "+(p.days_used==null?"؟":fa(p.days_used))+" روز · پرداخت "+dt(p.paid_at):"پرداختی ثبت نشده")+" · پیام دستیار ۳۰ روز: "+fa(q.ai_30d||0)));it.appendChild(t);
+  if(p&&!p.refunded_at)it.appendChild(btn("بازپرداخت","d",function(e){e.stopPropagation();modal("بازپرداخت",fa(p.amount)+" ستاره از طریق تلگرام به کاربر برمی‌گرده و روزهای پرمیوم همین خرید کم می‌شه.",[],"تأیید بازپرداخت",true,function(){act("/api/pro/payments/"+encodeURIComponent(p.charge_id)+"/refund",{confirm:true},"بازپرداخت انجام شد ✓",vPay)})}));
+  it.appendChild(btn("رد","",function(e){e.stopPropagation();var n=el("textarea","");n.placeholder="توضیح کوتاه برای کاربر (اختیاری)";n.maxLength=300;modal("رد درخواست","به کاربر خبر داده می‌شه که بازپرداخت انجام نمی‌شه.",[n],"رد کن",false,function(){act("/api/pro/refund-requests/"+q.id+"/decline",{note:n.value},"رد شد",vPay)})}));
+  it.onclick=function(){location.hash="user/"+q.tg_id};l.appendChild(it)});if(!(d.items||[]).length)add(l,el("div","mu","درخواست بازی نیست."));c.appendChild(l)}).catch(function(){add(c,el("div","mu","فهرست درخواست‌ها باز نشد."))})}
 function vPay(){var v=$("#v-pay");return api("/api/pro/payments?page="+PY.page+(PY.filter?"&filter="+PY.filter:"")).then(function(d){v.textContent="";add(v,el("h2","","پرداخت‌های ستاره‌ای"));
  if(!d.installed){v.appendChild(el("div","card mu","جدول پرداخت هنوز ساخته نشده."));return}
  if(d.totals){var g=el("div","grid");add(g,kpi("درآمد خالص",fa(d.totals.stars_net)+" ستاره"),kpi("برگشت‌خورده",fa(d.totals.stars_refunded)+" ستاره"));v.appendChild(g)}
@@ -349,6 +355,7 @@ function vPay(){var v=$("#v-pay");return api("/api/pro/payments?page="+PY.page+(
   if(!p.refunded_at&&can("owner"))it.appendChild(btn("برگشت","d",function(e){e.stopPropagation();modal("بازگشت وجه",fa(p.amount)+" ستاره به کاربر برمی‌گرده و روزهای پرمیومش کم می‌شه.",[],"برگردون",true,function(){act("/api/pro/payments/"+encodeURIComponent(p.charge_id)+"/refund",{confirm:true},"ستاره‌ها برگشت ✓",vPay)})}));
   it.onclick=function(){location.hash="user/"+p.tg_id};l.appendChild(it)});if(!d.rows.length)add(l,el("div","skel","پرداختی نیست."));v.appendChild(l);
  v.appendChild(pager(PY.page,d.total,20,function(n){PY.page=n;vPay()}));
+ if(can("owner"))vRefReq(v);
  if(d.mismatches.length){var m=el("div","card");add(m,el("h3","","پرداخت‌های ناجور یا معلق"));d.mismatches.forEach(function(x){add(m,el("div","",(x.kind==="pending"?"⏳ معلق":"⚠️ ناجور")+" · "+fd(x.tg_id||"")+" · "+fa(x.amount)+" · "+(x.reason||"")+" · "+dt(x.at)))});v.appendChild(m)}
 })}
 

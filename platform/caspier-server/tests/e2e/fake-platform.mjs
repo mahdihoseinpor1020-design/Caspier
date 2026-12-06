@@ -49,6 +49,8 @@ export async function startFakePlatform(opts = {}) {
     user: opts.user || 'approved',         // approved | pending | unlinked | rejected
     signedIn: !!opts.signedIn,
     S: W.learnState(null),
+    account: 'A',                           // v17: which account is signed in (two students on one phone); each has its own chats
+    chats: { A: new Map(), B: new Map() },
     version: 0,
     bank: makeBank(),
     served: new Map(), exams: new Map(),
@@ -61,6 +63,27 @@ export async function startFakePlatform(opts = {}) {
     mocks: [], mockTokens: new Map(), finals: new Map(), weeklyOn: true,
     uiCalls: [],
   };
+  /* a returning student has seen the first-run guide (v17); opts.tour = true starts as a brand-new account */
+  if (!opts.tour) state.S.ui = W.uiMerge(W.uiMerge(W.uiMerge(W.uiMerge(W.uiMerge(null, { tourDone: 'home', tourV: 1 }, 1), { tourDone: 'practice', tourV: 1 }, 1), { tourDone: 'coach', tourV: 1 }, 1), { tourDone: 'progress', tourV: 1 }, 1), { tourDone: 'profile', tourV: 1 }, 1);
+  const ownerOf = () => (state.account === 'B' ? 'bbbbbbbbbbbb' : 'aaaaaaaaaaaa');
+  /* /api/chats: the Worker's own route (parts/64-chats.mjs) over an in-memory table keyed by (account, thread) */
+  const chatDb = { async rpc(fn, p) {
+    if (fn === 'rate_hit') return { allowed: true };
+    if (opts.noChats) throw new W.DbError(fn, 404);
+    const m = state.chats[p.user_id];
+    if (fn === 'chats_put') { m.set(p.id, { ...p }); return { ok: true, n: p.m.length }; }
+    if (fn === 'chats_list') { const all = [...m.values()].filter((r) => !p.before || r.up < p.before).sort((a, b) => b.up - a.up); const pg = all.slice(0, p.limit); return { threads: pg, next: all.length > p.limit ? pg[pg.length - 1].up : null }; }
+    if (fn === 'chats_delete') { let d = 0; for (const k of [...m.keys()]) if (!p.id || k === p.id) { m.delete(k); d++; } return { ok: true, deleted: d }; }
+    return null;
+  } };
+  async function chatsApi(req, p, raw, cookie) {
+    if (!(state.signedIn && cookie.includes(SESSION))) return { status: 401, obj: { ok: false, error: 'unauthenticated' } };
+    if (req.method !== 'GET' && req.headers['x-csrf-token'] !== 'csrf-e2e') return { status: 403, obj: { ok: false, error: 'bad_csrf' } };
+    const url = new URL('http://x' + req.url);
+    const request = new Request(url, { method: req.method, headers: { 'content-type': 'application/json' }, body: raw && req.method !== 'GET' ? raw : undefined });
+    try { return { status: 200, obj: await W.chatsRoute({ method: req.method, path: p, url, request, db: chatDb, s: { user_id: state.account }, readJson: async (r) => JSON.parse(await r.text()), limit: async () => {} }) }; }
+    catch (e) { return { status: e.status || 500, obj: { ok: false, error: e.code || 'error' } }; }
+  }
   const calls = [];
   const appHtml = () => fs.readFileSync(path.join(DIST, '_private/app.dat'));
   const gateHtml = () => fs.readFileSync(path.join(DIST, '_private/gate.dat'));
@@ -72,12 +95,12 @@ export async function startFakePlatform(opts = {}) {
     const authed = state.signedIn && cookie.includes(SESSION);
     const J = (status, obj, headers = {}) => ({ status, obj, headers });
     if (p === '/api/config') return J(200, { ok: true, version: 'e2e', login: true, channels: { telegram: true, sms: false }, bot: 'CaspierTestBot', access: 'live', bridge: true, otpLength: 6, resendIn: 60, ai: true });
-    if (p === '/api/me') return J(200, authed ? { ok: true, user: userView(), csrf: 'csrf-e2e' } : { ok: true, user: null });
+    if (p === '/api/me') return J(200, authed ? { ok: true, user: userView(), csrf: 'csrf-e2e', owner: ownerOf() } : { ok: true, user: null });
     if (p === '/api/auth/tg/webapp') {
       if (state.user === 'unlinked') return J(200, { ok: true, linked: false, bot: 'CaspierTestBot' });
       if (state.user === 'rejected') return J(403, { ok: false, error: 'not_approved', status: 'rejected' });
       state.signedIn = true;
-      return J(200, { ok: true, linked: true, user: userView(), csrf: 'csrf-e2e' }, { 'set-cookie': `${SESSION}=1; Path=/; HttpOnly; SameSite=Lax` });
+      return J(200, { ok: true, linked: true, user: userView(), csrf: 'csrf-e2e', owner: ownerOf() }, { 'set-cookie': `${SESSION}=1; Path=/; HttpOnly; SameSite=Lax` });
     }
     if (p === '/api/auth/logout') { state.signedIn = false; return J(200, { ok: true }, { 'set-cookie': `${SESSION}=; Path=/; Max-Age=0` }); }
     if (!authed) return J(401, { ok: false, error: 'unauthenticated' });
@@ -273,6 +296,13 @@ export async function startFakePlatform(opts = {}) {
     let raw = '';
     req.on('data', (d) => { raw += d; if (raw.length > 2e6) req.destroy(); });
     req.on('end', () => {
+      if (p === '/api/chats' || p.startsWith('/api/chats/')) {
+        chatsApi(req, p, raw, cookie).then((r) => {
+          calls.push({ method: req.method, path: p + u.search, status: r.status });
+          res.writeHead(r.status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }).end(JSON.stringify(r.obj));
+        });
+        return;
+      }
       if (p.startsWith('/api/')) {
         let body = null; try { body = raw ? JSON.parse(raw) : null; } catch (e) { body = null; }
         if (body && typeof body === 'object') body.__csrf = req.headers['x-csrf-token'];

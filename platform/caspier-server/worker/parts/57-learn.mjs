@@ -661,7 +661,7 @@ function createLearn({ fetchImpl, log, limit, aiCore, aiFail, aiSched = null, cu
     const [recent, g] = await Promise.all([db.rpc('learn_recent_attempts', { user_id: s.user_id, limit: 20 }).catch(() => []),
       curOn(db).then((on) => (on ? cur.grounding(db, msg).catch(() => null) : null))]);
     const msgs = [];
-    for (const m of (Array.isArray(body.history) ? body.history : []).slice(-6)) {
+    for (const m of (Array.isArray(body.history) ? body.history : []).slice(-12)) {
       if (!m || (m.role !== 'user' && m.role !== 'assistant') || typeof m.content !== 'string') continue;
       const t = deid(cleanText(m.content, m.role === 'user' ? 600 : 900)); if (t) msgs.push({ role: m.role, content: t });
     }

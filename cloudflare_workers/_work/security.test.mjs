@@ -13,6 +13,7 @@ const bot = (await import(pathToFileURL(path.join(__dirname, "..", "2_bot_worker
 const ADMIN = "500001", HOLDER = "500002", WAITING = "500003", STRANGER = "500009";
 const env = {
   TELEGRAM_BOT_TOKEN: "123456:TEST_TOKEN_STARS",
+  LEGAL_NOTICE: "0", // legal.test.mjs covers the one-time legal notice
   SUPABASE_URL: "https://mock.supabase.co",
   SUPABASE_SECRET_KEY: "sb_secret_mock",
   WEBHOOK_SECRET: "w".repeat(40),

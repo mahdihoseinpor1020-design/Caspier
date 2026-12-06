@@ -113,7 +113,7 @@
         .then(function (r) { adopt(r.state); remember(r.question); delete r.question; return strip(r); }); }],
     [/^\/api\/session\/correct-mistake$/, function (b) { return req('POST', '/api/learn/correct-mistake', { conceptTag: b && b.conceptTag, category: b && b.category }).then(strip); }],
     [/^\/api\/coach$/, function (b) {
-      return req('POST', '/api/learn/coach', { mode: b && b.mode || 'ask', message: b && b.message || '', history: b && Array.isArray(b.history) ? b.history.slice(-6) : [] }, 40000).then(strip); }],
+      return req('POST', '/api/learn/coach', { mode: b && b.mode || 'ask', message: b && b.message || '', history: b && Array.isArray(b.history) ? b.history.slice(-12) : [] }, 40000).then(strip); }],
     [/^\/api\/profile\/name$/, function (b) { return req('POST', '/api/learn/profile/name', { name: b && b.name }).then(function (r) { S.name = r.name; return strip(r); }); }],
     [/^\/api\/profile\/exam-goal$/, function (b) {
       return req('POST', '/api/learn/profile/exam-goal', { subject: b && b.subject, examDateISO: b && b.examDateISO }).then(function (r) { S.subject = r.subject; S.examDateISO = r.examDateISO; return strip(r); }); }],

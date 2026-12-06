@@ -44,8 +44,8 @@
 
   /* ------------------------------------------------------------------ onboarding (1–2 screens, big buttons) */
   var OV = null;
-  function closeOnboarding() { if (OV) { OV.remove(); OV = null; } }
-  function choice(label, on, active) { return el('button', { type: 'button', class: 'sp-choice' + (active ? ' on' : ''), 'aria-pressed': active ? 'true' : 'false', on: { click: on } }, label); }
+  function closeOnboarding() { if (OV) { OV.remove(); OV = null; try { D.dispatchEvent(new root.CustomEvent('caspier:onboarding-closed')); } catch (e) {} } }
+  function choice(label, on, active, just) { return el('button', { type: 'button', class: 'sp-choice' + (active ? ' on' : '') + (active && just ? ' sp-just' : ''), 'aria-pressed': active ? 'true' : 'false', on: { click: on } }, label); }
   function openOnboarding() {
     var d = P.data || {}, o = d.options || {}, cur = d.profile || {};
     var pick = { grade: cur.grade || null, stream: cur.stream || null, target: cur.target || null };
@@ -53,27 +53,29 @@
     OV = el('div', { class: 'sp-onb', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'spOnbH' });
     var box = el('div', { class: 'sp-onb-box' });
     OV.appendChild(box); D.body.appendChild(OV);
+    var lastStep = 0;
+    function fresh(n) { box.classList.toggle('sp-fresh', lastStep !== n); lastStep = n; }   /* stagger only when a step first appears */
     function step1() {
-      clear(box);
+      clear(box); fresh(1);
       box.appendChild(el('h2', { id: 'spOnbH', text: 'بیا کاسپیر رو مال خودت کنیم ✨' }));
       box.appendChild(el('p', { class: 'sp-note', text: 'پایه و رشته‌ت رو بگو تا تمرین، آزمون و مربی فقط سراغ درس‌های خودت برن.' }));
       box.appendChild(el('div', { class: 'sp-label', text: 'پایه' }));
       var g = el('div', { class: 'sp-grid' });
-      Object.keys(o.grades || {}).forEach(function (k) { g.appendChild(choice(o.grades[k], function () { pick.grade = +k; step1(); }, pick.grade === +k)); });
+      Object.keys(o.grades || {}).forEach(function (k) { g.appendChild(choice(o.grades[k], function () { pick.grade = +k; pick.last = 'g' + k; step1(); }, pick.grade === +k, pick.last === 'g' + k)); });
       box.appendChild(g);
       box.appendChild(el('div', { class: 'sp-label', text: 'رشته' }));
       var s = el('div', { class: 'sp-grid sp-grid3' });
-      Object.keys(o.streams || {}).forEach(function (k) { s.appendChild(choice(o.streams[k], function () { pick.stream = k; step1(); }, pick.stream === k)); });
+      Object.keys(o.streams || {}).forEach(function (k) { s.appendChild(choice(o.streams[k], function () { pick.stream = k; pick.last = 's' + k; step1(); }, pick.stream === k, pick.last === 's' + k)); });
       box.appendChild(s);
       box.appendChild(el('button', { type: 'button', class: 'sp-primary', disabled: !(pick.grade && pick.stream), on: { click: function () { save({ grade: pick.grade, stream: pick.stream }, step2); } } }, 'ادامه'));
       box.appendChild(el('button', { type: 'button', class: 'sp-link', on: { click: skip } }, 'بعداً'));
     }
     function step2() {
-      clear(box);
+      clear(box); fresh(2);
       var p = (P.data && P.data.profile) || {};
       box.appendChild(el('h2', { id: 'spOnbH', text: 'هدف اصلیت چیه؟' }));
       var t = el('div', { class: 'sp-grid sp-grid3' });
-      Object.keys(o.targets || {}).forEach(function (k) { t.appendChild(choice(o.targets[k], function () { pick.target = k; save({ target: k }, step2); }, (pick.target || p.target) === k)); });
+      Object.keys(o.targets || {}).forEach(function (k) { t.appendChild(choice(o.targets[k], function () { pick.target = k; pick.last = 't' + k; save({ target: k }, step2); }, (pick.target || p.target) === k, pick.last === 't' + k)); });
       box.appendChild(t);
       if (p.examDateISO) box.appendChild(el('p', { class: 'sp-note', text: '📅 تاریخ تقریبی آزمونت: ' + day(p.examDateISO) + ' — از «پروندهٔ من» یا هدف‌ها عوضش می‌کنی.' }));
       box.appendChild(el('button', { type: 'button', class: 'sp-primary', on: { click: function () { closeOnboarding(); toast('عالیه! از این به بعد همه‌چیز برای ' + ((P.data && P.data.label) || 'تو') + ' تنظیم شده 🎯', 3600); } } }, 'تمام'));
@@ -221,5 +223,9 @@
     var t = e.target && e.target.closest ? e.target.closest('[data-nav="profile"],[data-nav="home"]') : null;
     if (t) setTimeout(function () { load(false); }, 50);
   }, true);
-  root.CaspierProfile = Object.freeze({ load: load, open: openOnboarding });
+  /* state() lets the first-run guide wait for this step: waiting = an approved account whose profile has not answered yet */
+  var bootAt = Date.now();
+  root.CaspierProfile = Object.freeze({ load: load, open: openOnboarding, state: function () {
+    return { waiting: allowed() && !P.data && Date.now() - bootAt < 15000, open: !!OV };
+  } });
 })(typeof window !== 'undefined' ? window : this);

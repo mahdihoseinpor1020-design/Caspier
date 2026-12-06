@@ -268,9 +268,24 @@
     try { var t = +root.sessionStorage.getItem('kg_back') || 0; if (Date.now() - t < 300000) return; root.sessionStorage.setItem('kg_back', String(Date.now())); } catch (e) { return; }
     root.location.reload();
   }
+  /* The data kept on this device belongs to ONE account. When the server says a different account is signed in now (another Telegram
+     account on the same phone, or a sign-out / sign-in), the previous account's local records are removed and the page starts again,
+     so nobody ever sees or inherits someone else's chats, notes, tasks or profile. */
+  var restarted = false;
+  function restartOnce() {
+    if (restarted) return; restarted = true;                  // once per page load: after the reload the cookie and the stored owner agree, so it cannot loop
+    try { root.location.reload(); } catch (e) {}
+  }
+  function noteOwner(tag, switched) {
+    var changed = false;
+    try { changed = !!(root.CaspierStore && root.CaspierStore.switchOwner && root.CaspierStore.switchOwner(tag)); } catch (e) { changed = false; }
+    if (changed || switched) restartOnce();
+    return changed || !!switched;
+  }
   function loadMe() {
     return api('GET', '/api/me?soft=1').then(function (r) {
       S.checkedAt = Date.now();
+      if (r.ok && r.body.user && r.body.owner) noteOwner(r.body.owner, false);
       var was = S.phase === 'user';
       if (r.ok && r.body.user) { S.me = r.body.user; csrf = r.body.csrf || csrf; S.phase = 'user'; noteStatus(); if (S.me.status && S.me.status !== 'approved') backToGate(); }
       else if (r.ok || r.status === 401) { S.me = null; csrf = ''; S.phase = 'guest'; if (was) backToGate(); }
@@ -283,12 +298,13 @@
     if (lastStatus === 'pending' && st === 'approved') toast('دسترسی‌ات تأیید شد 🎉 حالا پشتیبان‌گیری، پنل و مشاور آنلاین فعال است.', 4200);
     lastStatus = st || '';
   }
-  function miniLogin() {                                      // inside the Mini App Telegram has already told us who this is (signed, verified by the server)
+  function miniLogin(quiet) {                                      // inside the Mini App Telegram has already told us who this is (signed, verified by the server)
     return api('POST', '/api/auth/tg/webapp', { initData: TGINIT }, 20000).then(function (r) {
       if (r.ok && r.body.linked) {
         csrf = r.body.csrf || ''; S.me = { phoneMask: r.body.user.phoneMask, status: r.body.user.status, position: r.body.user.position || null, tgLinked: true };
-        S.phase = 'user'; S.checkedAt = Date.now(); lastStatus = S.me.status; toast('با تلگرام وارد شدی', 2200);
-      } else if (r.ok) { S.phase = 'tgunlinked'; }
+        S.phase = 'user'; S.checkedAt = Date.now(); lastStatus = S.me.status;
+        if (!noteOwner(r.body.owner, r.body.switched === true) && !quiet) toast('با تلگرام وارد شدی', 2200);
+      } else if (r.ok) { S.me = null; csrf = ''; S.phase = 'tgunlinked'; if (r.body.switched === true) restartOnce(); }
       else {
         if (r.body && r.body.error === 'bad_init_data') { try { root.sessionStorage.removeItem('caspier:tg-init'); } catch (e) {} }
         S.tgError = r.status === 0 ? '' : why(r); S.phase = 'guest';
@@ -300,7 +316,12 @@
       if (!r.ok) { S.phase = r.status === 0 ? 'offline' : 'off'; return; }
       S.cfg = r.body;
       if (!r.body.login) { S.phase = 'off'; return; }
-      return loadMe().then(function () { if (S.phase === 'guest' && IN_TG && channels().telegram) return miniLogin(); });
+      /* Inside Telegram the signed initData — not an old cookie — decides whose account this is: two Telegram accounts on one phone
+         share the webview's cookies, so the sign-in is confirmed on every open (the server re-uses a live session of the same account). */
+      if (IN_TG && channels().telegram) {
+        return miniLogin(true).then(function () { if (S.phase === 'guest') return loadMe().then(function () { if (S.phase === 'user') S.tgError = ''; }); });
+      }
+      return loadMe();
     }).then(emit);
   }
   function refreshSoon() { if (S.phase === 'off') return; if (Date.now() - S.checkedAt < 45000) return; (S.cfg ? loadMe() : boot()).then(emit); }
@@ -741,11 +762,16 @@
   };
 
   /* ------------------------------------------------------------------ session ends */
-  function signedOut(msg) { csrf = ''; S.me = null; S.phase = 'guest'; S.checkedAt = Date.now(); closeSheet(); toast(msg, 2600); emit(); }
+  function signedOut(msg) {
+    csrf = ''; S.me = null; S.phase = 'guest'; S.checkedAt = Date.now(); closeSheet(); toast(msg, 2600); emit();
+    /* this account's chats, notes, tasks, profile and guide progress leave the device (they come back from the server on the next sign-in) */
+    try { if (root.CaspierStore && root.CaspierStore.wipeAccount) root.CaspierStore.wipeAccount(); } catch (e) {}
+    setTimeout(restartOnce, 1200);
+  }
   function sessionLost() { csrf = ''; S.me = null; S.phase = 'guest'; backToGate(); closeSheet(); toast('نشستت تمام شد؛ دوباره وارد شو.', 3200); emit(); }
   function logout(btn) {
     var go1 = function () { return api('POST', '/api/auth/logout', {}).then(function (r) { if (r.ok || r.status === 401) signedOut('از حساب خارج شدی'); else toast(why(r, 'logout'), 3000); }); };
-    if (root.KDialog && root.KDialog.confirm) { root.KDialog.confirm({ title: 'خروج از حساب؟', text: 'از همین دستگاه خارج می‌شوی. اطلاعات روی دستگاه می‌ماند و هر وقت خواستی دوباره وارد می‌شوی.', ok: 'خروج', cancel: 'ماندن' }).then(function (yes) { if (yes) go1(); }); }
+    if (root.KDialog && root.KDialog.confirm) { root.KDialog.confirm({ title: 'خروج از حساب؟', text: 'از همین دستگاه خارج می‌شوی و اطلاعات حسابت از روی این دستگاه پاک می‌شود. با ورود دوباره، گفتگوها و پیشرفتت برمی‌گردد.', ok: 'خروج', cancel: 'ماندن' }).then(function (yes) { if (yes) go1(); }); }
     else go1();
   }
 

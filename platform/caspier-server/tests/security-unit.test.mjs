@@ -51,13 +51,23 @@ test('SEC4 per-IP limit on the public API (429 with a Persian message), other IP
   assert.equal(other.status, 200);
 });
 
-test('SEC5 /privacy and /terms: public Persian page, strict CSP, says how to delete everything', async () => {
+test('SEC5 /privacy and /terms: separate public Persian pages, strict CSP, versioned, 5-line summary, mobile-safe, brand-clean', async () => {
   const w = world();
-  for (const p of ['/privacy', '/terms']) {
-    const r = await w.app.fetch(new Request('https://app.test' + p), w.env);
-    assert.equal(r.status, 200); assert.match(r.headers.get('content-security-policy'), /default-src 'none'/);
-    const html = await r.text();
-    assert.match(html, /حریم خصوصی و قوانین کاسپیر/); assert.match(html, /\/deleteme/); assert.match(html, /حذف حساب/);
+  const page = async (p, env = w.env) => { const r = await w.app.fetch(new Request('https://app.test' + p), env); assert.equal(r.status, 200); assert.match(r.headers.get('content-security-policy'), /default-src 'none'/); return r.text(); };
+  const priv = await page('/privacy'), terms = await page('/terms');
+  for (const html of [priv, terms]) {
     assert.doesNotMatch(html, /<script/i);
+    assert.match(html, /<html lang="fa" dir="rtl">/); assert.match(html, /width=device-width/); assert.match(html, /overflow-wrap:anywhere/); assert.match(html, /overflow-x:hidden/);
+    assert.match(html, /۱۵ آذر ۱۴۰۵/); assert.match(html, /نسخهٔ ۲٫۰/); assert.match(html, /تیم کاسپیر/); assert.match(html, /name="legal-version" content="2\.0"/);
+    assert.equal((html.match(/<section class="sum"[\s\S]*?<\/section>/)[0].match(/<li>/g) || []).length, 5, 'exactly five summary lines');
+    assert.doesNotMatch(html, /gemini|google|openai|جمینی|گوگل/i, 'no provider names on legal pages');
+    assert.doesNotMatch(html, /(?<!max-)width:\s*[0-9]{3,}px|min-width|white-space:\s*nowrap|<table|<pre/, 'nothing wider than a phone screen');
   }
+  assert.match(priv, /سیاست حریم خصوصی کاسپیر/); assert.match(priv, /\/deleteme/); assert.match(priv, /حذف حساب/);
+  assert.match(priv, /سرویس‌های پردازش ابری/); assert.match(priv, /زیر ۱۸ سال/); assert.match(priv, /فایل صوتی/); assert.match(priv, /نمی‌فروشیم/);
+  assert.match(terms, /قوانین و شرایط استفاده از کاسپیر/); assert.match(terms, /سازمان سنجش/); assert.match(terms, /تراز تخمینی/);
+  assert.match(terms, /۵۰ ستارهٔ تلگرام برای ۳۰ روز/); assert.match(terms, /تمدید خودکار ندارد/); assert.match(terms, /\/paysupport/); assert.match(terms, /قوانین جمهوری اسلامی ایران/);
+  const t2 = await page('/terms', { ...w.env, PREMIUM_STARS: '75', PREMIUM_DAYS: '31' });
+  assert.match(t2, /۷۵ ستارهٔ تلگرام برای ۳۱ روز/, 'price/days follow the live premium config');
+  const head = await w.app.fetch(new Request('https://app.test/terms', { method: 'HEAD' }), w.env); assert.equal(head.status, 200);
 });
