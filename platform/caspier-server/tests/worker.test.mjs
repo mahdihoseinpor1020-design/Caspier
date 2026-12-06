@@ -293,7 +293,8 @@ test('H1 security headers on API and on static pages; HTML also forbids framing;
 test('H2 database outage / misconfiguration → generic error, no URL, no key', async () => {
   const dead = makeHarness(shim, { SUPABASE_URL: 'http://127.0.0.1:9' });
   const r = await dead.call('POST', '/api/auth/otp/request', { body: { phone: '09121110001' } });
-  assert.deepEqual([r.status, r.body], [500, { ok: false, error: 'server_error' }]); assert.ok(!/127\.0\.0\.1|sb_secret/.test(r.text + dead.logs.join('')));
+  /* unreachable database = a passing outage: 503 «busy» + retry-after (the app retries quietly), still nothing about the URL or key */
+  assert.equal(r.status, 503); assert.equal(r.body.error, 'busy'); assert.equal(r.headers.get('retry-after'), '3'); assert.ok(!/127\.0\.0\.1|sb_secret/.test(r.text + dead.logs.join('')));
   const none = makeHarness(shim, { APP_SECRET: 'short' }); assert.equal((await none.call('POST', '/api/auth/otp/request', { body: { phone: '09121110001' } })).body.error, 'not_configured');
   assert.equal((await h.call('GET', '/api/nope')).status, 404);
 });
