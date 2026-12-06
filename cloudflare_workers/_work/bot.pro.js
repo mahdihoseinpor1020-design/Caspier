@@ -1160,7 +1160,11 @@ async function proAiMessage(env, ctx, message, row, text) {
     return sendMessage(env, chatId, AI_GUARD_REFUSAL);
   }
   const msg = inGuard.text;
-  const sysText = PRO_AI_SYS + "\n\n" + AI_GUARD_SYS + "\n\n" + agbSystem(env, uid, msg) + (brief ? `\n\nخلاصه‌ی داده‌ی واقعی دانش‌آموز:\n${brief}` : "");
+  // reactions & replies (reactions.js): the student's recent messages (numbered) and their reaction to our last answer
+  const rx = rxNoteUser(await rxLoad(env, uid), message, msg);
+  const rxLines = aiqK ? "" : rxPrompt(rx.st); // a cacheable answer stays independent of this chat
+  const sysText =
+    PRO_AI_SYS + "\n\n" + AI_GUARD_SYS + "\n\n" + agbSystem(env, uid, msg) + (brief ? `\n\nخلاصه‌ی داده‌ی واقعی دانش‌آموز:\n${brief}` : "") + "\n\n" + RX_SYS + (rxLines ? `\n${rxLines}` : "");
   const out = await geminiChat(env, {
     toolDecls: agbToolDecls(env, uid),
     owner: agbIsOwner(env, uid),
@@ -1169,19 +1173,42 @@ async function proAiMessage(env, ctx, message, row, text) {
     message: msg,
   });
   await Promise.all([typing.stop(), seen]);
-  if (!out.ok) return sendMessage(env, chatId, `⚠️ ${aiErrorText(out.error)}`);
+  if (!out.ok) {
+    rx.st.bot = Date.now();
+    await rxSave(env, uid, rx.st);
+    return sendMessage(env, chatId, `⚠️ ${aiErrorText(out.error)}`);
+  }
+  const tags = rxParse(out.text);
+  out.text = tags.text;
   if (out.text) out.text = aiGuardOutput(out.text, sysText);
+  if (rxLines) rxMarkUsed(rx.st);
+  const replyTo = rxReplyTarget(rx.st, tags.replyTo, message.message_id, rx.burst);
+  const replyExtra = replyTo ? { reply_parameters: { message_id: replyTo, allow_sending_without_reply: true } } : {};
+  const finish = async (sent, shown) => {
+    rxNoteBot(rx.st, sent, shown);
+    const d = rxDecide(rx.st.th, tags.reaction, msg);
+    rx.st.th = d.state;
+    if (d.emoji) await rxSetReaction(env, chatId, message.message_id, d.emoji); // replaces the 👀; silent on failure
+    await rxSave(env, uid, rx.st);
+  };
   if (out.call) {
     await store.put("chat", [...history, { role: "user", content: msg }].slice(-6)).catch(() => {});
-    if (out.text) await sendMessage(env, chatId, cleanAiText(out.text)).catch(() => null);
+    if (out.text) {
+      const shown = cleanAiText(out.text);
+      const sent = await sendMessage(env, chatId, shown, replyExtra).catch(() => null);
+      await finish(sent, shown);
+    } else await rxSave(env, uid, rx.st);
     return proRunAction(env, ctx, chatId, uid, row, out.call);
   }
   const answer = cleanAiText(out.text);
   if (aiqK && answer) await aiqPut(infraBotIo(env), aiqK, answer, guard);
   await store.put("chat", [...history, { role: "user", content: msg }, { role: "assistant", content: answer.slice(0, 900) }].slice(-6)).catch(() => {});
-  return sendMessage(env, chatId, answer || AI_MSG.ai_unavailable, {
+  const sent = await sendMessage(env, chatId, answer || AI_MSG.ai_unavailable, {
+    ...replyExtra,
     reply_markup: await kb(env, uid, [[{ t: "🎯 یک سؤال از همین مبحث", a: "ps", g: "auto" }, { t: "🏠 منو", a: "h" }]]),
   });
+  await finish(sent, answer);
+  return sent;
 }
 
 function bytesToB64(u8) {

@@ -48,6 +48,7 @@ jobs:
           node --test cloudflare_workers/_work/exams_bot.test.mjs
           node --test cloudflare_workers/_work/legal.test.mjs
           node --test cloudflare_workers/_work/agent.test.mjs
+          node --test cloudflare_workers/_work/webhook_lock.test.mjs
 
       - name: Persian lint (fails only when a count goes above the baseline)
         run: node tools/qa/persian-lint.mjs

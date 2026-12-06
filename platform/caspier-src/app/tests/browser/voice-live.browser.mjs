@@ -48,7 +48,7 @@ window.CaspierAccount={phase:'user',status:'approved',inMiniApp:true,onChange:fu
 window.__ev=[];window.TelegramWebviewProxy={postEvent:function(n,d){window.__ev.push([n,JSON.parse(d)]);}};})();`;
 function page(tts, secs) {
   const css = fs.readFileSync(path.join(app, 'voice.css'), 'utf8');
-  const scripts = [FAKE_ACC(tts, secs), fs.readFileSync(path.join(app, 'modules/vad.js'), 'utf8'), fs.readFileSync(path.join(app, 'modules/voice-live.js'), 'utf8'),
+  const scripts = [FAKE_ACC(tts, secs), fs.readFileSync(path.join(app, 'modules/voice-orb.js'), 'utf8'), fs.readFileSync(path.join(app, 'modules/vad.js'), 'utf8'), fs.readFileSync(path.join(app, 'modules/voice-live.js'), 'utf8'),
     "document.getElementById('go').addEventListener('click',function(){window.CaspierVoiceLive.open();});"];
   const hashes = scripts.map((s) => crypto.createHash('sha256').update(s, 'utf8').digest('base64'));
   const csp = buildCsp(hashes, { target: 'online' });
@@ -82,14 +82,18 @@ const state = (p) => p.evaluate(() => window.CaspierVoiceLive.state);
 test('LV1 full loop with the fake mic: render → listening → one turn per phrase (pause kept inside) → thinking → reply shown + spoken → listening', { skip, timeout: 40000 }, async () => {
   const { p, errors, ctx } = await openView();
   await p.waitForSelector('.cvl[data-state="listening"]', { timeout: 5000 });
-  assert.match(await p.locator('.cvl-status').innerText(), /گوش می‌دهم|می‌شنوم/);
-  assert.equal(await p.locator('.cvl-end').innerText(), 'پایان'); assert.equal(await p.locator('.cvl-mute').innerText(), 'بی‌صدا');
+  await until(p, () => /آماده‌ام|می‌شنوم/.test(document.querySelector('.cvl-title').textContent), 3000);
+  assert.equal(await p.locator('.cvl-end').getAttribute('aria-label'), 'پایان'); assert.equal(await p.locator('.cvl-mute').getAttribute('aria-label'), 'بی‌صدا');
+  assert.equal(await p.locator('.cvl-stage canvas').count(), 2, 'the orb (body + eye) is mounted');
+  assert.equal(await p.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth && document.querySelector('.cvl').scrollWidth <= window.innerWidth), true, 'no horizontal scroll');
+  const modes = new Set(); const pollM = setInterval(async () => { try { modes.add(await p.evaluate(() => document.querySelector('.cvl-stage').getAttribute('aria-label'))); } catch (e) { /* closed */ } }, 40);
   assert.equal(await p.locator('.cvl').getAttribute('role'), 'dialog');
   const seen = new Set(); const poll = setInterval(async () => { try { seen.add(await state(p)); } catch (e) { /* closed */ } }, 40);
   await until(p, () => window.__calls.filter((c) => c.p === '/api/ai/voice').length >= 2, 20000);
   await until(p, () => document.querySelectorAll('.cvl-a').length >= 2, 8000);
   await until(p, () => window.CaspierVoiceLive.state === 'listening', 8000);
-  clearInterval(poll);
+  clearInterval(poll); clearInterval(pollM);
+  assert.ok(modes.has('کاسپیر گوش می‌دهد') && modes.has('کاسپیر دارد فکر می‌کند') && modes.has('کاسپیر صحبت می‌کند'), 'orb modes followed the pipeline: ' + [...modes].join(' | '));
   const calls = await p.evaluate(() => window.__calls.filter((c) => c.p === '/api/ai/voice').map((c) => ({ mime: c.b.mime, len: c.b.audio.length, live: c.b.live, hist: c.b.history })));
   assert.equal(calls.length, 2, 'two phrases → exactly two turns (the 600 ms pause did not split phrase A)');
   assert.match(calls[0].mime, /^audio\/(webm|ogg|mp4|wav)/); assert.ok(calls[0].len > 2000, 'audio uploaded'); assert.equal(calls[0].live, true);

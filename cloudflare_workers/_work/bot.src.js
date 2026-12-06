@@ -259,6 +259,7 @@ function updateUserId(update) {
     update?.pre_checkout_query?.from?.id ??
     update?.inline_query?.from?.id ??
     update?.chat_join_request?.from?.id ??
+    update?.message_reaction?.user?.id ??
     update?.edited_message?.from?.id ??
     update?.message?.chat?.id;
   return id === undefined || id === null ? "" : String(id);
@@ -387,17 +388,33 @@ let webhookOkUntil = 0;
 // pre_checkout_query is required for Telegram Stars (premium); Telegram must deliver it to this webhook.
 // inline_query: only delivered when inline mode is enabled in BotFather (/setinline); harmless otherwise.
 // chat_join_request drives the join captcha (captcha.js); the bot must be a channel admin with the «invite users» right to get it.
-const BOT_ALLOWED_UPDATES = ["message", "callback_query", "pre_checkout_query", "inline_query", "chat_join_request"];
+const BOT_ALLOWED_UPDATES = ["message", "callback_query", "pre_checkout_query", "inline_query", "chat_join_request", "message_reaction", "message_reaction_count"]; // reactions: reactions.js
 const TG_SECRET_RE = /^[A-Za-z0-9_-]{1,256}$/;
 
+// «حالت اضطراری بدون وب‌هوک» (admin panel) keeps the bot on polling — slow: the 1-minute cron is the only reader.
+// It always expires: a lock older than its expiry, or one with no expiry recorded (older panels), is cleared here and
+// the next ensureWebhook puts the fast webhook back.
+const BOT_POLL_LOCK_MS = 2 * 60 * 60_000;
 async function webhookLocked(env) {
   if (String(env.BOT_MODE || "").toLowerCase() === "poll") return true;
-  // A KV poll lock only holds while it has an unexpired bot_mode_lock_until (emergency mode, max 2h).
-  // A lock with no expiry (old admin "sync now" button) is ignored so the bot returns to the fast webhook.
   const kv = await kvGetMany(env, ["bot_mode_lock", "bot_mode_lock_until"]).catch(() => ({}));
   if (kv.bot_mode_lock !== "poll") return false;
   const until = Date.parse(kv.bot_mode_lock_until || "") || 0;
-  return until > Date.now();
+  const now = Date.now();
+  if (until > now && until <= now + BOT_POLL_LOCK_MS) return true;
+  await kvSetMany(env, { bot_mode_lock: "", bot_mode_lock_until: "" }).catch(() => {});
+  webhookOkUntil = 0;
+  return false;
+}
+async function setPollLock(env) {
+  await kvSetMany(env, { bot_mode: "poll", bot_mode_lock: "poll", bot_mode_lock_until: new Date(Date.now() + BOT_POLL_LOCK_MS).toISOString() });
+}
+
+// Telegram only sends these when they are listed explicitly (an empty allowed_updates = every type EXCEPT these)
+const TG_OPT_IN_UPDATES = ["chat_member", "message_reaction", "message_reaction_count"];
+function webhookUpdatesOk(curUpd) {
+  const cur = Array.isArray(curUpd) ? curUpd : [];
+  return BOT_ALLOWED_UPDATES.every((u) => (cur.length ? cur.includes(u) : !TG_OPT_IN_UPDATES.includes(u)));
 }
 
 async function ensureWebhook(env, force = false) {
@@ -412,9 +429,16 @@ async function ensureWebhook(env, force = false) {
   if (!info.ok) return { ok: false, reason: `info_${info.code}` };
   const cur = info.result || {};
   const curUpd = Array.isArray(cur.allowed_updates) ? cur.allowed_updates : [];
-  const updOk = !curUpd.length || BOT_ALLOWED_UPDATES.every((u) => curUpd.includes(u)); // empty = Telegram's default set (includes pre_checkout_query)
+  const updOk = webhookUpdatesOk(curUpd); // empty = Telegram's default set (has pre_checkout_query, NOT the opt-in reaction updates)
   if (cur.url === desired && Number(cur.max_connections || 40) >= 80 && updOk) {
     webhookOkUntil = Date.now() + 5 * 60_000;
+    if (modeCacheVal !== "webhook") {
+      // the webhook is right but the recorded mode may still say poll (e.g. after a one-off sync): /health reads it
+      const km = await kvGetMany(env, ["bot_mode"]).catch(() => ({}));
+      if (km.bot_mode !== "webhook") await kvSetMany(env, { bot_mode: "webhook" }).catch(() => {});
+      modeCacheVal = "webhook";
+      modeCacheAt = Date.now();
+    }
     return { ok: true, pending: cur.pending_update_count || 0 };
   }
   const set = await tgRaw(
@@ -1605,16 +1629,28 @@ async function handlePollNow(request, env, ctx, url) {
       return J({ ok: true, queued: true }, 202);
     }
 
-    await tgRaw(env, "deleteWebhook", { drop_pending_updates: false });
-    await kvSetMany(env, { bot_mode: "poll", bot_mode_lock: "poll" });
+    // ?mode=webhook — «برگردوندن به حالت سریع»: clear any poll lock and register the webhook now
+    if (url?.searchParams?.get("mode") === "webhook") {
+      await kvSetMany(env, { bot_mode_lock: "", bot_mode_lock_until: "" });
+      webhookOkUntil = 0;
+      const wh = await ensureWebhook(env, true);
+      return J({ ok: !!wh.ok, mode: wh.ok ? "webhook" : "poll", webhook: wh }, wh.ok ? 200 : 502);
+    }
+    // ?emergency=1 — «حالت اضطراری بدون وب‌هوک»: polling only, slow, expires by itself after 2 hours
+    const emergency = url?.searchParams?.get("emergency") === "1";
+    const locked = emergency || (await webhookLocked(env));
+    await tgRaw(env, "deleteWebhook", { drop_pending_updates: false }); // getUpdates only works without a webhook
     webhookOkUntil = 0;
+    if (emergency) await setPollLock(env);
     modeCacheVal = "poll";
     modeCacheAt = Date.now();
     const [res, ob] = await Promise.all([
       pollLoop(env, { budgetMs: 8000, maxLoops: 3, timeoutSec: 0, forcePoll: true }, ctx),
       drainOutbox(env, 25, 3),
     ]);
-    return J({ ok: true, ...res, outbox_attempted: ob.attempted, outbox_sent: ob.sent });
+    // a one-off sync: put the fast webhook straight back (no lock is ever set here)
+    const wh = locked ? { ok: false, reason: "locked_poll" } : await ensureWebhook(env, true).catch((e) => ({ ok: false, reason: e?.message || "wh_error" }));
+    return J({ ok: true, ...res, outbox_attempted: ob.attempted, outbox_sent: ob.sent, mode: wh.ok ? "webhook" : "poll", emergency, ...(emergency ? { lock_until: new Date(Date.now() + BOT_POLL_LOCK_MS).toISOString() } : {}) });
   } catch (e) {
     console.error("poll-now error:", e?.message || "unknown");
     return J({ error: e?.message || "خطا در بررسی صف پیام‌ها" }, 500);
@@ -1628,7 +1664,7 @@ let modeCacheAt = 0;
 async function processUpdatesConcurrently(ups, env, ctx) {
   const byUser = new Map();
   for (const u of ups) {
-    const uid = String(u.message?.from?.id || u.callback_query?.from?.id || u.pre_checkout_query?.from?.id || `u_${u.update_id}`);
+    const uid = String(u.message?.from?.id || u.callback_query?.from?.id || u.pre_checkout_query?.from?.id || u.message_reaction?.user?.id || `u_${u.update_id}`);
     if (!byUser.has(uid)) byUser.set(uid, []);
     byUser.get(uid).push(u);
   }
@@ -2216,6 +2252,11 @@ async function handleUpdateInner(update, env, ctx = null) {
     if (update.inline_query) return tgRaw(env, "answerInlineQuery", { inline_query_id: update.inline_query.id, results: [], cache_time: 60, is_personal: true }).catch(() => null);
     if (update.message?.chat?.type === "private" && aovBanNoticeDue(banUid)) await sendMessage(env, update.message.chat.id, AOV_BAN_TEXT).catch(() => null);
     return;
+  }
+  if (update.message_reaction || update.message_reaction_count) {
+    // a user's reaction to one of the AI's answers becomes context for the next answer (reactions.js); never answered
+    if (update.message_reaction?.user && aovBanned(env, update.message_reaction.user.id)) return;
+    return rxOnUpdate(update, env);
   }
   if (update.inline_query) return handleInlineQuery(update.inline_query, env);
   if (update.callback_query) {
