@@ -1,19 +1,34 @@
 /* ---- security guard: per-IP limiter for the public API + prompt-injection guard for every AI call (aiCore, voice) ----
    Same rules as the live bot (cloudflare_workers/_work/security_guard.js):
-   • guardIpLimited: memory-only sliding window per isolate; never limits an unknown client (tests, internal calls).
+   • guardIpLimited / guardRequestLimited: memory-only sliding window per isolate (per session when signed in, per address otherwise);
+     never limits an unknown client (tests, internal calls).
    • aiGuardInput: caps the text, strips fake role tags and "ignore your rules" phrases, and flags requests for keys or
      the hidden instructions (answered with AI_GUARD_REFUSAL, no model call, no quota).
    • aiGuardOutput: key-shaped strings are redacted; a verbatim chunk of the hidden instructions replaces the answer. */
 const GUARD_HITS = new Map();
-function guardIpLimited(request, bucket, maxPerMin) {
-  const raw = request.headers.get('cf-connecting-ip') || '';
-  if (!raw) return false;
-  const ip = raw.includes(':') ? raw.split(':').slice(0, 4).join(':') : raw;
-  const key = bucket + '|' + ip, now = Date.now();
-  const list = (GUARD_HITS.get(key) || []).filter((t) => now - t < 60000);
-  list.push(now); GUARD_HITS.set(key, list);
+/* approximate sliding window (current + previous minute, weighted): O(1) memory and CPU per key, unlike a list of timestamps */
+function guardHit(key, maxPerMin, now = Date.now()) {
+  const w = Math.floor(now / 60000);
+  let e = GUARD_HITS.get(key);
+  if (!e || e.w < w - 1) e = { w, cur: 0, prev: 0 };
+  else if (e.w === w - 1) e = { w, cur: 0, prev: e.cur };
+  e.cur++; GUARD_HITS.set(key, e);
   if (GUARD_HITS.size > 20000) GUARD_HITS.clear();
-  return list.length > maxPerMin;
+  return e.cur + e.prev * (1 - (now % 60000) / 60000) > maxPerMin;
+}
+const guardIp = (request) => { const raw = request.headers.get('cf-connecting-ip') || ''; return raw.includes(':') ? raw.split(':').slice(0, 4).join(':') : raw; };
+function guardIpLimited(request, bucket, maxPerMin) {
+  const ip = guardIp(request);
+  if (!ip) return false;
+  return guardHit(bucket + '|' + ip, maxPerMin);
+}
+/* Many students share ONE address (carrier NAT, a VPN exit, Telegram's in-app network): a signed-in request is limited per SESSION,
+   with a much larger per-address backstop; a request without a session keeps the strict per-address limit. */
+function guardRequestLimited(request, bucket, sessionKey, perSession, perIpBackstop, perIpAnon) {
+  const ip = guardIp(request);
+  if (!ip) return false;
+  if (sessionKey) return guardHit(bucket + '|s|' + sessionKey, perSession) || guardHit(bucket + '|b|' + ip, perIpBackstop);
+  return guardHit(bucket + '|' + ip, perIpAnon);
 }
 
 const AI_GUARD_MAX = 1500;

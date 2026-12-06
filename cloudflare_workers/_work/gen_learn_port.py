@@ -21,8 +21,8 @@ def grab_fn(name):
                 j+=1; buf.append(lines[j])
             return '\n'.join(buf)
     raise Exception(name)
-fns={'learnSubjectScope','learnState','learnSchedule','learnDiagnose','learnApply','learnInsightLine','learnHomeView','learnRankTopics','learnScoreExam','learnBrief','learnPublicQ'}
-order=['LEARN_SUBJECTS','LEARN_DEFAULT_SUBJECT','LEARN_TOPICS','LEARN_TOPIC_BY_ID','LEARN_TOPIC_BY_TITLE','LEARN_LETTERS','LEARN_KINDS','LEARN_DIFFS','learnSubjectScope','learnTopicsOf','learnFa','LEARN_CONF','LEARN_BOX_MS','LEARN_KIND_FA','learnObj','learnNum','learnTehran','learnDayIso','learnDayKey','learnState','learnSchedule','learnDiagnose','learnAcc','learnWeak','learnRecurring','learnApply','learnInsightLine','learnHomeView','learnRankTopics','learnTargetDiff','learnPublicQ','learnLetterIndex','learnScoreExam','learnBrief']
+fns={'learnSubjectScope','learnStatsOf','learnAbilityOf','learnState','learnElo','learnStatsAdd','learnSchedule','learnDiagnose','learnApply','learnInsightLine','learnHomeView','learnRankTopics','learnScoreExam','learnBrief','learnPublicQ'}
+order=['LEARN_SUBJECTS','LEARN_DEFAULT_SUBJECT','LEARN_TOPICS','LEARN_TOPIC_BY_ID','LEARN_TOPIC_BY_TITLE','LEARN_LETTERS','LEARN_KINDS','LEARN_DIFFS','learnSubjectScope','learnTopicsOf','learnFa','LEARN_CONF','LEARN_BOX_MS','LEARN_KIND_FA','learnObj','learnNum','learnTehran','learnDayIso','learnDayKey','LEARN_ELO_DIFF','learnStatsOf','learnAbilityOf','learnState','learnElo','learnStatsAdd','learnSchedule','learnDiagnose','learnAcc','learnWeak','learnRecurring','learnApply','learnInsightLine','learnHomeView','learnRankTopics','learnTargetDiff','learnPublicQ','learnLetterIndex','learnScoreExam','learnBrief']
 out=["// ============================================================================",
 "// Learning core port — VERBATIM copies of the pure functions in",
 "// platform/caspier-server/worker/parts/57-learn.mjs, so the bot and the platform build the",

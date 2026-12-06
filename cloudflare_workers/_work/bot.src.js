@@ -179,6 +179,8 @@ export default {
     if (infraIsWatchdogMinute(event?.scheduledTime)) {
       ctx.waitUntil(infraRunWatchdog(env).catch((e) => console.error("watchdog error:", String(e?.message || "unknown").slice(0, 160))));
     }
+    // weekly report (exams_bot.js): Friday 10:00–21:59 Tehran only, a small batch per minute, never on the watchdog minute
+    ctx.waitUntil(exwTick(env, ctx, Date.now(), event?.scheduledTime).catch((e) => console.error("weekly report error:", String(e?.message || "unknown").slice(0, 160))));
     infraAfter(env, ctx);
     // maintenance mode: tell the admins about a change made elsewhere (admin panel, platform) or an automatic end
     ctx.waitUntil(mtAnnounce(env).catch(() => null));
@@ -2266,6 +2268,14 @@ async function handleUpdate(update, env, ctx = null) {
   }
   if (cmd(/^\/coachadmin(?:@\w+)?(?:\s|$)/i)) return coachAdminCommand(env, message.chat.id, userId, text);
   if (cmd(/^\/reports(?:@\w+)?(?:\s|$)/i)) return curbReviewShow(env, message.chat.id, null, userId);
+  if (cmd(/^\/weekly(?:@\w+)?(?:\s|$)/i)) {
+    const a = await proAccess(env, userId);
+    if (!a.ok) return sendMessage(env, message.chat.id, PRO_NO_ACCESS);
+    return exwCommand(env, message.chat.id, userId);
+  }
+  // the AI tutor (tutor_bot.js): Socratic / counselor mode, mistakes due again, this week's plan
+  const tutorCmd = (text.match(/^\/(tutor|mistakes|plan)(?:@\w+)?(?:\s|$)/i) || [])[1];
+  if (tutorCmd) return tutorBotCommand(env, ctx, message, tutorCmd.toLowerCase());
   const deep = text.match(/^\/start(?:@\w+)?\s+(practice|exam|menu|progress|coach)$/i);
   const proCmd = deep ? deep[1].toLowerCase() : (text.match(/^\/(practice|exam|progress|ask|coach)(?:@\w+)?(?:\s|$)/i) || [])[1]?.toLowerCase();
   if (proCmd) {
@@ -2282,6 +2292,13 @@ async function handleUpdate(update, env, ctx = null) {
     const q = text.replace(/^\/ask(?:@\w+)?\s*/i, "").trim();
     if (q) return proAiMessage(env, ctx, message, a.row, q);
     return sendMessage(env, message.chat.id, "🤖 سؤالت را همین‌جا بنویس (یا پیام صوتی بفرست)؛ دستیار هوشمند کاسپیر جواب می‌دهد.");
+  }
+  if (message.photo) {
+    // a photo of a question → the AI tutor (tutor_bot.js)
+    const a = await proAccess(env, userId);
+    const fid = tutorBotPickPhoto(message.photo);
+    if (a.ok && fid) return tutorBotPhoto(env, ctx, message, fid, false);
+    if (!a.ok) return sendMessage(env, message.chat.id, PRO_NO_ACCESS);
   }
   if (message.voice || message.audio) {
     const a = await proAccess(env, userId);
@@ -3145,6 +3162,7 @@ async function sendHelpGuide(env, chatId, isAdmin = false) {
       "• وضعیت پرونده: /status · نشان‌ها: /medals · دعوت دوستان: /invite\n\n" +
       "🎓 برای اعضای دارای دسترسی:\n" +
       "• تمرین هوشمند: /practice · آزمون کوتاه: /exam · پیشرفت من: /progress\n" +
+      "• معلم خصوصی و مشاور: /tutor · مرور اشتباه‌ها: /mistakes · برنامه‌ی هفته: /plan · عکس سؤالت رو بفرست تا قدم‌به‌قدم حلش کنیم\n" +
       "• هر سؤال درسی را همین‌جا بنویس یا پیام صوتی بفرست؛ دستیار هوشمند جواب می‌دهد.\n" +
       "  می‌توانی کار هم بخواهی: «یه آزمون زیست ۱۰ سؤالی بگیر»، «پیشرفتم رو نشون بده»، «اپ رو باز کن»\n" +
       "• پلتفرم یادگیری: /platform · پرمیوم با ستاره‌ی تلگرام: /premium\n\n" +

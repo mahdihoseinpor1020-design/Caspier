@@ -46,7 +46,7 @@ test('SEC3 /api/ai/chat: a normal question reaches the model with the hardened s
 test('SEC4 per-IP limit on the public API (429 with a Persian message), other IPs unaffected', async () => {
   const w = world(); w.env.IP_RATE_PER_MIN = '50'; let last;
   for (let i = 0; i < 55; i++) last = await w.app.fetch(new Request('https://app.test/api/config', { headers: { 'cf-connecting-ip': '198.51.100.20' } }), w.env);
-  assert.equal(last.status, 429); assert.match((await last.json()).message, /یه دقیقه صبر کن/);
+  assert.equal(last.status, 429); assert.match((await last.json()).message, /صبر کن/);
   const other = await w.app.fetch(new Request('https://app.test/api/config', { headers: { 'cf-connecting-ip': '198.51.100.21' } }), w.env);
   assert.equal(other.status, 200);
 });

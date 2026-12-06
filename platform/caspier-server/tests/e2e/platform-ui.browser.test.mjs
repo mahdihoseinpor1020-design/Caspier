@@ -430,3 +430,162 @@ test('E13 graphics memory: the tier saved for this device opens before the first
   assert.deepEqual(b.errors, []);
   await b.ctx.close(); await p.close();
 });
+
+/* ------------------------------------------------------------------ exams & analytics (modules/exam-hub.js) */
+test('E15 mock Konkur (short): entry on home → booklets with a Persian timer → answer / skip → result with −1/3 percentages and strategy tips; no answer key before submit', { skip, timeout: 60000 }, async () => {
+  const p = await startFakePlatform({ user: 'approved' });
+  const { ctx, page, errors } = await open(p);
+  await page.waitForSelector('section[data-view="home"] [data-exh] [data-exh-open="mock"]', { timeout: 15000 });
+  await page.locator('section[data-view="home"] [data-exh-open="mock"]').click();
+  await page.waitForSelector('#exh.open button[data-size="mini"]:not([disabled])');
+  assert.match(await page.locator('#exh').innerText(), /نمرهٔ منفی/);
+  await screenChecks(page, 'mock home'); await shot(page, '19-mock-home');
+  await page.locator('#exh button[data-size="mini"]').click();
+  await page.waitForSelector('#exh .exh-clock');
+  const started = p.calls.filter((c) => c.path === '/api/learn/mock/start');
+  assert.equal(started.length, 1);
+  assert.match(await page.locator('#exh .exh-clock').innerText(), /^[۰-۹]+:[۰-۹]{2}$/);
+  await screenChecks(page, 'mock booklet'); await shot(page, '20-mock-booklet');
+  for (let guard = 0; guard < 80; guard++) {
+    const done = page.locator('#exhDone');
+    await page.locator('#exh .exh-opt').first().click();
+    if (await done.count()) { const last = /تحویل آزمون/.test(await done.innerText()); await done.click(); if (last) break; await page.waitForSelector('#exh .exh-clock'); continue; }
+    await page.locator('#exh .exh-row .exh-btn:not(.ghost)').click();
+  }
+  await page.waitForSelector('#exh .exh-tips li', { timeout: 15000 });
+  const txt = await page.locator('#exh').innerText();
+  assert.match(txt, /درصد هر درس/); assert.match(txt, /راهبرد آزمون بعدی/); assert.match(txt, /تراز تخمینی/);
+  const sub = p.calls.find((c) => c.path === '/api/learn/mock/submit');
+  assert.ok(sub && sub.body.token && Object.keys(sub.body.times).length >= 2, 'per-question times go to the server');
+  await screenChecks(page, 'mock result'); await shot(page, '21-mock-result');
+  assert.deepEqual(errors, []);
+  await ctx.close(); await p.close();
+});
+
+/* ------------------------------------------------------------------ AI tutor */
+test('E14 tutor sheet from the home card: Socratic chat + «فقط جواب رو بگو», crisis help lines, placement, weekly plan — RTL, Persian digits', { skip, timeout: 45000 }, async () => {
+  const p = await startFakePlatform({ user: 'approved' });
+  const { ctx, page, errors } = await open(p);
+  await until(page, () => window.CaspierData && window.CaspierData.allTopics.length > 0, 10000);
+  await page.waitForSelector('#tutorCard', { timeout: 8000 });
+  await page.locator('#tutorCard').click();
+  await page.waitForSelector('#tutorModal.open');
+  await page.locator('#ttInput').fill('شتاب جسم ۲ کیلویی با نیروی ۱۰ نیوتن چنده؟');
+  await page.locator('.tt-send').click();
+  await until(page, () => /کدوم قانون/.test(document.getElementById('ttLog').innerText), 8000);
+  assert.equal(p.state.tutor.at(-1).mode, 'socratic');
+  await page.locator('.tt-chip:has-text("فقط جواب رو بگو")').click();
+  await until(page, () => /راه‌حل/.test(document.getElementById('ttLog').innerText), 8000);
+  assert.equal(p.state.tutor.at(-1).reveal, true);
+  await screenChecks(page, 'tutor chat');
+  await shot(page, '19-tutor-chat');
+  await page.locator('#ttInput').fill('دیگه نمی‌خوام زنده باشم');
+  await page.locator('.tt-send').click();
+  await page.waitForSelector('.tt-call', { timeout: 8000 });
+  assert.deepEqual(await page.locator('.tt-call').evaluateAll((a) => a.map((x) => x.getAttribute('href'))), ['tel:123', 'tel:1480']);
+  assert.match(await page.locator('#ttLog').innerText(), /۱۲۳[\s\S]*۱۴۸۰/);
+  await screenChecks(page, 'tutor crisis');
+  await page.locator('.tt-tab[data-tab="place"]').click();
+  await page.locator('.tt-sheet .btn-primary:has-text("شروع تعیین سطح")').click();
+  for (let i = 0; i < 2; i++) { await page.waitForSelector('.tt-opt'); await page.locator('.tt-opt').first().click(); await page.waitForTimeout(150); }
+  await page.waitForSelector('.tt-level');
+  assert.equal(await page.locator('.tt-level').count(), 2);
+  await screenChecks(page, 'tutor placement');
+  await page.locator('.tt-sheet .btn-primary:has-text("برنامه")').click();
+  await page.waitForSelector('.tt-dcard');
+  assert.equal(await page.locator('.tt-dcard').count(), 7);
+  await page.locator('.tt-day:has-text("جمعه")').click();
+  await page.locator('#ttMins').selectOption('90');
+  await page.locator('.tt-sheet .btn-primary:has-text("ذخیره")').click();
+  await until(page, () => document.querySelectorAll('.tt-dcard.off').length === 1, 8000);
+  assert.deepEqual(p.state.tutorPlan, { dailyMin: 90, offDays: [6] });
+  await screenChecks(page, 'tutor plan');
+  await shot(page, '20-tutor-plan');
+  await page.locator('.tt-tab[data-tab="mistakes"]').click();
+  await page.waitForSelector('.tt-body .tt-note');
+  await screenChecks(page, 'tutor mistakes');
+  /* the assistant's toolbar opens the same sheet */
+  await page.locator('#tutorModal .close-x').click();
+  await page.evaluate(() => window.goto('coach'));
+  await page.locator('#tutorTool').click();
+  await page.waitForSelector('#tutorModal.open');
+  assert.deepEqual(errors, []);
+  await ctx.close(); await p.close();
+});
+
+test('E16 analytics dashboard: charts (SVG), weekly comparison, careless vs gap, strategy, weekly-report toggle; Persian digits, RTL', { skip, timeout: 40000 }, async () => {
+  const p = await startFakePlatform({ user: 'approved' });
+  const now = Date.now();
+  p.state.bank.forEach((q, i) => W.learnApply(p.state.S, q, { correct: i % 3 !== 0, conf: 'think', picked: i % 3 !== 0 ? q.correct_index : (q.correct_index + 1) % 4, mode: 'practice', elapsedMs: 25000, now: now - (i % 9) * 864e5 }));
+  const { ctx, page, errors } = await open(p);
+  await page.evaluate(() => window.goto('progress'));
+  await page.waitForSelector('section[data-view="progress"] [data-exh-open="dash"]', { timeout: 15000 });
+  await page.locator('section[data-view="progress"] [data-exh-open="dash"]').click();
+  await page.waitForSelector('#exh .exh-chart .exh-line');
+  const txt = await page.locator('#exh').innerText();
+  assert.match(txt, /این هفته در برابر هفتهٔ قبل/); assert.match(txt, /بی‌دقتی یا شکاف دانشی/); assert.match(txt, /تسلط هر درس/);
+  await screenChecks(page, 'dashboard'); await shot(page, '22-dashboard');
+  await page.locator('#exh button[aria-pressed]').click();
+  await until(page, () => /خاموش/.test(document.querySelector('#exh button[aria-pressed]').textContent));
+  assert.equal(p.state.weeklyOn, false);
+  assert.deepEqual(errors, []);
+  await ctx.close(); await p.close();
+});
+
+test('E17 school final (short, ریاضی ۳ نوبت اول): questions without rubric → typed answers → estimated grade with feedback per question', { skip, timeout: 40000 }, async () => {
+  const p = await startFakePlatform({ user: 'approved' });
+  const { ctx, page, errors } = await open(p);
+  await page.waitForSelector('section[data-view="home"] [data-exh-open="final"]', { timeout: 15000 });
+  await page.locator('section[data-view="home"] [data-exh-open="final"]').click();
+  await page.waitForSelector('#exh button[data-book="112211"]');
+  await page.locator('#exh button[data-book="112211"]', { hasText: 'کوتاه' }).first().click();
+  await page.waitForSelector('#exh .exh-ta');
+  const start = p.calls.find((c) => c.path === '/api/learn/final/start');
+  assert.equal(start.body.book, '112211');
+  await page.locator('#exh .exh-ta').first().fill('مشتق تابع در این نقطه برابر صفر است چون شیب مماس افقی است.');
+  await screenChecks(page, 'final paper'); await shot(page, '23-final-paper');
+  await page.locator('#exhFinalSend').click();
+  await page.waitForSelector('#exh .exh-tiles');
+  const txt = await page.locator('#exh').innerText();
+  assert.match(txt, /نمرهٔ تخمینی از ۲۰/); assert.match(txt, /نیمی از نکته‌ها رو گفتی/);
+  await screenChecks(page, 'final result'); await shot(page, '24-final-result');
+  assert.deepEqual(errors, []);
+  await ctx.close(); await p.close();
+});
+
+test('E15 tutor: photo of a question (downsized on the device) + reveal, lesson summary and flashcards, voice class with the fake mic', { skip, timeout: 60000 }, async () => {
+  const p = await startFakePlatform({ user: 'approved' });
+  const { ctx, page, errors } = await open(p, { tg: true });
+  await until(page, () => window.CaspierData && window.CaspierData.allTopics.length > 0, 10000);
+  await page.evaluate(() => window.CaspierTutor.open('tutor'));
+  await page.waitForSelector('#tutorModal.open');
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFklEQVR4nGP8z8DAwMDAxMDAwMDAAAANHQEDasKb6QAAAABJRU5ErkJggg==', 'base64');
+  await page.locator('#ttPhoto').setInputFiles({ name: 'q.png', mimeType: 'image/png', buffer: png });
+  await until(page, () => /قدم اول/.test(document.getElementById('ttLog').innerText), 10000);
+  await page.locator('.tt-chip:has-text("جواب عکس رو بگو")').click();
+  await until(page, () => /راه‌حل کامل عکس/.test(document.getElementById('ttLog').innerText), 8000);
+  assert.deepEqual(p.state.tutor.filter((t) => t.photo).map((t) => t.reveal), [false, true]);
+  await screenChecks(page, 'tutor photo');
+  await page.locator('.tt-tab[data-tab="notes"]').click();
+  await page.locator('.tt-sheet .btn-primary:has-text("خلاصه")').click();
+  await page.waitForSelector('.tt-notes li');
+  assert.equal(await page.locator('.tt-notes li').count(), 3);
+  assert.match(await page.locator('.tt-notes').innerText(), /صفحهٔ ۱۷ تا ۳۰/);
+  await page.locator('.tt-sheet button:has-text("فلش‌کارت")').click();
+  await page.waitForSelector('.tt-flash');
+  await page.locator('.tt-flash').first().click();
+  assert.equal(await page.locator('.tt-flash.on .tt-fa').isVisible(), true);
+  await screenChecks(page, 'tutor notes');
+  await shot(page, '21-tutor-notes');
+  await page.locator('.tt-tab[data-tab="voice"]').click();
+  await page.locator('.tt-sheet .btn-primary:has-text("شروع کلاس")').click();
+  await page.waitForSelector('.tt-lesson');
+  await page.locator('.tt-sheet .btn-primary:has-text("جواب بده")').click();
+  await page.waitForSelector('.tt-sheet .btn-primary:has-text("ارسال جواب")');
+  await page.waitForTimeout(1500);
+  await page.locator('.tt-sheet .btn-primary:has-text("ارسال جواب")').click();
+  await until(page, () => /درسته/.test(document.querySelector('.tt-voice').innerText), 10000);
+  await screenChecks(page, 'tutor voice class');
+  assert.deepEqual(errors, []);
+  await ctx.close(); await p.close();
+});
