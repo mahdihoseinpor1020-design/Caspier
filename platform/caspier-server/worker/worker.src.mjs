@@ -18,8 +18,12 @@
                                                    the real learning core (parts/57-learn.mjs): session + live access on every call
      GET|POST /api/learn/ui                        the graphics memory (parts/63-ui.mjs): «خودکار/سبک» + each device's settled tier
      POST /api/learn/topup                         scheduled bank top-up (HMAC of APP_SECRET, no session)
+     GET  /api/learn/analytics|strategy|adaptive/plan|mock/plan|final/books|weekly   POST /api/learn/mock/start|mock/submit|final/start|final/submit|weekly
+                                                   exams & analytics (parts/64-exams.mjs): mock Konkur, school finals, adaptive practice, dashboard
      GET  /api/learn/curriculum|search|blueprint   POST /api/learn/report   GET|POST /api/learn/admin/reports|report-resolve
                                                    the textbook map, grounded search, error reports + admin queue (parts/57-curriculum.mjs)
+     GET  /api/profile   POST /api/profile/onboarding|update|memory|memory/update|memory/delete|memory/clear|erase   GET /api/profile/admin/nightly
+                                                   «پروندهٔ من»: grade/stream onboarding, the student's file and memory (parts/58-profile.mjs)
      GET  /api/maintenance    POST /api/ops/maintenance   maintenance mode status / signed toggle (parts/58-maintenance.mjs)
 
    Secrets (Pages -> Settings -> Variables and Secrets), NAMES only here:
@@ -242,7 +246,9 @@ const timeout = (ms) => { const c = new AbortController(); const t = setTimeout(
 //#include parts/56-egress.mjs
 //#include parts/57-learn.mjs
 //#include parts/57-curriculum.mjs
+//#include parts/58-learner-model.mjs
 //#include parts/58-maintenance.mjs
+//#include parts/58-profile.mjs
 //#include parts/59-infra.mjs
 //#include parts/60-setup.mjs
 //#include parts/61-guard.mjs
@@ -252,6 +258,8 @@ const timeout = (ms) => { const c = new AbortController(); const t = setTimeout(
 //#include parts/63-ui.mjs
 //#include parts/64-chats.mjs
 //#include parts/63-sched.mjs
+//#include parts/64-exams-data.mjs
+//#include parts/64-exams.mjs
 
 /* =================================================================== the app */
 function createApp(deps = {}) {
@@ -301,6 +309,29 @@ function createApp(deps = {}) {
     return { mode, ai: v.ai_enabled !== false, aiUserDaily: Number.isInteger(v.ai_user_daily) ? v.ai_user_daily : null };
   }
   async function setSetting(env, db, key, value, by) { await db.rpc('setting_set', { key, value, by }); settingsCache = { t: 0, v: null }; }
+  /* admin panel knobs (RUN_THIS_ADMIN_IN_SUPABASE.sql → admin_overrides_get): global daily caps + per-user limits, ~30 s per isolate.
+     Before that SQL (or on a database hiccup) nothing changes: the Worker variables stay in charge. */
+  let adminOvCache = { t: 0, v: null };
+  async function adminOv(env, db) {
+    const now = Date.now();
+    if (!adminOvCache.v || now - adminOvCache.t >= 30000) {
+      let v = adminOvCache.v || { flags: {}, ulim: {} };
+      try { const r = await db.rpc('admin_overrides_get', {}); if (r && typeof r === 'object') v = { flags: r.flags && typeof r.flags === 'object' ? r.flags : {}, ulim: r.ulim && typeof r.ulim === 'object' ? r.ulim : {} }; } catch (e) { /* keep the last answer */ }
+      adminOvCache = { t: now, v };
+    }
+    return adminOvCache.v;
+  }
+  const ADMIN_OV_KEYS = ['AI_USER_DAILY', 'AI_PREMIUM_DAILY', 'AI_VOICE_DAILY', 'AI_VOICE_PREMIUM_DAILY', 'AI_TTS_DAILY', 'AI_TTS_PREMIUM_DAILY', 'AI_GLOBAL_DAILY', 'INFRA_AI_DAILY'];
+  function ovEnv(env, ov) {
+    const f = (ov && ov.flags) || {}; let out = null;
+    for (const k of ADMIN_OV_KEYS) if (f[k] !== undefined && f[k] !== null && f[k] !== '') { if (!out) out = Object.assign(Object.create(env), {}); out[k] = String(f[k]); }
+    return out || env;
+  }
+  function ovUserLimit(ov, tgId, kind) {
+    const r = tgId && ov && ov.ulim ? ov.ulim[String(tgId)] : null;
+    const v = r && typeof r === 'object' ? r[kind] : undefined;
+    return Number.isInteger(v) && v >= 0 && v <= 5000 ? v : null;
+  }
 
   /* database calls: a time limit, ONE retry for reads that hit a passing network/overload error, and a circuit breaker so a struggling
      database is not hammered (callers get a quick friendly "busy, retrying" instead of waiting 8 s each) */
@@ -486,11 +517,13 @@ function createApp(deps = {}) {
   }
 
   /* ----- AI: one core for the web proxy and the Telegram consultant ----- */
-  async function aiCore(env, db, o) {
+  async function aiCore(env0, db, o) {
+    const ov = await adminOv(env0, db), env = ovEnv(env0, ov);
     const c = cfg(env), st = await settings(env, db), pick = pickAi(env, aiProviders), prov = pick && pick.p;
     if (!st.ai || !pick || pick.missing.length || !prov) throw new HttpError(503, 'ai_disabled', { message: AI_MSG.ai_disabled });
     const anonMax = o.noGuests ? 0 : c.aiAnon === null ? (st.mode === 'open' ? 15 : 0) : c.aiAnon;     /* guests get free answers only while the door is open (or when AI_ANON_DAILY says so); never in the bridged platform */
-    const userMax = aiLimitsFor(env, st, !!o.premium).ai;
+    const userOv = ovUserLimit(ov, o.tgId, 'chat');
+    const userMax = userOv !== null ? userOv : aiLimitsFor(env, st, !!o.premium).ai;
     if (!o.userId && anonMax <= 0) throw new HttpError(401, 'login_required');
 
     /* shared answer cache (parts/59-infra.mjs, same key as the bot): a GENERAL single-turn study question — nothing personal in it —
@@ -500,7 +533,8 @@ function createApp(deps = {}) {
     const ckey = cacheable ? await aiqKeyP(aiqN, { subject: o.subject, grade: o.grade }) : '';
     if (cacheable) {
       const hit = await db.rpc('ai_cache_get', { key: ckey, ttl_seconds: 7 * 86400 }).catch(() => null);
-      if (hit && hit.answer) return { ok: true, text: brandSafe(hit.answer), provider: pick.name, cached: true };
+      if (hit && hit.answer) { infraCountP('app.aiqhit'); return { ok: true, text: brandSafe(hit.answer), provider: pick.name, cached: true }; }
+      infraCountP('app.aiqmiss');
     }
     /* quota guard: close to the free daily limits the assistant pauses with a friendly note (nothing else is affected) */
     const guard = dbConfigured(env) ? infraQuotaP(await infraUsageP(infraIoP(env, fetchImpl)).catch(() => null), infraLimitsP(env), infraMeterP.pending) : null;
@@ -566,13 +600,14 @@ function createApp(deps = {}) {
     if (!msgs.length || msgs[msgs.length - 1].role !== 'user') throw new HttpError(400, 'bad_messages');
     const brief = typeof body.brief === 'string' ? deid(cleanText(body.brief, 900)) : '';
 
-    const out = await aiCore(env, db, { system: PERSONA.LLM_SYS, msgs, brief, userId: sess ? sess.user_id : null, ih, cacheable: true, premium: !!(sess && sess.premium_active), noGuests: bridged(env) });
+    const out = await aiCore(env, db, { system: PERSONA.LLM_SYS, msgs, brief, userId: sess ? sess.user_id : null, tgId: sess ? sess.tg_id : null, ih, cacheable: true, premium: !!(sess && sess.premium_active), noGuests: bridged(env) });
     return { ok: true, text: cleanText(out.text, 1800), provider: out.provider, cached: out.cached };
   }
 
   const bot = createBot({ fetchImpl, log, sleep, settings, setSetting, aiRun: aiCore });
+  const prof = createProfile({ log, limit });
   const curriculum = createCurriculum({ log });
-  const learn = createLearn({ fetchImpl, log, limit, aiCore, aiFail, aiSched, cur: curriculum });
+  const learn = createLearn({ fetchImpl, log, limit, aiCore, aiFail, aiSched, cur: curriculum, secretOf: secret, prof });
   const tutor = createTutor({ log, limit, aiCore, aiFail, cur: curriculum, learn, secret, fetchImpl, settings,
     quotaGuard: async (env) => (dbConfigured(env) ? infraQuotaP(await infraUsageP(infraIoP(env, fetchImpl)).catch(() => null), infraLimitsP(env), infraMeterP.pending) : null) });   /* parts/63-tutor.mjs: Socratic tutor, counselor, placement, weekly plan, mistakes */
 
@@ -1033,6 +1068,14 @@ function createApp(deps = {}) {
       if (out === undefined) throw new HttpError(404, 'not_found');
       return json(200, out);
     }
+    /* ---- «پروندهٔ من» (parts/58-profile.mjs): onboarding, the student's file and memory. Same gate as the learning core. ---- */
+    if (path === '/api/profile' || path.startsWith('/api/profile/')) {
+      const mutating = method !== 'GET' && method !== 'HEAD';
+      const s = await requireAuth(request, env, db, url, mutating); await requireApproved(env, db, s);
+      const out = await prof.route({ method, path, request, env, db, s, readJson });
+      if (out === undefined) throw new HttpError(404, 'not_found');
+      return json(200, out);
+    }
     /* ---- the AI tutor & counselor (parts/63-tutor.mjs): same rules as the learning core — session + live access, CSRF on writes ---- */
     if (path.startsWith('/api/tutor/')) {
       const mutating = method !== 'GET' && method !== 'HEAD';
@@ -1097,9 +1140,10 @@ function createApp(deps = {}) {
       const mime = String(body.mime || ''), b64 = typeof body.audio === 'string' ? body.audio : '';
       const maxB64 = /^audio\/(x-)?wav$/i.test(mime) ? VOICE_MAX_B64_WAV : VOICE_MAX_B64, live = body.live === true, history = live ? voiceHistory(body.history) : [];
       if (!VOICE_MIME.test(mime) || b64.length < 200 || b64.length > maxB64 || !/^[A-Za-z0-9+/]+={0,2}$/.test(b64)) throw new HttpError(400, 'bad_audio', { message: AI_MSG.bad_audio });
-      const c = cfg(env), st = await settings(env, db), pick = pickAi(env, aiProviders);
+      const ov = await adminOv(env, db), c = cfg(ovEnv(env, ov)), st = await settings(env, db), pick = pickAi(env, aiProviders);
       if (!st.ai || !pick || pick.name !== 'gemini' || pick.missing.length) throw new HttpError(503, 'ai_disabled', { message: AI_MSG.ai_disabled });
-      try { await limit(db, 'ai:v:' + s.user_id, 86400, s.premium_active ? c.voicePremium : c.voiceUser); }
+      const vOv = ovUserLimit(ov, s.tg_id, 'voice');
+      try { await limit(db, 'ai:v:' + s.user_id, 86400, vOv !== null ? vOv : s.premium_active ? c.voicePremium : c.voiceUser); }
       catch (e) { if (e instanceof HttpError && e.status === 429) throw new HttpError(429, 'rate_limited', { ...e.extra, message: AI_MSG.rate_limited }); throw e; }
       await limit(db, 'ai:all', 86400, c.aiGlobal);
       const rel = await aiSched.acquire(s.user_id);
@@ -1114,7 +1158,8 @@ function createApp(deps = {}) {
       const body = await readJson(request, 4096);
       if (!ttsModel(env) || !geminiKey(env) || !(await settings(env, db)).ai) throw new HttpError(503, 'tts_off', { message: AI_MSG.tts_off });
       const text = cleanText(body.text, 900); if (!text) throw new HttpError(400, 'bad_request');
-      await limit(db, 'ai:tts:' + s.user_id, 86400, s.premium_active ? cfg(env).ttsPremium : cfg(env).ttsDaily); await limit(db, 'ai:all', 86400, cfg(env).aiGlobal);
+      const tov = await adminOv(env, db), tc = cfg(ovEnv(env, tov)), tUser = ovUserLimit(tov, s.tg_id, 'tts');
+      await limit(db, 'ai:tts:' + s.user_id, 86400, tUser !== null ? tUser : s.premium_active ? tc.ttsPremium : tc.ttsDaily); await limit(db, 'ai:all', 86400, tc.aiGlobal);
       const rel = await aiSched.acquire(s.user_id);
       const t = timeout(25000); let out;
       try { out = await geminiTts({ env, fetchImpl, text, signal: t.signal }); } catch (e) { out = { ok: false, error: 'network' }; } finally { t.done(); rel(); }
@@ -1181,8 +1226,10 @@ export default { fetch: (request, env, ctx) => app.fetch(request, env, ctx) };
 export { tehranDayWindow, TEHRAN_DAY_WIN, LEARN_TOPICS, LEARN_SUBJECTS, LEARN_LETTERS, learnNorm, learnStemHash, learnValidate, learnState, learnApply, learnScoreExam, learnSchedule, learnDiagnose, learnHomeView, learnMistakesView, learnBrief, learnSubjectScope, learnPublicQ, learnGenerateBatch, LEARN_GEN_SCHEMA, CASPIER_MEDALS, medalView, trialDaysFor, premiumPayload, parsePremiumPayload, invoiceSlug, pcmToWavB64, bridged, legacyStandalone, STARS, geminiVoice, geminiTts, voiceHistory, ttsModel, VOICE_LIVE_STYLE, VOICE_MAX_B64, VOICE_MAX_B64_WAV, bcParseMessage, bcParseFilterText, bcCleanFilter, bcDescribe, bcRender, bcClassify, bcView, createBroadcaster, createBroadcastConsole, BC_CFG, brainRoute, brainNorm, createApp, normalizePhone, cfg, VERSION, deid, cleanText, deviceLabel, toJalali, fromJalali, jalaliLabel, parseDateFa, daysUntil, tehranToday, validIso,
   brandSafe, AI_IDENTITY, DEFAULT_TEXT_MODEL, textModel, aiqNormP, aiqEligibleP, aiqKeyP, aiqScopeP, infraScrubP, infraClientErrorP, infraQuotaP, infraLimitsP, infraFlushP, infraCountP, INFRA_FA, geminiFetch, geminiProbe, egressMode, egressErrorInfo, egressIsRegion, egressSign, geminiError,
   verifyInitData, sanitizePanel, mergePanel, panelBrief, planText, progressText, splitText, tgWebhookSecret, contactToPhone };
+export { EX_KONKUR, EX_FINALS, exMockPlan, exSign, exVerify, exMockScore, exTaraz, exRankBand, exStrategy, exStrategyFromState, exCauses, exBestHour, exWeekCompare, exAnalytics, exAbilityLabel, exTarget, exDueConcept, exReviewPlan, exFinalPlan, exFinalValidate, exFinalScore, exSeal, exOpen, learnElo, learnStatsAdd, learnStatsOf, LEARN_ELO_DIFF };
 export { createAiSched, guardRequestLimited };
 export { curNorm, curCite, curTargetCite, curGroundingText, curGenerateBatch, curContext, createCurriculum, CUR_SUBJECT_FA, CUR_REPORT_REASONS, CUR_VERIFY_SCHEMA };
+export { LM_GRADES, LM_STREAMS, LM_TARGETS, LM_CUR_SUBJECTS, lmProfile, lmProfilePatch, lmApplyPatch, lmOnboarded, lmNeedsOnboarding, lmDefaultExamDate, lmGrades, lmScopeTopics, lmScopeSubjects, lmScopeBooks, lmLabel, lmSubjectLabel, lmMemText, lmMemItem, lmMemAdd, lmChatFacts, lmRows, lmAbility, lmForgetting, lmRetune, lmHabits, lmRankTopics, lmWeekPlan, lmNightly, lmAiEligible, lmValidConsolidation, lmConsolidatePrompt, lmConsolidateLine, lmParseConsolidation, lmPromptSummary, lmFileView, lmNightWindow, lmJalaliToGregorian, createProfile };
 export { tcNorm, tcCrisis, tcJustTell, tcDistress, tcPlaceNext, tcPlaceResult, tcPlaceTotal, tcWeekPlan, tcWeekAdjust, tcWeekStart, tcReviewQueue, tcInterleave, tcCoachPlan, tcPlanLines, tcLessonClean, tcLessonPrompt, TC_CRISIS_REPLY, TC_SOCRATIC_SYS, TC_REVEAL_SYS, TC_COUNSEL_SYS, tutorProfile, createTutor };
 export { uiView, uiMerge, UI_MAX_DEV, UI_TOURS };
 export { chatsRoute, chatClean, chatView, CHAT_LIM, DbError, HttpError };

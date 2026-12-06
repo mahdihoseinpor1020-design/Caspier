@@ -231,7 +231,7 @@ async function proHomeMarkup(env, uid, row, access) {
   if (access?.mainAppUnlocked) {
     rows.push([{ t: "🎯 تمرین هوشمند", a: "pr" }, { t: "📝 آزمون کوتاه", a: "ex" }]);
     rows.push([{ t: "📈 پیشرفت من", a: "pg" }, { t: "🤖 دستیار هوشمند", a: "ai" }]);
-    if (coachAllowed(env, uid)) rows.push([{ t: "🧭 مربی من", a: "cs" }]);
+    rows.push(coachAllowed(env, uid) ? [{ t: "🧭 مربی من", a: "cs" }, { t: "🗂 پایه و رشته", a: "ob" }] : [{ t: "🗂 پایه و رشته", a: "ob" }]);
     if (plat) rows.push([{ t: "🎓 ورود به پلتفرم یادگیری", web: `${plat}/` }]);
     rows.push([{ t: "⭐ پرمیوم", a: "pm" }, { t: "📊 پرونده من", a: "st" }]);
   } else if (base && base.startsWith("https://")) {
@@ -271,6 +271,10 @@ async function proHome(env, chatId, messageId, uid, name, ctx, lead = "") {
   }
   await syncMenuButton(env, chatId, access, ctx);
   const head = lead || `✨ ${greeting()}، ${name || nameOf({ first_name: row.first_name })}\n\n`;
+  if (access.mainAppUnlocked && !messageId && !lead && (await personalShouldAsk(env, uid))) {
+    // «پروندهٔ من»: the first open after admission asks the grade and stream (two taps, skippable) — personal.js
+    return personalOnboardStart(env, chatId, null, uid, `✨ ${greeting()}، ${name || nameOf({ first_name: row.first_name })}\n\n`);
+  }
   if (access.mainAppUnlocked && !messageId) {
     // the coach's single invitation, right after the home menu the student asked for
     const inv = (async () => {
@@ -293,11 +297,10 @@ async function proPracticeMenu(env, chatId, messageId, uid) {
     env,
     chatId,
     messageId,
-    "🎯 تمرین هوشمند\n\nکدام درس؟ «انتخاب خودکار» سراغ ضعیف‌ترین مبحث تو می‌رود.",
+    "🎯 تمرین هوشمند\n\nکدام درس؟ «انتخاب خودکار» سراغ ضعیف‌ترین مبحث تو می‌رود." + (await personalMenuNote(env, uid)),
     await kb(env, uid, [
       [{ t: "✨ انتخاب خودکار", a: "ps", g: "auto" }],
-      [{ t: "🧬 زیست", a: "ps", g: "biology" }, { t: "⚗️ شیمی", a: "ps", g: "chemistry" }],
-      [{ t: "🧲 فیزیک", a: "ps", g: "physics" }, { t: "📐 ریاضی", a: "ps", g: "math" }],
+      ...(await personalSubjectRows(env, uid, "ps")),
       [{ t: "🏠 منوی اصلی", a: "h" }],
     ])
   );
@@ -313,7 +316,7 @@ async function proPracticeStart(env, chatId, messageId, uid, subject = "auto", t
     const counts = (await lrpc(env, "learn_bank_counts", {})) || {};
     let order = tp && (counts[tp.id] | 0) > 0 ? learnRankTopics(S, [tp]) : [];
     // an optional topic (coach plan, review card); without questions for it, its subject's weakest topic
-    if (!order.length) order = learnRankTopics(S, learnTopicsOf(subj === "auto" ? learnSubjectScope(S.subject) : [subj])).filter((x) => (counts[x.t.id] | 0) > 0);
+    if (!order.length) order = learnRankTopics(S, personalTopics(S, subj === "auto" ? null : [subj])).filter((x) => (counts[x.t.id] | 0) > 0);
     if (!order.length) {
       return showView(env, chatId, messageId, PRO_MSG.bank_empty, await kb(env, uid, [[{ t: "🎯 درس دیگر", a: "pr" }, { t: "🏠 منو", a: "h" }]]));
     }
@@ -459,8 +462,7 @@ async function proExamMenu(env, chatId, messageId, uid) {
   const rows = [];
   if (active && active.id) rows.push([{ t: `▶️ ادامه آزمون نیمه‌تمام (سؤال ${fa((active.i | 0) + 1)})`, a: "er" }]);
   rows.push(
-    [{ t: "🧬 زیست", a: "eS", g: "biology" }, { t: "⚗️ شیمی", a: "eS", g: "chemistry" }],
-    [{ t: "🧲 فیزیک", a: "eS", g: "physics" }, { t: "📐 ریاضی", a: "eS", g: "math" }],
+    ...(await personalSubjectRows(env, uid, "eS")),
     [{ t: "🌐 ترکیبی (هدف من)", a: "eS", g: "all" }],
     [{ t: "🏠 منوی اصلی", a: "h" }]
   );
@@ -489,7 +491,7 @@ async function proExamStart(env, chatId, messageId, uid, subj, count, topicId = 
   const n = Math.max(3, Math.min(20, Number(count) || 10));
   try {
     const { S } = await learnLoad(env, pu.user_id);
-    const topics = learnTopicsOf(s === "all" ? learnSubjectScope(S.subject) : [s]);
+    const topics = personalTopics(S, s === "all" ? null : [s]);
     let cands = null;
     if (tp) {
       // an optional single topic; too few questions there → the whole subject
@@ -709,6 +711,7 @@ async function proProgress(env, chatId, messageId, uid) {
       (w.length ? `\n🔻 ضعیف‌ترین مباحث:\n${w.slice(0, 3).map(([t, m]) => `• ${t} — ${fa(m)}٪`).join("\n")}\n` : "") +
       (strong.length > 1 ? `\n🔺 قوی‌ترین:\n${strong.map(([t, m]) => `• ${t} — ${fa(m)}٪`).join("\n")}\n` : "") +
       (v.recurringMistakes ? `\n⚠️ ${fa(v.recurringMistakes)} الگوی اشتباه تکراری\n` : "") +
+      `\n${exwProgressLines(S, Date.now())}\n` +
       `\n💡 ${v.insight}`;
   const plat = await platformUrl(env).catch(() => "");
   return showView(
@@ -921,11 +924,12 @@ const proInt = (v, d, lo, hi) => {
 };
 function aiLimits(env) {
   return {
-    user: proInt(env.AI_USER_DAILY, 20, 0, 5000),
-    premium: proInt(env.AI_PREMIUM_DAILY, 80, 0, 5000),
-    voiceUser: proInt(env.AI_VOICE_DAILY, 15, 0, 500),
-    voicePremium: proInt(env.AI_VOICE_PREMIUM_DAILY, 60, 0, 500),
-    global: proInt(env.AI_GLOBAL_DAILY, 1200, 1, 1000000),
+    // ovGet: the value the owner set in the admin panel (casper_kv admin_overrides), else the Worker variable
+    user: proInt(ovGet(env, "AI_USER_DAILY"), 20, 0, 5000),
+    premium: proInt(ovGet(env, "AI_PREMIUM_DAILY"), 80, 0, 5000),
+    voiceUser: proInt(ovGet(env, "AI_VOICE_DAILY"), 15, 0, 500),
+    voicePremium: proInt(ovGet(env, "AI_VOICE_PREMIUM_DAILY"), 60, 0, 500),
+    global: proInt(ovGet(env, "AI_GLOBAL_DAILY"), 1200, 1, 1000000),
   };
 }
 let platformSettingsCache = { at: 0, v: null };
@@ -974,12 +978,15 @@ function tehranDayIso(nowMs = Date.now()) {
 }
 // kind: "chat" | "voice". Returns null when allowed, or an error code.
 async function aiQuota(env, uid, platformUid, kind) {
+  await aovRefresh(env);
   const L = aiLimits(env);
   const st = await platformSettings(env);
   if (st.ai_enabled === false) return "disabled";
   const prem = await premiumActive(env, uid);
-  const userMax =
+  let userMax =
     kind === "voice" ? (prem ? L.voicePremium : L.voiceUser) : prem ? L.premium : Number.isInteger(st.ai_user_daily) ? st.ai_user_daily : L.user;
+  const perUser = aovUserLimit(uid, kind === "voice" ? "voice" : "chat"); // the admin's per-user limit wins over the plan
+  if (perUser !== null) userMax = perUser;
   if (userMax <= 0) return "rate_limited";
   // Tehran calendar day in the key, one huge bucket (rate_hit buckets are epoch-aligned): resets at Iran midnight — the very same
   // keys the platform builds (tehranDayWindow), so the bot and the platform spend one allowance.
@@ -1131,6 +1138,8 @@ async function proAiMessage(env, ctx, message, row, text) {
         lrpc(env, "learn_recent_attempts", { user_id: platformUid, limit: 20 }).catch(() => []),
       ]);
       brief = learnBrief(S, recent);
+      const mine = await personalSummary(env, platformUid, S); // «پروندهٔ من»: grade/stream, preferences, what was learned (≤ ~480 chars)
+      if (mine) brief += `\n${mine}`;
     } catch {}
   }
   const store = ustore(env, uid);
@@ -1258,12 +1267,24 @@ async function handleProCallback(cb, env, ctx) {
     return sendChannelGate(env, chatId, nameOf(cb.from), "", member, uid);
   }
 
+  if (PERSONAL_ACTIONS.has(p.action)) {
+    const a = await proAccess(env, uid);
+    if (!a.ok) return answerCallback(env, cb.id, PRO_NO_ACCESS.slice(0, 190), true);
+    return personalCallback(env, ctx, cb, p, chatId, mid, uid);
+  }
+
   if (COACH_ACTIONS.has(p.action)) {
     const a = await proAccess(env, uid);
     if (!a.ok) return answerCallback(env, cb.id, PRO_NO_ACCESS.slice(0, 190), true);
     return coachCallback(env, ctx, cb, p, chatId, mid, uid);
   }
 
+  if (EXW_ACTIONS.has(p.action)) {
+    // weekly report on / off (exams_bot.js)
+    const a = await proAccess(env, uid);
+    if (!a.ok) return answerCallback(env, cb.id, PRO_NO_ACCESS.slice(0, 190), true);
+    return exwCallback(env, cb, p, chatId, mid, uid);
+  }
   if (TUTOR_BOT_ACTIONS.has(p.action)) {
     // the AI tutor (tutor_bot.js): students with access only
     const a = await proAccess(env, uid);

@@ -37,7 +37,7 @@ const infraInt = (v, d, lo, hi) => {
 function infraLimits(env) {
   return {
     requests: infraInt(env.INFRA_REQUESTS_DAILY, 100_000, 100, 100_000_000), // Workers free: 100k requests / day (account)
-    ai: infraInt(env.INFRA_AI_DAILY, 1500, 10, 10_000_000), // upstream AI calls / day (all models, all workers)
+    ai: infraInt(typeof ovGet === "function" ? ovGet(env, "INFRA_AI_DAILY") : env.INFRA_AI_DAILY, 1500, 10, 10_000_000), // upstream AI calls / day (all models, all workers)
     dbBytes: infraInt(env.INFRA_DB_BYTES, INFRA_DB_LIMIT_BYTES, 1_000_000, 1e12),
     warn: infraInt(env.INFRA_WARN_PCT, 80, 10, 99) / 100, // admins are told
     degrade: infraInt(env.INFRA_DEGRADE_PCT, 95, 20, 100) / 100, // non-essential work pauses
@@ -220,14 +220,19 @@ const AIQ_TTL_S = 7 * 86400;
 const aiqLocal = new Map(); // tiny per-isolate front (key → {answer, at})
 async function aiqGet(io, key, now = Date.now()) {
   const l = aiqLocal.get(key);
-  if (l && now - l.at < 10 * 60_000) return l.answer;
+  if (l && now - l.at < 10 * 60_000) {
+    infraCount("bot.aiqhit");
+    return l.answer;
+  }
   try {
     const hit = await io.rpc("ai_cache_get", { key, ttl_seconds: AIQ_TTL_S });
     if (hit && typeof hit.answer === "string" && hit.answer.trim()) {
       aiqLocal.set(key, { answer: hit.answer, at: now });
+      infraCount("bot.aiqhit");
       return hit.answer;
     }
   } catch {}
+  infraCount("bot.aiqmiss"); // hit rate for the admin dashboard
   return null;
 }
 async function aiqPut(io, key, answer, guard) {

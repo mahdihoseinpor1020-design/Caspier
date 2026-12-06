@@ -163,6 +163,10 @@
   ],
   "app/modules/voice-live.js": [
    "CaspierVoiceLive"
+  ],
+  "app/modules/student-profile.js": [
+   "CaspierProfile",
+   "openStudentOnboarding"
   ]
  }
 }

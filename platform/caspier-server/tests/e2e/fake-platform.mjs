@@ -59,6 +59,8 @@ export async function startFakePlatform(opts = {}) {
     voiceTurns: [], coach: [], invoices: 0, tutor: [], tutorPlan: { dailyMin: 60, offDays: [] }, place: 0,
     examDurationSec: opts.examDurationSec || null,
     failExamSubmit: 0,
+    profile: W.lmProfile(opts.profile === undefined ? { grade: 12, stream: 'tajrobi', target: 'konkur', onboardedAt: new Date().toISOString() } : opts.profile), memory: [], profileCalls: [],
+    mocks: [], mockTokens: new Map(), finals: new Map(), weeklyOn: true,
     uiCalls: [],
   };
   /* a returning student has seen the first-run guide (v17); opts.tour = true starts as a brand-new account */
@@ -159,6 +161,66 @@ export async function startFakePlatform(opts = {}) {
           overtime: false, strong: sc.strong, weak: sc.weak, kinds: sc.kinds, byTopic: sc.byTopic, items: sc.items };
         return J(200, { ok: true, ...ex.result, state: S });
       }
+      /* ---- exams & analytics (parts/64-exams.mjs): the Worker's own pure functions, the database is this object ---- */
+      case '/api/learn/analytics': return J(200, { ...W.exAnalytics(S, { days: 28 }), mocks: state.mocks.slice(), finals: [], exams: [], history: false, premium: false });
+      case '/api/learn/strategy': return J(200, { ok: true, tips: W.exStrategyFromState(S), lastMock: null });
+      case '/api/learn/weekly':
+        if (method === 'POST') state.weeklyOn = !!body.on;
+        return J(200, { ok: true, available: true, on: state.weeklyOn });
+      case '/api/learn/mock/plan': {
+        const counts = {}; for (const q of state.bank) counts[q.subject] = (counts[q.subject] || 0) + 1;
+        return J(200, { ok: true, structure: W.EX_KONKUR, full: W.exMockPlan(counts, 'full'), mini: W.exMockPlan(counts, 'mini'), bank: counts,
+          limits: { premium: false, full: { per: 'week', n: 1 }, mini: { per: 'day', n: 2 } }, pool: { tarazAt: 10, rankAt: 50 } });
+      }
+      case '/api/learn/mock/start': {
+        const counts = {}; for (const q of state.bank) counts[q.subject] = (counts[q.subject] || 0) + 1;
+        const plan = W.exMockPlan(counts, body.size === 'full' ? 'full' : 'mini');
+        const token = 'mock-' + crypto.randomUUID(), booklets = plan.booklets.map((b) => ({ key: b.key, title: b.title, minutes: b.minutes, parts: b.parts.map((pp) => {
+          const qs = state.bank.filter((q) => q.subject === pp.subject).slice(0, pp.n), eid = crypto.randomUUID();
+          state.exams.set(eid, { qs, dur: b.minutes * 60, startedAt: Date.now(), result: null });
+          return { subject: pp.subject, title: pp.title, examId: eid, n: qs.length, questions: qs.map((q) => ({ id: q.id, bankId: q.id, ...W.learnPublicQ(q) })) };
+        }) }));
+        state.mockTokens.set(token, booklets);
+        return J(200, { ok: true, mockId: token, token, size: plan.size, plan: { scale: plan.scale, full: plan.full, totalQ: plan.totalQ, totalMin: plan.totalMin, dropped: plan.dropped },
+          structure: { source: W.EX_KONKUR.source, dropped: W.EX_KONKUR.dropped }, booklets });
+      }
+      case '/api/learn/mock/submit': {
+        const bks = state.mockTokens.get(body.token);
+        if (!bks) return J(404, { ok: false, error: 'mock_not_found', message: 'این آزمون منقضی شده.' });
+        const parts = [], sections = [];
+        for (const b of bks) for (const pp of b.parts) {
+          const ex = state.exams.get(pp.examId), letters = ex.qs.map((_, i) => ((body.answers || {})[pp.examId] || [])[i] || null), t = (body.times || {})[pp.examId] || [];
+          const sc = W.learnScoreExam(ex.qs, letters);
+          ex.qs.forEach((q, i) => W.learnApply(S, q, { correct: sc.items[i].correct, conf: 'think', picked: sc.items[i].pickedIndex, mode: 'exam', studySec: 10, qSec: t[i] }));
+          parts.push({ subject: pp.subject, booklet: b.key, sc, items: sc.items });
+          sections.push({ subject: pp.subject, booklet: b.key, minutes: b.minutes, items: sc.items.map((it, i) => ({ correct: it.correct, picked: !!it.picked, sec: t[i] || null })) });
+        }
+        S.exams.count++; state.version++;
+        const score = W.exMockScore(parts);
+        state.mocks.push({ id: body.token, size: 'mini', weighted: score.weightedPct, taraz: null, created_at: new Date().toISOString() });
+        return J(200, { ok: true, mockId: body.token, subjects: score.subjects, weightedPct: score.weightedPct,
+          total: { n: parts.reduce((a, x) => a + x.sc.n, 0), correct: parts.reduce((a, x) => a + x.sc.correct, 0), blank: parts.reduce((a, x) => a + x.sc.blank, 0) },
+          taraz: { ok: false, reason: 'pool_small' }, rank: { ok: false, reason: 'pool_small' }, strategy: W.exStrategy(sections, body.elapsed || {}),
+          negativeMarking: 'هر جواب غلط یک‌سوم یک جواب درست کم می‌کنه؛ سفید گذاشتن نمرهٔ منفی نداره.',
+          parts: parts.map((x) => ({ subject: x.subject, booklet: x.booklet, items: x.items, weak: x.sc.weak, strong: x.sc.strong })) });
+      }
+      case '/api/learn/final/books': return J(200, { ok: true, source: W.EX_FINALS.source, note: 'بارم‌بندی رسمی برای زیست‌شناسی ۳ هنوز منتشر نشده.',
+        books: W.EX_FINALS.books.map((b) => ({ code: b.code, title: b.title, subject: b.subject, streams: b.streams, terms: Object.keys(b.terms), chapters: b.chapters.map((c) => ({ n: c[0], title: c[1] })) })) });
+      case '/api/learn/final/start': {
+        const plan = W.exFinalPlan(body.book, body.term, body.size);
+        if (!plan.ok) return J(404, { ok: false, error: 'book_unknown', message: 'برای این کتاب بارم‌بندی رسمی پیدا نکردم.' });
+        const paper = W.exFinalValidate(plan, { questions: plan.parts.flatMap((x) => x.questions.map((m, k) => ({ chapter: x.chapter, marks: m, text: 'سؤال تشریحی ' + faNum(k + 1) + ' از فصل «' + x.title + '» را با دلیل توضیح بده.', answer: 'پاسخ نمونهٔ کامل', rubric: [{ point: 'نکتهٔ اصلی', marks: m }] }))) });
+        const token = 'final-' + crypto.randomUUID(); state.finals.set(token, paper);
+        return J(200, { ok: true, finalId: token, token, book: plan.book, term: plan.term, size: plan.size, minutes: plan.minutes, total: paper.reduce((a, q) => a + q.marks, 0), source: W.EX_FINALS.source,
+          questions: paper.map((q, i) => ({ i, chapter: q.chapter, chapterTitle: q.chapterTitle, marks: q.marks, text: q.text })) });
+      }
+      case '/api/learn/final/submit': {
+        const paper = state.finals.get(body.token);
+        if (!paper) return J(404, { ok: false, error: 'final_not_found', message: 'این برگه منقضی شده.' });
+        const ans = Array.isArray(body.answers) ? body.answers : [];
+        const sc = W.exFinalScore(paper, { items: paper.map((q, i) => ({ i, score: String(ans[i] || '').trim() ? q.marks / 2 : 0, feedback: String(ans[i] || '').trim() ? 'نیمی از نکته‌ها رو گفتی.' : 'این سؤال رو جواب ندادی.' })) });
+        return J(200, { ok: true, finalId: body.token, ...sc });
+      }
       case '/api/learn/ui': {                                     /* graphics memory: the Worker's own pure merge (parts/63-ui.mjs) */
         state.uiCalls.push({ method, body: body && { ...body, __csrf: undefined } });
         if (method === 'GET') return J(200, { ok: true, ui: W.uiView(S.ui) });
@@ -202,6 +264,29 @@ export async function startFakePlatform(opts = {}) {
       case '/api/panel': return J(200, { ok: true, version: 0, doc: {}, owner: 'e2e' });
       case '/api/sync': return J(200, { ok: true, version: 0, blob: null });
       case '/api/sessions': return J(200, { ok: true, sessions: [{ id: crypto.randomUUID(), device: 'Telegram · Android', createdAt: new Date().toISOString(), lastSeenAt: new Date().toISOString(), current: true }] });
+      /* «پروندهٔ من» (parts/58-profile.mjs) with the Worker's own pure functions */
+      case '/api/profile': {
+        const v = W.lmFileView({ profile: state.profile, model: null, memory: state.memory, S });
+        const need = W.lmNeedsOnboarding(state.profile);
+        return J(200, { ok: true, sql: true, ...v, needsOnboarding: need.ask, nudge: need.nudge, scope: { subjects: W.lmScopeSubjects(state.profile), grades: W.lmGrades(state.profile), label: W.lmLabel(state.profile) } });
+      }
+      case '/api/profile/onboarding': case '/api/profile/update': {
+        state.profileCalls.push({ p, body });
+        if (body.skip) { state.profile = { ...state.profile, skippedAt: new Date().toISOString() }; return J(200, { ok: true, skipped: true, profile: state.profile }); }
+        const pt = W.lmProfilePatch(body);
+        if (pt.error) return J(400, { ok: false, error: 'validation', message: 'این مقدار درست نیست؛ دوباره انتخاب کن.' });
+        state.profile = W.lmApplyPatch(state.profile, pt.patch);
+        S.subject = W.lmSubjectLabel(state.profile) || S.subject; S.personal = { grade: state.profile.grade, stream: state.profile.stream, target: state.profile.target };
+        return J(200, { ok: true, profile: state.profile, label: W.lmLabel(state.profile) });
+      }
+      case '/api/profile/memory': {
+        const it = W.lmMemItem({ text: body.text, kind: body.kind, source: 'student' });
+        if (!it) return J(400, { ok: false, error: 'validation', message: 'یادداشت باید بین ۲ تا ۲۰۰ نویسه باشد.' });
+        state.memory.push({ ...it, id: crypto.randomUUID(), at: new Date().toISOString() }); return J(200, { ok: true });
+      }
+      case '/api/profile/memory/update': { const m = state.memory.find((x) => x.id === body.id); if (!m) return J(404, { ok: false }); m.text = W.lmMemText(body.text); m.source = 'student'; return J(200, { ok: true }); }
+      case '/api/profile/memory/delete': state.memory = state.memory.filter((x) => x.id !== body.id); return J(200, { ok: true });
+      case '/api/profile/erase': state.profile = W.lmProfile(null); state.memory = []; return J(200, { ok: true });
       default: return J(404, { ok: false, error: 'not_found' });
     }
   }

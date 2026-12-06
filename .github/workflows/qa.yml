@@ -43,6 +43,9 @@ jobs:
           node --test cloudflare_workers/_work/stars.test.mjs
           node --test cloudflare_workers/_work/maintenance.test.mjs
           node --test cloudflare_workers/_work/captcha.test.mjs
+          node --test cloudflare_workers/_work/personal.test.mjs
+          node --test cloudflare_workers/_work/admin_pro.test.mjs
+          node --test cloudflare_workers/_work/exams_bot.test.mjs
 
       - name: Persian lint (fails only when a count goes above the baseline)
         run: node tools/qa/persian-lint.mjs
@@ -97,6 +100,16 @@ jobs:
           test "${PIPESTATUS[0]}" -eq 0
           # a missing browser or dist/ makes the suite skip: that is a failure here
           grep -qE '^# skipped 0$' /tmp/e2e.log || { echo "::error::e2e suite was skipped"; exit 1; }
+
+      - name: Admin panel e2e smoke (390x844 RTL)
+        env:
+          PLAYWRIGHT_DIR: /tmp/pwq
+          E2E_SHOTS: ${{ runner.temp }}/caspier-e2e
+        run: |
+          mkdir -p "$E2E_SHOTS"
+          node --test cloudflare_workers/_work/admin_pro.browser.test.mjs 2>&1 | tee /tmp/admin-e2e.log
+          test "${PIPESTATUS[0]}" -eq 0
+          grep -qE '^# skipped 0$' /tmp/admin-e2e.log || { echo "::error::admin e2e smoke was skipped"; exit 1; }
 
       - name: Upload screenshots
         if: always()
