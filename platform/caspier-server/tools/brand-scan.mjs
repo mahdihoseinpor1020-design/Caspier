@@ -7,7 +7,7 @@ import fs from 'node:fs'; import path from 'node:path'; import { fileURLToPath }
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
 export const FORBIDDEN = /gemini|google|chatgpt|openai|جمنای|جمینی|جِمینای|گوگل|کاسپی(?!ر)|کاسپر/i;
 export const SOURCES = [
-  'cloudflare_workers/_work/bot.src.js', 'cloudflare_workers/_work/bot.pro.js', 'cloudflare_workers/_work/coach.js', 'cloudflare_workers/_work/security_guard.js', 'cloudflare_workers/_work/captcha.js', 'cloudflare_workers/_work/captcha.html',
+  'cloudflare_workers/_work/bot.src.js', 'cloudflare_workers/_work/bot.pro.js', 'cloudflare_workers/_work/coach.js', 'cloudflare_workers/_work/security_guard.js', 'cloudflare_workers/_work/captcha.js', 'cloudflare_workers/_work/tutor_core.js', 'cloudflare_workers/_work/tutor_bot.js', 'cloudflare_workers/_work/captcha.html',
   'platform/caspier-server/worker/worker.src.mjs', 'platform/caspier-server/worker/persona.json',
   ...fs.readdirSync(path.join(ROOT, 'platform/caspier-server/worker/parts')).filter((f) => /\.mjs$/.test(f)).map((f) => 'platform/caspier-server/worker/parts/' + f),
   ...fs.readdirSync(path.join(ROOT, 'platform/caspier-src/app/modules')).filter((f) => /\.js$/.test(f) && f !== 'demo-backend.js').map((f) => 'platform/caspier-src/app/modules/' + f),

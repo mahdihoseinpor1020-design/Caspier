@@ -926,7 +926,7 @@ function aiLimits(env) {
     premium: proInt(env.AI_PREMIUM_DAILY, 80, 0, 5000),
     voiceUser: proInt(env.AI_VOICE_DAILY, 15, 0, 500),
     voicePremium: proInt(env.AI_VOICE_PREMIUM_DAILY, 60, 0, 500),
-    global: proInt(env.AI_GLOBAL_DAILY, 240, 1, 1000000),
+    global: proInt(env.AI_GLOBAL_DAILY, 1200, 1, 1000000),
   };
 }
 let platformSettingsCache = { at: 0, v: null };
@@ -1083,6 +1083,9 @@ function cleanAiText(t) {
 async function proAiMessage(env, ctx, message, row, text) {
   const chatId = message.chat.id;
   const uid = String(message.from.id);
+  // crisis messages get the help lines (no model call); in tutor mode the Socratic tutor / counselor answers (tutor_bot.js)
+  const tutorOut = await tutorBotIntercept(env, ctx, message, row, text);
+  if (tutorOut !== undefined) return tutorOut;
   const intent = detectCoachIntent(text) || detectIntent(text);
   if (intent) {
     const ack = react(env, chatId, message.message_id, "ok"); // 👌 understood — the action runs without spending AI quota
@@ -1268,6 +1271,12 @@ async function handleProCallback(cb, env, ctx) {
     if (!a.ok) return answerCallback(env, cb.id, PRO_NO_ACCESS.slice(0, 190), true);
     return exwCallback(env, cb, p, chatId, mid, uid);
   }
+  if (TUTOR_BOT_ACTIONS.has(p.action)) {
+    // the AI tutor (tutor_bot.js): students with access only
+    const a = await proAccess(env, uid);
+    if (!a.ok) return answerCallback(env, cb.id, PRO_NO_ACCESS.slice(0, 190), true);
+    return tutorBotCallback(env, ctx, cb, p, chatId, mid, uid);
+  }
 
   if (CURB_ACTIONS.has(p.action)) {
     // error reports (students with access) and the review queue (admins) — curriculum_bot.js
@@ -1420,7 +1429,7 @@ async function handleInlineQuery(q, env) {
 // Bot profile: commands per scope, descriptions, default menu button.
 // Applied once per version from the cron watchdog, or on demand from the admin panel.
 // ---------------------------------------------------------------------------
-const BOT_PROFILE_VERSION = "coach-2026-12-03a-fb";
+const BOT_PROFILE_VERSION = "tutor-2026-12-05a";
 const BOT_COMMANDS = [
   { command: "start", description: "شروع و منوی اصلی کاسپیر" },
   { command: "menu", description: "منوی اصلی" },
@@ -1429,6 +1438,9 @@ const BOT_COMMANDS = [
   { command: "progress", description: "پیشرفت درسی من" },
   { command: "ask", description: "پرسش از دستیار هوشمند" },
   { command: "coach", description: "مربی من: برنامهٔ روزانه و یادآوری" },
+  { command: "tutor", description: "معلم خصوصی و مشاور تحصیلی" },
+  { command: "mistakes", description: "مرور اشتباه‌هایی که سررسید شده" },
+  { command: "plan", description: "برنامه‌ی مطالعه‌ی این هفته" },
   { command: "platform", description: "ورود به پلتفرم یادگیری" },
   { command: "premium", description: "خرید پرمیوم با ستاره تلگرام" },
   { command: "status", description: "وضعیت پرونده و گزینش" },
