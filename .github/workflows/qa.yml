@@ -50,6 +50,7 @@ jobs:
           node --test cloudflare_workers/_work/agent.test.mjs
           node --test cloudflare_workers/_work/planner.test.mjs
           node --test cloudflare_workers/_work/webhook_lock.test.mjs
+          node --test cloudflare_workers/_work/voice_reply.test.mjs
           node --test cloudflare_workers/_work/reactions.test.mjs
           node --test cloudflare_workers/_work/memory.test.mjs
 
@@ -61,6 +62,9 @@ jobs:
           cd platform/caspier-server
           node tools/build-worker.mjs >/dev/null
           node --test tests/learn-unit.test.mjs tests/curriculum-unit.test.mjs tests/bank-pro.test.mjs
+      - name: Fast voice tests (streamed sentences, chunked speech, cache, voice intent; live voice server side)
+        run: (cd platform/caspier-server && node tools/build-worker.mjs >/dev/null && node --test tests/voice-fast.test.mjs tests/voice-live.test.mjs)
+
       - name: Konkur analytics + rank range unit tests (data file, min-data gate, ordered ranges, GPA, top moves)
         run: (cd platform/caspier-server && node --test tests/rank-unit.test.mjs)
 
@@ -117,6 +121,14 @@ jobs:
           test "${PIPESTATUS[0]}" -eq 0
           # a missing browser or dist/ makes the suite skip: that is a failure here
           grep -qE '^# skipped 0$' /tmp/e2e.log || { echo "::error::e2e suite was skipped"; exit 1; }
+
+      - name: Live voice in Chromium with a fake mic (VAD turns, fast streamed path, classic fallback, barge-in)
+        env:
+          PLAYWRIGHT_DIR: /tmp/pwq
+        run: |
+          node --test platform/caspier-src/app/tests/browser/voice-live.browser.mjs 2>&1 | tee /tmp/voice.log
+          test "${PIPESTATUS[0]}" -eq 0
+          grep -qE '^# skipped 0$' /tmp/voice.log || { echo "::error::live voice browser test was skipped"; exit 1; }
 
       - name: Admin panel e2e smoke (390x844 RTL)
         env:

@@ -31,7 +31,7 @@ const tgFetch = () => {
     if (/\/createInvoiceLink$/.test(u)) { fake.calls.push({ method: 'createInvoiceLink', ...JSON.parse(init.body) }); return new Response(JSON.stringify({ ok: true, result: 'https://t.me/$TestInvoiceSlug_123' })); }
     if (u.startsWith('https://generativelanguage.googleapis.com/')) {
       google.push({ url: u, init, body: JSON.parse(init.body) });
-      const g = googleReply || { status: 200, body: { candidates: [{ content: { parts: [{ text: JSON.stringify({ transcript: 'مشتق x² چیست؟', answer: 'مشتق x² برابر 2x است.' }) }] } }] } };
+      const g = (typeof googleReply === 'function' ? googleReply(u, JSON.parse(init.body)) : googleReply) || { status: 200, body: { candidates: [{ content: { parts: [{ text: JSON.stringify({ transcript: 'مشتق x² چیست؟', answer: 'مشتق x² برابر 2x است.' }) }] } }] } };
       return new Response(typeof g.body === 'string' ? g.body : JSON.stringify(g.body), { status: g.status });
     }
     return fake.fetch(url, init);
@@ -195,6 +195,53 @@ test('B11 voice: audio goes to Gemini (server-side key), answer comes back; limi
   const r1 = await nokey.call('POST', '/api/auth/tg/webapp', { body: { initData: initData({ id: D }) } });
   const nk = await nokey.call('POST', '/api/ai/chat', { cookie: r1.cookie, body: { messages: [{ role: 'user', content: 'سلام' }] } });
   assert.equal(nk.status, 503); assert.equal(nk.body.error, 'ai_disabled'); assert.match(nk.body.message, /کلید/);
+});
+
+test('B11c fast live voice stream: raw audio in, streamed sentences + raw PCM out, fastest model streaming, same gates and shared voice quota', async () => {
+  const env = { ...TG_ENV, CASPIER_LEGACY_STANDALONE: '', AI_PROVIDER: 'gemini', GEMINI_API_KEY: 'g-key', AI_API_KEY: '', AI_VOICE_PREMIUM_DAILY: '3' };
+  const hv = makeHarness(shim, env, { fetch: tg.fetch });
+  await psql('delete from public.rate_counters');
+  const r0 = await hv.call('POST', '/api/auth/tg/webapp', { body: { initData: initData({ id: D }) } });
+  const ck = r0.cookie, csrf = r0.body.csrf;
+  const sse = (parts) => parts.map((t) => 'data: ' + JSON.stringify({ candidates: [{ content: { parts: [{ text: t }] } }] }) + '\r\n\r\n').join('');
+  google = [];
+  googleReply = (u) => /tts/.test(u)
+    ? { status: 200, body: { candidates: [{ content: { parts: [{ inlineData: { mimeType: 'audio/L16;codec=pcm;rate=24000', data: Buffer.alloc(960, 3).toString('base64') } }] } }] } }
+    : { status: 200, body: sse(['مشتق x² چیه؟ ||| مشتق x² می‌شه 2x. ', 'یعنی شیبش دو برابر x است. ', 'Gemini هم همینو می‌گه.']) };
+  const packet = (meta, n = 3000) => { const m = Buffer.from(JSON.stringify(meta)); const b = Buffer.alloc(4 + m.length + n, 7); b.writeUInt32BE(m.length, 0); m.copy(b, 4); return b; };
+  const send = (raw, { c = csrf, type = 'application/octet-stream' } = {}) => hv.app.fetch(new Request('https://app.test/api/ai/voice-stream', { method: 'POST', body: raw,
+    headers: { 'content-type': type, cookie: ck, ...(c ? { 'x-csrf-token': c } : {}), origin: 'https://app.test', 'cf-connecting-ip': '203.0.113.77', 'user-agent': 'Mozilla/5.0 (Linux; Android 14) Chrome/120.0 Mobile Safari/537.36' } }), hv.env, {});
+  const warm = await hv.call('POST', '/api/ai/voice-warm', { cookie: ck, csrf, body: {} });
+  assert.equal(warm.status, 200); assert.equal(warm.body.vad.hangoverMs, 700); assert.equal(warm.body.tts, true);
+  const res = await send(packet({ mime: 'audio/webm;codecs=opus', history: [{ role: 'user', text: 'سلام' }, { role: 'model', text: 'سلام!' }], tts: true }));
+  assert.equal(res.status, 200); assert.match(res.headers.get('content-type'), /octet-stream/);
+  const buf = new Uint8Array(await res.arrayBuffer()), ev = [];
+  for (let o = 0; o + 5 <= buf.length;) {
+    const dv = new DataView(buf.buffer, buf.byteOffset + o), len = dv.getUint32(1), pl = buf.subarray(o + 5, o + 5 + len);
+    if (buf[o] === 1) ev.push(JSON.parse(Buffer.from(pl).toString())); else ev.push({ t: 'pcm', i: new DataView(pl.buffer, pl.byteOffset).getUint16(0), rate: new DataView(pl.buffer, pl.byteOffset).getUint32(2), bytes: pl.length - 6 });
+    o += 5 + len;
+  }
+  assert.deepEqual(ev[0], { t: 'heard', text: 'مشتق x² چیه؟' });
+  const says = ev.filter((e) => e.t === 'say'), pcm = ev.filter((e) => e.t === 'pcm');
+  assert.equal(says.length, 3); assert.match(says[0].text, /2x/); assert.ok(!/gemini/i.test(JSON.stringify(ev)), 'brand filter on every sentence');
+  assert.deepEqual(pcm.map((e) => e.i), [0, 1, 2]); assert.equal(pcm[0].rate, 24000); assert.equal(pcm[0].bytes, 960, 'raw PCM, no base64');
+  assert.equal(ev.at(-1).t, 'done'); assert.ok(ev.at(-1).ms.first_audio >= 0);
+  const llm = google.find((g) => /streamGenerateContent/.test(g.url));
+  assert.match(llm.url, /gemini-3\.5-flash-lite:streamGenerateContent\?alt=sse$/);
+  assert.deepEqual(llm.body.contents.map((c) => c.role), ['user', 'model', 'user']); assert.equal(llm.body.contents[2].parts[0].inlineData.mimeType, 'audio/webm');
+  assert.equal(llm.init.headers['x-goog-api-key'], 'g-key');
+  assert.ok(google.filter((g) => /tts/.test(g.url)).every((g) => /flash-lite-tts:generateContent$/.test(g.url)));
+  /* gates: CSRF, content type, mime, upstream down → JSON (the app falls back), then the shared daily voice limit */
+  assert.equal((await send(packet({ mime: 'audio/webm' }), { c: '' })).status, 403);
+  assert.equal((await send(packet({ mime: 'audio/webm' }), { type: 'application/json' })).status, 415);
+  assert.equal((await send(packet({ mime: 'text/html' }))).status, 400);
+  googleReply = () => ({ status: 503, body: { error: { code: 503, status: 'UNAVAILABLE' } } });
+  const down = await send(packet({ mime: 'audio/ogg' }));
+  assert.equal(down.status, 502); assert.equal((await down.json()).error, 'ai_unavailable');
+  googleReply = null;
+  await (await send(packet({ mime: 'audio/ogg' }))).arrayBuffer();                 /* 3rd turn of 3 */
+  const lim = await send(packet({ mime: 'audio/ogg' }));
+  assert.equal(lim.status, 429); assert.equal((await lim.json()).error, 'rate_limited');
 });
 
 test('B11b live voice: context turns + live style reach the model, WAV turns accepted (bigger cap), speech on by default, AI_TTS_MODEL=off switches it off, daily limit → rate_limited', async () => {

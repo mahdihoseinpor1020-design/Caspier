@@ -240,6 +240,7 @@ export async function startFakePlatform(opts = {}) {
         return J(200, { ok: true, transcript: 'جمله‌ی شماره‌ی ' + faNum(n), text: 'پاسخ کاسپیر به پرسش ' + faNum(n) });
       }
       case '/api/ai/tts': return J(200, { ok: true, mime: 'audio/wav', audio: wavB64(0.6) });
+      case '/api/ai/voice-warm': return J(200, { ok: true, vad: { hangoverMs: 700 }, tts: true });
       case '/api/ai/chat': return J(200, { ok: true, text: 'پاسخ کاسپیر', reply: 'پاسخ کاسپیر' });
       case '/api/tutor/chat': {
         state.tutor.push(body);
@@ -294,9 +295,23 @@ export async function startFakePlatform(opts = {}) {
 
   const server = http.createServer((req, res) => {
     const u = new URL(req.url, 'http://x'), p = u.pathname, cookie = String(req.headers.cookie || '');
-    let raw = '';
-    req.on('data', (d) => { raw += d; if (raw.length > 2e6) req.destroy(); });
+    const parts = []; let size = 0;
+    req.on('data', (d) => { parts.push(d); size += d.length; if (size > 2e6) req.destroy(); });
     req.on('end', () => {
+      const buf = Buffer.concat(parts), raw = buf.toString();
+      /* the fast live voice path: binary in ([meta length][meta JSON][audio]), binary frames out (the Worker's own vfJsonFrame / vfAudioFrame) */
+      if (p === '/api/ai/voice-stream') {
+        const ml = buf.length >= 4 ? buf.readUInt32BE(0) : 0;
+        let meta = {}; try { meta = JSON.parse(buf.subarray(4, 4 + ml).toString()); } catch (e) { meta = {}; }
+        state.voiceTurns.push({ bytes: Math.ceil(Math.max(0, buf.length - 4 - ml) * 4 / 3), history: meta.history || [], live: true, stream: true });
+        const n = state.voiceTurns.length, wav = Buffer.from(wavB64(0.6), 'base64');
+        calls.push({ method: req.method, path: p, status: 200 });
+        res.writeHead(200, { 'content-type': 'application/octet-stream', 'cache-control': 'no-store' });
+        const frames = [W.vfJsonFrame({ t: 'heard', text: 'جمله‌ی شماره‌ی ' + faNum(n) }), W.vfJsonFrame({ t: 'say', i: 0, text: 'پاسخ کاسپیر به پرسش ' + faNum(n) }),
+          W.vfAudioFrame(0, wav.readUInt32LE(24), new Uint8Array(wav.subarray(44))), W.vfJsonFrame({ t: 'done', transcript: '', chunks: 1, ms: { first_text: 80, first_audio: 160, total: 200 } })];
+        frames.forEach((f, i) => setTimeout(() => { res.write(Buffer.from(f)); if (i === frames.length - 1) res.end(); }, 60 * (i + 1)));
+        return;
+      }
       if (p === '/api/chats' || p.startsWith('/api/chats/')) {
         chatsApi(req, p, raw, cookie).then((r) => {
           calls.push({ method: req.method, path: p + u.search, status: r.status });

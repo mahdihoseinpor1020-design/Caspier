@@ -238,6 +238,7 @@ function tehranDayWindow(key, windowSeconds, nowMs = Date.now()) {
   const next = Date.UTC(+day.slice(0, 4), +day.slice(5, 7) - 1, +day.slice(8, 10) + 1) - 12600000;   // next Tehran midnight, in UTC ms
   return { key: key + ':d' + day, window: TEHRAN_DAY_WIN, day, retryAfter: Math.max(1, Math.ceil((next - nowMs) / 1000)) };
 }
+let vfWarmAt = 0;                                          /* last egress warm-up of this isolate (/api/ai/voice-warm) */
 const timeout = (ms) => { const c = new AbortController(); const t = setTimeout(() => c.abort(), ms); return { signal: c.signal, done: () => clearTimeout(t) }; };
 
 //#include parts/10-texts.mjs
@@ -249,6 +250,7 @@ const timeout = (ms) => { const c = new AbortController(); const t = setTimeout(
 //#include parts/50-bot.mjs
 //#include parts/55-caspier.mjs
 //#include parts/56-egress.mjs
+//#include parts/56-voice-fast.mjs
 //#include parts/57-bank-pro.mjs
 //#include parts/57-learn.mjs
 //#include parts/57-curriculum.mjs
@@ -1299,6 +1301,70 @@ function createApp(deps = {}) {
       if (!out.ok) { log('ai_voice_failed', { error: out.error }); throw aiFail(out.error); }
       return json(200, { ok: true, transcript: aiGuardOutput(cleanText(out.transcript, 1200)), text: aiGuardOutput(cleanText(brandSafe(out.answer), 1800)) });
     }
+    /* ---- fast live voice (parts/56-voice-fast.mjs): raw audio up, streamed sentences + speech down ----
+       request  application/octet-stream: [meta length u32 BE][meta JSON {mime, history, tts}][audio bytes] (no base64 on the way up)
+       response application/octet-stream frames (vfFrame): JSON events {t:'heard'|'say'|'done'|'error'} + raw PCM audio per sentence.
+       Same gates, quota (one voice turn) and fair queue as /api/ai/voice; an upstream failure BEFORE the first event answers JSON
+       like every other route, so the app falls back to the classic path. */
+    if (method === 'POST' && path === '/api/ai/voice-warm') {                  /* the live screen opened: warm the isolate, the gates and the egress */
+      const s = await requireAuth(request, env, db, url, true); await requireApproved(env, db, s);
+      await Promise.all([settings(env, db).catch(() => null), adminOv(env, db).catch(() => null)]);
+      const ns = env.GEMINI_EGRESS;
+      if (ns && typeof ns.get === 'function' && Date.now() - vfWarmAt > 30000) {
+        vfWarmAt = Date.now();
+        const w = Promise.all([0, 1, 2, 3].map((i) => ns.get(ns.idFromName(EGRESS_PREFIX + i), { locationHint: EGRESS_HINT }).fetch('https://gemini-egress/__egress/health').then((r) => r.body && r.body.cancel()).catch(() => null)));
+        if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(w);
+      }
+      return json(200, { ok: true, vad: { hangoverMs: vfVadHangover(env) }, tts: vfTtsModels(env).length > 0 });
+    }
+    if (method === 'POST' && path === '/api/ai/voice-stream') {
+      const s = await requireAuth(request, env, db, url, true); await requireApproved(env, db, s);
+      if (!/^application\/octet-stream\b/i.test(request.headers.get('content-type') || '')) throw new HttpError(415, 'unsupported_media_type');
+      const maxBytes = Math.ceil(VOICE_MAX_B64_WAV * 3 / 4) + 16384;
+      if (parseInt(request.headers.get('content-length') || '0', 10) > maxBytes) throw new HttpError(413, 'too_large');
+      const raw = new Uint8Array(await request.arrayBuffer());
+      if (raw.length > maxBytes || raw.length < 8) throw new HttpError(400, 'bad_audio', { message: AI_MSG.bad_audio });
+      const metaLen = new DataView(raw.buffer, raw.byteOffset, 4).getUint32(0);
+      if (metaLen > 16384 || 4 + metaLen > raw.length) throw new HttpError(400, 'bad_audio', { message: AI_MSG.bad_audio });
+      let meta = null; try { meta = JSON.parse(new TextDecoder().decode(raw.subarray(4, 4 + metaLen))); } catch (e) { meta = null; }
+      if (!meta || typeof meta !== 'object' || Array.isArray(meta)) throw new HttpError(400, 'bad_json');
+      const mime = String(meta.mime || ''), audio = raw.subarray(4 + metaLen);
+      const maxAudio = /^audio\/(x-)?wav$/i.test(mime) ? Math.ceil(VOICE_MAX_B64_WAV * 3 / 4) : Math.ceil(VOICE_MAX_B64 * 3 / 4);
+      if (!VOICE_MIME.test(mime) || audio.length < 150 || audio.length > maxAudio) throw new HttpError(400, 'bad_audio', { message: AI_MSG.bad_audio });
+      const ov = await adminOv(env, db), c = cfg(ovEnv(env, ov)), st = await settings(env, db), pick = pickAi(env, aiProviders);
+      if (!st.ai || !pick || pick.name !== 'gemini' || pick.missing.length) throw new HttpError(503, 'ai_disabled', { message: AI_MSG.ai_disabled });
+      const vOv = ovUserLimit(ov, s.tg_id, 'voice');
+      try { await limit(db, 'ai:v:' + s.user_id, 86400, vOv !== null ? vOv : s.premium_active ? c.voicePremium : c.voiceUser); }
+      catch (e) { if (e instanceof HttpError && e.status === 429) throw new HttpError(429, 'rate_limited', { ...e.extra, message: AI_MSG.rate_limited }); throw e; }
+      await limit(db, 'ai:all', 86400, c.aiGlobal);
+      const rel = await aiSched.acquire(s.user_id);
+      const t = timeout(30000);
+      const { readable, writable } = new TransformStream();
+      const wr = writable.getWriter();
+      const put = (u8) => { wr.write(u8).catch(() => {}); };
+      let started; const first = new Promise((r) => { started = r; });
+      const system = VF_SPOKEN_SYS + '\n\n' + AI_GUARD_SYS;
+      const turn = vfTurn({
+        call: (u, init) => geminiFetchChain(env, fetchImpl, u, init), env, system, history: voiceHistory(meta.history),
+        audio: { mime, b64: vfBytesToB64(audio) }, tts: meta.tts !== false, signal: t.signal,
+        guard: (x) => aiGuardOutput(brandSafe(String(x || '')), system),
+        waitUntil: ctx && typeof ctx.waitUntil === 'function' ? (p) => ctx.waitUntil(p) : null,
+        emit: (ev) => { started(); put(ev.t === 'audio' && ev.pcm ? vfAudioFrame(ev.i, ev.rate, ev.pcm) : vfJsonFrame(ev)); },
+      }).catch(() => ({ ok: false, error: 'network' }));
+      const early = await Promise.race([first.then(() => null), turn]);
+      if (early && !early.ok) {
+        t.done(); rel(); wr.close().catch(() => {});
+        log('ai_voice_stream_failed', { error: early.error || 'http', http: early.res ? early.res.status : 0 });
+        throw aiFail(early.res ? await geminiError(early.res) : early.error);
+      }
+      const finish = turn.then((out) => {
+        if (out.ok) put(vfJsonFrame({ t: 'done', transcript: out.transcript, chunks: out.chunks, ms: out.ms }));
+        else put(vfJsonFrame({ t: 'error', message: AI_MSG.ai_unavailable }));
+        log('voice_fast', { ok: !!out.ok, first_text: out.ms ? out.ms.first_text : 0, first_audio: out.ms ? out.ms.first_audio : 0, total: out.ms ? out.ms.total : 0, chunks: out.chunks || 0, cached: out.cached || 0 });
+      }).finally(() => { t.done(); rel(); wr.close().catch(() => {}); });
+      if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(finish);
+      return new Response(readable, { status: 200, headers: { 'content-type': 'application/octet-stream', 'cache-control': 'no-store, no-transform', 'x-caspier-voice': 'stream', ...SEC } });
+    }
     if (method === 'POST' && path === '/api/ai/tts') {
       const s = await requireAuth(request, env, db, url, true); await requireApproved(env, db, s);
       const body = await readJson(request, 4096);
@@ -1377,6 +1443,7 @@ export { AGR_ACTIONS, AGR_SCREENS, AGR_PARAMS, AGR_GROUPS, agrResolve, agrToolDe
 export { createAiSched, guardRequestLimited };
 export { RK_DATA, RK_MIN_MOCKS, RK_MIN_Q, rkReport, rkText, rkEstimate, rkMockRows, rkMoves, rkRankAt, rkInterp, rkRound, rkGpa };
 export { ttsStyle, ttsPrompt, TTS_STYLE_DEFAULT };
+export { vfSplitter, vfSseText, vfTurn, vfTts, vfTtsModels, vfModel, vfVadHangover, vfWav, vfFrame, vfJsonFrame, vfAudioFrame, vfSpeakable, VF_SEP, VF_SPOKEN_SYS, VF_MODEL_DEFAULT, VF_TTS_DEFAULT };
 export { BANK_SKILLS, BANK_GEN_PROPS, BANK_REVIEW_SCHEMA, bankFixFa, bankLint, bankKeyCheck, bankOptionNamed, bankSim, bankNearDup, bankPro, bankCompose, bankReview, bankPrepare, bankSolution, bankTutorFocus, bankAdaptTarget, bankChapterRef };
 export { curNorm, curCite, curTargetCite, curGroundingText, curGenerateBatch, curContext, createCurriculum, CUR_SUBJECT_FA, CUR_REPORT_REASONS, CUR_VERIFY_SCHEMA };
 export { LM_GRADES, LM_STREAMS, LM_TARGETS, LM_CUR_SUBJECTS, lmProfile, lmProfilePatch, lmApplyPatch, lmOnboarded, lmNeedsOnboarding, lmDefaultExamDate, lmGrades, lmScopeTopics, lmScopeSubjects, lmScopeBooks, lmLabel, lmSubjectLabel, lmMemText, lmMemItem, lmMemAdd, lmChatFacts, lmRows, lmAbility, lmForgetting, lmRetune, lmHabits, lmRankTopics, lmWeekPlan, lmNightly, lmAiEligible, lmValidConsolidation, lmConsolidatePrompt, lmConsolidateLine, lmParseConsolidation, lmPromptSummary, lmFileView, lmNightWindow, lmJalaliToGregorian, createProfile };
