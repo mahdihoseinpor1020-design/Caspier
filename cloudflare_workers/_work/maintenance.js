@@ -409,8 +409,8 @@ async function mtHttpGate(request, env, url) {
 
 // the page style lives in its own string (no Persian text in it), so the Persian lint reads only the words
 const MT_PAGE_HTML_CSS = String.raw`
-:root{--bg1:#0b1020;--bg2:#141c3a;--ink:#f3f5ff;--mute:#a9b2d6;--line:rgba(255,255,255,.12);--card:rgba(255,255,255,.07);--acc:#7dd3fc;--tile-line:rgba(255,255,255,.3)}
-@media (prefers-color-scheme:light){:root{--bg1:#f4f6ff;--bg2:#e4e9ff;--ink:#101633;--mute:#4b5578;--line:rgba(16,22,51,.14);--card:rgba(255,255,255,.8);--acc:#0b6aa2;--tile-line:transparent}}
+:root{--bg1:#0b1020;--bg2:#141c3a;--ink:#f3f5ff;--mute:#a9b2d6;--line:rgba(255,255,255,.12);--card:rgba(255,255,255,.07);--acc:#7dd3fc;--tile-line:rgba(255,255,255,.3);--cs-logo-ink:#f6f6f6;--cs-logo-paper:#0b0b0c}
+@media (prefers-color-scheme:light){:root{--bg1:#f4f6ff;--bg2:#e4e9ff;--ink:#101633;--mute:#4b5578;--line:rgba(16,22,51,.14);--card:rgba(255,255,255,.8);--acc:#0b6aa2;--tile-line:transparent;--cs-logo-ink:#0b0b0c;--cs-logo-paper:#f6f6f6}}
 *{box-sizing:border-box;margin:0}
 html,body{height:100%;overflow-x:hidden}
 body{font-family:system-ui,-apple-system,"Segoe UI","Vazirmatn","Noto Sans Arabic",Tahoma,sans-serif;color:var(--ink);background:linear-gradient(160deg,var(--bg1),var(--bg2));-webkit-text-size-adjust:100%;line-height:1.8;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
@@ -420,7 +420,7 @@ body{font-family:system-ui,-apple-system,"Segoe UI","Vazirmatn","Noto Sans Arabi
 .orb{position:relative;width:96px;height:96px;margin:20px auto 14px}
 .orb i{position:absolute;inset:0;border-radius:50%;border:2px solid var(--acc);opacity:0;animation:ring 3.2s ease-out infinite}
 .orb i:nth-child(2){animation-delay:1.05s}.orb i:nth-child(3){animation-delay:2.1s}
-.orb svg{position:absolute;left:20px;top:20px;width:56px;height:56px;display:block}.orb .tile{stroke:var(--tile-line);stroke-width:10}
+.orb svg{position:absolute;left:20px;top:20px;width:56px;height:56px;display:block}.orb .cs-logo{color:var(--cs-logo-ink)}.orb .cs-logo-eye{fill:var(--cs-logo-paper)}
 @keyframes ring{0%{transform:scale(.35);opacity:.65}100%{transform:scale(1);opacity:0}}
 @media (prefers-reduced-motion:reduce){.orb i{animation:none}}
 h1{font-size:20px;margin:6px 0 8px}
@@ -444,7 +444,7 @@ const MT_PAGE_HTML = String.raw`<!doctype html>
 <main class="stage">
 <section class="card" role="status" aria-live="polite">
 <div class="brand">کاسپیر</div>
-<div class="orb" aria-hidden="true"><i></i><i></i><i></i><svg viewBox="215 243 482 467" aria-hidden="true"><rect class="tile" x="215" y="243" width="482" height="467" rx="92" fill="#0b0b0c"/><path d="M277 482H380C392 455 410 430 440 430H603C560 380 510 353 462 353C400 353 330 400 277 482Z" fill="#f6f6f6"/><path d="M285 502H635C590 560 530 602 462 602C390 602 330 560 285 502Z" fill="#f6f6f6"/></svg></div>
+<div class="orb" aria-hidden="true"><i></i><i></i><i></i><svg class="cs-logo" viewBox="215 243 482 467" aria-hidden="true"><rect class="tile" x="215" y="243" width="482" height="467" rx="92" fill="currentColor"/><path class="cs-logo-eye" d="M277 482H380C392 455 410 430 440 430H603C560 380 510 353 462 353C400 353 330 400 277 482Z" fill="#f6f6f6"/><path class="cs-logo-eye" d="M285 502H635C590 560 530 602 462 602C390 602 330 560 285 502Z" fill="#f6f6f6"/></svg></div>
 <h1>داریم کاسپیر رو به‌روز می‌کنیم 🛠</h1>
 <p>شرمنده بابت این وقفه؛ خیلی زود برمی‌گردیم!</p>
 <p>__MSG__</p>

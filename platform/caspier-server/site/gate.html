@@ -9,9 +9,13 @@
 <meta name="referrer" content="no-referrer">
 <meta name="robots" content="noindex,nofollow">
 <title>__BRAND__</title>
+<link rel="icon" type="image/png" sizes="64x64" href="/icons/favicon-64.png">
+<link rel="icon" type="image/png" sizes="64x64" href="/icons/favicon-64-dark.png" media="(prefers-color-scheme: dark)">
+<link rel="apple-touch-icon" sizes="180x180" href="/icons/apple-touch-icon.png">
+<meta property="og:image" content="/icons/og-image.png">
 <style>
-:root{--bg1:#0b1020;--bg2:#141c3a;--ink:#f3f5ff;--mute:#a9b2d6;--line:rgba(255,255,255,.12);--card:rgba(255,255,255,.07);--acc:#7dd3fc;--acc-ink:#04202e;--bad:#fda4af;--ok:#86efac;--tile-line:rgba(255,255,255,.3)}
-@media (prefers-color-scheme:light){:root{--bg1:#f4f6ff;--bg2:#e4e9ff;--ink:#101633;--mute:#4b5578;--line:rgba(16,22,51,.14);--card:rgba(255,255,255,.8);--acc:#0b6aa2;--acc-ink:#fff;--bad:#b4233a;--ok:#16794a;--tile-line:transparent}}
+:root{--bg1:#0b1020;--bg2:#141c3a;--ink:#f3f5ff;--mute:#a9b2d6;--line:rgba(255,255,255,.12);--card:rgba(255,255,255,.07);--acc:#7dd3fc;--acc-ink:#04202e;--bad:#fda4af;--ok:#86efac;--tile-line:rgba(255,255,255,.3);--cs-logo-ink:#f6f6f6;--cs-logo-paper:#0b0b0c}
+@media (prefers-color-scheme:light){:root{--bg1:#f4f6ff;--bg2:#e4e9ff;--ink:#101633;--mute:#4b5578;--line:rgba(16,22,51,.14);--card:rgba(255,255,255,.8);--acc:#0b6aa2;--acc-ink:#fff;--bad:#b4233a;--ok:#16794a;--tile-line:transparent;--cs-logo-ink:#0b0b0c;--cs-logo-paper:#f6f6f6}}
 *{box-sizing:border-box;margin:0}
 html,body{height:100%}
 body{font-family:system-ui,-apple-system,"Segoe UI","Vazirmatn","Noto Sans Arabic",Tahoma,sans-serif;color:var(--ink);background:linear-gradient(160deg,var(--bg1),var(--bg2));-webkit-text-size-adjust:100%;line-height:1.7;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
@@ -21,7 +25,7 @@ body{font-family:system-ui,-apple-system,"Segoe UI","Vazirmatn","Noto Sans Arabi
 .tag{color:var(--mute);font-size:14px;margin-top:2px}
 .orb{position:relative;width:96px;height:96px;margin:22px auto 14px}
 .orb i{position:absolute;inset:0;border-radius:50%;border:2px solid var(--acc);opacity:0}
-.orb svg{position:absolute;left:20px;top:20px;width:56px;height:56px;display:block}.orb .tile{stroke:var(--tile-line);stroke-width:10}
+.orb svg{position:absolute;left:20px;top:20px;width:56px;height:56px;display:block}.orb .cs-logo{color:var(--cs-logo-ink)}.orb .cs-logo-eye{fill:var(--cs-logo-paper)}
 .orb i{animation:ring 3.2s ease-out infinite}.orb i:nth-child(2){animation-delay:1.05s}.orb i:nth-child(3){animation-delay:2.1s}
 @keyframes ring{0%{transform:scale(.35);opacity:.65}100%{transform:scale(1);opacity:0}}
 .lite .orb i,.still .orb i{animation:none}
@@ -47,7 +51,7 @@ noscript p{margin-top:14px}
 <section class="card" id="card" role="status" aria-live="polite" aria-busy="true">
 <div class="brand">__BRAND__</div>
 <div class="tag">__TAGLINE__</div>
-<div class="orb" aria-hidden="true"><i></i><i></i><i></i><svg viewBox="215 243 482 467" aria-hidden="true"><rect class="tile" x="215" y="243" width="482" height="467" rx="92" fill="#0b0b0c"/><path d="M277 482H380C392 455 410 430 440 430H603C560 380 510 353 462 353C400 353 330 400 277 482Z" fill="#f6f6f6"/><path d="M285 502H635C590 560 530 602 462 602C390 602 330 560 285 502Z" fill="#f6f6f6"/></svg></div>
+<div class="orb" aria-hidden="true"><i></i><i></i><i></i><svg class="cs-logo" viewBox="215 243 482 467" aria-hidden="true"><rect class="tile" x="215" y="243" width="482" height="467" rx="92" fill="currentColor"/><path class="cs-logo-eye" d="M277 482H380C392 455 410 430 440 430H603C560 380 510 353 462 353C400 353 330 400 277 482Z" fill="#f6f6f6"/><path class="cs-logo-eye" d="M285 502H635C590 560 530 602 462 602C390 602 330 560 285 502Z" fill="#f6f6f6"/></svg></div>
 <p>در حال بررسی…</p>
 <noscript><p>برای ادامه، جاوااسکریپت باید فعال باشد.</p></noscript>
 </section>
@@ -67,9 +71,9 @@ noscript p{margin-top:14px}
   /* the Caspier mark (exact logo paths), built with the DOM API only */
   function mark() {
     var NS = 'http://www.w3.org/2000/svg', s = doc.createElementNS(NS, 'svg'), r = doc.createElementNS(NS, 'rect');
-    s.setAttribute('viewBox', '215 243 482 467'); s.setAttribute('aria-hidden', 'true');
-    r.setAttribute('class', 'tile'); r.setAttribute('x', '215'); r.setAttribute('y', '243'); r.setAttribute('width', '482'); r.setAttribute('height', '467'); r.setAttribute('rx', '92'); r.setAttribute('fill', '#0b0b0c'); s.appendChild(r);
-    ['M277 482H380C392 455 410 430 440 430H603C560 380 510 353 462 353C400 353 330 400 277 482Z', 'M285 502H635C590 560 530 602 462 602C390 602 330 560 285 502Z'].forEach(function (d) { var p = doc.createElementNS(NS, 'path'); p.setAttribute('d', d); p.setAttribute('fill', '#f6f6f6'); s.appendChild(p); });
+    s.setAttribute('viewBox', '215 243 482 467'); s.setAttribute('aria-hidden', 'true'); s.setAttribute('class', 'cs-logo');
+    r.setAttribute('class', 'tile'); r.setAttribute('x', '215'); r.setAttribute('y', '243'); r.setAttribute('width', '482'); r.setAttribute('height', '467'); r.setAttribute('rx', '92'); r.setAttribute('fill', 'currentColor'); s.appendChild(r);
+    ['M277 482H380C392 455 410 430 440 430H603C560 380 510 353 462 353C400 353 330 400 277 482Z', 'M285 502H635C590 560 530 602 462 602C390 602 330 560 285 502Z'].forEach(function (d) { var p = doc.createElementNS(NS, 'path'); p.setAttribute('d', d); p.setAttribute('class', 'cs-logo-eye'); p.setAttribute('fill', '#f6f6f6'); s.appendChild(p); });
     return s;
   }
   function orb() { var o = h('div', 'orb'); o.setAttribute('aria-hidden', 'true'); o.appendChild(h('i')); o.appendChild(h('i')); o.appendChild(h('i')); o.appendChild(mark()); return o; }

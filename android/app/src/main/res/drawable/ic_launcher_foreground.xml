@@ -1,13 +1,21 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- The OFFICIAL Caspier eye (same path data as platform/caspier-src/app/modules/logo.js, viewBox 215 243 482 467), scaled into
+     the 108dp adaptive canvas so it sits where it sits in the app icon tile and stays inside the 66dp safe zone. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <path
-        android:fillColor="#F5F5F7"
-        android:pathData="M25.83,54.15 L26.76,52.89 L27.72,51.63 L28.98,50.37 L30.24,49.08 L31.53,47.82 L32.46,46.56 L33.72,45.30 L35.01,44.01 L36.57,42.75 L37.86,41.49 L39.42,40.23 L41.01,38.97 L43.23,37.68 L45.45,36.42 L48.93,35.16 L55.59,34.20 L61.29,34.83 L64.77,36.12 L67.29,37.38 L69.51,38.64 L71.10,39.90 L72.69,41.16 L73.95,42.45 L75.21,43.71 L76.47,44.97 L74.58,45.93 L50.19,46.56 L47.34,47.82 L45.45,49.08 L44.19,50.37 L43.23,51.63 L42.60,52.89 L41.97,54.15 Z" />
-    <path
-        android:fillColor="#F5F5F7"
-        android:pathData="M26.46,57.96 L81.87,57.96 L80.91,58.92 L79.65,60.18 L78.39,61.44 L77.13,62.70 L75.84,63.99 L74.28,65.25 L72.69,66.51 L71.10,67.77 L69.21,69.03 L67.29,70.32 L64.44,71.58 L60.33,72.84 L53.37,73.47 L46.71,72.21 L43.56,70.95 L41.01,69.69 L39.12,68.40 L37.53,67.14 L35.64,65.88 L34.38,64.62 L32.79,63.33 L31.20,62.07 L29.94,60.81 L28.35,59.55 L27.09,58.29 Z" />
+    <group
+        android:scaleX="0.1494"
+        android:scaleY="0.1494"
+        android:translateX="-14.126"
+        android:translateY="-17.189">
+        <path
+            android:fillColor="#F6F6F6"
+            android:pathData="M277 482H380C392 455 410 430 440 430H603C560 380 510 353 462 353C400 353 330 400 277 482Z" />
+        <path
+            android:fillColor="#F6F6F6"
+            android:pathData="M285 502H635C590 560 530 602 462 602C390 602 330 560 285 502Z" />
+    </group>
 </vector>

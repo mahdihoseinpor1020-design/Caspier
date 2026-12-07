@@ -152,15 +152,19 @@ function csLoaderHTML(size, caption){
     + csHost(beat) + '</div>'
     + (caption ? '<div class="cs-caption">' + KSafe.esc(caption) + '</div>' : '') + '</div>';
 }
-/* brand mark from the same artwork: the hero orb breathes, the rail stays still */
+/* the home mark is the OFFICIAL logo, still (logo.js builds it from the one geometry); the box keeps its #46 size and the
+   .cs-loader wrapper keeps the entrance (transform/opacity only, none under reduced motion) */
 function paintBrandArt(){
   const orb = document.querySelector('.home-orb');
-  if(orb && !orb.dataset.branded){
+  if(orb && !orb.dataset.branded && window.CaspierLogo){
     orb.dataset.branded = '1';
-    orb.innerHTML = '<div class="cs-loader is-orb">' + csHost('orb', 'نشان کاسپیر') + '</div>';
-    mountCsHosts();
+    orb.classList.add('has-logo');
+    const wrap = document.createElement('div');
+    wrap.className = 'cs-loader is-orb';
+    wrap.appendChild(CaspierLogo.node({ label: 'نشان کاسپیر', className: 'home-logo' }));
+    orb.replaceChildren(wrap);
   }
-  /* the rail mark is the live logo (logo.js) */
+  /* the rail mark is the same logo (logo.js) */
 }
 /* --- mounting ------------------------------------------------------------- */
 let CS_MOUNTS = 0;
