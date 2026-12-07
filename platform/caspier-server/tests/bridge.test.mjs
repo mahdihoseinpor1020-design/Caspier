@@ -244,6 +244,41 @@ test('B11c fast live voice stream: raw audio in, streamed sentences + raw PCM ou
   assert.equal(lim.status, 429); assert.equal((await lim.json()).error, 'rate_limited');
 });
 
+test('B11d realtime live voice: ticket behind every gate + one voice turn of quota, single-use same-origin WebSocket handed to the US relay; off → live:false', async () => {
+  const objs = [];
+  const ns = { idFromName: (n) => n, get: (id, o) => ({ fetch: async (u, init) => { objs.push({ id, hint: o && o.locationHint, u: String(u), h: init.headers }); return { status: 101, webSocket: { fake: true }, headers: new Headers() }; } }) };
+  const env = { ...TG_ENV, CASPIER_LEGACY_STANDALONE: '', AI_PROVIDER: 'gemini', GEMINI_API_KEY: 'g-key', AI_API_KEY: '', AI_VOICE_PREMIUM_DAILY: '2', GEMINI_EGRESS: ns };
+  const hv = makeHarness(shim, env, { fetch: tg.fetch });
+  await psql('delete from public.rate_counters');
+  const r0 = await hv.call('POST', '/api/auth/tg/webapp', { body: { initData: initData({ id: D }) } });
+  const ck = r0.cookie, csrf = r0.body.csrf;
+  const warm = await hv.call('POST', '/api/ai/voice-warm', { cookie: ck, csrf, body: {} });
+  assert.deepEqual(warm.body.live, { on: true, hangoverMs: 550 });
+  objs.length = 0;                                                             /* the warm-up's own egress pings */
+  assert.equal((await hv.call('POST', '/api/ai/voice-live-ticket', { cookie: ck, body: {} })).status, 403, 'CSRF required');
+  const t1 = await hv.call('POST', '/api/ai/voice-live-ticket', { cookie: ck, csrf, body: { prev: { ok: true, path: 'live', first_audio: 640 } } });
+  assert.equal(t1.status, 200); assert.equal(t1.body.live, true); assert.match(t1.body.url, /^\/api\/ai\/voice-live\?t=[^&]+$/);
+  const ws = (u, h = {}) => hv.app.fetch(new Request('https://app.test' + u, { headers: { upgrade: 'websocket', origin: 'https://app.test', 'cf-connecting-ip': '203.0.113.9', ...h } }), hv.env, {});
+  assert.equal((await ws(t1.body.url, { origin: 'https://evil.test' })).status, 403, 'same origin only');
+  const ok = await ws(t1.body.url);
+  assert.equal(ok.status, 101); assert.ok(ok.webSocket);
+  assert.equal(objs.length, 1); assert.equal(objs[0].hint, 'wnam'); assert.match(objs[0].id, /^gemini-wnam-v1-live-\d$/); assert.equal(objs[0].u, 'https://gemini-egress/__live');
+  const cfgJ = JSON.parse(Buffer.from(objs[0].h['x-caspier-live'], 'base64url').toString());
+  assert.equal(cfgJ.model, 'gemini-3.1-flash-live-preview'); assert.equal(cfgJ.silenceMs, 450); assert.match(cfgJ.system, /کاسپیر/);
+  assert.ok(!JSON.stringify(objs[0].h).includes('g-key'), 'the platform never hands its key to the relay');
+  assert.equal((await ws(t1.body.url)).status, 401, 'a ticket works once');
+  assert.equal((await ws('/api/ai/voice-live?t=x.1.abcdefgh.' + '0'.repeat(64))).status, 401, 'forged ticket');
+  const plain = await hv.app.fetch(new Request('https://app.test' + t1.body.url, { headers: { origin: 'https://app.test', 'cf-connecting-ip': '203.0.113.9' } }), hv.env, {});
+  assert.equal(plain.status, 426);
+  assert.equal((await hv.call('POST', '/api/ai/voice-live-ticket', { cookie: ck, csrf, body: {} })).status, 200, '2nd turn of 2');
+  const lim = await hv.call('POST', '/api/ai/voice-live-ticket', { cookie: ck, csrf, body: {} });
+  assert.equal(lim.status, 429); assert.equal(lim.body.error, 'rate_limited', 'the same daily voice quota');
+  const off = makeHarness(shim, { ...env, VOICE_LIVE_OFF: '1' }, { fetch: tg.fetch });
+  const r1 = await off.call('POST', '/api/auth/tg/webapp', { body: { initData: initData({ id: D }) } });
+  const o = await off.call('POST', '/api/ai/voice-live-ticket', { cookie: r1.cookie, csrf: r1.body.csrf, body: {} });
+  assert.equal(o.status, 200); assert.equal(o.body.live, false, 'switched off → the phone keeps the turn paths');
+});
+
 test('B11b live voice: context turns + live style reach the model, WAV turns accepted (bigger cap), speech on by default, AI_TTS_MODEL=off switches it off, daily limit → rate_limited', async () => {
   const env = { ...TG_ENV, CASPIER_LEGACY_STANDALONE: '', AI_PROVIDER: 'gemini', GEMINI_API_KEY: 'g-key', AI_API_KEY: '', AI_VOICE_PREMIUM_DAILY: '3' };
   const hv = makeHarness(shim, env, { fetch: tg.fetch });
