@@ -1,0 +1,53 @@
+name: Stability probe (diagnostics, read-only)
+on:
+  push:
+    branches: ["diag/stability-probe"]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+      - name: Cloudflare analytics (24h)
+        env: { CF_ACCOUNT: "${{ secrets.CLOUDFLARE_ACCOUNT_ID }}", CF_TOKEN: "${{ secrets.CLOUDFLARE_API_TOKEN }}", HOURS: "24" }
+        run: python3 ops/probe.py || true
+      - name: Cloudflare analytics (7d)
+        env: { CF_ACCOUNT: "${{ secrets.CLOUDFLARE_ACCOUNT_ID }}", CF_TOKEN: "${{ secrets.CLOUDFLARE_API_TOKEN }}", HOURS: "168" }
+        run: python3 ops/probe.py 2>&1 | grep -v NONOK || true
+      - name: Telegram webhook info
+        env: { TG: "${{ secrets.TELEGRAM_BOT_TOKEN }}" }
+        run: |
+          curl -sS -m 20 "https://api.telegram.org/bot$TG/getWebhookInfo" | python3 -c 'import json,sys,time
+          r=json.load(sys.stdin).get("result",{}); u=r.pop("url","")
+          r["url_host"]=u.split("/")[2] if "//" in u else u
+          for k in ("last_error_date","last_synchronization_error_date"):
+            if k in r: r[k+"_ago_min"]=round((time.time()-r[k])/60)
+          print(json.dumps(r,ensure_ascii=False))' || true
+      - name: Health timings
+        run: |
+          for u in https://caspier.mahdi-hoseinpor1020.workers.dev/health https://caspier.mahdi-hoseinpor1020.workers.dev/health/egress https://caspier-app.mahdi-hoseinpor1020.workers.dev/api/health https://caspier.mahdi-hoseinpor1020.workers.dev/api/maintenance; do
+            for i in 1 2 3 4 5; do curl -s -o /tmp/b -m 20 -w "%{http_code} %{time_total}s " "$u"; done; echo " $u"; head -c 200 /tmp/b; echo; done
+      - name: Live tail (4 min, outcomes only)
+        env: { CLOUDFLARE_API_TOKEN: "${{ secrets.CLOUDFLARE_API_TOKEN }}", CLOUDFLARE_ACCOUNT_ID: "${{ secrets.CLOUDFLARE_ACCOUNT_ID }}" }
+        run: |
+          for w in caspier caspier-app; do (timeout 240 npx --yes wrangler@4 tail "$w" --format json > /tmp/tail-$w.jsonl 2>/tmp/tail-$w.err || true) & done; wait
+          for w in caspier caspier-app; do echo "== $w"; tail -c 400 /tmp/tail-$w.err; python3 - "$w" <<'PY'
+          import json,sys,collections,re
+          w=sys.argv[1]; c=collections.Counter(); ex=collections.Counter()
+          for line in open(f"/tmp/tail-{w}.jsonl",errors="ignore"):
+            try: e=json.loads(line)
+            except: continue
+            ev=e.get("event") or {}; path=""
+            if isinstance(ev,dict) and ev.get("request"): path=re.sub(r"\d{5,}","N",(ev["request"].get("url","").split("?")[0].split("/",3)+[""])[3][:40])
+            elif isinstance(ev,dict) and ev.get("cron"): path="cron:"+ev["cron"]
+            c[(e.get("outcome"),path)]+=1
+            for x in e.get("exceptions",[]): ex[(x.get("name"),x.get("message","")[:160])]+=1
+            for l in e.get("logs",[]):
+              if l.get("level") in ("error","warn"): ex[("log-"+l["level"], str(l.get("message"))[:160])]+=1
+          for k,v in c.most_common(30): print(v,k)
+          for k,v in ex.most_common(25): print("EX",v,k)
+          PY
+          done
