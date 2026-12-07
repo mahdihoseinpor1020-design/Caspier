@@ -654,7 +654,13 @@
     var c=ONLINE_CFG;if(!c||(c.style!=='proxy'&&(!c.key||!c.base)))return Promise.reject(oerr('NOLLM'));
     var ac=new AC(),to=setTimeout(function(){ac.abort();},c.timeoutMs||16000);
     if(signal){if(signal.aborted)ac.abort();else signal.addEventListener('abort',function(){ac.abort();});}
-    if(c.style==='proxy')return proxyAsk(c,q,ac,to,ctx,mem).catch(function(e){clearTimeout(to);throw e;});
+    /* stability: a transient failure (network drop, 5xx, empty answer) that came back fast is retried once after a short jitter */
+    if(c.style==='proxy'){var t0=Date.now();return proxyAsk(c,q,ac,to,ctx,mem).catch(function(e){clearTimeout(to);
+      var transient=e&&(e.code==='HTTP'||e.code==='EMPTY'||e.name==='TypeError');
+      if(!transient||ac.signal.aborted||(signal&&signal.aborted)||Date.now()-t0>8000||(root.navigator&&root.navigator.onLine===false))throw e;
+      var ac2=new AC(),to2=setTimeout(function(){ac2.abort();},Math.max(6000,(c.timeoutMs||16000)-(Date.now()-t0)));
+      if(signal)signal.addEventListener('abort',function(){ac2.abort();});
+      return new Promise(function(r){setTimeout(r,300+Math.floor(Math.random()*500));}).then(function(){return proxyAsk(c,q,ac2,to2,ctx,mem);}).catch(function(e2){clearTimeout(to2);throw e2;});});}
     return root.fetch(String(c.base).replace(/\/+$/,'')+'/chat/completions',{method:'POST',signal:ac.signal,referrerPolicy:'no-referrer',credentials:'omit',cache:'no-store',
       headers:{'Content-Type':'application/json','Authorization':'Bearer '+c.key},
       body:JSON.stringify({model:c.model,messages:[{role:'system',content:LLM_SYS+(mem&&mem.brief?'\n\n'+MEM_SYS+'\nپروفایل دانش‌آموز:\n'+mem.brief:'')}].concat(mem&&mem.history&&mem.history.length?mem.history:(ctx?[{role:'user',content:ctx.q},{role:'assistant',content:ctx.a}]:[]),[{role:'user',content:q}]),max_tokens:c.maxTokens||420,temperature:0.3})
