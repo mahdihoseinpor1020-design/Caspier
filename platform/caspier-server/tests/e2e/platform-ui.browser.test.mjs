@@ -324,6 +324,7 @@ test('E10 live voice (fake mic): orb listening → thinking → speaking → lis
   assert.equal(p.state.voiceTurns.length, 2, 'two phrases → two turns (the 600 ms pause inside phrase A did not end the turn)');
   assert.ok(p.state.voiceTurns[0].bytes > 2000, 'the whole first phrase was uploaded');
   assert.equal(p.state.voiceTurns[0].live, true);
+  assert.equal(p.state.voiceTurns[0].stream, true, 'the fast streamed path answered');
   assert.equal(p.state.voiceTurns[1].history.length, 2, 'the previous turn goes along as context');
   for (const st of ['thinking', 'speaking']) assert.ok(seen.includes(st), 'orb states ' + seen.join(' → '));
   const order = seen.join(' ');

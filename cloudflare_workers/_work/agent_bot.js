@@ -125,7 +125,7 @@ async function agbRun(env, ctx, chatId, uid, row, id, params = {}, opts = {}) {
   }
   const h = AGB_H[id];
   if (!h) return null;
-  const c = { env, ctx, chatId, uid, row, owner };
+  const c = { env, ctx, chatId, uid, row, owner, message: opts.message || null };
   try {
     const out = await h(c, p);
     await agbAudit(env, uid, id, "ok", { src: opts.source || "" });
@@ -375,12 +375,14 @@ const AGB_H = {
   "settings.pace": (c, p) => (p.pace ? agbProfilePatch(c, { prefs: { pace: p.pace } }, () => `✅ سرعت درس: ${LM_PACES[p.pace]}`) : AGB_H["settings.show"](c)),
   "settings.lite_mode": (c, p) => agbLiteMode(c, p.mode || "lite"),
   "settings.appearance": (c) => agbOpenApp(c, "settings", "🎨 تم، رنگ، فونت، اندازهٔ متن، صدا و لرزش در تنظیمات مینی‌اپ است:"),
+  "settings.voice_replies": (c, p) => vrSetPref(c.env, c.chatId, c.uid, p.state !== "off"),
   "settings.tour_reset": (c) => agbOpenApp(c, "tour", "🧭 راهنمای صفحه‌ها از اول نشانت داده می‌شود:"),
   "settings.delete_account": (c) => agbCmd(c, "/deleteme"), // the existing flow asks once more («🗑 بله…») before anything is erased
   // chat modes (the tutor's own switch; counselor crisis behaviour is untouched)
   "chat.tutor": (c) => tutorBotCallback(c.env, c.ctx, agbCb(c), { action: "tm", arg: "s" }, c.chatId, null, c.uid),
   "chat.counselor": (c) => tutorBotCallback(c.env, c.ctx, agbCb(c), { action: "tm", arg: "c" }, c.chatId, null, c.uid),
   "chat.assistant": (c) => tutorBotCallback(c.env, c.ctx, agbCb(c), { action: "tm", arg: "" }, c.chatId, null, c.uid),
+  "chat.voice_reply": (c, p) => vrReply(c.env, c.ctx, c.chatId, c.uid, c.row, p.text || "", { message: c.message }),
   "chat.ask": (c) => sendMessage(c.env, c.chatId, "🤖 سؤالت را همین‌جا بنویس (یا پیام صوتی بفرست)؛ دستیار هوشمند کاسپیر جواب می‌دهد."),
   // premium (never pushed: buy runs only on the student's request and after confirm; Telegram confirms the payment itself)
   "premium.status": async (c) => {

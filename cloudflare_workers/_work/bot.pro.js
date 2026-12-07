@@ -1099,6 +1099,8 @@ async function proAiMessage(env, ctx, message, row, text) {
   // crisis messages get the help lines (no model call); in tutor mode the Socratic tutor / counselor answers (tutor_bot.js)
   const tutorOut = await tutorBotIntercept(env, ctx, message, row, text);
   if (tutorOut !== undefined) return tutorOut;
+  const voiceOut = await vrIntercept(env, ctx, message, row, text); // «ویس بده» / «همیشه صوتی جواب بده» (voice_reply.js)
+  if (voiceOut !== undefined) return voiceOut;
   const intent = detectCoachIntent(text) || detectIntent(text);
   if (intent) {
     const ack = react(env, chatId, message.message_id, "ok"); // 👌 understood — the action runs without spending AI quota

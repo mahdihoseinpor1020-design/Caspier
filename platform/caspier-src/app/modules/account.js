@@ -896,6 +896,13 @@
     get inMiniApp() { return IN_TG; },
     get bot() { return (S.cfg && S.cfg.bot) || ''; },
     request: function (method, path, body, ms) { return api(method, path, body, ms); },     // same-origin API with the CSRF token attached (used by the panel sync)
+    /* raw same-origin POST (binary body, streamed answer) with the CSRF token: the live voice stream. Resolves with the fetch Response
+       (or null on a network error); `signal` aborts it (barge-in / the student closed the screen). */
+    raw: function (path, body, type, signal) {
+      var init = { method: 'POST', credentials: 'same-origin', cache: 'no-store', referrerPolicy: 'no-referrer', headers: { 'Content-Type': type || 'application/octet-stream' }, body: body };
+      if (csrf) init.headers['x-csrf-token'] = csrf; if (signal) init.signal = signal;
+      return root.fetch(path, init).then(function (r) { maintenanceCheck(r); return r; }, function () { return null; });
+    },
     refresh: function () { S.checkedAt = 0; return (S.cfg ? loadMe() : boot()).then(emit); },
     onChange: function (fn) { if (typeof fn === 'function') listeners.push(fn); },
     normalizePhone: normalizePhone
