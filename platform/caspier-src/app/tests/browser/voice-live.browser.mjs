@@ -49,8 +49,27 @@ const FAKE_RAW = (mode) => mode === 'fast404' ? `raw:function(p,b){window.__call
  var k=fn,seq=[[60,js({t:'heard',text:'گفتهٔ '+k})],[120,js({t:'say',i:0,text:'جملهٔ اول '+k+'.'})],[160,au(0,0.4)],[260,js({t:'say',i:1,text:'جملهٔ دوم.'})],[300,au(1,0.4)],[340,js({t:'done',transcript:'گفتهٔ '+k,chunks:2,ms:{first_text:120,first_audio:160,total:340}})]];
  var body=new ReadableStream({start:function(c){var t=0;seq.forEach(function(x){setTimeout(function(){try{c.enqueue(x[1]);}catch(e){}},x[0]);});setTimeout(function(){try{c.close();}catch(e){}},400);}});
  return Promise.resolve(new Response(body,{status:200,headers:{'content-type':'application/octet-stream'}}));},`;
+/* the realtime path's fake server: a WebSocket class in the page. It records every frame the phone sends (binary audio while the
+   student speaks, then {t:'end'}); on the end it answers like the relay: heard, raw 24 kHz PCM in small pieces, the spoken text, done.
+   'rtfail': the relay reports an upstream error before any audio → the phone must replay the recorded turn through the fast path. */
+const FAKE_WS = (mode) => `(function(){var turns=0;window.__ws=[];
+function W(url){var me=this;me.url=url;me.readyState=0;me.sent=[];me.firstBin=0;me.endAt=0;me.bin=0;window.__ws.push(me);turns++;me.k=turns;
+ setTimeout(function(){me.readyState=1;if(me.onopen)me.onopen({});setTimeout(function(){me._in(JSON.stringify({t:'ready'}));},40);},60);}
+W.prototype._in=function(d){if(this.readyState===1&&this.onmessage)this.onmessage({data:d});};
+W.prototype.send=function(d){var me=this;if(typeof d==='string'){var j=JSON.parse(d);me.sent.push(j);if(j.t==='end'&&!me.endAt){me.endAt=performance.now();me._reply();}return;}
+ me.bin+=d.byteLength;if(!me.firstBin)me.firstBin=performance.now();};
+W.prototype._reply=function(){var me=this,k=me.k;
+ if(${JSON.stringify(mode)}==='rtfail'){setTimeout(function(){me._in(JSON.stringify({t:'error',code:'upstream_closed_1011'}));me.close();},80);return;}
+ function pcm(secs){var R=24000,n=Math.round(R*secs),b=new ArrayBuffer(n*2),d=new DataView(b);for(var i=0;i<n;i++)d.setInt16(i*2,Math.round(Math.sin(2*Math.PI*300*i/R)*6000),true);return b;}
+ setTimeout(function(){me._in(JSON.stringify({t:'heard',text:'گفتهٔ زنده '+k}));},30);
+ [0,1,2,3].forEach(function(i){setTimeout(function(){me._in(pcm(0.1));},60+i*20);});
+ setTimeout(function(){me._in(JSON.stringify({t:'say',text:'پاسخ '}));me._in(JSON.stringify({t:'say',text:'زنده '+k}));},90);
+ setTimeout(function(){me._in(JSON.stringify({t:'done',ms:{first_audio:60}}));me.close();},200);};
+W.prototype.close=function(){if(this.readyState===3)return;this.readyState=3;if(this.onclose)this.onclose({code:1000});};
+window.WebSocket=W;})();`;
 const FAKE_ACC = (tts, secs, mode) => `(function(){window.__calls=[];var n=0,fn=0;window.showToast=function(t){(window.__toasts=window.__toasts||[]).push(t);};
-window.CaspierAccount={phase:'user',status:'approved',inMiniApp:true,onChange:function(){},${mode ? FAKE_RAW(mode) : ''}request:function(m,p,b){window.__calls.push({p:p,b:b});
+window.CaspierAccount={phase:'user',status:'approved',inMiniApp:true,onChange:function(){},${mode ? FAKE_RAW(/^rt/.test(mode) ? 'fast' : mode) : ''}request:function(m,p,b){window.__calls.push({p:p,b:b});
+ if(p==='/api/ai/voice-live-ticket'&&${JSON.stringify(!!(mode && /^rt/.test(mode)))}){return Promise.resolve({ok:true,status:200,body:{ok:true,live:true,url:'/api/ai/voice-live?t=fake'}});}
  if(p==='/api/ai/voice-warm'){return Promise.resolve({ok:true,status:200,body:{ok:true,vad:{hangoverMs:700},tts:true}});}
  if(p==='/api/ai/voice'){n++;return new Promise(function(r){setTimeout(function(){r({ok:true,status:200,body:{ok:true,transcript:'جملهٔ '+n,text:'پاسخ '+n}})},150)});}
  if(p==='/api/ai/tts'){return Promise.resolve(${tts ? `{ok:true,status:200,body:{ok:true,mime:'audio/wav',audio:'${replyWavB64(secs)}'}}` : `{ok:false,status:503,body:{error:'tts_off'}}`});}
@@ -58,7 +77,7 @@ window.CaspierAccount={phase:'user',status:'approved',inMiniApp:true,onChange:fu
 window.__ev=[];window.TelegramWebviewProxy={postEvent:function(n,d){window.__ev.push([n,JSON.parse(d)]);}};})();`;
 function page(tts, secs, mode) {
   const css = fs.readFileSync(path.join(app, 'voice.css'), 'utf8');
-  const scripts = [FAKE_ACC(tts, secs, mode), fs.readFileSync(path.join(app, 'modules/voice-orb.js'), 'utf8'), fs.readFileSync(path.join(app, 'modules/vad.js'), 'utf8'), fs.readFileSync(path.join(app, 'modules/voice-live.js'), 'utf8'),
+  const scripts = [FAKE_ACC(tts, secs, mode), ...(mode && /^rt/.test(mode) ? [FAKE_WS(mode)] : []), fs.readFileSync(path.join(app, 'modules/voice-orb.js'), 'utf8'), fs.readFileSync(path.join(app, 'modules/vad.js'), 'utf8'), fs.readFileSync(path.join(app, 'modules/voice-live.js'), 'utf8'),
     "document.getElementById('go').addEventListener('click',function(){window.CaspierVoiceLive.open();});"];
   const hashes = scripts.map((s) => crypto.createHash('sha256').update(s, 'utf8').digest('base64'));
   const csp = buildCsp(hashes, { target: 'online' });
@@ -72,7 +91,7 @@ test.before(async () => {
   if (skip) return;
   wavFile = path.join(os.tmpdir(), 'caspier-fake-mic.wav'); micWav(wavFile);
   browser = await chromium.launch({ args: ['--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', '--use-file-for-fake-audio-capture=' + wavFile + '%noloop', '--autoplay-policy=no-user-gesture-required'] });
-  srv = http.createServer((req, res) => { const tts = !req.url.includes('notts'); res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end(page(tts, req.url.includes('long') ? 6 : 0.6, req.url.includes('fast404') ? 'fast404' : req.url.includes('fast') ? 'fast' : '')); });
+  srv = http.createServer((req, res) => { const tts = !req.url.includes('notts'); res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end(page(tts, req.url.includes('long') ? 6 : 0.6, req.url.includes('rtfail') ? 'rtfail' : req.url.includes('rt') ? 'rt' : req.url.includes('fast404') ? 'fast404' : req.url.includes('fast') ? 'fast' : '')); });
   await new Promise((r) => srv.listen(0, '127.0.0.1', r)); base = 'http://127.0.0.1:' + srv.address().port;
 });
 test.after(async () => { if (browser) await browser.close(); if (srv) srv.close(); });
@@ -184,6 +203,46 @@ test('LV6 fast path missing on the server (404) → the classic path answers the
   await until(p, () => document.querySelectorAll('.cvl-a').length >= 1, 8000);
   assert.equal(await p.locator('.cvl-a span').first().innerText(), 'پاسخ 1');
   assert.ok(await p.evaluate(() => window.__calls.some((c) => c.p === '/api/ai/voice-stream')));
+  assert.deepEqual(errors, []);
+  await ctx.close();
+});
+
+test('LV7 realtime path: audio streams up WHILE the student speaks (before the end), the answer streams back as audio; no upload path used', { skip, timeout: 40000 }, async () => {
+  const { p, errors, ctx } = await openView('?rt');
+  const seen = new Set(); const poll = setInterval(async () => { try { seen.add(await state(p)); } catch (e) { /* closed */ } }, 30);
+  await until(p, () => window.__ws.filter((w) => w.endAt).length >= 2, 20000);
+  await until(p, () => document.querySelectorAll('.cvl-a').length >= 2, 8000);
+  await until(p, () => window.CaspierVoiceLive.state === 'listening', 8000);
+  clearInterval(poll);
+  const ws = await p.evaluate(() => window.__ws.filter((w) => w.endAt).map((w) => ({ url: w.url, bin: w.bin, early: w.firstBin > 0 && w.firstBin < w.endAt, hello: w.sent.find((j) => j.t === 'hello') })));
+  assert.equal(ws.length, 2, 'one realtime socket per phrase');
+  for (const w of ws) {
+    assert.match(w.url, /^ws:\/\/127\.0\.0\.1:\d+\/api\/ai\/voice-live\?t=fake$/);
+    assert.ok(w.bin > 16000, 'more than 0.5 s of 16 kHz PCM streamed: ' + w.bin);
+    assert.ok(w.early, 'audio went up before the end of the turn');
+  }
+  assert.deepEqual(ws[0].hello.history, []);
+  assert.deepEqual(ws[1].hello.history, [{ role: 'user', text: 'گفتهٔ زنده 1' }, { role: 'model', text: 'پاسخ زنده 1' }], 'previous turn sent as context');
+  assert.equal(await p.evaluate(() => window.__calls.filter((c) => c.p === '/api/ai/voice-stream' || c.p === '/api/ai/voice' || c.p === '/api/ai/tts').length), 0, 'no upload after the speech');
+  assert.ok(seen.has('speaking'), 'states: ' + [...seen].join(','));
+  assert.deepEqual(await p.locator('.cvl-u span').allInnerTexts(), ['گفتهٔ زنده 1', 'گفتهٔ زنده 2']);
+  assert.deepEqual(await p.locator('.cvl-a span').allInnerTexts(), ['پاسخ زنده 1', 'پاسخ زنده 2']);
+  const tm = await p.evaluate(() => window.CaspierVoiceLive.timing);
+  assert.equal(tm.path, 'live'); assert.ok(tm.client_first_audio > 0 && tm.client_first_audio < 2000, JSON.stringify(tm));
+  const prev = await p.evaluate(() => window.__calls.filter((c) => c.p === '/api/ai/voice-live-ticket').map((c) => c.b.prev || null));
+  assert.equal(prev[0], null); assert.equal(prev[1].path, 'live', 'the last turn\'s latency rides on the next ticket');
+  assert.deepEqual(errors, []);
+  await ctx.close();
+});
+
+test('LV8 realtime fails before any audio → the SAME recorded turn is answered by the fast path (automatic fallback)', { skip, timeout: 40000 }, async () => {
+  const { p, errors, ctx } = await openView('?rtfail');
+  await until(p, () => window.__calls.filter((c) => c.p === '/api/ai/voice-stream').length >= 1, 20000);
+  await until(p, () => document.querySelectorAll('.cvl-a').length >= 1 && /دوم/.test(document.querySelector('.cvl-a span').textContent), 8000);
+  assert.equal(await p.locator('.cvl-a span').first().innerText(), 'جملهٔ اول 1. جملهٔ دوم.');
+  assert.equal(await p.locator('.cvl-u span').first().innerText(), 'گفتهٔ 1', 'one user line for the turn (the realtime one was removed)');
+  const up = await p.evaluate(() => window.__calls.find((c) => c.p === '/api/ai/voice-stream'));
+  assert.ok(up.audio > 1000, 'the recorded audio was uploaded');
   assert.deepEqual(errors, []);
   await ctx.close();
 });

@@ -2376,6 +2376,64 @@ async function vfTurn({ call, env, system, history = [], audio = null, text = ''
   return { ok: true, transcript, answer, chunks: idx, cached, ms };
 }
 
+/* ---------------------------------------------------------------- parts/56-voice-live.mjs */
+/* ============================================================================
+   Caspier realtime live voice (the biggest latency lever): the student's audio streams up WHILE they speak and the answer
+   streams back as audio as it is spoken — one realtime audio model, no upload after the speech, no separate speech step.
+     1. POST /api/ai/voice-live-ticket  (session + CSRF + approval + AI switch + ONE voice turn of quota, like /api/ai/voice-stream)
+        → {live:true, url:'/api/ai/voice-live?t=<single-use ticket, 45 s>'}  or {live:false} (switched off → the phone keeps the old path)
+     2. GET /api/ai/voice-live?t=…  (WebSocket; same-origin only) → handed through to the bot Worker's GeminiEgress object (wnam, US
+        West, the key lives there) which relays to the provider's realtime API (cloudflare_workers/_work/live_relay.js).
+   Every failure before the first audio sends the phone back to /api/ai/voice-stream with the same recorded turn (automatic fallback).
+   Switches: VOICE_LIVE_OFF=1 (off) · AI_LIVE_MODEL · VOICE_LIVE_SILENCE_MS (end-of-turn silence, 200…1500, default 450)
+             · VOICE_LIVE_MODE auto|manual (provider's end-of-speech detection, or only the phone's) · VOICE_LIVE_NOTHINK=1 (send a zero thinking budget; newer realtime models refuse it).
+   ============================================================================ */
+/* measured 2026-12-07 (tools/eval/voice-latency.mjs, US runner, end of speech → first audio, 400 ms silence): 3.1-flash-live 707/853 ms,
+   4-live 744/921 ms, 3.8-live ~1000 ms, 2.5-native-audio 1.7–5.5 s; the current turn path: 11.3 s (its first model was overloaded) */
+const VL_MODEL_DEFAULT = 'gemini-3.1-flash-live-preview';
+const VL_MODEL_BACKUP = 'gemini-4-live';
+const VL_TICKET_TTL_S = 45;
+const VL_KDF = 'caspier-voice-live-v1';
+const VL_POOL = 8;
+const vlSeen = new Map();                                   /* ticket nonce → expiry (single use, per isolate) */
+
+function vlOn(env) {
+  return !!(env && String(env.VOICE_LIVE_OFF || '') !== '1' && String(env.GEMINI_EGRESS_OFF || '') !== '1' && env.GEMINI_EGRESS && typeof env.GEMINI_EGRESS.get === 'function' && String(env.APP_SECRET || '').length >= 32);
+}
+const vlModel = (env) => { const m = String((env && env.AI_LIVE_MODEL) || '').trim(); return /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/.test(m) ? m : VL_MODEL_DEFAULT; };
+function vlSilence(env) { const n = parseInt(env && env.VOICE_LIVE_SILENCE_MS, 10); return Number.isFinite(n) ? Math.max(200, Math.min(1500, n)) : 450; }
+function vlB64url(s) { return btoa(unescape(encodeURIComponent(s))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''); }
+async function vlKey(env) { return hmacHex(String(env.APP_SECRET), VL_KDF); }
+
+/* ticket = <uid>.<exp s>.<nonce>.<hex hmac> — never carries anything the student said */
+async function vlTicket(env, uid, nowMs = Date.now()) {
+  const body = String(uid).replace(/[^A-Za-z0-9_-]/g, '').slice(0, 64) + '.' + (Math.floor(nowMs / 1000) + VL_TICKET_TTL_S) + '.' + randomToken(12);
+  return body + '.' + (await hmacHex(await vlKey(env), 'vl1\n' + body));
+}
+async function vlVerify(env, t, nowMs = Date.now()) {
+  const m = /^([A-Za-z0-9_-]{1,64})\.(\d{9,11})\.([A-Za-z0-9_-]{8,40})\.([0-9a-f]{64})$/.exec(String(t || ''));
+  if (!m) return { ok: false, code: 'bad_ticket' };
+  const body = m[1] + '.' + m[2] + '.' + m[3];
+  if (!safeEqual(await hmacHex(await vlKey(env), 'vl1\n' + body), m[4])) return { ok: false, code: 'bad_ticket' };
+  if (Number(m[2]) * 1000 < nowMs) return { ok: false, code: 'expired' };
+  for (const [k, exp] of vlSeen) if (exp < nowMs) vlSeen.delete(k);
+  if (vlSeen.has(m[3])) return { ok: false, code: 'used' };
+  vlSeen.set(m[3], Number(m[2]) * 1000);
+  return { ok: true, uid: m[1] };
+}
+/* what the relay object needs for one turn (header x-caspier-live, base64url JSON; no student data) */
+function vlConfig(env, system, tag = '') {
+  return vlB64url(JSON.stringify({
+    model: vlModel(env), models: [vlModel(env), VL_MODEL_DEFAULT, VL_MODEL_BACKUP], voice: String((env && env.AI_TTS_VOICE) || 'Sulafat'), system, silenceMs: vlSilence(env),
+    mode: String((env && env.VOICE_LIVE_MODE) || '') === 'manual' ? 'manual' : 'auto', nothink: String((env && env.VOICE_LIVE_NOTHINK) || '') === '1', tag,
+  }));
+}
+function vlStub(env, uid) {
+  let h = 0; for (const ch of String(uid)) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+  const ns = env.GEMINI_EGRESS;
+  return ns.get(ns.idFromName(EGRESS_PREFIX + 'live-' + (h % VL_POOL)), { locationHint: EGRESS_HINT });
+}
+
 /* ---------------------------------------------------------------- parts/57-bank-pro.mjs */
 /* Bank Pro: the teaching layer of every question in the bank, and the stricter quality gate in front of it.
    - Each new question carries a step-by-step solution (گام‌به‌گام), the traps of its wrong options, skill and concept tags,
@@ -8899,7 +8957,39 @@ function createApp(deps = {}) {
         const w = Promise.all([0, 1, 2, 3].map((i) => ns.get(ns.idFromName(EGRESS_PREFIX + i), { locationHint: EGRESS_HINT }).fetch('https://gemini-egress/__egress/health').then((r) => r.body && r.body.cancel()).catch(() => null)));
         if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(w);
       }
-      return json(200, { ok: true, vad: { hangoverMs: vfVadHangover(env) }, tts: vfTtsModels(env).length > 0 });
+      return json(200, { ok: true, vad: { hangoverMs: vfVadHangover(env) }, tts: vfTtsModels(env).length > 0, live: { on: vlOn(env), hangoverMs: vlOn(env) ? vlSilence(env) + 100 : 0 } });
+    }
+    /* ---- realtime live voice (parts/56-voice-live.mjs): ticket (all gates + one voice turn), then the WebSocket handed to the relay ---- */
+    if (method === 'POST' && path === '/api/ai/voice-live-ticket') {
+      const s = await requireAuth(request, env, db, url, true); await requireApproved(env, db, s);
+      const body = await readJson(request, 2048).catch(() => ({}));
+      if (body && body.prev && typeof body.prev === 'object') {
+        const n = (v) => Math.max(0, Math.min(60000, parseInt(v, 10) || 0));
+        log('voice_live_client', { ok: body.prev.ok === true, first_audio: n(body.prev.first_audio), ready: n(body.prev.ready), path: body.prev.path === 'live' ? 'live' : 'stream' });
+      }
+      if (!vlOn(env)) return json(200, { ok: true, live: false });
+      const [ov, st] = await Promise.all([adminOv(env, db), settings(env, db)]);
+      const c = cfg(ovEnv(env, ov)), pick = pickAi(env, aiProviders);
+      if (!st.ai || !pick || pick.name !== 'gemini' || pick.missing.length) throw new HttpError(503, 'ai_disabled', { message: AI_MSG.ai_disabled });
+      const vOv = ovUserLimit(ov, s.tg_id, 'voice');
+      const quota = await Promise.allSettled([limit(db, 'ai:v:' + s.user_id, 86400, vOv !== null ? vOv : s.premium_active ? c.voicePremium : c.voiceUser), limit(db, 'ai:all', 86400, c.aiGlobal)]);
+      if (quota[0].status === 'rejected') { const e = quota[0].reason; if (e instanceof HttpError && e.status === 429) throw new HttpError(429, 'rate_limited', { ...e.extra, message: AI_MSG.rate_limited }); throw e; }
+      if (quota[1].status === 'rejected') throw quota[1].reason;
+      return json(200, { ok: true, live: true, url: '/api/ai/voice-live?t=' + encodeURIComponent(await vlTicket(env, s.user_id, nowMs())), hangoverMs: vfVadHangover(env) });
+    }
+    if (method === 'GET' && path === '/api/ai/voice-live') {
+      if ((request.headers.get('upgrade') || '').toLowerCase() !== 'websocket') throw new HttpError(426, 'upgrade_required');
+      const org = request.headers.get('origin') || '';
+      if (org && org !== url.origin) throw new HttpError(403, 'bad_origin');
+      if (!vlOn(env)) throw new HttpError(503, 'live_off');
+      const v = await vlVerify(env, url.searchParams.get('t'), nowMs());
+      if (!v.ok) throw new HttpError(401, v.code);
+      const system = VF_SPOKEN_SYS + '\n\n' + AI_GUARD_SYS;
+      let res;
+      try { res = await vlStub(env, v.uid).fetch('https://gemini-egress/__live', { headers: { upgrade: 'websocket', 'x-caspier-live': vlConfig(env, system, 'app') } }); }
+      catch (e) { log('voice_live_failed', { error: 'egress_unreachable' }); throw new HttpError(503, 'live_unreachable'); }
+      if (res.status !== 101 || !res.webSocket) { log('voice_live_failed', { error: res.headers.get('x-caspier-egress-error') || 'http_' + res.status }); throw new HttpError(503, 'live_unavailable'); }
+      return res;
     }
     if (method === 'POST' && path === '/api/ai/voice-stream') {
       const tIn = Date.now();
@@ -9032,6 +9122,7 @@ export { AGR_ACTIONS, AGR_SCREENS, AGR_PARAMS, AGR_GROUPS, agrResolve, agrToolDe
 export { createAiSched, guardRequestLimited };
 export { RK_DATA, RK_MIN_MOCKS, RK_MIN_Q, rkReport, rkText, rkEstimate, rkMockRows, rkMoves, rkRankAt, rkInterp, rkRound, rkGpa };
 export { ttsStyle, ttsPrompt, TTS_STYLE_DEFAULT };
+export { vlTicket, vlVerify, vlConfig, vlOn, vlModel, vlSilence, VL_MODEL_DEFAULT };
 export { vfCleanPcm, vfSplitter, vfSseText, vfTurn, vfTts, vfTtsModels, vfModel, vfVadHangover, vfWav, vfFrame, vfJsonFrame, vfAudioFrame, vfSpeakable, VF_SEP, VF_SPOKEN_SYS, VF_MODEL_DEFAULT, VF_TTS_DEFAULT };
 export { BANK_SKILLS, BANK_GEN_PROPS, BANK_REVIEW_SCHEMA, bankFixFa, bankLint, bankKeyCheck, bankOptionNamed, bankSim, bankNearDup, bankPro, bankCompose, bankReview, bankPrepare, bankSolution, bankTutorFocus, bankAdaptTarget, bankChapterRef };
 export { curNorm, curCite, curTargetCite, curGroundingText, curGenerateBatch, curContext, createCurriculum, CUR_SUBJECT_FA, CUR_REPORT_REASONS, CUR_VERIFY_SCHEMA };

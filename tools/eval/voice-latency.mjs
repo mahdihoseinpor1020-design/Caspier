@@ -211,7 +211,7 @@ async function main() {
   try { models = await liveModels(); } catch (e) { models = []; }
   report.realtime_models = models;
   console.log('realtime models:', models.join(', ') || '(none listed)');
-  const pref = [process.env.LIVE_MODEL, ...models.filter((m) => /native-audio/.test(m)), ...models].filter(Boolean);
+  const pref = [...new Set([process.env.LIVE_MODEL, 'gemini-3.1-flash-live-preview', 'gemini-4-live', ...models.filter((m) => /live|native-audio/.test(m) && !/translate|transcribe|robotics/.test(m))].filter(Boolean))];
   for (const p of PATHS) {
     const rows = [];
     let w = null;

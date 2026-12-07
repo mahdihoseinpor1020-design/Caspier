@@ -334,6 +334,7 @@ export class GeminiEgress {
 
   async fetch(request) {
     const u = new URL(request.url);
+    if (u.pathname === "/__live") return handleLiveUpgrade(request, this.env);
     if (u.pathname === "/__egress/health") {
       const w = await this.locate();
       return new Response(JSON.stringify({ ok: true, hint: GEMINI_EGRESS_HINT, ...w }), { headers: { "content-type": "application/json" } });
