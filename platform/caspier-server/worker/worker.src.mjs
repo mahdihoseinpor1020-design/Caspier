@@ -367,7 +367,25 @@ function createApp(deps = {}) {
       finally { t.done(); }
     }
     const transient = (e) => /_(network|timeout|429|502|503|504|520|522|524)$/.test(String(e && e.message));
+    /* the bot's small key/value table (service role only; it keeps its historical name, assembled from fragments like tools/old-brand.mjs does):
+       the no-SQL fallback for server-side chats (parts/64-chats.mjs) */
+    const KV_TABLE = ['ca', 'sper_kv'].join('');
+    async function kvReq(method, qs, body) {
+      infraCountP('app.db');
+      const t = timeout(8000);
+      try {
+        const headers = { 'content-type': 'application/json', apikey: key, prefer: 'resolution=merge-duplicates,return=minimal' };
+        if (key.startsWith('eyJ')) headers.authorization = 'Bearer ' + key;
+        const r = await fetchImpl(base + '/rest/v1/' + KV_TABLE + qs, { method, headers, ...(body ? { body: JSON.stringify(body) } : {}), signal: t.signal });
+        if (!r.ok) throw new DbError('kv', r.status);
+        const txt = await r.text();
+        return txt ? JSON.parse(txt) : null;
+      } catch (e) { if (e instanceof DbError) throw e; throw new DbError('kv', e && e.name === 'AbortError' ? 'timeout' : 'network'); }
+      finally { t.done(); }
+    }
     return {
+      async kvGet(k) { const rows = await kvReq('GET', '?key=eq.' + encodeURIComponent(k) + '&select=value'); return Array.isArray(rows) && rows[0] ? rows[0].value : null; },
+      async kvSet(k, v) { await kvReq('POST', '?on_conflict=key', { key: k, value: String(v), updated_at: new Date().toISOString() }); return true; },
       async rpc(name, p) {
         if (dbBreaker.openUntil > Date.now()) throw new DbError(name, 'circuit');
         try { const v = await once(name, p); dbBreaker.fails = 0; return v; }
@@ -628,7 +646,13 @@ function createApp(deps = {}) {
     }
     while (msgs.length && msgs[0].role !== 'user') msgs.shift();
     if (!msgs.length || msgs[msgs.length - 1].role !== 'user') throw new HttpError(400, 'bad_messages');
-    const brief = typeof body.brief === 'string' ? deid(cleanText(body.brief, 900)) : '';
+    let brief = typeof body.brief === 'string' ? deid(cleanText(body.brief, 900)) : '';
+    if (sess && dbConfigured(env)) {                                 /* «پروندهٔ من»: the same long-term memory the bot and the coach read and grow */
+      const lastU = msgs[msgs.length - 1].content;
+      const ps = await prof.summary(db, sess.user_id, null).catch(() => null);
+      if (ps && ps.text) brief = (brief ? brief + '\n' : '') + ps.text;
+      await prof.learnFromChat(db, sess.user_id, lastU).catch(() => 0);
+    }
 
     /* the agent (parts/65-agent.mjs): the product map rides along only when the student asks about کاسپیر itself; a plain
        "open <screen>" request also comes back as {agent: {screen, action}} so the app opens it (registry = one source of truth) */

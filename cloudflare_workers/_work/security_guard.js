@@ -135,8 +135,10 @@ async function eraseExtendedUserData(env, userId) {
   }
   try {
     const store = ustore(env, uid);
-    for (const k of ["chat", "pu", "ex", "pr"]) jobs.push(store.del(k).catch(() => null));
+    for (const k of ["chat", "pu", "ex", "pr", "ltm", "tchat", "tlast"]) jobs.push(store.del(k).catch(() => null));
   } catch {}
+  // the full conversation log + reaction state (memory_bot.js / reactions.js)
+  if (typeof mbForgetHistory === "function") jobs.push(mbForgetHistory(env, uid).catch(() => null));
   jobs.push(
     (async () => {
       // only an EXISTING link is followed (never created here); the platform's account_delete cascades its sessions,
@@ -145,6 +147,7 @@ async function eraseExtendedUserData(env, userId) {
       const pid = r && r.linked ? String(r.user_id || "") : "";
       if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(pid)) {
         await dbRpc(env, "account_delete", { p: { user_id: pid } }).catch(() => null);
+        await kvSet(env, `chats:${pid}`, "").catch(() => null); // the no-SQL copy of the chats (parts/64-chats.mjs fallback)
       }
     })().catch(() => null)
   );

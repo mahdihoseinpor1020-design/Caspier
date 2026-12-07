@@ -100,6 +100,7 @@ const AGR_ACTIONS = Object.freeze([
   agrA('profile.status', 'وضعیت پرونده و گزینش', { cmd: ['status', 'me', 'card'] }),
   agrA('profile.invite', 'رمز دعوت دوستان', { cmd: ['invite'] }),
   agrA('profile.notes', 'یادداشت‌های من', { cmd: ['notes', 'note'] }),
+  agrA('profile.memory', 'حافظهٔ کاسپیر دربارهٔ من: دیدن، پاک کردن یک مورد یا همه', { cmd: ['memory', 'hafeze'] }),
   /* ---- settings ---- */
   agrA('settings.show', 'همهٔ تنظیمات در یک نگاه', { screen: 'settings' }),
   agrA('settings.coach', 'مربی: برنامهٔ روزانه و یادآوری‌ها', { cmd: ['coach'], kind: 'settings', covers: ['coach.setup', 'coach.reminders'] }),
