@@ -2256,9 +2256,9 @@ async function handleUpdateInner(update, env, ctx = null) {
     return;
   }
   if (update.message_reaction || update.message_reaction_count) {
-    // a user's reaction to one of the AI's answers becomes context for the next answer (reactions.js); never answered
+    // a user's reaction to one of the AI's answers: context for the next answer + the AI decides whether to respond (reactions.js)
     if (update.message_reaction?.user && aovBanned(env, update.message_reaction.user.id)) return;
-    return rxOnUpdate(update, env);
+    return rxOnUpdate(update, env, ctx);
   }
   if (update.inline_query) return handleInlineQuery(update.inline_query, env);
   if (update.callback_query) {
