@@ -1,0 +1,44 @@
+/* the Konkur study planner sheet (planner.js): RTL, phone first, never wider than the screen, the app's own tokens */
+.kp-sheet{display:flex; flex-direction:column; gap:10px; max-width:100%; overflow-x:hidden;}
+.kp-sheet button, .kp-sheet input, .kp-sheet select{font:inherit;}
+.kp-sheet *{min-width:0; box-sizing:border-box;}
+.kp-head{display:flex; flex-direction:column; gap:4px;}
+.kp-count{font-size:var(--t-body, 15px); color:var(--text); overflow-wrap:anywhere;}
+.kp-days{font-size:28px; font-weight:800; color:var(--accent);}
+.kp-date{color:var(--text-dim); font-size:var(--t-small, 14px);}
+.kp-phase{margin:0; font-size:var(--t-small, 14px); line-height:1.8; color:var(--text-dim); overflow-wrap:anywhere;}
+.kp-pill{display:inline-block; padding:2px 10px; border-radius:999px; background:var(--accent-dim, rgba(22,87,245,.08)); color:var(--text); font-weight:700;}
+.kp-tabs{display:flex; gap:6px; flex-wrap:wrap; max-width:100%;}
+.kp-tab{flex:none; min-height:38px; padding:0 14px; border-radius:999px; border:1px solid var(--border); background:var(--surface);
+  color:var(--text-dim); font-weight:600; font-size:var(--t-small, 14px); cursor:pointer; white-space:nowrap;}
+.kp-tab.on{background:var(--accent); border-color:var(--accent); color:#fff;}
+.kp-tab:focus-visible, .kp-tick:focus-visible, .kp-card:focus-visible{outline:2px solid var(--accent); outline-offset:2px;}
+.kp-body{display:flex; flex-direction:column; gap:10px;}
+.kp-note{margin:0; font-size:var(--t-small, 14px); line-height:1.9; color:var(--text-dim); overflow-wrap:anywhere;}
+.kp-note.quiet{font-size:var(--t-caption, 12px); opacity:.85;}
+.kp-note.kp-adjust{padding:10px 12px; border-radius:14px; background:var(--accent-dim, rgba(22,87,245,.08)); color:var(--text);}
+.kp-err{margin:0; padding:10px 12px; border-radius:12px; background:rgba(232,84,84,.1); color:var(--text); font-size:var(--t-small, 14px); line-height:1.8;}
+.kp-h{margin:6px 0 0; font-size:var(--t-body, 15px); font-weight:700; color:var(--text);}
+.kp-list, .kp-week{display:flex; flex-direction:column; gap:8px;}
+.kp-block{display:flex; align-items:flex-start; gap:8px; padding:10px 12px; border-radius:14px; border:1px solid var(--border); background:var(--surface); transition:opacity .2s ease;}
+.kp-block.done{opacity:.6;}
+.kp-bi{flex:none; font-size:18px; line-height:1.6;}
+.kp-bt{flex:1 1 auto; display:flex; flex-direction:column; gap:2px;}
+.kp-bl{font-size:var(--t-small, 14px); line-height:1.8; color:var(--text); overflow-wrap:anywhere;}
+.kp-why{display:block; color:var(--text-dim); font-size:var(--t-caption, 12px); line-height:1.7; overflow-wrap:anywhere;}
+.kp-tick{flex:none; width:40px; height:40px; border-radius:50%; border:1px solid var(--border); background:var(--surface); color:var(--accent); font-size:18px; cursor:pointer;}
+.kp-block.done .kp-tick{background:var(--accent); color:#fff; border-color:var(--accent);}
+.kp-day{display:flex; flex-direction:column; gap:6px; padding:10px; border-radius:16px; border:1px solid var(--border);}
+.kp-day.today{border-color:var(--accent);}
+.kp-day.off{opacity:.75;}
+.kp-dh{display:flex; flex-wrap:wrap; gap:4px 8px; align-items:baseline; color:var(--text);}
+.kp-dm{color:var(--text-dim); font-size:var(--t-caption, 12px);}
+.kp-phases{margin:0; padding-inline-start:20px; display:flex; flex-direction:column; gap:8px; color:var(--text);}
+.kp-ph.now b{color:var(--accent);}
+.kp-prio{margin:0; padding:0; list-style:none; display:flex; flex-direction:column; gap:4px; font-size:var(--t-small, 14px); color:var(--text); overflow-wrap:anywhere;}
+.kp-prio small{color:var(--text-dim);}
+.kp-form{display:flex; flex-direction:column; gap:6px;}
+.kp-form label{font-size:var(--t-small, 14px); color:var(--text-dim); line-height:1.7;}
+.kp-in{width:100%; max-width:100%; min-height:44px; border-radius:12px; border:1px solid var(--border); background:var(--surface); color:var(--text); padding:0 12px; font-size:16px;}
+.kp-icon{font-size:22px; line-height:1; display:flex; align-items:center; justify-content:center;}
+@media (prefers-reduced-motion: reduce){ .kp-sheet *, .kp-card{transition:none !important; animation:none !important;} }

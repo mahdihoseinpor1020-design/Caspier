@@ -267,6 +267,8 @@ const timeout = (ms) => { const c = new AbortController(); const t = setTimeout(
 //#include parts/64-exams-data.mjs
 //#include parts/64-exams.mjs
 //#include parts/65-agent.mjs
+//#include ../../../cloudflare_workers/_work/planner_core.js
+//#include parts/66-planner.mjs
 
 /* =================================================================== the app */
 function createApp(deps = {}) {
@@ -639,6 +641,7 @@ function createApp(deps = {}) {
   const learn = createLearn({ fetchImpl, log, limit, aiCore, aiFail, aiSched, cur: curriculum, secretOf: secret, prof });
   const tutor = createTutor({ log, limit, aiCore, aiFail, cur: curriculum, learn, secret, fetchImpl, settings,
     quotaGuard: async (env) => (dbConfigured(env) ? infraQuotaP(await infraUsageP(infraIoP(env, fetchImpl)).catch(() => null), infraLimitsP(env), infraMeterP.pending) : null) });   /* parts/63-tutor.mjs: Socratic tutor, counselor, placement, weekly plan, mistakes */
+  const planner = createPlanner({ log, limit });   /* parts/66-planner.mjs: Konkur study planner (shared engine with the bot + coach) */
 
   /* scheduled top-up of the question bank (GitHub Actions cron or any caller that knows APP_SECRET): x-caspier-learn-ts + x-caspier-learn-sig */
   async function learnTopupRoute(request, env, ctx) {
@@ -1189,6 +1192,14 @@ function createApp(deps = {}) {
       const s = await requireAuth(request, env, db, url, mutating); await requireApproved(env, db, s);
       const ih = await hmacHex(secret(env), 'ip|' + clientIp(request));
       const out = await tutor.route({ method, path, url, request, env, db, s, ctx, readJson, ih });
+      if (out === undefined) throw new HttpError(404, 'not_found');
+      return json(200, out);
+    }
+    /* ---- Konkur study planner (parts/66-planner.mjs): session + live access, CSRF on writes; always the session's own account ---- */
+    if (path === '/api/planner' || path.startsWith('/api/planner/')) {
+      const mutating = method !== 'GET' && method !== 'HEAD';
+      const s = await requireAuth(request, env, db, url, mutating); await requireApproved(env, db, s);
+      const out = await planner.route({ method, path, request, env, db, s, readJson });
       if (out === undefined) throw new HttpError(404, 'not_found');
       return json(200, out);
     }

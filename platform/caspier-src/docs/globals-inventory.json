@@ -153,6 +153,9 @@
    "CaspierProfile",
    "openStudentOnboarding"
   ],
+  "app/modules/planner.js": [
+   "CaspierPlanner"
+  ],
   "app/modules/timer-alarm.js": [
    "CaspierAlarm"
   ],
