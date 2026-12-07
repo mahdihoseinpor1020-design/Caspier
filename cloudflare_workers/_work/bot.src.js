@@ -2418,6 +2418,14 @@ async function handleUpdateInner(update, env, ctx = null) {
       : sendMessage(env, message.chat.id, "🏅 کلکسیون نشان‌ها بعد از تأیید اولیه با /start برات فعال می‌شه.");
   }
 
+  // /solution: the worked, step-by-step solution of the newest open mistake (registry action learn.solution)
+  if (cmd(/^\/solution(?:@\w+)?(?:\s|$)/i)) {
+    const u = await dbGetUser(env, userId);
+    return u?.status === "verified"
+      ? agbRun(env, ctx, message.chat.id, userId, u, "learn.solution", {}, { source: "button" })
+      : sendMessage(env, message.chat.id, "🧩 راه‌حل اشتباه‌ها بعد از تأیید اولیه با /start برات فعال می‌شه.");
+  }
+
   if (cmd(/^\/invite(?:@\w+)?(?:\s|$)/i)) {
     const u = await dbGetUser(env, userId);
     return u?.status === "verified"

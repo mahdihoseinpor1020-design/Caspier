@@ -149,6 +149,9 @@
   "app/modules/state-sync.js": [
    "CaspierSync"
   ],
+  "app/modules/step-reveal.js": [
+   "StepReveal"
+  ],
   "app/modules/student-memory.js": [
    "CaspierMemory"
   ],

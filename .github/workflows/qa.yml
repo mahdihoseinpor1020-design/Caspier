@@ -55,6 +55,11 @@ jobs:
       - name: Memory + server chats unit tests (long-term facts, dedupe/replace, chats without SQL, per-account isolation)
         run: (cd platform/caspier-server && node --test tests/memory-unit.test.mjs tests/chats-unit.test.mjs tests/profile-unit.test.mjs)
 
+      - name: Learning bank tests (generator gates, curriculum, Bank Pro)
+        run: |
+          cd platform/caspier-server
+          node tools/build-worker.mjs >/dev/null
+          node --test tests/learn-unit.test.mjs tests/curriculum-unit.test.mjs tests/bank-pro.test.mjs
       - name: Konkur analytics + rank range unit tests (data file, min-data gate, ordered ranges, GPA, top moves)
         run: (cd platform/caspier-server && node --test tests/rank-unit.test.mjs)
 
