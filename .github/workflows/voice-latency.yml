@@ -1,0 +1,49 @@
+name: Voice latency
+
+# Measures the live voice: end of the student's speech → first audio of the answer, for the current turn path
+# (/api/ai/voice-stream), the realtime path (/api/ai/voice-live) and the same model calls made directly.
+# Manual (or on a push that changes the bench). Each platform run spends one voice turn of the eval account.
+
+on:
+  workflow_dispatch:
+    inputs:
+      runs:
+        description: "runs per path (1-6)"
+        default: "3"
+      paths:
+        description: "paths: direct-classic,direct-live,stream,live"
+        default: "direct-classic,direct-live,stream,live"
+  push:
+    branches: [feat/voice-realtime]
+    paths: [tools/eval/voice-latency.mjs, .github/workflows/voice-latency.yml]
+
+concurrency:
+  group: voice-latency
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  bench:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Measure
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          CASPIER_EVAL_SESSION: ${{ secrets.CASPIER_EVAL_SESSION }}
+          CASPIER_EVAL_URL: ${{ vars.CASPIER_EVAL_URL }}
+          IN_RUNS: ${{ inputs.runs }}
+          IN_PATHS: ${{ inputs.paths }}
+        run: node tools/eval/voice-latency.mjs --runs "${IN_RUNS:-3}" --paths "${IN_PATHS:-direct-classic,direct-live,stream,live}" --out "$RUNNER_TEMP/voice"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: voice-latency
+          path: ${{ runner.temp }}/voice
+          if-no-files-found: ignore
