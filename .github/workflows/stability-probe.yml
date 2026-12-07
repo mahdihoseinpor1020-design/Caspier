@@ -11,29 +11,21 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v6
-      - name: Cloudflare analytics (24h)
-        env: { CF_ACCOUNT: "${{ secrets.CLOUDFLARE_ACCOUNT_ID }}", CF_TOKEN: "${{ secrets.CLOUDFLARE_API_TOKEN }}", HOURS: "24" }
-        run: python3 ops/probe.py || true
-      - name: Cloudflare analytics (7d)
-        env: { CF_ACCOUNT: "${{ secrets.CLOUDFLARE_ACCOUNT_ID }}", CF_TOKEN: "${{ secrets.CLOUDFLARE_API_TOKEN }}", HOURS: "168" }
-        run: python3 ops/probe.py 2>&1 | grep -v NONOK || true
-      - name: Telegram webhook info
-        env: { TG: "${{ secrets.TELEGRAM_BOT_TOKEN }}" }
+      - name: DO namespaces
+        env: { CF_ACCOUNT: "${{ secrets.CLOUDFLARE_ACCOUNT_ID }}", CF_TOKEN: "${{ secrets.CLOUDFLARE_API_TOKEN }}" }
         run: |
-          curl -sS -m 20 "https://api.telegram.org/bot$TG/getWebhookInfo" | python3 -c 'import json,sys,time
-          r=json.load(sys.stdin).get("result",{}); u=r.pop("url","")
-          r["url_host"]=u.split("/")[2] if "//" in u else u
-          for k in ("last_error_date","last_synchronization_error_date"):
-            if k in r: r[k+"_ago_min"]=round((time.time()-r[k])/60)
-          print(json.dumps(r,ensure_ascii=False))' || true
-      - name: Health timings
+          curl -sS -H "authorization: Bearer $CF_TOKEN" "https://api.cloudflare.com/client/v4/accounts/$CF_ACCOUNT/workers/durable_objects/namespaces?per_page=50" | python3 -c 'import json,sys;d=json.load(sys.stdin);[print(n.get("id"),n.get("script"),n.get("class")) for n in d.get("result") or []];print(d.get("errors"))'
+      - name: Engineer health + AI probes
+        env: { ENG: "${{ secrets.ENGINEER_TOKEN }}", BOT: "${{ secrets.CASPER_WORKER_URL }}" }
         run: |
-          for u in https://caspier.mahdi-hoseinpor1020.workers.dev/health https://caspier.mahdi-hoseinpor1020.workers.dev/health/egress https://caspier-app.mahdi-hoseinpor1020.workers.dev/api/health https://caspier.mahdi-hoseinpor1020.workers.dev/api/maintenance; do
-            for i in 1 2 3 4 5; do curl -s -o /tmp/b -m 20 -w "%{http_code} %{time_total}s " "$u"; done; echo " $u"; head -c 200 /tmp/b; echo; done
+          BOT="${BOT:-https://caspier.mahdi-hoseinpor1020.workers.dev}"; APP=https://caspier-app.mahdi-hoseinpor1020.workers.dev
+          curl -sS -m 30 -H "x-caspier-engineer: $ENG" "$BOT/health" | python3 -c 'import json,sys;j=json.load(sys.stdin);[j.pop(k,None) for k in ("url","webhook_url")];print(json.dumps(j,ensure_ascii=False)[:3000])'
+          for i in 1 2 3; do curl -sS -m 60 -o /tmp/ai -w "bot /health/ai %{http_code} %{time_total}s\n" -H "x-caspier-engineer: $ENG" "$BOT/health/ai"; head -c 400 /tmp/ai; echo; done
+          for i in 1 2 3; do curl -sS -m 60 -o /tmp/ai -w "app /api/health?ai=1 %{http_code} %{time_total}s\n" -H "x-caspier-engineer: $ENG" "$APP/api/health?ai=1"; head -c 600 /tmp/ai; echo; done
       - name: Live tail (4 min, outcomes only)
         env: { CLOUDFLARE_API_TOKEN: "${{ secrets.CLOUDFLARE_API_TOKEN }}", CLOUDFLARE_ACCOUNT_ID: "${{ secrets.CLOUDFLARE_ACCOUNT_ID }}" }
         run: |
-          for w in caspier caspier-app; do (timeout 240 npx --yes wrangler@4 tail "$w" --format json > /tmp/tail-$w.jsonl 2>/tmp/tail-$w.err || true) & done; wait
+          for w in caspier caspier-app; do (timeout 150 npx --yes wrangler@4 tail "$w" --format json > /tmp/tail-$w.jsonl 2>/tmp/tail-$w.err || true) & done; wait
           for w in caspier caspier-app; do echo "== $w"; tail -c 400 /tmp/tail-$w.err; python3 - "$w" <<'PY'
           import json,sys,collections,re
           w=sys.argv[1]; c=collections.Counter(); ex=collections.Counter()
