@@ -382,8 +382,16 @@ export function makeWorld(mods, opts = {}) {
 
   async function telegram(u, init) {
     const method = u.pathname.split("/").pop();
-    const body = init.body && typeof init.body === "string" ? JSON.parse(init.body) : {};
+    // multipart uploads (sendAudio / sendVoice): fields as strings, files as {name, type, size, bytes}
+    const body =
+      init.body instanceof FormData
+        ? Object.fromEntries(await Promise.all([...init.body].map(async ([k, v]) => [k, typeof v === "string" ? v : { name: v.name, type: v.type, size: v.size, bytes: new Uint8Array(await v.arrayBuffer()) }])))
+        : init.body && typeof init.body === "string"
+          ? JSON.parse(init.body)
+          : {};
     T.calls.push({ method, body, at: Date.now() });
+    if ((method === "sendAudio" || method === "sendVoice") && T.failAudio) return J({ ok: false, error_code: 400, description: "Bad Request: wrong file" }, 400);
+    if (method === "sendAudio" || method === "sendVoice") return J({ ok: true, result: { message_id: 5000 + T.calls.length } });
     const ok = (result) => J({ ok: true, result });
     if (u.pathname.startsWith("/file/")) {
       const f = T.files[u.pathname.split("/").pop()];

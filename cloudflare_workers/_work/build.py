@@ -41,7 +41,11 @@ bot_src = bot_src.rstrip("\n") + "\n\n" + LEGAL_SRC.read_text(encoding="utf-8").
 AGR_SRC = R.parent / "platform" / "caspier-server" / "worker" / "parts" / "65-agent.mjs"
 # Konkur analytics + تراز / rank ranges: the platform's own file (verbatim, one source) before the bot's agent handlers use it
 RK_SRC = R.parent / "platform" / "caspier-server" / "worker" / "parts" / "66-rank.mjs"
+# fast voice: the platform's own file (verbatim, one source) — sentence chunker, streamed spoken turn, speech + cache, WAV
+VF_SRC = R.parent / "platform" / "caspier-server" / "worker" / "parts" / "56-voice-fast.mjs"
 bot_src = bot_src.rstrip("\n") + "\n\n" + AGR_SRC.read_text(encoding="utf-8").rstrip("\n") + "\n\n" + RK_SRC.read_text(encoding="utf-8").rstrip("\n") + "\n\n" + (W / "agent_bot.js").read_text(encoding="utf-8")
+# spoken answers in chat («ویس بده», «همیشه صوتی جواب بده»): the shared fast-voice part + the bot's handler
+bot_src = bot_src.rstrip("\n") + "\n\n" + VF_SRC.read_text(encoding="utf-8").rstrip("\n") + "\n\n" + (W / "voice_reply.js").read_text(encoding="utf-8")
 (bot_out_dir / "index.js").write_text(
     bot_src + "\n" + BC_START + "\n" + engine + BC_END + "\n" + "\nconst APP_HTML = String.raw`" + app + "`;\n"
     + "\nconst CAPTCHA_HTML = String.raw`" + captcha_html + "`;\n",

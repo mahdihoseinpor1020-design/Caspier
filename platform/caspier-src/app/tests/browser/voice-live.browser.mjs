@@ -40,15 +40,25 @@ function replyWavB64(secs = 0.6) {
   for (let i = 0; i < n; i++) b.writeInt16LE(Math.round(Math.sin(2 * Math.PI * 300 * i / R) * 6000), 44 + i * 2);
   return b.toString('base64');
 }
-const FAKE_ACC = (tts, secs) => `(function(){window.__calls=[];var n=0;window.showToast=function(t){(window.__toasts=window.__toasts||[]).push(t);};
-window.CaspierAccount={phase:'user',status:'approved',inMiniApp:true,onChange:function(){},request:function(m,p,b){window.__calls.push({p:p,b:b});
+/* the fast path's fake server: /api/ai/voice-stream answers binary frames — heard, two sentences, raw 24 kHz PCM per sentence, done */
+const FAKE_RAW = (mode) => mode === 'fast404' ? `raw:function(p,b){window.__calls.push({p:p,raw:true});return Promise.resolve(new Response('{}',{status:404,headers:{'content-type':'application/json'}}));},` : `raw:function(p,b,type){
+ var dv=new DataView(b.buffer,b.byteOffset),ml=dv.getUint32(0),meta=JSON.parse(new TextDecoder().decode(b.subarray(4,4+ml)));window.__calls.push({p:p,raw:true,type:type,meta:meta,audio:b.length-4-ml});fn++;
+ function fr(t,pl){var f=new Uint8Array(5+pl.length),d=new DataView(f.buffer);d.setUint8(0,t);d.setUint32(1,pl.length);f.set(pl,5);return f;}
+ function js(o){return fr(1,new TextEncoder().encode(JSON.stringify(o)));}
+ function au(i,secs){var R=24000,n=Math.round(R*secs),p=new Uint8Array(6+n*2),d=new DataView(p.buffer);d.setUint16(0,i);d.setUint32(2,R);for(var k=0;k<n;k++)d.setInt16(6+k*2,Math.round(Math.sin(2*Math.PI*300*k/R)*6000),true);return fr(2,p);}
+ var k=fn,seq=[[60,js({t:'heard',text:'گفتهٔ '+k})],[120,js({t:'say',i:0,text:'جملهٔ اول '+k+'.'})],[160,au(0,0.4)],[260,js({t:'say',i:1,text:'جملهٔ دوم.'})],[300,au(1,0.4)],[340,js({t:'done',transcript:'گفتهٔ '+k,chunks:2,ms:{first_text:120,first_audio:160,total:340}})]];
+ var body=new ReadableStream({start:function(c){var t=0;seq.forEach(function(x){setTimeout(function(){try{c.enqueue(x[1]);}catch(e){}},x[0]);});setTimeout(function(){try{c.close();}catch(e){}},400);}});
+ return Promise.resolve(new Response(body,{status:200,headers:{'content-type':'application/octet-stream'}}));},`;
+const FAKE_ACC = (tts, secs, mode) => `(function(){window.__calls=[];var n=0,fn=0;window.showToast=function(t){(window.__toasts=window.__toasts||[]).push(t);};
+window.CaspierAccount={phase:'user',status:'approved',inMiniApp:true,onChange:function(){},${mode ? FAKE_RAW(mode) : ''}request:function(m,p,b){window.__calls.push({p:p,b:b});
+ if(p==='/api/ai/voice-warm'){return Promise.resolve({ok:true,status:200,body:{ok:true,vad:{hangoverMs:700},tts:true}});}
  if(p==='/api/ai/voice'){n++;return new Promise(function(r){setTimeout(function(){r({ok:true,status:200,body:{ok:true,transcript:'جملهٔ '+n,text:'پاسخ '+n}})},150)});}
  if(p==='/api/ai/tts'){return Promise.resolve(${tts ? `{ok:true,status:200,body:{ok:true,mime:'audio/wav',audio:'${replyWavB64(secs)}'}}` : `{ok:false,status:503,body:{error:'tts_off'}}`});}
  return Promise.resolve({ok:false,status:404,body:{}});}};
 window.__ev=[];window.TelegramWebviewProxy={postEvent:function(n,d){window.__ev.push([n,JSON.parse(d)]);}};})();`;
-function page(tts, secs) {
+function page(tts, secs, mode) {
   const css = fs.readFileSync(path.join(app, 'voice.css'), 'utf8');
-  const scripts = [FAKE_ACC(tts, secs), fs.readFileSync(path.join(app, 'modules/voice-orb.js'), 'utf8'), fs.readFileSync(path.join(app, 'modules/vad.js'), 'utf8'), fs.readFileSync(path.join(app, 'modules/voice-live.js'), 'utf8'),
+  const scripts = [FAKE_ACC(tts, secs, mode), fs.readFileSync(path.join(app, 'modules/voice-orb.js'), 'utf8'), fs.readFileSync(path.join(app, 'modules/vad.js'), 'utf8'), fs.readFileSync(path.join(app, 'modules/voice-live.js'), 'utf8'),
     "document.getElementById('go').addEventListener('click',function(){window.CaspierVoiceLive.open();});"];
   const hashes = scripts.map((s) => crypto.createHash('sha256').update(s, 'utf8').digest('base64'));
   const csp = buildCsp(hashes, { target: 'online' });
@@ -62,7 +72,7 @@ test.before(async () => {
   if (skip) return;
   wavFile = path.join(os.tmpdir(), 'caspier-fake-mic.wav'); micWav(wavFile);
   browser = await chromium.launch({ args: ['--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', '--use-file-for-fake-audio-capture=' + wavFile + '%noloop', '--autoplay-policy=no-user-gesture-required'] });
-  srv = http.createServer((req, res) => { const tts = !req.url.includes('notts'); res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end(page(tts, req.url.includes('long') ? 6 : 0.6)); });
+  srv = http.createServer((req, res) => { const tts = !req.url.includes('notts'); res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end(page(tts, req.url.includes('long') ? 6 : 0.6, req.url.includes('fast404') ? 'fast404' : req.url.includes('fast') ? 'fast' : '')); });
   await new Promise((r) => srv.listen(0, '127.0.0.1', r)); base = 'http://127.0.0.1:' + srv.address().port;
 });
 test.after(async () => { if (browser) await browser.close(); if (srv) srv.close(); });
@@ -141,6 +151,39 @@ test('LV4 barge-in: the user talks over a long reply → playback stops at once 
   await until(p, () => window.CaspierVoiceLive.state !== 'speaking', 9000);
   assert.ok(Date.now() - t0 < 5000, 'stopped well before the 6 s reply ended (' + (Date.now() - t0) + ' ms)');
   await until(p, () => window.__calls.filter((c) => c.p === '/api/ai/voice').length >= 2, 10000);
+  assert.deepEqual(errors, []);
+  await ctx.close();
+});
+
+test('LV5 fast path: raw audio up (binary, no base64), sentences + raw PCM streamed down, first sentence plays at once, then back to listening', { skip, timeout: 40000 }, async () => {
+  const { p, errors, ctx } = await openView('?fast');
+  const seen = new Set(); const poll = setInterval(async () => { try { seen.add(await state(p)); } catch (e) { /* closed */ } }, 30);
+  await until(p, () => window.__calls.filter((c) => c.p === '/api/ai/voice-stream').length >= 2, 20000);
+  await until(p, () => document.querySelectorAll('.cvl-a').length >= 2, 8000);
+  await until(p, () => window.CaspierVoiceLive.state === 'listening', 8000);
+  clearInterval(poll);
+  const calls = await p.evaluate(() => window.__calls.filter((c) => c.p === '/api/ai/voice-stream'));
+  assert.equal(calls.length, 2, 'one streamed request per phrase');
+  assert.equal(calls[0].type, 'application/octet-stream'); assert.ok(calls[0].audio > 1000, 'raw audio uploaded');
+  assert.match(calls[0].meta.mime, /^audio\/(webm|ogg|mp4|wav)/); assert.equal(calls[0].meta.tts, true);
+  assert.deepEqual(calls[1].meta.history, [{ role: 'user', text: 'گفتهٔ 1' }, { role: 'model', text: 'جملهٔ اول 1. جملهٔ دوم.' }], 'previous turn sent as context');
+  assert.equal(await p.evaluate(() => window.__calls.filter((c) => c.p === '/api/ai/voice' || c.p === '/api/ai/tts').length), 0, 'the classic path was not used');
+  assert.ok(await p.evaluate(() => window.__calls.some((c) => c.p === '/api/ai/voice-warm')), 'warmed on open');
+  assert.ok(seen.has('thinking') && seen.has('speaking'), 'states: ' + [...seen].join(','));
+  assert.deepEqual(await p.locator('.cvl-u span').allInnerTexts(), ['گفتهٔ 1', 'گفتهٔ 2']);
+  assert.deepEqual(await p.locator('.cvl-a span').allInnerTexts(), ['جملهٔ اول 1. جملهٔ دوم.', 'جملهٔ اول 2. جملهٔ دوم.']);
+  const tm = await p.evaluate(() => window.CaspierVoiceLive.timing);
+  assert.ok(tm && tm.client_first_audio > 0 && tm.server.first_audio === 160, JSON.stringify(tm));
+  assert.deepEqual(errors, []);
+  await ctx.close();
+});
+
+test('LV6 fast path missing on the server (404) → the classic path answers the same turn', { skip, timeout: 40000 }, async () => {
+  const { p, errors, ctx } = await openView('?fast404');
+  await until(p, () => window.__calls.filter((c) => c.p === '/api/ai/voice').length >= 1, 20000);
+  await until(p, () => document.querySelectorAll('.cvl-a').length >= 1, 8000);
+  assert.equal(await p.locator('.cvl-a span').first().innerText(), 'پاسخ 1');
+  assert.ok(await p.evaluate(() => window.__calls.some((c) => c.p === '/api/ai/voice-stream')));
   assert.deepEqual(errors, []);
   await ctx.close();
 });

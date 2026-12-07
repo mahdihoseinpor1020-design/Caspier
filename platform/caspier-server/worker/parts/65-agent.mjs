@@ -99,6 +99,7 @@ const AGR_ACTIONS = Object.freeze([
   agrA('settings.pace', 'سرعت درس (آرام/متعادل/تند)', { params: ['pace'], confirm: true, kind: 'settings', covers: ['lm.prefs.pace'] }),
   agrA('settings.lite_mode', 'حالت سبک / گرافیک کامل', { params: ['mode'], confirm: true, kind: 'settings', covers: ['ui.gfx.pick'] }),
   agrA('settings.appearance', 'ظاهر، تم، فونت، صدا و لرزش (در مینی‌اپ)', { kind: 'nav', covers: ['client:*'] }),
+  agrA('settings.voice_replies', 'همیشه صوتی جواب بده (روشن/خاموش)', { params: ['state'], kind: 'settings', covers: ['bot.voice_replies'] }),
   agrA('settings.tour_reset', 'نمایش دوبارهٔ راهنمای صفحه‌ها', { screen: 'tour', kind: 'nav', covers: ['ui.tour'] }),
   agrA('settings.delete_account', 'لغو عضویت / حذف کامل حساب', { cmd: ['stop', 'deleteme'], confirm: true, kind: 'destructive' }),
   /* ---- chat modes ---- */
@@ -106,6 +107,7 @@ const AGR_ACTIONS = Object.freeze([
   agrA('chat.counselor', 'مشاور تحصیلی', { screen: 'counselor', kind: 'settings' }),
   agrA('chat.assistant', 'برگشت به دستیار معمولی', { screen: 'coach', kind: 'settings' }),
   agrA('chat.ask', 'پرسش درسی از دستیار', { cmd: ['ask'] }),
+  agrA('chat.voice_reply', 'پاسخ صوتی (ویس) به یک پرسش یا به آخرین پاسخ', { params: ['text'] }),
   /* ---- premium ---- */
   agrA('premium.status', 'وضعیت پرمیوم و دورهٔ رایگان', { screen: 'premium' }),
   agrA('premium.buy', 'خرید پرمیوم با ستاره (پرداخت را خود تلگرام تأیید می‌کند)', { cmd: ['premium'], confirm: true, kind: 'money' }),
@@ -235,6 +237,36 @@ function agrNavIntent(raw) {
   for (const k of ['onboarding', 'counselor', 'tutor', 'voice', 'settings', 'premium', 'tour', 'profile', 'rank', 'mistakeLab', 'progress', 'exam', 'practice', 'coach', 'home']) {
     if (AGR_SCREENS[k].alias.some((al) => t.includes(al.replace(/\u200c/g, ' ')))) return { screen: k, action: AGR_SCREEN_ACTION[k] || 'app.open' };
   }
+  return null;
+}
+
+/* local, model-free «answer me by voice» intent (Telegram chat). Cheap regex only:
+     'always_on'  — «همیشه صوتی جواب بده», «از این به بعد ویس بده»
+     'always_off' — «دیگه صوتی جواب نده», «صوتی رو خاموش کن», «همیشه متنی جواب بده»
+     'once'       — «ویس بده», «با صدا بگو», «صوتی جواب بده», «جوابشو بخون» (+ the question, if any, in `rest`)
+   → {kind, rest} or null. A question ABOUT voice («ویس چیه؟», «چطور ویس بفرستم») is not a request. */
+const AGR_VOICE_WORD = '(?:ویس|وویس|voice|صوتی|با\\s*صدا(?:ی\\s*خودت|ت)?|صداتو|صدات)';
+const AGR_VOICE_OFF = new RegExp('(?:(?:دیگه|دیگر|دیگ|هیچ\\s*وقت|هیچوقت)\\s*(?:\\S+\\s*){0,2}' + AGR_VOICE_WORD + '\\s*(?:جواب|پاسخ)?\\s*(?:نده|ندی|نفرست|نگو)|' + AGR_VOICE_WORD + '\\s*(?:رو|را)?\\s*(?:خاموش|قطع|غیرفعال)\\s*کن|(?:همیشه|از\\s*این\\s*به\\s*بعد)\\s*(?:متنی|نوشتاری|با\\s*متن)\\s*(?:جواب|پاسخ)\\s*(?:بده|بدی))', 'i');
+const AGR_VOICE_ON = new RegExp('(?:همیشه|از\\s*این\\s*به\\s*بعد|از\\s*حالا|همه\\s*(?:جواب|پاسخ)\\s*ها(?:ت|تو|ی\\s*تو)?(?:\\s*رو)?)\\s*(?:\\S+\\s*){0,2}' + AGR_VOICE_WORD + '\\s*(?:\\S+\\s*){0,1}(?:جواب|پاسخ|بگو|حرف\\s*بزن|بده|بفرست)', 'i');
+const AGR_FA_END = '(?![\\u0621-\\u064A\\u067E\\u0686\\u0698\\u06A9\\u06AF\\u06CC])';     /* the verb ends here («بفرست» ≠ «بفرستم», «بگی» ≠ «بگیر») */
+const AGR_VOICE_ONCE = new RegExp('(?:(?:یه|یک)\\s*(?:ویس|وویس|پیام\\s*صوتی)(?:\\s*(?:بده|بفرست|بگو))?|' + AGR_VOICE_WORD + '\\s*(?:هم\\s*)?(?:بده|بدی|بفرست|بفرستی|بگو|بگی|جواب\\s*(?:بده|بدی|بگو)|پاسخ\\s*(?:بده|بدی)|توضیح\\s*(?:بده|بدی)|بخون|بخوان|بخونش|حرف\\s*بزن)|(?:جواب|پاسخ)\\s*(?:رو|را|ش|شو|ات|ت)?\\s*' + AGR_VOICE_WORD + '(?:\\s*(?:بده|بفرست|بگو))?|(?:برام|برامون)\\s*بخون(?:ش)?|(?:بلند|با\\s*صدای\\s*بلند)\\s*بخون(?:ش)?|جواب\\s*(?:رو|را|ش|شو)?\\s*بخون)' + AGR_FA_END, 'i');
+/* a question ABOUT sending voice is not a request for a spoken answer */
+const AGR_VOICE_ASK = /(?:(?:چطور|چطوری|چجوری|چگونه|کجا|میشه|می\s*شه)\s*(?:\S+\s*){0,2}(?:ویس|وویس|صوتی|پیام\s*صوتی)\s*(?:بفرستم|بدم|ضبط\s*کنم|بگیرم)|(?:ویس|صوتی)\s*(?:بفرستم|میفرستم|می\s*فرستم|بدم)|(?:ویس|وویس)\s*(?:چیه|چیست))/;
+const AGR_VOICE_FILL = /^(?:لطفا|لطفاً|لطفن|میشه|می\s*شه|که|و|هم|اینو|این\s*رو|برام|برامون|بهم|واسم|رو|را)$/;
+function agrVoiceIntent(raw) {
+  const t = String(raw || '').replace(/\u200c/g, ' ').replace(/ي/g, 'ی').replace(/ك/g, 'ک').replace(/\s+/g, ' ').trim();
+  if (!t || t.length > 600) return null;
+  const rest = (re) => {
+    const w = t.replace(re, ' ').replace(/[،,.!؟?:؛\-–—]+\s*$/g, '').split(/\s+/).filter(Boolean);
+    while (w.length && AGR_VOICE_FILL.test(w[0].replace(/[،,.!؟?:؛]+$/, ''))) w.shift();
+    while (w.length && AGR_VOICE_FILL.test(w[w.length - 1].replace(/[،,.!؟?:؛]+$/, ''))) w.pop();
+    const r = w.join(' ').replace(/^[\s،,.!؟?:؛\-–—]+|[\s،,:؛\-–—]+$/g, '').trim();
+    return r.replace(/[^\p{L}\p{N}]/gu, '').length < 3 ? '' : r;
+  };
+  if (AGR_VOICE_OFF.test(t)) return { kind: 'always_off', rest: rest(AGR_VOICE_OFF) };
+  if (AGR_VOICE_ON.test(t)) return { kind: 'always_on', rest: rest(AGR_VOICE_ON) };
+  if (AGR_VOICE_ASK.test(t)) return null;
+  if (AGR_VOICE_ONCE.test(t)) return { kind: 'once', rest: rest(AGR_VOICE_ONCE) };
   return null;
 }
 
