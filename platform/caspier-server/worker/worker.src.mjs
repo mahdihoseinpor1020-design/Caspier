@@ -266,6 +266,7 @@ const timeout = (ms) => { const c = new AbortController(); const t = setTimeout(
 //#include parts/63-sched.mjs
 //#include parts/64-exams-data.mjs
 //#include parts/64-exams.mjs
+//#include parts/66-rank.mjs
 //#include parts/65-agent.mjs
 
 /* =================================================================== the app */
@@ -1336,6 +1337,7 @@ export { tehranDayWindow, TEHRAN_DAY_WIN, LEARN_TOPICS, LEARN_SUBJECTS, LEARN_LE
 export { EX_KONKUR, EX_FINALS, exMockPlan, exSign, exVerify, exMockScore, exTaraz, exRankBand, exStrategy, exStrategyFromState, exCauses, exBestHour, exWeekCompare, exAnalytics, exAbilityLabel, exTarget, exDueConcept, exReviewPlan, exFinalPlan, exFinalValidate, exFinalScore, exSeal, exOpen, learnElo, learnStatsAdd, learnStatsOf, LEARN_ELO_DIFF };
 export { AGR_ACTIONS, AGR_SCREENS, AGR_PARAMS, AGR_GROUPS, agrResolve, agrToolDecls, agrProductMap, agrNavIntent, agrNeedsMap, agrValidate, agrAllowed, agrIsOwner };
 export { createAiSched, guardRequestLimited };
+export { RK_DATA, RK_MIN_MOCKS, RK_MIN_Q, rkReport, rkText, rkEstimate, rkMockRows, rkMoves, rkRankAt, rkInterp, rkRound, rkGpa };
 export { ttsStyle, ttsPrompt, TTS_STYLE_DEFAULT };
 export { curNorm, curCite, curTargetCite, curGroundingText, curGenerateBatch, curContext, createCurriculum, CUR_SUBJECT_FA, CUR_REPORT_REASONS, CUR_VERIFY_SCHEMA };
 export { LM_GRADES, LM_STREAMS, LM_TARGETS, LM_CUR_SUBJECTS, lmProfile, lmProfilePatch, lmApplyPatch, lmOnboarded, lmNeedsOnboarding, lmDefaultExamDate, lmGrades, lmScopeTopics, lmScopeSubjects, lmScopeBooks, lmLabel, lmSubjectLabel, lmMemText, lmMemItem, lmMemAdd, lmChatFacts, lmRows, lmAbility, lmForgetting, lmRetune, lmHabits, lmRankTopics, lmWeekPlan, lmNightly, lmAiEligible, lmValidConsolidation, lmConsolidatePrompt, lmConsolidateLine, lmParseConsolidation, lmPromptSummary, lmFileView, lmNightWindow, lmJalaliToGregorian, createProfile };

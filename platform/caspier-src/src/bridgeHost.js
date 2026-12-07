@@ -6,6 +6,7 @@ export const KEYS = Object.freeze([
   "caspier:learner-state", "caspier:kv:coach_user_name", "caspier:kv:coach_device_id",
   "caspier:kv:coach_goal_minutes", "caspier:kv:coach_onboarded", "caspier:tasks", "caspier:island-timer",
   "caspier:settings", "caspier:profile", "caspier:quick-notes", "caspier:chat", "caspier:memory", "caspier:panel-meta", "caspier:owner", "caspier:tour",
+  "caspier:kv:rank_gpa",
 ]);
 export const LEGACY = Object.freeze(["caspier_tasks", "caspier_name", "caspier_island_timer"]); // read for migration / remove only
 export const MAX_VALUE = 1024 * 1024;

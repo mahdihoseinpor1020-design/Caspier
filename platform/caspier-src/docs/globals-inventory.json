@@ -88,6 +88,9 @@
    "CaspierData",
    "DEMO"
   ],
+  "app/modules/exam-hub.js": [
+   "CaspierExamHub"
+  ],
   "app/modules/extras.js": [
    "Tools"
   ],

@@ -1,0 +1,63 @@
+{
+  "v": 1,
+  "group": "tajrobi",
+  "fetched": "2026-12-06",
+  "note": "Public estimate tables published by Iranian konkur-advice sites, calibrated on real published karnamehs. Sanjesh publishes no official percent→taraz→rank table; every number here is an estimate and Caspier shows ranges only.",
+  "formula": {
+    "total": "taraz_kol = 0.4 * taraz_konkur + 0.6 * taraz_sabeghe (school-final records)",
+    "konkurShare": 0.4,
+    "recordsShare": 0.6,
+    "source": "https://moshaver.org/taraz-to-rotbe-konkur"
+  },
+  "coef": {
+    "year": 1404,
+    "values": { "biology": 12, "chemistry": 9, "math": 7, "physics": 7, "geology": 1 },
+    "source": "https://duntelco.com/2870/coefficients-and-subgroups-tajrobi-exam/"
+  },
+  "pctToTaraz": [
+    {
+      "id": "zankoplus-1404",
+      "year": 1404,
+      "name": "zankoplus.com — جدول درصد به تراز (کارنامه‌های واقعی ۱۴۰۴)",
+      "url": "https://zankoplus.com/taraz-calculator",
+      "points": [[0, 4240], [5, 4960], [10, 5670], [15, 6330], [20, 6910], [25, 7390], [30, 7820], [35, 8230], [40, 8640], [45, 9050], [50, 9460], [55, 9880], [60, 10310], [65, 10760], [70, 11220], [75, 11660], [80, 12110], [85, 12560], [90, 13010], [95, 13460], [100, 13910]]
+    },
+    {
+      "id": "jayervand-1405",
+      "year": 1405,
+      "name": "drhoseinjayervand.ir — جدول درصد به تراز کنکور ۱۴۰۵ (برازش روی کارنامه‌های ۱۴۰۳ و ۱۴۰۴)",
+      "url": "https://drhoseinjayervand.ir/takhmin-rotbe/tabdil-darsad-be-taraz",
+      "points": [[5, 5344], [10, 5859], [15, 6374], [20, 6889], [25, 7404], [30, 7919], [35, 8434], [40, 8948], [50, 9978], [60, 11008], [70, 12037]]
+    }
+  ],
+  "gpaToRecords": {
+    "id": "zankoplus-1404-gpa",
+    "year": 1404,
+    "name": "zankoplus.com — جدول معدل کتبی نهایی به تراز سوابق (تجربی)",
+    "url": "https://zankoplus.com/taraz-calculator",
+    "points": [[16, 7090], [17, 7690], [18, 8390], [18.5, 8820], [18.7, 9110], [19, 9340], [19.1, 9490], [19.2, 9590], [19.3, 9720], [19.4, 9880], [19.5, 10050], [19.6, 10250], [19.7, 10480], [19.8, 10700], [19.9, 10940], [20, 11170]]
+  },
+  "tarazToRank": [
+    {
+      "id": "zankoplus-1404-rank",
+      "year": 1404,
+      "name": "zankoplus.com — جدول تراز کل به رتبهٔ کشوری تجربی (بازهٔ ۹۰٪ رتبه‌های واقعی ۱۴۰۴)",
+      "url": "https://zankoplus.com/taraz-calculator",
+      "cols": ["taraz", "rank", "low", "high"],
+      "points": [[13500, 1, 1, 1], [13000, 2, 2, 2], [12500, 7, 7, 8], [12000, 23, 20, 25], [11500, 69, 65, 70], [11000, 257, 250, 270], [10500, 832, 790, 870], [10000, 2400, 2300, 2500], [9500, 6360, 6100, 6700], [9000, 13700, 13100, 14400], [8500, 24900, 24000, 26000], [8000, 39700, 38000, 41500], [7500, 58700, 56000, 61500], [7000, 83300, 79500, 87500], [6500, 114000, 108500, 119500], [6000, 150000, 143500, 157500], [5500, 192000, 183500, 202000], [5000, 241000, 230000, 253500], [4500, 311000, 297000, 327000], [4000, 402000, 383500, 419000]]
+    },
+    {
+      "id": "moshaver-1403-rank",
+      "year": 1403,
+      "name": "moshaver.org — تبدیل تراز کل به رتبهٔ کشوری تجربی (بر اساس ترازهای ۱۴۰۳)",
+      "url": "https://moshaver.org/taraz-to-rotbe-konkur",
+      "cols": ["taraz", "rank"],
+      "points": [[12300, 1], [12200, 6], [12000, 70], [11800, 90], [11200, 125], [10700, 500], [10200, 1300], [9750, 3300], [9200, 7000], [8600, 13000], [8200, 22000], [7700, 40000], [7200, 53000], [6850, 75000], [6300, 100000], [5900, 149000], [5300, 200000], [4950, 260000], [4300, 330000], [3900, 390000], [3500, 420000], [3000, 520000]]
+    }
+  ],
+  "structure": {
+    "year": 1405,
+    "questions": { "biology": 45, "physics": 30, "chemistry": 35, "math": 30, "geology": 15 },
+    "source": "https://ana.ir/fa/news/1076547/"
+  }
+}
