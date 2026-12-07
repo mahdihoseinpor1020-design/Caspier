@@ -12,7 +12,7 @@ const PB = "bbbbbbbb-2222-4222-8222-bbbbbbbbbbbb";
 
 async function world(env = {}) {
   const mods = await loadWorkers();
-  const w = makeWorld(mods, { legacyBroadcasts: false, env: { GEMINI_API_KEY: "k".repeat(30), CHAT_ACTION_EVERY_MS: "1000", ...env } });
+  const w = makeWorld(mods, { legacyBroadcasts: false, env: { GEMINI_API_KEY: "k".repeat(30), CHAT_ACTION_EVERY_MS: "1000", RX_DELAY_MS: "0", ...env } });
   globalThis.fetch = w.mockFetch;
   for (const [u, n] of [[A, "سارا"], [B, "نوید"]]) w.db.members.set(u, member(u, { first_name: n, screening_stage: "admitted", app_access_granted: true }));
   const states = { [PA]: { version: 0, data: {} }, [PB]: { version: 0, data: {} } };
@@ -142,14 +142,13 @@ test("MEM4 replies: the answer quotes the student's message; a reply to an old b
   assert.equal(lastSend(w, A).reply_parameters.message_id, m2.message.message_id);
 });
 
-test("MEM5 reactions: valid emoji on a notable message; 👎 on an OLD answer is seen (question + memory); ❤ gets ❤ back", async () => {
+test("MEM5 reactions: kind emoji or nothing on thanks; 👎 on an OLD answer → one question + memory; ❤ never mirrored", async () => {
   const { w, states, prompts, setReply } = await world();
-  setReply("خواهش می‌کنم!"); // the model proposes no reaction: the server's kind default is used
+  setReply("خواهش می‌کنم!"); // the model proposes no reaction
   const t1 = msg(A, "خیلی ممنون، عالی بود");
   await send(w, t1);
-  const r1 = calls(w, "setMessageReaction", A).at(-1).body;
-  assert.equal(r1.message_id, t1.message.message_id);
-  assert.equal(r1.reaction[0].emoji, "🙏");
+  const r1 = calls(w, "setMessageReaction", A).filter((c) => c.body.message_id === t1.message.message_id).at(-1).body.reaction;
+  assert.ok(r1.length === 0 || ["❤", "🙏", "🤗"].includes(r1[0].emoji), JSON.stringify(r1));
   // an answer that falls out of the last 6 kept for reactions, then a 👎 on it
   setReply("گلیکولیز در سیتوپلاسم انجام می‌شود.");
   await send(w, msg(A, "گلیکولیز کجای سلول انجام میشه"));
@@ -161,20 +160,23 @@ test("MEM5 reactions: valid emoji on a notable message; 👎 on an OLD answer is
   assert.match(ask.text, /به دلت ننشست/);
   assert.equal(ask.reply_parameters.message_id, oldAnswer, "the question replies to that answer");
   assert.ok((states[PA].data.personal.memo || []).some((m) => /^بازخورد:/.test(m.text) && /گلیکولیز/.test(m.text)), "feedback kept in memory");
+  const nAsk = calls(w, "sendMessage", A).length;
+  await send(w, reaction(A, oldAnswer, "👎"));
+  assert.equal(calls(w, "sendMessage", A).length, nAsk, "one question per message");
   await send(w, msg(A, "یه سؤال دیگه از فیزیک"));
-  assert.match(prompts.at(-1).sys, /واکنش 👎[\s\S]*بپرس/, "the next answer knows");
-  // ❤ on our last answer → ❤ on the student's question
+  assert.match(prompts.at(-1).sys, /واکنش 👎/, "the next answer knows");
+  // ❤ on our last answer → nothing put on the student's question (no mirroring)
   const q = msg(A, "قانون دوم نیوتن رو توضیح بده");
   setReply("F = m·a");
   await send(w, q);
   const liked = w.T.sent.length + 1000;
+  const before = calls(w, "setMessageReaction", A).length;
   await send(w, reaction(A, liked, "❤️"));
-  const back = calls(w, "setMessageReaction", A).at(-1).body;
-  assert.equal(back.message_id, q.message.message_id);
-  assert.equal(back.reaction[0].emoji, "❤");
+  assert.equal(calls(w, "setMessageReaction", A).length, before, "no reaction echoed");
+  assert.ok(!calls(w, "setMessageReaction", A).some((c) => c.body.message_id === q.message.message_id && c.body.reaction.some((r) => r.emoji === "❤")));
   // every reaction the bot ever sent is from Telegram's fixed list
   const allowed = new Set(["👀", "👌", "🙏", "🔥", "🎉", "💯", "✍", "❤", "👏", "🤗", "🏆", "😍", "🤩", "👍", "🫡", "🥰", "⚡", "🤝", "😁", "❤‍🔥"]);
-  for (const c of calls(w, "setMessageReaction")) assert.ok(allowed.has(c.body.reaction[0].emoji), c.body.reaction[0].emoji);
+  for (const c of calls(w, "setMessageReaction")) for (const r of c.body.reaction) assert.ok(allowed.has(r.emoji), r.emoji);
 });
 
 test("MEM6 cache: a live conversation never gets a shared cached answer; the platform copy is written (no SQL → key/value fallback)", async () => {
