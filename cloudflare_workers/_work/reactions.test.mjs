@@ -72,10 +72,10 @@ test("RX2 own reaction = the model's choice through rails only: invalid dropped,
 test("RX3 tags: structured decision parsed and removed (json, null, legacy, Persian digits); text never keeps a tag", () => {
   const { api } = pure();
   const a = api.rxParse('آفرین! جوابت درسته.\n⟦rx={"react":"🏆","why":"بالاخره حلش کرد"}⟧ ⟦re=2⟧');
-  assert.deepEqual({ ...a }, { text: "آفرین! جوابت درسته.", reaction: "🏆", why: "بالاخره حلش کرد", replyTo: 2 });
+  assert.deepEqual({ ...a }, { text: "آفرین! جوابت درسته.", reaction: "🏆", why: "بالاخره حلش کرد", replyTo: 2, ask: false, on: "" });
   assert.equal(api.rxParse('متن ⟦rx={"react":null,"why":"سؤال عادی"}⟧').reaction, "");
   assert.equal(api.rxParse('متن ⟦rx={"react":"❤️","why":"x"⟧').reaction, "❤", "broken json: react still read");
-  assert.deepEqual({ ...api.rxParse("جواب [[re=#۳]] اینه") }, { text: "جواب  اینه", reaction: "", why: "", replyTo: 3 });
+  assert.deepEqual({ ...api.rxParse("جواب [[re=#۳]] اینه") }, { text: "جواب  اینه", reaction: "", why: "", replyTo: 3, ask: false, on: "" });
   assert.equal(api.rxParse("x ⟦r=❤️⟧").reaction, "❤");
   assert.equal(api.rxParse("فقط متن").text, "فقط متن");
   assert.ok(!/[⟦⟧]/.test(api.rxParse("a ⟦rx=🔥 b").text));
@@ -324,3 +324,107 @@ test("RX8 e2e: model-chosen reaction after the answer (tags hidden); student's r
   assert.match(prompts[1], /واکنش 💩/, "the latest reaction on that answer");
   assert.match(prompts[1], /واکنش‌های اخیر خودت \(تکرارشان نکن\): 🏆/);
 });
+
+test("RX9 explicit request intent: named / unnamed / replied / disallowed; normal sentences are not requests", () => {
+  const { api } = pureAsk();
+  const f = api.rxAskIntent;
+  assert.deepEqual({ ...f("یه قلب بزن") }, { named: "❤", target: "current", pure: true });
+  assert.deepEqual({ ...f("لایکش کن", true) }, { named: "👍", target: "replied", pure: true });
+  assert.deepEqual({ ...f("ری‌اکشن بزن") }, { named: "", target: "current", pure: true });
+  assert.equal(f("یه 🔥 بذار روش").named, "🔥");
+  assert.equal(f("میشه یه قلب بزنی؟").named, "❤");
+  assert.equal(f("ری اکشن بزن و بگو میتوز چیه").pure, false);
+  for (const s of ["یه سوال بزن", "آزمون بزن", "قلب چطور خون پمپ می‌کنه؟", "چطور ری‌اکشن بزنم؟", "ری‌اکشن نزن", "یه زنگ بزن", "/start"]) assert.equal(f(s), null, s);
+  assert.deepEqual({ ...api.rxPickAsked("🌹", "", []) }, { e: "❤", sub: true, from: "🌹" }, "not a Telegram reaction → closest");
+  assert.equal(api.rxPickAsked("👍🏻", "", []).e, "👍", "skin tone ignored");
+  assert.equal(api.rxPickAsked("", "🤩", []).e, "🤩", "unnamed → the model's pick");
+  const fb = api.rxPickAsked("", "", ["❤"]).e;
+  assert.ok(api.rxAllowed(fb) && fb !== "❤", "unnamed, no pick → a varied allowed one");
+});
+function pureAsk() {
+  const ctx = { Date, Math, Number, String, Array, Set, Promise, JSON, parseInt, RegExp };
+  vm.createContext(ctx);
+  vm.runInContext(fs.readFileSync(path.join(__dirname, "reactions.js"), "utf8") + "\n;this.api={rxAskIntent,rxPickAsked,rxAllowed};", ctx);
+  return ctx;
+}
+
+test("RX10 e2e: explicit requests are always honoured (named, replied-to, unnamed, disallowed, echo, mixed, model's tool call)", async () => {
+  const w = await world();
+  let modelCalls = 0;
+  let reply = () => ({ text: "باشه 🙂" });
+  const prompts = [];
+  w.setGemini((body, J) => {
+    if (body.generationConfig?.responseMimeType === "application/json") return J({ candidates: [{ content: { parts: [{ text: '{"action":"none"}' }] } }] });
+    modelCalls++;
+    prompts.push(body.systemInstruction.parts.map((p) => p.text).join("\n"));
+    const r = reply();
+    const parts = r.call ? [{ functionCall: r.call }] : [{ text: r.text }];
+    return J({ candidates: [{ content: { parts } }] });
+  });
+  const now = Math.floor(Date.now() / 1000);
+  const rx = (mid) => of(w, "setMessageReaction").filter((c) => c.body.message_id === mid).at(-1)?.body.reaction || null;
+  const withReply = (u, id, text = "پیام قبلی") => ((u.message.reply_to_message = { message_id: id, chat: u.message.chat, from: u.message.from, date: now - 50, text }), u);
+
+  // 1) named emoji, nothing else asked → reaction at once, no model call, no extra message
+  const u1 = msg("یه قلب بزن", now);
+  let nS = of(w, "sendMessage").length;
+  await send(w, u1);
+  assert.deepEqual(rx(u1.message.message_id), [{ type: "emoji", emoji: "❤" }]);
+  assert.equal(modelCalls, 0, "no AI quota for a plain request");
+  assert.equal(of(w, "sendMessage").length, nS);
+
+  // 2) replied to a message → the reaction goes on THAT message (even one we already reacted on)
+  const u2 = withReply(msg("لایکش کن", now + 5), u1.message.message_id);
+  await send(w, u2);
+  assert.deepEqual(rx(u1.message.message_id), [{ type: "emoji", emoji: "👍" }], "replied-to message, replaces our earlier one");
+
+  // 3) the named emoji is in the student's text → no "echo" rail for an asked reaction
+  const u3 = msg("یه ❤️ بزن", now + 10);
+  await send(w, u3);
+  assert.deepEqual(rx(u3.message.message_id), [{ type: "emoji", emoji: "❤" }]);
+
+  // 4) not a Telegram reaction → the closest one + one short line
+  const u4 = msg("یه 🌹 بزن", now + 15);
+  nS = of(w, "sendMessage").length;
+  await send(w, u4);
+  assert.deepEqual(rx(u4.message.message_id), [{ type: "emoji", emoji: "❤" }]);
+  assert.equal(of(w, "sendMessage").length, nS + 1);
+  assert.match(of(w, "sendMessage").at(-1).body.text, /«🌹».*❤/);
+
+  // 5) unnamed → the model is told it MUST react; its pick is used
+  reply = () => ({ text: 'چشم! ⟦rx={"react":"🤩","ask":true}⟧' });
+  const u5 = msg("ری‌اکشن بزن", now + 20);
+  await send(w, u5);
+  assert.equal(modelCalls, 1);
+  assert.match(prompts.at(-1), /صریحاً خواسته/);
+  assert.deepEqual(rx(u5.message.message_id), [{ type: "emoji", emoji: "🤩" }]);
+  assert.equal(of(w, "sendMessage").at(-1).body.text, "چشم!");
+
+  // 6) unnamed and the model forgets the tag ("often none") → still a reaction (an allowed one)
+  reply = () => ({ text: "باشه" });
+  const u6 = msg("واکنش بذار روی پیامم", now + 25);
+  await send(w, u6);
+  const e6 = rx(u6.message.message_id);
+  assert.ok(e6 && e6.length === 1 && RX_OK.has(e6[0].emoji.replace(/\uFE0F/g, "")), JSON.stringify(e6));
+
+  // 7) a request inside a real question → the model answers AND the named reaction is put, whatever the model chose
+  reply = () => ({ text: 'میتوز تقسیم سلولیه که ... ⟦rx={"react":null}⟧' });
+  const u7 = msg("یه قلب بزن و بگو میتوز چیه", now + 30);
+  await send(w, u7);
+  assert.match(of(w, "sendMessage").at(-1).body.text, /^میتوز/);
+  assert.deepEqual(rx(u7.message.message_id), [{ type: "emoji", emoji: "❤" }]);
+
+  // 8) the model routes it through the registry action reactions.react (reply → the replied-to message)
+  reply = () => ({ call: { name: "reactions", args: { op: "react", target: "replied", emoji: "🔥" } } });
+  const u8 = withReply(msg("روی اون پیامم یه چیزی بزن ببینم", now + 35), u5.message.message_id);
+  await send(w, u8);
+  assert.deepEqual(rx(u5.message.message_id), [{ type: "emoji", emoji: "🔥" }], "the replied-to message");
+  assert.deepEqual(rx(u8.message.message_id), [], "the 👀 on the request itself is cleared");
+
+  // 9) normal messages keep the AI-decided behaviour: no tag → no reaction (👀 cleared)
+  reply = () => ({ text: "سلام! چطوری؟" });
+  const u9 = msg("سلام خوبی", now + 40);
+  await send(w, u9);
+  assert.deepEqual(rx(u9.message.message_id), []);
+});
+const RX_OK = new Set(fs.readFileSync(path.join(__dirname, "reactions.js"), "utf8").match(/const RX_TELEGRAM = \[([\s\S]*?)\];/)[1].match(/"([^"]+)"/g).map((x) => x.slice(1, -1).replace(/\uFE0F/g, "")));
