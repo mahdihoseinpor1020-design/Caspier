@@ -88,6 +88,9 @@
    "CaspierData",
    "DEMO"
   ],
+  "app/modules/exam-hub.js": [
+   "CaspierExamHub"
+  ],
   "app/modules/extras.js": [
    "Tools"
   ],
@@ -145,6 +148,9 @@
   ],
   "app/modules/state-sync.js": [
    "CaspierSync"
+  ],
+  "app/modules/step-reveal.js": [
+   "StepReveal"
   ],
   "app/modules/student-memory.js": [
    "CaspierMemory"

@@ -1,0 +1,23 @@
+/* Step reveal (modules/step-reveal.js): the worked solution one step at a time. Design tokens only; wraps, never scrolls sideways. */
+.sr-box{display:flex;flex-direction:column;gap:10px;max-width:100%;min-width:0;overflow-wrap:anywhere;word-break:normal;}
+.sr-summary{margin:0;color:var(--text);line-height:var(--lh-body,1.8);}
+.sr-meta{display:flex;flex-wrap:wrap;gap:6px;}
+.sr-chip{display:inline-block;max-width:100%;padding:3px 10px;border-radius:999px;background:var(--accent-dim);color:var(--accent);font-size:var(--t-small,13px);}
+.sr-steps{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:8px;}
+.sr-step{display:flex;align-items:flex-start;gap:10px;min-width:0;padding:10px 12px;border:1px solid var(--border);border-radius:var(--r-md,12px);background:var(--surface-2,var(--surface));}
+.sr-step[hidden]{display:none;}
+.sr-step.sr-in{animation:sr-in .26s ease-out both;}
+.sr-num{flex:0 0 auto;display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;border-radius:50%;background:var(--accent);color:#fff;font-size:var(--t-small,13px);font-weight:700;}
+.sr-text{flex:1 1 auto;min-width:0;color:var(--text);line-height:var(--lh-body,1.8);}
+.sr-bar{display:flex;flex-wrap:wrap;align-items:center;gap:8px;}
+.sr-btn{min-height:40px;padding:8px 14px;border-radius:var(--r-md,12px);border:1px solid var(--border);background:var(--surface);color:var(--text);font:inherit;font-size:var(--t-small,13px);cursor:pointer;}
+.sr-btn[hidden]{display:none;}
+.sr-primary{background:var(--accent);border-color:var(--accent);color:#fff;}
+.sr-btn:focus-visible{outline:2px solid var(--accent);outline-offset:2px;}
+.sr-count{color:var(--text-dim);font-size:var(--t-small,13px);}
+.sr-trap{padding:8px 12px;border-radius:var(--r-md,12px);background:var(--warn-dim);color:var(--text);line-height:var(--lh-body,1.8);}
+.sr-traps>summary{cursor:pointer;color:var(--text-dim);font-size:var(--t-small,13px);padding:4px 0;}
+.sr-traps .sr-trap{margin-top:6px;}
+.sr-source{color:var(--text-faint,var(--text-dim));font-size:var(--t-small,13px);}
+@keyframes sr-in{from{opacity:0;transform:translateY(6px);}to{opacity:1;transform:none;}}
+@media (prefers-reduced-motion: reduce){.sr-step.sr-in{animation:none;}}

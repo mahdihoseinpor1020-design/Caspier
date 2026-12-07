@@ -201,6 +201,32 @@ async function agbOpenApp(c, screen, lead = "") {
     reply_markup: { inline_keyboard: [[{ text: `📱 باز کردن «${AGR_SCREENS[s].fa}»`, web_app: { url: `${plat}/?go=${s}` } }]] },
   });
 }
+// real analytics + تراز / rank RANGE from this account's own learner state and mock results only (parts/66-rank.mjs, shared)
+async function agbRankReport(env, userId) {
+  const S = (await learnLoad(env, userId)).S;
+  let mocks = [];
+  try {
+    const m = await lrpc(env, "exam_mock_list", { user_id: userId, limit: 20 });
+    mocks = Array.isArray(m) ? m : [];
+  } catch (e) {
+    if (!rpcMissing(e)) throw e; // exams SQL not installed yet → analytics from the learner state only
+  }
+  return rkReport({ S, mocks, topics: LEARN_TOPICS, gpa: null, stream: lmProfile(S.personal).stream });
+}
+async function agbRank(c, kind) {
+  const pu = await agbPu(c);
+  if (!pu) return null;
+  let r;
+  try {
+    r = await agbRankReport(c.env, pu.user_id);
+  } catch (e) {
+    if (rpcMissing(e)) return sendMessage(c.env, c.chatId, PRO_MSG.bank_off);
+    throw e;
+  }
+  const plat = await platformUrl(c.env).catch(() => "");
+  const btn = plat ? { reply_markup: { inline_keyboard: [[{ text: kind === "rank" ? "📱 جزئیات تخمین در مینی‌اپ" : "📱 تحلیل کامل در مینی‌اپ", web_app: { url: `${plat}/?go=rank` } }]] } } : {};
+  return sendMessage(c.env, c.chatId, rkText(r, kind), btn);
+}
 async function agbPu(c) {
   const pu = await platformUser(c.env, c.uid);
   if (!pu.ok) {
@@ -261,9 +287,25 @@ const AGB_H = {
     if (ex && ex.found) return sendMessage(c.env, c.chatId, "📝 آزمونت هنوز تحویل نشده.", { reply_markup: await kb(c.env, c.uid, [[{ t: "▶️ ادامهٔ آزمون", a: "er" }]]) });
     return agbOpenApp(c, "exam", "📊 کارنامهٔ همهٔ آزمون‌هایت در مینی‌اپ است:");
   },
-  "learn.analytics": (c) => agbOpenApp(c, "exam", "📊 تحلیل کامل آزمون‌ها (درصد هر درس، روند و نقاط ضعف) در مینی‌اپ:"),
+  "learn.analytics": (c) => agbRank(c, "analysis"),
+  "learn.rank": (c) => agbRank(c, "rank"),
   "learn.progress": (c) => proProgress(c.env, c.chatId, null, c.uid),
   "learn.mistakes": (c) => tutorBotMistakes(c.env, c.chatId, null, c.uid),
+  "learn.solution": async (c) => {
+    // the newest open mistake → its worked solution («گام ۱: …» lines inside explanation, see agrSolutionSteps)
+    const pu = await agbPu(c);
+    if (!pu) return null;
+    const S = await learnLoad(c.env, pu.user_id).then((r) => r.S).catch(() => null);
+    const last = Object.entries((S && S.misses) || {}).filter(([, m]) => m && !m.resolved && m.sampleId).sort((a, b) => (b[1].lastAt || 0) - (a[1].lastAt || 0))[0];
+    const rows = last ? await lrpc(c.env, "learn_questions_get", { ids: [last[1].sampleId] }).catch(() => null) : null;
+    const q = Array.isArray(rows) ? rows[0] : null;
+    if (!q) return sendMessage(c.env, c.chatId, "📒 اشتباه بازی برای نمایش راه‌حل نداری. یک تمرین بزن تا دفترت پر شود.", { reply_markup: await kb(c.env, c.uid, [[{ t: "🎯 تمرین", a: "ps", g: "auto" }]]) });
+    const sol = agrSolutionSteps(q.explanation);
+    const steps = sol.steps.map((x, i) => `${tcFa(i + 1)}) ${x}`).join("\n");
+    const text = `🧩 راه‌حل گام‌به‌گام · «${last[0]}»\n\n${String(q.stem).slice(0, 600)}\n\n✅ جواب: ${LEARN_LETTERS[q.correct_index] || ""}\n${sol.summary}` +
+      (steps ? `\n\n${steps}` : "") + (q.why_tempting ? `\n\n⚠️ تله‌ها: ${String(q.why_tempting).slice(0, 500)}` : "");
+    return sendMessage(c.env, c.chatId, text.slice(0, 3900), { reply_markup: await kb(c.env, c.uid, [[agbBtn("📒 مرور اشتباه‌ها", "learn.mistakes")]]) });
+  },
   "learn.week_plan": (c) => tutorBotPlan(c.env, c.chatId, null, c.uid),
   "learn.today_plan": (c) => coachTodayPlan(c.env, c.ctx, c.chatId, null, c.uid),
   "learn.medals": (c) => agbCmd(c, "/medals"),

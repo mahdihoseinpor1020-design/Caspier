@@ -657,3 +657,32 @@ test('E15 tutor: photo of a question (downsized on the device) + reveal, lesson 
   assert.deepEqual(errors, []);
   await ctx.close(); await p.close();
 });
+
+test('E18 rank estimate: progress widget (minimum-data note → a rank RANGE after 2 mocks), full sheet with the range bar, top moves and optional GPA; no horizontal overflow', { skip, timeout: 45000 }, async () => {
+  const p = await startFakePlatform({ user: 'approved' });
+  const { ctx, page, errors } = await open(p);
+  await page.evaluate(() => window.goto('progress'));
+  await page.waitForSelector('section[data-view="progress"] [data-rk] .rk-w-b', { timeout: 15000 });
+  await until(page, () => /آزمون جامع/.test(document.querySelector('section[data-view="progress"] [data-rk] .rk-w-b').innerText));
+  await screenChecks(page, 'rank widget (no data)');
+  await page.locator('section[data-view="progress"] .rk-w-open').click();
+  await page.waitForSelector('#exh .exh-btn');
+  await until(page, () => /دست‌کم/.test(document.querySelector('#exh').innerText));
+  await screenChecks(page, 'rank sheet (no data)'); await shot(page, '30-rank-need');
+  /* two mock exams of this account → the range */
+  const day = (d) => new Date(Date.now() - d * 864e5).toISOString();
+  const sub = (s, n, c, b) => ({ subject: s, n, correct: c, blank: b });
+  for (const [d, k] of [[2, 1], [9, 0]]) p.state.mocks.push({ id: 'm' + d, size: 'mini', created_at: day(d), summary: { subjects: [sub('biology', 22, 12 + k, 4), sub('chemistry', 17, 8 + k, 4), sub('physics', 15, 6, 5), sub('math', 15, 6 + k, 4)] } });
+  await page.evaluate(() => window.CaspierExamHub.rank());
+  await page.waitForSelector('#exh .rk-range', { timeout: 15000 });
+  const txt = await page.locator('#exh').innerText();
+  assert.match(txt, /تخمین تراز و رتبهٔ کنکور تجربی/); assert.match(txt, /بیشترین اثر روی رتبه‌ات/); assert.doesNotMatch(txt, /Gemini|Google/);
+  await screenChecks(page, 'rank sheet (range)'); await shot(page, '31-rank-range');
+  await page.locator('#exh .rk-gpa').fill('۱۹٫۵');
+  await page.locator('#exh button', { hasText: 'به‌روزرسانی تخمین' }).click();
+  await until(page, () => /معدل کتبی نهایی‌ای که دادی/.test(document.querySelector('#exh').innerText), 10000);
+  assert.ok(p.calls.some((c) => c.path === '/api/learn/rank'));
+  await screenChecks(page, 'rank sheet (gpa)');
+  assert.deepEqual(errors, []);
+  await ctx.close(); await p.close();
+});

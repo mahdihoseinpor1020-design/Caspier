@@ -1952,6 +1952,7 @@ details.q-why > summary:focus-visible{outline:2px solid var(--accent); outline-o
 <style id="v19-planner">/*@inline-css planner.css*/</style>
 <style id="v17-ux">/*@inline-css ux17.css*/</style>
 <style id="v18-unify">/*@inline-css unify18.css*/</style>
+<style id="v19-step-reveal">/*@inline-css step-reveal.css*/</style>
 </head>
 <body>
 
@@ -2548,7 +2549,7 @@ details.q-why > summary:focus-visible{outline:2px solid var(--accent); outline-o
         <div class="exam-state" id="examLive">
           <div class="exam-layout">
             <div class="exam-main">
-              <div class="qmeta" style="margin-bottom:14px;">سوال <span id="exQNum">۱</span> از <span id="exQTotal">۱۰</span><span id="exQTopic"></span></div>
+              <div class="qmeta" style="margin-bottom:14px;">سوال <span id="exQNum">۱</span> از <span id="exQTotal">…</span><span id="exQTopic"></span></div>
               <div class="qtext" id="exQText"></div>
               <div id="exOptions"></div>
               <div class="exam-move">
@@ -2692,6 +2693,7 @@ var demoStore = window.CaspierStore ? window.CaspierStore.kv : (function(){
   if (document.body) mount(); else document.addEventListener('DOMContentLoaded', mount);
 })();
 </script>
+<script data-inlined-from="step-reveal.js">/*@inline step-reveal.js*/</script>
 <script data-inlined-from="app-main.js">/*@inline app-main.js*/</script>
 <script data-inlined-from="reasoning-plus.js">/*@inline reasoning-plus.js*/</script>
 <script data-inlined-from="refined.js">/*@inline refined.js*/</script>

@@ -91,7 +91,7 @@ export async function startFakePlatform(opts = {}) {
   const conf = (c) => (/خیلی|sure/.test(String(c || '')) ? 'sure' : /حدس|guess/.test(String(c || '')) ? 'guess' : 'think');
   const userView = () => ({ phoneMask: '۰۹۱۲•••۴۵۶۷', status: state.user === 'approved' ? 'approved' : state.user, position: state.user === 'pending' ? 37 : null, tgLinked: true });
 
-  function api(method, p, body, cookie) {
+  function api(method, p, body, cookie, query = new URLSearchParams()) {
     const authed = state.signedIn && cookie.includes(SESSION);
     const J = (status, obj, headers = {}) => ({ status, obj, headers });
     if (p === '/api/config') return J(200, { ok: true, version: 'e2e', login: true, channels: { telegram: true, sms: false }, bot: 'CaspierTestBot', access: 'live', bridge: true, otpLength: 6, resendIn: 60, ai: true });
@@ -163,6 +163,7 @@ export async function startFakePlatform(opts = {}) {
       }
       /* ---- exams & analytics (parts/64-exams.mjs): the Worker's own pure functions, the database is this object ---- */
       case '/api/learn/analytics': return J(200, { ...W.exAnalytics(S, { days: 28 }), mocks: state.mocks.slice(), finals: [], exams: [], history: false, premium: false });
+      case '/api/learn/rank': return J(200, { ...W.rkReport({ S, mocks: state.mocks.slice(), topics: W.LEARN_TOPICS, gpa: query.get('gpa'), stream: state.profile.stream }), history: false });
       case '/api/learn/strategy': return J(200, { ok: true, tips: W.exStrategyFromState(S), lastMock: null });
       case '/api/learn/weekly':
         if (method === 'POST') state.weeklyOn = !!body.on;
@@ -306,7 +307,7 @@ export async function startFakePlatform(opts = {}) {
       if (p.startsWith('/api/')) {
         let body = null; try { body = raw ? JSON.parse(raw) : null; } catch (e) { body = null; }
         if (body && typeof body === 'object') body.__csrf = req.headers['x-csrf-token'];
-        const r = api(req.method, p, body, cookie);
+        const r = api(req.method, p, body, cookie, u.searchParams);
         calls.push({ method: req.method, path: p, status: r.status, body: body && { ...body, __csrf: undefined } });
         res.writeHead(r.status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', ...r.headers }).end(JSON.stringify(r.obj));
         return;

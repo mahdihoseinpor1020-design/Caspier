@@ -5,7 +5,7 @@
   'use strict';
   var D = root.document;
   if (!D) return;
-  var SCREENS = ['home', 'practice', 'coach', 'progress', 'profile', 'mistakeLab', 'exam', 'settings', 'tutor', 'counselor', 'voice', 'premium', 'onboarding', 'tour', 'plan'];
+  var SCREENS = ['home', 'practice', 'coach', 'progress', 'profile', 'mistakeLab', 'exam', 'settings', 'tutor', 'counselor', 'voice', 'premium', 'onboarding', 'tour', 'plan', 'rank'];
   function ui() { return root.AgentEnv && root.AgentEnv.ui; }
   function scrollTo(id) { setTimeout(function () { var el = D.getElementById(id); if (el && el.scrollIntoView) el.scrollIntoView({ behavior: 'smooth', block: 'start' }); }, 350); }
   function open(s) {
@@ -15,6 +15,7 @@
       if (s === 'tutor' || s === 'counselor') { if (!root.CaspierTutor) return false; root.CaspierTutor.open(s === 'counselor' ? 'counsel' : 'tutor'); return true; }
       if (s === 'plan') { if (!root.CaspierPlanner) return false; root.CaspierPlanner.open(); return true; }
       if (s === 'voice') { if (!root.CaspierVoiceLive) return false; root.CaspierVoiceLive.open(); return true; }
+      if (s === 'rank') { if (!root.CaspierExamHub) return false; return root.CaspierExamHub.rank(); }
       if (s === 'onboarding') { if (!root.CaspierProfile) return false; root.CaspierProfile.open(); return true; }
       if (s === 'tour') { if (!root.CaspierTour || !u) return false; u.navigate('home'); root.CaspierTour.replay(); return true; }
       if (!u) return false;

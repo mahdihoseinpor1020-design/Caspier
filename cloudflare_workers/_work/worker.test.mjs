@@ -1893,7 +1893,9 @@ test("Native App Bridge (/api/app/bridge) isolates waitlisted users (403) and is
   const prevFetch = globalThis.fetch;
   globalThis.fetch = mockFetch;
   try {
-    const bridgeEnv = { ...env, PLATFORM_URL: "https://caspier-app.mahdi-hoseinpor1020.workers.dev" };
+    // set on env itself: under CASPER_TEST_EDGE=1 the request runs in the emulated Durable Object, which holds the original env
+    env.PLATFORM_URL = "https://caspier-app.mahdi-hoseinpor1020.workers.dev";
+    const bridgeEnv = env;
     channelMembers.add("811223344");
     waitlist.set("811223344", {
       telegram_user_id: "811223344",
@@ -1924,13 +1926,15 @@ test("Native App Bridge (/api/app/bridge) isolates waitlisted users (403) and is
     assert.equal(blockedJson.ticket, undefined);
     assert.equal(blockedJson.platform_url, undefined);
 
-    // Unlock user and verify ticket issuance
-    waitlist.get("811223344").screening_stage = "admitted";
-    waitlist.get("811223344").app_access_granted = true;
+    // An unlocked member gets a ticket. (A second account: the edge runtime caches user rows, and the real admit path
+    // invalidates that cache through dbPatchUser — mutating the fake table under the same id would read a stale row.)
+    channelMembers.add("811223355");
+    waitlist.set("811223355", { ...waitlist.get("811223344"), telegram_user_id: "811223355", first_name: "نیلا", policy_signature: "نیلا محمدی", screening_stage: "admitted", app_access_granted: true });
+    const initAllowed = buildTelegramInitData(env.TELEGRAM_BOT_TOKEN, { id: 811223355, first_name: "نیلا" });
     const allowed = await bot.fetch(
       new Request("https://bot.casper.test/api/app/bridge", {
         method: "POST",
-        headers: { "Content-Type": "application/json", "X-Tg-InitData": initWaiting },
+        headers: { "Content-Type": "application/json", "X-Tg-InitData": initAllowed },
         body: JSON.stringify({}),
       }),
       bridgeEnv,

@@ -1,21 +1,21 @@
 name: Learning bank top-up (Gemini, scheduled)
 
-# Every 3 hours, ask the live learning platform to generate + verify a few new questions for the thinnest chapters of the
+# Every hour (Konkur Tajrobi books only: stream=tajrobi), ask the live learning platform to generate + verify a few new questions for the thinnest chapters of the
 # official textbook map (POST /api/learn/topup with scope=curriculum: every mapped core book of grades 10–12 in the تجربی، ریاضی and
 # انسانی streams, grounded on the book's chapter/lesson and printed pages, kept only after an independent check agrees; before
 # RUN_THIS_CURRICULUM_IN_SUPABASE.sql is run, the server falls back to the original Konkur Tajrobi top-up). The call is signed with HMAC-SHA256(APP_SECRET, "learn-topup|<unix ts>")
 # in x-caspier-learn-sig, with the timestamp in x-caspier-learn-ts (the server rejects anything older than 5 minutes).
 # Free: GitHub Actions cron + the free Gemini tier; the server caps how many batches it runs per call and per 10 minutes, and
-# LEARN_GEN_DAILY (default 48 generation calls a day, each = 1 write + 1 check) keeps it well inside the free daily quota.
+# LEARN_GEN_DAILY (default 120 batches a day, each = 1 write + 1 blind solve + 1 review) keeps it well inside the free daily quota.
 # If APP_SECRET is not set (or the platform is not deployed yet) the job only leaves a notice; it never fails the repo.
 
 on:
   schedule:
-    - cron: "17 */3 * * *"
+    - cron: "17 * * * *"
   workflow_dispatch:
     inputs:
       batches:
-        description: "Batches to generate (1-3)"
+        description: "Batches to generate (1-4)"
         required: false
         default: "3"
 
@@ -30,7 +30,7 @@ jobs:
   topup:
     name: Top up the question bank
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 6
     steps:
       - name: Call /api/learn/topup
         env:
@@ -48,15 +48,15 @@ jobs:
             ""|*.pages.dev*) BASE="https://caspier-app.mahdi-hoseinpor1020.workers.dev" ;;
           esac
           BASE="${BASE%/}"
-          case "$BATCHES" in 1|2|3) ;; *) BATCHES=3 ;; esac
+          case "$BATCHES" in 1|2|3|4) ;; *) BATCHES=3 ;; esac
           TS="$(date +%s)"
           SIG="$(printf 'learn-topup|%s' "$TS" | openssl dgst -sha256 -hmac "$APP_SECRET" -r | cut -d' ' -f1)"
-          CODE="$(curl -sS -o /tmp/topup.json -w '%{http_code}' --max-time 120 \
+          CODE="$(curl -sS -o /tmp/topup.json -w '%{http_code}' --max-time 280 \
             -X POST "$BASE/api/learn/topup" \
             -H 'content-type: application/json' \
             -H "x-caspier-learn-ts: $TS" \
             -H "x-caspier-learn-sig: $SIG" \
-            --data "{\"batches\":$BATCHES,\"scope\":\"curriculum\"}" || echo 000)"
+            --data "{\"batches\":$BATCHES,\"scope\":\"curriculum\",\"stream\":\"tajrobi\"}" || echo 000)"
           echo "HTTP $CODE"
           # the response holds only chapter titles and counts (no secrets)
           head -c 2000 /tmp/topup.json 2>/dev/null || true; echo

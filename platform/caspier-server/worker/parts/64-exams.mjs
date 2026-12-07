@@ -539,6 +539,18 @@ function createExams({ fetchImpl, log, limit, secretOf, loadState, submitExam, e
       out.history = on; out.premium = !!s.premium_active;
       return out;
     }
+    /* real analytics + Konkur تراز / rank RANGE (parts/66-rank.mjs). Only this account's own state and mock results;
+       the GPA is an optional query value the student typed (never stored here). Without the exams SQL: analytics from the
+       learner state only, and the estimate says which data it still needs. */
+    if (method === 'GET' && path === '/api/learn/rank') {
+      await limit(db, 'exam:rank:' + s.user_id, 600, 60);
+      const { S } = await loadState(db, s.user_id), on = await ready(db);
+      const mocks = on ? (await quiet(db.rpc('exam_mock_list', { user_id: s.user_id, limit: 20 }))) || [] : [];
+      const p = lmProfile(S.personal);
+      const out = rkReport({ S, mocks, topics: LEARN_TOPICS, gpa: url.searchParams.get('gpa'), stream: p.stream });
+      out.history = on;
+      return out;
+    }
     if (method === 'GET' && path === '/api/learn/strategy') {
       const { S } = await loadState(db, s.user_id), on = await ready(db);
       const last = on ? ((await quiet(db.rpc('exam_mock_list', { user_id: s.user_id, limit: 1 }))) || [])[0] : null;

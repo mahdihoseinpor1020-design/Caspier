@@ -2034,6 +2034,277 @@ async function geminiProbe(env, fetchImpl, request) {
     finish_reason: finish, has_text: hasText, model_used: egressUsedModel.get(res) || model, latency_ms: Date.now() - t0 };
 }
 
+/* ---------------------------------------------------------------- parts/57-bank-pro.mjs */
+/* Bank Pro: the teaching layer of every question in the bank, and the stricter quality gate in front of it.
+   - Each new question carries a step-by-step solution (گام‌به‌گام), the traps of its wrong options, skill and concept tags,
+     a time target and its textbook chapter. All of it is ORIGINAL: the writer is told never to copy past Konkur questions,
+     commercial test books or the textbook's own text, and the lint below rejects the usual traces of copying.
+   - Quality gate, after the strict shape check (learnValidate): Persian lint (fixes letter forms, rejects brand/model names,
+     English-heavy text, catch-all options, copied-source markers) → answer-key consistency (the solution must not point at
+     another option and must contain the key's numbers) → near-duplicate check against this chapter's bank → the existing
+     blind solve → a SECOND independent solve-and-review pass that sees the key and the steps. Any disagreement = rejected.
+   - Storage degrades gracefully: the steps always ride inside `explanation` as «گام ۱: …» lines (any old reader still shows
+     a readable solution), and when RUN_THIS_BANK_IN_SUPABASE.sql is in, the structured row also goes to learn_question_pro. */
+
+const BANK_SKILLS = Object.freeze({
+  recall: 'یادآوری دقیق کتاب', concept: 'درک مفهومی', calculation: 'محاسبه', graph: 'تحلیل نمودار و شکل', experiment: 'تحلیل آزمایش',
+  multi_step: 'استدلال چندمرحله‌ای', comparison: 'مقایسه و تمایز', application: 'کاربرد در موقعیت تازه',
+});
+const BANK_SKILL_KEYS = Object.freeze(Object.keys(BANK_SKILLS));
+const BANK_TIME_DEFAULT = Object.freeze({ easy: 45, medium: 75, hard: 110 });
+const BANK_GRADE_FA = Object.freeze({ 10: 'دهم', 11: 'یازدهم', 12: 'دوازدهم' });
+const BANK_FA_ORD = ['اول', 'دوم', 'سوم', 'چهارم'];
+
+/* the extra fields the writer returns (merged into LEARN_GEN_SCHEMA in 57-learn.mjs, so both generators ask for them) */
+const BANK_GEN_PROPS = Object.freeze({
+  steps: { type: 'ARRAY', items: { type: 'STRING' }, minItems: 2, maxItems: 6 },
+  traps: { type: 'ARRAY', items: { type: 'OBJECT', required: ['option', 'why'], properties: { option: { type: 'INTEGER' }, why: { type: 'STRING' } } } },
+  skills: { type: 'ARRAY', items: { type: 'STRING', enum: BANK_SKILL_KEYS.slice() } },
+  concepts: { type: 'ARRAY', items: { type: 'STRING' } },
+  time_target_s: { type: 'INTEGER' },
+});
+/* one compact paragraph appended to both writers' system prompts */
+const BANK_GEN_SYS = ' سؤال‌ها کاملاً تألیفی و تازه باشند: هیچ سؤالی از کنکورهای سال‌های قبل، کتاب‌های کمک‌درسی یا آزمون‌های آزمایشی را نقل یا بازنویسی نکن و متن کتاب درسی را رونویسی نکن؛ نام سال، آزمون یا ناشر را ننویس. '
+  + 'explanation فقط خلاصهٔ یک‌دوجمله‌ای ایدهٔ اصلی است. steps: ۲ تا ۵ گام کوتاه راه‌حل، هر گام یک کار مشخص (مفهوم کتاب، رابطه، جای‌گذاری، نتیجه)؛ گام آخر جواب را با متن همان گزینه بگوید. '
+  + 'traps: برای هر گزینهٔ نادرست (option = شمارهٔ آن از ۰) یک جملهٔ کوتاه که چرا غلط و چرا فریبنده است. skills: ۱ تا ۳ مهارت از فهرست. concepts: حداکثر ۳ مفهوم مرتبط کتاب. '
+  + 'time_target_s: زمان منطقی حل در جلسهٔ کنکور به ثانیه (۲۰ تا ۲۴۰).';
+
+/* ------------------------------------------------------------------ Persian lint */
+const BANK_BRAND_RE = /gemini|google|openai|chat\s*gpt|\bgpt[-\s]?\d|claude|llama|گوگل|جمینای|جمنای|جِمینای|مدل زبانی|language model/i;
+const BANK_COPY_RE = /(?:کنکور|سراسری|خارج از کشور|آزمون آزمایشی|قلم[\u200c ]?چی|کانون فرهنگی|گاج|خیلی سبز|مهروماه)\s*[-–(]?\s*(?:سال\s*)?[۰-۹0-9]{2,4}|قلم[\u200c ]?چی|کانون فرهنگی آموزش|انتشارات گاج|خیلی سبز|مهروماه/;
+const BANK_CATCHALL_RE = /^(?:همه(?:[\u200c ]?ی)? (?:موارد|گزینه[\u200c ]?ها)|هیچ[\u200c ]?کدام|موارد [الفبجد] و [الفبجد])/;
+const BANK_EN_RE = /\b(?:the|and|which|answer|option|correct|following|is|are)\b/i;
+/* fixes letter forms and spacing; returns the cleaned text */
+function bankFixFa(s) {
+  return String(s == null ? '' : s).replace(/[يى]/g, 'ی').replace(/ك/g, 'ک').replace(/\s+([،؛:.؟!])/g, '$1').replace(/([؟!])\1+/g, '$1').replace(/\.{4,}/g, '…').replace(/[ \t]{2,}/g, ' ').trim();
+}
+/* {issues:[…]} for the whole question (stem + options + explanation + steps + traps) */
+function bankLint(q, pro) {
+  const issues = [];
+  const prose = [q.stem, q.explanation].concat(pro && pro.steps ? pro.steps : []).join(' ');
+  const all = [prose, (q.options || []).join(' '), q.why_tempting || '', pro && pro.traps ? pro.traps.map((t) => t.why).join(' ') : ''].join(' ');
+  if (BANK_BRAND_RE.test(all)) issues.push('lint_brand');
+  if (BANK_COPY_RE.test(all)) issues.push('lint_copied_source');
+  if ((q.options || []).some((o) => BANK_CATCHALL_RE.test(String(o).trim()))) issues.push('lint_catch_all');
+  const latin = (prose.match(/[A-Za-z]/g) || []).length, fa = (prose.match(/[\u0600-\u06ff]/g) || []).length;
+  if (latin > 14 && latin > fa * 0.45) issues.push('lint_latin_heavy');
+  if (BANK_EN_RE.test(prose.replace(/[A-Z][a-z]?\d*/g, ' '))) issues.push('lint_english');
+  if (/lorem|todo|xxx|\?\?\?/i.test(all)) issues.push('lint_placeholder');
+  return { ok: !issues.length, issues };
+}
+
+/* ------------------------------------------------------------------ answer-key consistency (deterministic) */
+const bankDigits = (s) => String(s == null ? '' : s).replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 0x6f0)).replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x660)).replace(/[٫،](?=\d)/g, '.');
+const bankNums = (s) => (bankDigits(s).match(/\d+(?:\.\d+)?/g) || []).map((n) => String(Number(n)));
+/* which option does a piece of solution text name? «گزینهٔ ۲» / «گزینهٔ دوم» / «گزینهٔ ب» → index, else null */
+function bankOptionNamed(text) {
+  const t = bankDigits(text).replace(/\u200c/g, ' ');
+  const m = /گزینه(?:\s*ی|ٔ|\s*ٔ)?\s*(?:شماره\s*)?(\d|اول|دوم|سوم|چهارم|الف|ب|ج|د)(?![\u0600-\u06ff\d])/.exec(t);
+  if (!m) return null;
+  const v = m[1];
+  if (/^\d$/.test(v)) return Number(v) >= 1 && Number(v) <= 4 ? Number(v) - 1 : null;
+  const i = BANK_FA_ORD.indexOf(v); if (i >= 0) return i;
+  return { الف: 0, ب: 1, ج: 2, د: 3 }[v] ?? null;
+}
+function bankKeyCheck(q, pro) {
+  const steps = pro && pro.steps ? pro.steps : [];
+  const last = steps.length ? steps[steps.length - 1] : q.explanation;
+  const named = bankOptionNamed(last);
+  if (named !== null && named !== q.correct_index) return { ok: false, reason: 'key_mismatch' };
+  const key = String(q.options[q.correct_index] || '');
+  const kn = bankNums(key);
+  if (kn.length && kn.length <= 3 && key.length <= 40) {                 /* a numeric answer: its numbers must appear in the worked solution */
+    const hay = new Set(bankNums(q.explanation + ' ' + steps.join(' ')));
+    if (!kn.every((n) => hay.has(n))) return { ok: false, reason: 'key_not_in_solution' };
+  }
+  return { ok: true };
+}
+
+/* ------------------------------------------------------------------ near-duplicates */
+function bankGrams(s) {
+  const t = learnNorm(s), g = new Set();
+  for (let i = 0; i + 3 <= t.length; i++) g.add(t.slice(i, i + 3));
+  return g;
+}
+function bankSim(a, b) {
+  const A = a instanceof Set ? a : bankGrams(a), B = b instanceof Set ? b : bankGrams(b);
+  if (!A.size || !B.size) return 0;
+  let n = 0; for (const x of A) if (B.has(x)) n++;
+  return n / (A.size + B.size - n);
+}
+/* same wording (≥ 0.82 trigram Jaccard) with the same numbers, or practically identical (≥ 0.95) = a near-duplicate.
+   A numeric variant (same frame, different givens) is a different practice item and stays. */
+function bankNearDup(stem, pool) {
+  const G = bankGrams(stem), N = bankNums(stem).sort().join(',');
+  for (const p of pool) {
+    const s = bankSim(G, p.g || bankGrams(p.stem));
+    if (s >= 0.95 || (s >= 0.82 && (p.n !== undefined ? p.n : bankNums(p.stem).sort().join(',')) === N)) return true;
+  }
+  return false;
+}
+const bankPoolEntry = (stem) => ({ stem, g: bankGrams(stem), n: bankNums(stem).sort().join(',') });
+/* this chapter's existing stems (two reads: ids, then the rows), for the near-duplicate check; [] on any error */
+async function bankExistingStems(db, topicId, n = 60) {
+  try {
+    const c = await db.rpc('learn_bank_candidates', { topic_ids: [topicId], limit: n });
+    const ids = (Array.isArray(c) ? c : []).map((x) => x && x.id).filter(Boolean);
+    if (!ids.length) return [];
+    const rows = await db.rpc('learn_questions_get', { ids });
+    return (Array.isArray(rows) ? rows : []).map((r) => r && r.stem).filter(Boolean).map(bankPoolEntry);
+  } catch (e) { return []; }
+}
+
+/* ------------------------------------------------------------------ the pro fields of one written item */
+function bankChapterRef(topic, cite) {
+  if (cite) return String(cite).slice(0, 240);
+  if (!topic) return null;
+  const subj = (typeof LEARN_SUBJECTS !== 'undefined' && LEARN_SUBJECTS[topic.subject]) || (typeof CUR_SUBJECT_FA !== 'undefined' && CUR_SUBJECT_FA[topic.subject]) || '';
+  return (subj + (BANK_GRADE_FA[topic.grade] ? ' پایهٔ ' + BANK_GRADE_FA[topic.grade] : '') + '، فصل «' + String(topic.title || '').replace(/^ریاضی [۱۲۳]: /, '') + '»').trim().slice(0, 240);
+}
+const bankSentences = (s) => String(s || '').split(/(?<=[.!؟?؛])\s+/).map((x) => x.trim()).filter((x) => x.length >= 8);
+/* raw = the writer's item, q = learnValidate's row. Returns the cleaned pro object (never throws). */
+function bankPro(raw, q, topic, cite) {
+  const r = raw && typeof raw === 'object' ? raw : {};
+  let steps = (Array.isArray(r.steps) ? r.steps : []).map((s) => bankFixFa(learnClean(typeof s === 'string' ? s : '', 300)).replace(/^\s*(?:گام\s*)?[0-9۰-۹]+\s*[).:\-]\s*/, '').slice(0, 220)).filter((s) => s.length >= 6).slice(0, 6);
+  let derived = false;
+  if (steps.length < 2) { const ss = bankSentences(q.explanation).slice(0, 5); if (ss.length >= 2) { steps = ss.map((s) => s.slice(0, 220)); derived = true; } else steps = []; }
+  const traps = [], seenT = new Set();
+  for (const t of Array.isArray(r.traps) ? r.traps : []) {
+    const o = t && Number.isInteger(t.option) ? t.option : -1, why = bankFixFa(learnClean(t && t.why, 300)).slice(0, 200);
+    if (o < 0 || o > 3 || o === q.correct_index || seenT.has(o) || why.length < 6) continue;
+    seenT.add(o); traps.push({ option: o, why });
+  }
+  const skills = [...new Set((Array.isArray(r.skills) ? r.skills : []).filter((k) => BANK_SKILL_KEYS.includes(k)))].slice(0, 3);
+  const concepts = [...new Set((Array.isArray(r.concepts) ? r.concepts : []).map((c) => bankFixFa(learnClean(c, 80)).slice(0, 40)).filter((c) => c.length >= 2 && c !== q.concept))].slice(0, 3);
+  const tt = Number.isInteger(r.time_target_s) ? r.time_target_s : NaN;
+  const time = tt >= 20 && tt <= 240 ? tt : BANK_TIME_DEFAULT[q.difficulty] || 75;
+  return { steps, steps_derived: derived, traps, skills: skills.length ? skills : ['concept'], concepts, time_target_s: time, chapter_ref: bankChapterRef(topic, cite) };
+}
+/* the steps ride inside explanation («گام ۱: …» lines) so every existing reader shows a full solution without the new table */
+function bankCompose(q, pro) {
+  const summary = q.explanation;
+  let steps = pro.steps_derived ? [] : pro.steps.slice();
+  const build = () => summary + (steps.length ? '\n' + steps.map((s, i) => 'گام ' + learnFa(i + 1) + ': ' + s).join('\n') : '');
+  let text = build();
+  while (text.length > 1580 && steps.length) { steps.pop(); text = build(); }
+  const why = q.why_tempting || pro.traps.map((t) => 'گزینهٔ ' + BANK_FA_ORD[t.option] + ': ' + t.why).join('؛ ').slice(0, 600);
+  return { ...q, explanation: text, why_tempting: why };
+}
+
+/* ------------------------------------------------------------------ the second, independent solve-and-review pass */
+const BANK_REVIEW_SCHEMA = {
+  type: 'OBJECT', required: ['reviews'],
+  properties: { reviews: { type: 'ARRAY', items: { type: 'OBJECT', required: ['n', 'solved_index', 'key_ok', 'steps_ok', 'single_answer', 'language_ok'],
+    properties: { n: { type: 'INTEGER' }, solved_index: { type: 'INTEGER' }, key_ok: { type: 'BOOLEAN' }, steps_ok: { type: 'BOOLEAN' }, single_answer: { type: 'BOOLEAN' }, language_ok: { type: 'BOOLEAN' } } } } },
+};
+const BANK_REVIEW_SYS = 'تو بازبین ارشد و سخت‌گیر سؤال‌های کنکور ایران هستی. برای هر سؤال: ۱) اول خودت مستقل و دقیق حل کن و solved_index (۰ تا ۳) را بده. '
+  + '۲) key_ok: کلید پیشنهادی درست است؟ ۳) steps_ok: همهٔ گام‌های راه‌حل از نظر علمی و محاسباتی درست‌اند و به همان کلید می‌رسند؟ '
+  + '۴) single_answer: دقیقاً یک گزینه درست است و بقیه قطعاً نادرست؟ ۵) language_ok: فارسی معیار، روان، بی‌غلط و بی‌ابهام است؟ در هر شکی false بگذار.';
+function bankReviewPrompt(items, ctx) {
+  return (ctx ? ctx + '\n\n' : '') + items.map(({ q, pro }, i) => 'سؤال ' + i + ': ' + q.stem + '\n' + q.options.map((o, k) => k + ') ' + o).join('\n')
+    + '\nکلید پیشنهادی: ' + q.correct_index + '\nراه‌حل: ' + (pro.steps.length ? pro.steps.map((s, k) => (k + 1) + ') ' + s).join(' ') : q.explanation)).join('\n\n')
+    + '\n\nبرای هر سؤال n، solved_index، key_ok، steps_ok، single_answer و language_ok بده. خروجی فقط JSON.';
+}
+/* items = [{q, pro}] that already passed the blind solve → {keep:[…], rejected:{…}, error?} */
+async function bankReview({ env, fetchImpl, log, items, ctx }) {
+  const rejected = {};
+  if (!items.length) return { keep: [], rejected };
+  if (String(env.LEARN_REVIEW || '').toLowerCase() === 'off') return { keep: items.map((x) => ({ ...x, reviewed: false })), rejected };
+  const c = learnCfg(env), model = env.LEARN_REVIEW_MODEL || c.verifyModel;
+  const t = timeout(28000);
+  let r;
+  try {
+    r = await geminiJson({ env, fetchImpl, model, system: BANK_REVIEW_SYS, prompt: bankReviewPrompt(items, ctx), schema: BANK_REVIEW_SCHEMA, maxTokens: 3072, temperature: 0, thinkingBudget: 512, signal: t.signal });
+    if (!r.ok && /^provider_404$/.test(r.error) && model !== c.genModel) r = await geminiJson({ env, fetchImpl, model: c.genModel, system: BANK_REVIEW_SYS, prompt: bankReviewPrompt(items, ctx), schema: BANK_REVIEW_SCHEMA, maxTokens: 3072, temperature: 0, thinkingBudget: 512, signal: t.signal });
+  } finally { t.done(); }
+  if (!r.ok) { if (log) log('bank_review_failed', { error: r.error }); return { keep: [], rejected: { review_failed: items.length }, error: r.error }; }
+  const byN = new Map((Array.isArray(r.data && r.data.reviews) ? r.data.reviews : []).map((a) => [a && a.n, a]));
+  const keep = [];
+  items.forEach((x, i) => {
+    const a = byN.get(i);
+    const why = !a ? 'review_missing' : a.solved_index !== x.q.correct_index ? 'review_disagree' : a.key_ok !== true ? 'review_key' : a.steps_ok !== true ? 'review_steps'
+      : a.single_answer !== true ? 'review_ambiguous' : a.language_ok !== true ? 'review_language' : null;
+    if (why) { rejected[why] = (rejected[why] || 0) + 1; return; }
+    keep.push({ ...x, reviewed: true });
+  });
+  return { keep, rejected };
+}
+
+/* validate → pro fields → lint → key check → near-duplicates (batch + this chapter's bank). Shared by both generators. */
+async function bankPrepare({ items, topic, db, cite, learnTopicId }) {
+  const rejected = {}, out = [], pool = await bankExistingStems(db, learnTopicId || topic.id);
+  const bump = (k) => { rejected[k] = (rejected[k] || 0) + 1; };
+  for (const it of items) {
+    const fixed = it && typeof it === 'object' ? { ...it, stem: bankFixFa(it.stem), explanation: bankFixFa(it.explanation), why_tempting: bankFixFa(it.why_tempting),
+      options: Array.isArray(it.options) ? it.options.map((o) => bankFixFa(o)) : it.options } : it;
+    const v = learnValidate(fixed, topic);
+    if (!v.ok) { bump(v.reason); continue; }
+    const pro = bankPro(fixed, v.q, topic, cite);
+    const lint = bankLint(v.q, pro);
+    if (!lint.ok) { bump(lint.issues[0]); continue; }
+    const kc = bankKeyCheck(v.q, pro);
+    if (!kc.ok) { bump(kc.reason); continue; }
+    v.q.stem_hash = await learnStemHash(v.q.stem);
+    if (out.some((x) => x.q.stem_hash === v.q.stem_hash)) { bump('duplicate'); continue; }
+    if (bankNearDup(v.q.stem, pool)) { bump('near_duplicate'); continue; }
+    pool.push(bankPoolEntry(v.q.stem));
+    out.push({ q: v.q, pro });
+  }
+  return { valid: out, rejected };
+}
+const bankMerge = (a, b) => { for (const [k, v] of Object.entries(b || {})) a[k] = (a[k] || 0) + v; return a; };
+
+/* ------------------------------------------------------------------ storage of the structured row (optional SQL) */
+let bankProMemo = { off: 0 };
+const bankProOff = () => Date.now() < bankProMemo.off;
+async function bankProPut(db, rows) {
+  if (!rows.length || bankProOff()) return false;
+  try { const r = await db.rpc('learn_pro_put', { items: rows }); return !!(r && r.ok); }
+  catch (e) { bankProMemo = { off: Date.now() + 10 * 60e3 }; return false; }
+}
+async function bankProGet(db, ids) {
+  const want = (ids || []).filter((x) => typeof UUID === 'undefined' || UUID.test(String(x || ''))).slice(0, 60);
+  if (!want.length || bankProOff()) return new Map();
+  try {
+    const r = await db.rpc('learn_pro_get', { ids: want });
+    return new Map((Array.isArray(r) ? r : []).filter((x) => x && x.id).map((x) => [x.id, x]));
+  } catch (e) { bankProMemo = { off: Date.now() + 10 * 60e3 }; return new Map(); }
+}
+const bankProRow = (q, pro, meta) => ({ stem_hash: q.stem_hash, steps: pro.steps, traps: pro.traps, skills: pro.skills, concepts: pro.concepts,
+  time_target_s: pro.time_target_s, chapter_ref: pro.chapter_ref, quality: { lint: 'ok', key_check: 'ok', near_dup: 'ok', blind_solve: 'agreed', review: meta && meta.reviewed ? 'agreed' : 'skipped', at: new Date().toISOString() } });
+
+/* ------------------------------------------------------------------ the public solution of a question (after it is answered) */
+function bankSolution(q, proRow) {
+  if (!q) return null;
+  const parsed = agrSolutionSteps(q.explanation);
+  const steps = proRow && Array.isArray(proRow.steps) && proRow.steps.length ? proRow.steps.slice(0, 6).map((s) => String(s).slice(0, 240)) : parsed.steps;
+  const traps = proRow && Array.isArray(proRow.traps) ? proRow.traps.filter((t) => t && Number.isInteger(t.option) && t.option >= 0 && t.option <= 3)
+    .map((t) => ({ letter: LEARN_LETTERS[t.option], why: String(t.why || '').slice(0, 240) })) : [];
+  const skills = (proRow && Array.isArray(proRow.skills) ? proRow.skills : []).filter((k) => BANK_SKILLS[k]).map((k) => ({ key: k, fa: BANK_SKILLS[k] }));
+  const tt = proRow && Number.isInteger(proRow.time_target_s) ? proRow.time_target_s : BANK_TIME_DEFAULT[q.difficulty] || null;
+  return { summary: parsed.summary || q.explanation, steps, traps, skills, concepts: proRow && Array.isArray(proRow.concepts) ? proRow.concepts.slice(0, 3) : [],
+    concept: q.concept || null, timeTargetSec: tt, chapterRef: (proRow && proRow.chapter_ref) || q.cite || bankChapterRef(LEARN_TOPIC_BY_ID.get(q.topic_id), null) };
+}
+
+/* ------------------------------------------------------------------ the tutor's teaching focus (compact; from THIS student's real data) */
+/* level from the student's real ability; open misconceptions to revisit; one firm teaching rule. ≤ 420 chars. */
+function bankTutorFocus(S) {
+  if (!S) return '';
+  const th = S.ability && S.ability.all ? S.ability.all[0] : 1500, n = S.attempts | 0;
+  const level = n < 8 ? 'هنوز نامعلوم (از سؤال ساده شروع کن)' : th < 1420 ? 'پایه' : th < 1580 ? 'متوسط' : 'پیشرفته';
+  const open = Object.entries(S.misses || {}).filter(([, m]) => m && !m.resolved && m.miss >= 1).sort((a, b) => b[1].miss - a[1].miss || (b[1].lastAt || 0) - (a[1].lastAt || 0)).slice(0, 3)
+    .map(([c, m]) => c + (m.miss >= 2 ? ' ×' + learnFa(m.miss) : ''));
+  return ('\n\nسطح دانش‌آموز: ' + level + '. ' + (open.length ? 'گره‌های بازِ دفتر اشتباهش: ' + open.join('، ') + '؛ اگر پرسش به این‌ها ربط دارد، صریح وصلش کن. ' : '')
+    + 'روش: اول مفهوم کتاب را نام ببر، بعد فقط یک سؤال راهنما بپرس؛ اگر باز گیر کرد، گام بعدی را بگو نه همه را. سختی مثال را با سطحش تنظیم کن.').slice(0, 420);
+}
+/* adaptive difficulty from real mistakes: a concept missed twice or more in this chapter pulls the target down one notch */
+function bankAdaptTarget(S, topicTitle, tgt) {
+  const rec = Object.entries(S && S.misses ? S.misses : {}).filter(([, m]) => m && !m.resolved && m.topic === topicTitle && m.miss >= 2).sort((a, b) => b[1].miss - a[1].miss)[0];
+  if (!rec || !tgt) return { tgt, concept: null };
+  const order = ['easy', 'medium', 'hard'], i = Math.max(0, order.indexOf(tgt.difficulty) - 1);
+  return { tgt: { ...tgt, rating: Math.round((tgt.rating || 1500) - 120), difficulty: order[i] }, concept: rec[0] };
+}
+
 /* ---------------------------------------------------------------- parts/57-learn.mjs */
 /* Real learning core: question bank (Gemini-written, verified, cached in Supabase), adaptive practice, timed exams scored on
    the server, the learner model and the study coach. Everything here is per signed-in user and behind the live access gate.
@@ -2131,8 +2402,10 @@ const LEARN_GEN_SCHEMA = {
       concept: { type: 'STRING' }, difficulty: { type: 'STRING', enum: LEARN_DIFFS.slice() }, stem: { type: 'STRING' },
       options: { type: 'ARRAY', items: { type: 'STRING' }, minItems: 4, maxItems: 4 }, correct_index: { type: 'INTEGER' },
       explanation: { type: 'STRING' }, why_tempting: { type: 'STRING' }, mistake_kind: { type: 'STRING', enum: LEARN_KINDS.slice() },
+      ...BANK_GEN_PROPS,                                              /* steps, traps, skills, concepts, time target (parts/57-bank-pro.mjs) */
     } } } },
 };
+LEARN_GEN_SCHEMA.properties.questions.items.required.push('steps', 'traps', 'skills', 'time_target_s');
 const LEARN_VERIFY_SCHEMA = {
   type: 'OBJECT', required: ['answers'],
   properties: { answers: { type: 'ARRAY', items: { type: 'OBJECT', required: ['n', 'index', 'sure'],
@@ -2141,7 +2414,7 @@ const LEARN_VERIFY_SCHEMA = {
 const LEARN_GEN_SYS = 'تو طراح باتجربه‌ی سؤال‌های چهارگزینه‌ای کنکور سراسری رشته‌ی تجربی ایران هستی و دقیقاً مطابق کتاب‌های درسی جدید پایه‌ی دهم، یازدهم و دوازدهم کار می‌کنی. '
   + 'سؤال‌ها فارسی معیار، علمی و بی‌ابهام باشند؛ فقط یک گزینه کاملاً درست باشد و سه گزینه‌ی دیگر قطعاً نادرست ولی فریبنده. گزینه‌ها شماره یا حرف نداشته باشند. '
   + 'از گزینه‌هایی مثل «همه‌ی موارد» یا «هیچ‌کدام» پرهیز کن. فرمول‌ها را با متن ساده بنویس (مثلاً x^2، H2O). در explanation دلیل درستی گزینه‌ی درست را کوتاه و دقیق بگو. '
-  + 'در why_tempting بگو چرا گزینه‌ی غلطِ جذاب دانش‌آموز را فریب می‌دهد. concept نام کوتاه مفهوم دقیقِ سؤال است. اگر از درستی محتوایی مطمئن نیستی، آن سؤال را ننویس.';
+  + 'در why_tempting بگو چرا گزینه‌ی غلطِ جذاب دانش‌آموز را فریب می‌دهد. concept نام کوتاه مفهوم دقیقِ سؤال است. اگر از درستی محتوایی مطمئن نیستی، آن سؤال را ننویس.' + BANK_GEN_SYS;
 const LEARN_VERIFY_SYS = 'تو یک داور دقیق سؤال‌های کنکور تجربی هستی. هر سؤال را خودت حل کن و شماره‌ی گزینه‌ی درست (۰ تا ۳، از اول فهرست) را بده. '
   + 'اگر سؤال مبهم است یا بیش از یک گزینه درست است یا هیچ گزینه‌ای درست نیست، sure را false بگذار.';
 
@@ -2161,9 +2434,9 @@ async function geminiJson({ env, fetchImpl, model, system, prompt, schema, maxTo
 
 const learnCfg = (env) => ({
   poolMin: int(env.LEARN_POOL_MIN, 12, 0, 500),           // below this a topic is refilled on demand
-  poolTarget: int(env.LEARN_POOL_TARGET, 30, 1, 2000),    // the scheduled / traffic top-up fills topics up to this
-  batch: int(env.LEARN_GEN_BATCH, 5, 1, 10),              // questions asked per Gemini call
-  genDaily: int(env.LEARN_GEN_DAILY, 48, 0, 2000),        // generation calls per day (each = 1 write + 1 check call); Gemini free tier allows a few hundred
+  poolTarget: int(env.LEARN_POOL_TARGET, 80, 1, 2000),    // the scheduled / traffic top-up fills topics up to this
+  batch: int(env.LEARN_GEN_BATCH, 6, 1, 10),              // questions asked per write call
+  genDaily: int(env.LEARN_GEN_DAILY, 120, 0, 2000),       // batches per day; each = 1 write call (main model) + 1 blind solve + 1 review (cheap model): ~120 + 240 calls, inside the free daily quotas
   genRpm: int(env.LEARN_GEN_RPM, 3, 1, 60),               // generation calls per minute (all users together)
   genModel: env.LEARN_GEN_MODEL || geminiModel(env),
   verifyModel: env.LEARN_VERIFY_MODEL || 'gemini-flash-lite-latest',
@@ -2186,14 +2459,9 @@ async function learnGenerateBatch({ env, db, fetchImpl, log, topic, n, avoidConc
   finally { t.done(); }
   if (!gen.ok) { log('learn_gen_failed', { topic: topic.id, error: gen.error }); return { ok: false, error: gen.error, inserted: 0 }; }
   const items = Array.isArray(gen.data && gen.data.questions) ? gen.data.questions.slice(0, 10) : [];
-  const valid = [], seen = new Set(), rejected = {};
-  for (const it of items) {
-    const v = learnValidate(it, topic);
-    if (!v.ok) { rejected[v.reason] = (rejected[v.reason] || 0) + 1; continue; }
-    v.q.stem_hash = await learnStemHash(v.q.stem);
-    if (seen.has(v.q.stem_hash)) { rejected.duplicate = (rejected.duplicate || 0) + 1; continue; }
-    seen.add(v.q.stem_hash); valid.push(v.q);
-  }
+  /* quality gate: shape, Persian lint, key consistency, duplicates + near-duplicates of this chapter (parts/57-bank-pro.mjs) */
+  const prep = await bankPrepare({ items, topic, db });
+  const valid = prep.valid.map((x) => x.q), rejected = prep.rejected;
   if (!valid.length) return { ok: true, inserted: 0, generated: items.length, rejected };
   /* second, cheap pass: another model solves every question blind; any disagreement (or "not sure") throws the question away */
   const vprompt = valid.map((q, i) => 'سؤال ' + i + ': ' + q.stem + '\n' + q.options.map((o, k) => k + ') ' + o).join('\n')).join('\n\n')
@@ -2208,12 +2476,16 @@ async function learnGenerateBatch({ env, db, fetchImpl, log, topic, n, avoidConc
   } finally { vt.done(); }
   if (!ver.ok) { log('learn_verify_failed', { topic: topic.id, error: ver.error }); return { ok: false, error: ver.error, inserted: 0, generated: items.length }; }
   const answers = new Map((Array.isArray(ver.data && ver.data.answers) ? ver.data.answers : []).map((a) => [a && a.n, a]));
-  const keep = valid.filter((q, i) => { const a = answers.get(i); const ok = !!(a && a.sure === true && a.index === q.correct_index); if (!ok) rejected.verify = (rejected.verify || 0) + 1; return ok; })
-    .map((q) => ({ ...q, source: 'gemini', model: c.genModel }));
+  const agreed = prep.valid.filter((x, i) => { const a = answers.get(i); const ok = !!(a && a.sure === true && a.index === x.q.correct_index); if (!ok) rejected.verify = (rejected.verify || 0) + 1; return ok; });
+  /* third pass: an independent solve that also sees the key and the steps — key, steps, single answer and language must all hold */
+  const rv = await bankReview({ env, fetchImpl, log, items: agreed });
+  bankMerge(rejected, rv.rejected);
+  const keep = rv.keep.map((x) => ({ ...bankCompose(x.q, x.pro), source: 'gemini', model: c.genModel }));
   const ins = keep.length ? await db.rpc('learn_bank_insert', { questions: keep }) : { inserted: 0, duplicates: 0, rejected: 0 };
   if (ins && ins.duplicates) rejected.duplicate = (rejected.duplicate || 0) + ins.duplicates;
+  if (ins && ins.inserted) await bankProPut(db, rv.keep.map((x) => bankProRow(x.q, x.pro, x)));
   log('learn_gen', { topic: topic.id, generated: items.length, inserted: (ins && ins.inserted) || 0 });
-  return { ok: true, inserted: (ins && ins.inserted) || 0, generated: items.length, rejected };
+  return { ok: true, inserted: (ins && ins.inserted) || 0, generated: items.length, rejected, ...(rv.error ? { error: 'review_' + rv.error } : {}) };
 }
 
 /* ------------------------------------------------------------------ learner model (pure; same rules the app's demo used) */
@@ -2529,14 +2801,15 @@ function createLearn({ fetchImpl, log, limit, aiCore, aiFail, aiSched = null, cu
   async function topup(env, db, batches = 1, subjects, scope) {
     if (scope === 'curriculum' && await curOn(db)) {                      /* every core book with a mapped table of contents, emptiest chapter first */
       const done = [];
-      for (const t of await cur.targets(db, Math.max(0, batches))) {
+      for (const t of await cur.targets(db, Math.max(0, batches), subjects && subjects.length ? subjects : undefined)) {
         const topic = { id: t.topic_id, subject: t.subject, grade: t.grade, title: t.topic_title, _target: t };
         done.push({ topic: t.topic_id, lesson: t.lesson && t.lesson.key, before: t.questions | 0, ...(await ensurePool(env, db, topic)) });
       }
       return done;
     }
     const c = learnCfg(env), counts = (await db.rpc('learn_bank_counts', {})) || {};
-    const topics = learnTopicsOf(subjects || Object.keys(LEARN_SUBJECTS)).map((t) => ({ t, n: counts[t.id] | 0 }))
+    const legacy = (subjects || Object.keys(LEARN_SUBJECTS)).filter((k) => LEARN_SUBJECTS[k]);
+    const topics = learnTopicsOf(legacy.length ? legacy : Object.keys(LEARN_SUBJECTS)).map((t) => ({ t, n: counts[t.id] | 0 }))
       .filter((x) => x.n < c.poolTarget).sort((a, b) => a.n - b.n || Math.random() - 0.5);
     const done = [];
     for (const x of topics.slice(0, Math.max(0, batches))) done.push({ topic: x.t.id, before: x.n, ...(await ensurePool(env, db, x.t)) });
@@ -2588,8 +2861,10 @@ function createLearn({ fetchImpl, log, limit, aiCore, aiFail, aiSched = null, cu
     const order = counts ? ranked.filter((x) => (counts[x.t.id] | 0) > 0) : ranked;   /* counts unknown (database hiccup): let the pick decide */
     const first = ranked[0];
     /* adaptive: the question's rating near the student's ability on this chapter (≈70% success, Elo), and a concept that is due for review first */
-    const tgt = order.length ? exTarget(S, order[0].t.title) : null;
-    const concept = body && typeof body.concept === 'string' ? body.concept.slice(0, 80) : order.length ? exDueConcept(S, order[0].t.title, Date.now()) : null;
+    /* a concept this student keeps missing in this chapter pulls the target one notch easier and is asked first (parts/57-bank-pro.mjs) */
+    const ad = order.length ? bankAdaptTarget(S, order[0].t.title, exTarget(S, order[0].t.title)) : { tgt: null, concept: null };
+    const tgt = ad.tgt;
+    const concept = body && typeof body.concept === 'string' ? body.concept.slice(0, 80) : order.length ? ad.concept || exDueConcept(S, order[0].t.title, Date.now()) : null;
     let pick = order.length ? await exams.pickAdaptive(db, s.user_id, order.map((x) => x.t.id), tgt.rating, concept) : null;
     if (!pick) pick = order.length ? await db.rpc('learn_pick', { user_id: s.user_id, topic_ids: order.map((x) => x.t.id), difficulty: tgt.difficulty, concept })
       : { ok: false, reason: 'empty' };
@@ -2606,7 +2881,8 @@ function createLearn({ fetchImpl, log, limit, aiCore, aiFail, aiSched = null, cu
     const m = S.mastery[q.topic];
     const reasons = [];
     if (forced) reasons.push('مبحثی که خودت انتخاب کردی');
-    if (concept && concept === q.concept) reasons.push('وقت مرور فاصله‌دار این مفهوم رسیده');
+    if (concept && concept === q.concept && ad.concept === concept) reasons.push('این مفهوم را چند بار اشتباه زدی؛ با سؤالی یک پله ساده‌تر دوباره می‌سازیمش');
+    else if (concept && concept === q.concept) reasons.push('وقت مرور فاصله‌دار این مفهوم رسیده');
     else if (typeof m === 'number' && m < 60) reasons.push('تسلط این مبحث پایین است');
     else if (typeof m !== 'number') reasons.push('این مبحث را هنوز تمرین نکرده‌ای');
     if (Object.values(S.misses).some((x) => x && x.topic === q.topic && !x.resolved)) reasons.push('روی همین مبحث اشتباه حل‌نشده داری');
@@ -2625,7 +2901,9 @@ function createLearn({ fetchImpl, log, limit, aiCore, aiFail, aiSched = null, cu
     if (sv.answered && sv.result) return { ...sv.result, duplicate: true };
     const q = sv.question, pickedIdx = learnLetterIndex(body.pickedLetter);
     if (pickedIdx === null) throw new HttpError(400, 'bad_answer');
-    const rt = (await exams.ratings(db, [q.id])).get(q.id); if (Number.isFinite(rt)) q.rating = rt;
+    const [rts, pros] = await Promise.all([exams.ratings(db, [q.id]), bankProGet(db, [q.id])]);
+    const rt = rts.get(q.id); if (Number.isFinite(rt)) q.rating = rt;
+    const solution = bankSolution(q, pros.get(q.id));                   /* step-by-step solution, traps, skills, time target, chapter */
     const correct = pickedIdx === q.correct_index, confRaw = typeof body.confidence === 'string' ? body.confidence : null, conf = LEARN_CONF[confRaw] || 'think';
     const source = q.cite || ((await curOn(db)) ? await cur.citeForTopic(db, q.topic_id).catch(() => null) : null);   /* «کتاب …، صفحهٔ …» */
     let elapsed = Number(body.elapsedMs); if (!(elapsed > 0 && elapsed < 30 * 60e3)) elapsed = Math.min(30 * 60e3, Math.max(0, Date.now() - Date.parse(sv.served_at)));
@@ -2638,7 +2916,9 @@ function createLearn({ fetchImpl, log, limit, aiCore, aiFail, aiSched = null, cu
       else if (!correct) insight = 'اشتباه با اطمینان پایین یعنی مفهوم نیم‌بند است، نه غایب. یک مرور کوتاه «' + q.concept + '» احتمالاً کافی است.';
       else insight = 'درست بود و اطمینانت هم متعادل — همین نقطه‌ی سالمِ یادگیری است.';
       const result = { adaptive: null, diagnosis: learnDiagnose(q, correct, conf, info.prior, info.missCount), correct, correctLetter: LEARN_LETTERS[q.correct_index],
-        reasoning: q.explanation, whyTempting: q.why_tempting || '', insight, conceptTag: q.concept, topic: q.topic, mistakeKind: correct ? null : q.mistake_kind, bankId: q.id,
+        reasoning: solution.summary, whyTempting: q.why_tempting || '', insight, conceptTag: q.concept, topic: q.topic, mistakeKind: correct ? null : q.mistake_kind, bankId: q.id,
+        solution: { ...solution, pickedTrap: !correct ? (solution.traps.find((t) => t.letter === LEARN_LETTERS[pickedIdx]) || null) : null, overTime: !!(solution.timeTargetSec && elapsed > solution.timeTargetSec * 1500) },
+        notebook: !correct ? { concept: q.concept, misses: info.missCount, screen: 'mistakeLab' } : null,
         ...(source ? { source } : {}) };
       return { payload: { serve_id: sid, picked: pickedIdx, correct, confidence: confRaw ? confRaw.slice(0, 20) : null, elapsed_ms: Math.round(elapsed), result }, out: result };
     });
@@ -2646,14 +2926,34 @@ function createLearn({ fetchImpl, log, limit, aiCore, aiFail, aiSched = null, cu
     if (c.dup) return { ...c.result, duplicate: true };
     const th = c.S.ability.t[q.topic];
     await exams.itemUpdate(db, [{ id: q.id, correct, theta: th ? th[0] : c.S.ability.all[0] }]);
-    return { ...c.out, state: c.S, question: { ...learnPublicQ(q), bankId: q.id, correctLetter: LEARN_LETTERS[q.correct_index], reasoning: q.explanation, whyTempting: q.why_tempting || '' } };
+    return { ...c.out, state: c.S, question: { ...learnPublicQ(q), bankId: q.id, correctLetter: LEARN_LETTERS[q.correct_index], reasoning: solution.summary, whyTempting: q.why_tempting || '' } };
   }
 
   async function mistakes(db, s) {
     const { S } = await loadState(db, s.user_id);
     const ids = [...new Set(Object.values(S.misses).map((m) => m && m.sampleId).filter((x) => UUID.test(String(x || ''))))].slice(0, 60);
-    const rows = ids.length ? await db.rpc('learn_questions_get', { ids }) : [];
-    return learnMistakesView(S, new Map((Array.isArray(rows) ? rows : []).map((q) => [q.id, q])));
+    const [rows, pros] = ids.length ? await Promise.all([db.rpc('learn_questions_get', { ids }), bankProGet(db, ids)]) : [[], new Map()];
+    const map = new Map((Array.isArray(rows) ? rows : []).map((q) => [q.id, q]));
+    const v = learnMistakesView(S, map);
+    /* the notebook links every pattern to its question's worked solution (only questions THIS student missed) */
+    for (const p of v.patterns) {
+      const m = S.misses[p.conceptTag], q = m && map.get(m.sampleId);
+      if (p.sample && q) { p.sample.bankId = q.id; p.sample.solution = bankSolution(q, pros.get(q.id)); p.sample.reasoning = p.sample.solution.summary; }
+    }
+    return v;
+  }
+  /* one worked solution from the student's own notebook: only a question that is the sample of one of THEIR mistakes */
+  async function solutionOf(db, s, body) {
+    const id = String((body && body.bankId) || '');
+    if (!UUID.test(id)) throw new HttpError(400, 'validation');
+    await limit(db, 'learn:sol:' + s.user_id, 600, 120);
+    const { S } = await loadState(db, s.user_id);
+    const owned = Object.values(S.misses).some((m) => m && m.sampleId === id);
+    if (!owned) throw new HttpError(404, 'question_not_found', { message: LEARN_MSG.question_gone });
+    const [rows, pros] = await Promise.all([db.rpc('learn_questions_get', { ids: [id] }), bankProGet(db, [id])]);
+    const q = Array.isArray(rows) && rows[0];
+    if (!q) throw new HttpError(404, 'question_not_found', { message: LEARN_MSG.question_gone });
+    return { bankId: q.id, question: { ...learnPublicQ(q), correctLetter: LEARN_LETTERS[q.correct_index] }, solution: bankSolution(q, pros.get(q.id)) };
   }
 
   async function sampleFor(db, topicTitle) {
@@ -2885,6 +3185,7 @@ function createLearn({ fetchImpl, log, limit, aiCore, aiFail, aiSched = null, cu
     if (method !== 'POST') return undefined;
     if (path === '/api/learn/question') return { ok: true, ...(await question(env, db, s, await readJson(request, 2048), ctx)) };
     if (path === '/api/learn/answer') return { ok: true, ...(await answer(env, db, s, await readJson(request, 2048))) };
+    if (path === '/api/learn/solution') return { ok: true, ...(await solutionOf(db, s, await readJson(request, 1024))) };
     if (path === '/api/learn/coach') return { ok: true, ...(await coach(env, db, s, await readJson(request, 16 * 1024), ih)) };
     if (path === '/api/learn/exam/start') return { ok: true, ...(await examStart(env, db, s, await readJson(request, 2048), ctx)) };
     if (path === '/api/learn/exam/submit') return { ok: true, ...(await examSubmit(env, db, s, await readJson(request, 8 * 1024))) };
@@ -2907,7 +3208,7 @@ function createLearn({ fetchImpl, log, limit, aiCore, aiFail, aiSched = null, cu
     }
     return undefined;
   }
-  return { route, topup, ensurePool, exams };
+  return { route, topup, ensurePool, exams, mistakes, solutionOf };
 }
 
 /* ---------------------------------------------------------------- parts/57-curriculum.mjs */
@@ -2984,7 +3285,7 @@ const CUR_GEN_SYS = 'تو طراح باتجربهٔ سؤال‌های چهارگ
   + 'فقط یک گزینه کاملاً درست باشد و سه گزینهٔ دیگر قطعاً نادرست ولی فریبنده؛ گزینه‌ها شماره یا حرف نداشته باشند؛ از «همهٔ موارد» و «هیچ‌کدام» پرهیز کن. '
   + 'فرمول‌ها را با متن ساده بنویس (مثلاً x^2، H2O). explanation: دلیل درستی گزینهٔ درست، دقیق و آموزشی، با اشاره به مفهوم کتاب. '
   + 'why_tempting: برای هر گزینهٔ نادرست کوتاه بگو چرا غلط است و چرا ممکن است دانش‌آموز را فریب دهد. concept: نام کوتاه مفهوم دقیق سؤال مطابق کتاب. '
-  + 'اگر متنی از کتاب داده شده، سؤال را فقط بر همان متن بنا کن. اگر از درستی محتوایی یا هم‌خوانی با کتاب مطمئن نیستی، آن سؤال را ننویس.';
+  + 'اگر متنی از کتاب داده شده، سؤال را فقط بر همان متن بنا کن. اگر از درستی محتوایی یا هم‌خوانی با کتاب مطمئن نیستی، آن سؤال را ننویس.' + BANK_GEN_SYS;
 const CUR_VERIFY_SYS = 'تو داور مستقل و سخت‌گیر سؤال‌های کنکور و امتحان نهایی ایران هستی. هر سؤال را خودت از اول حل کن (به پاسخ پیشنهادی دسترسی نداری) '
   + 'و شمارهٔ گزینهٔ درست را از ۰ تا ۳ بده. sure را فقط وقتی true بگذار که دقیقاً یک گزینه درست است. '
   + 'in_scope: آیا سؤال فقط با مطالب همان کتاب درسی رسمی و همان فصل/درس و صفحه‌هایی که گفته شده پاسخ‌پذیر است؟ '
@@ -3024,14 +3325,10 @@ async function curGenerateBatch({ env, db, fetchImpl, log, target, n, avoidConce
   finally { t.done(); }
   if (!gen.ok) { log('cur_gen_failed', { topic: topic.id, error: gen.error }); return { ok: false, error: gen.error, inserted: 0 }; }
   const items = Array.isArray(gen.data && gen.data.questions) ? gen.data.questions.slice(0, 10) : [];
-  const valid = [], seen = new Set(), rejected = {};
-  for (const it of items) {
-    const v = learnValidate(it, topic);
-    if (!v.ok) { rejected[v.reason] = (rejected[v.reason] || 0) + 1; continue; }
-    v.q.stem_hash = await learnStemHash(v.q.stem);
-    if (seen.has(v.q.stem_hash)) { rejected.duplicate = (rejected.duplicate || 0) + 1; continue; }
-    seen.add(v.q.stem_hash); valid.push(v.q);
-  }
+  const cite = curTargetCite(target);
+  /* quality gate: shape, Persian lint, key consistency, duplicates + near-duplicates of this chapter (parts/57-bank-pro.mjs) */
+  const prep = await bankPrepare({ items, topic, db, cite });
+  const valid = prep.valid.map((x) => x.q), rejected = prep.rejected;
   if (!valid.length) return { ok: true, inserted: 0, generated: items.length, rejected };
   /* stage 2: another pass that never sees the key solves every question and judges scope + consistency with the book */
   const vprompt = ctx + '\n\n' + valid.map((q, i) => 'سؤال ' + i + ': ' + q.stem + '\n' + q.options.map((o, k) => k + ') ' + o).join('\n')).join('\n\n')
@@ -3046,20 +3343,27 @@ async function curGenerateBatch({ env, db, fetchImpl, log, target, n, avoidConce
   } finally { vt.done(); }
   if (!ver.ok) { log('cur_verify_failed', { topic: topic.id, error: ver.error }); return { ok: false, error: ver.error, inserted: 0, generated: items.length }; }
   const answers = new Map((Array.isArray(ver.data && ver.data.answers) ? ver.data.answers : []).map((a) => [a && a.n, a]));
-  const cite = curTargetCite(target), at = new Date().toISOString(), passageIds = passages.map((p) => p.id).filter(Boolean);
-  const keep = [];
-  valid.forEach((q, i) => {
-    const a = answers.get(i);
+  const at = new Date().toISOString(), passageIds = passages.map((p) => p.id).filter(Boolean);
+  const agreed = [];
+  prep.valid.forEach((x, i) => {
+    const a = answers.get(i), q = x.q;
     const why = !a ? 'verify_missing' : a.sure !== true ? 'verify_unsure' : a.index !== q.correct_index ? 'verify_disagree'
       : a.in_scope !== true ? 'verify_out_of_book' : a.consistent !== true ? 'verify_inconsistent' : null;
     if (why) { rejected[why] = (rejected[why] || 0) + 1; return; }
-    keep.push({ ...q, source: 'gemini', model: c.genModel, lesson_key: target.lesson && target.lesson.key, book_code: target.book_code, cite,
-      verify: { stage1: 'blind_solve_agreed', stage2: 'in_scope_and_consistent', grounded_on: passageIds.length ? 'passages' : 'book_pages', passages: passageIds, at } });
+    agreed.push(x);
   });
+  /* stage 3: an independent solve that also sees the key and the steps (parts/57-bank-pro.mjs) */
+  const rv = await bankReview({ env, fetchImpl, log, items: agreed, ctx });
+  bankMerge(rejected, rv.rejected);
+  const keep = rv.keep.map((x) => ({ ...bankCompose(x.q, x.pro), source: 'gemini', model: c.genModel, lesson_key: target.lesson && target.lesson.key, book_code: target.book_code, cite,
+    verify: { stage1: 'blind_solve_agreed', stage2: 'in_scope_and_consistent', stage3: x.reviewed ? 'review_agreed' : 'review_skipped', gate: 'lint_key_neardup_ok',
+      grounded_on: passageIds.length ? 'passages' : 'book_pages', passages: passageIds, at,
+      pro: { skills: x.pro.skills, concepts: x.pro.concepts, time_target_s: x.pro.time_target_s, traps: x.pro.traps } } }));
   const ins = keep.length ? await db.rpc('cur_bank_insert', { questions: keep }) : { inserted: 0, duplicates: 0, rejected: 0 };
   if (ins && ins.duplicates) rejected.duplicate = (rejected.duplicate || 0) + ins.duplicates;
+  if (ins && ins.inserted) await bankProPut(db, rv.keep.map((x) => bankProRow(x.q, x.pro, x)));
   log('cur_gen', { topic: topic.id, lesson: target.lesson && target.lesson.key, generated: items.length, inserted: (ins && ins.inserted) || 0 });
-  return { ok: true, inserted: (ins && ins.inserted) || 0, generated: items.length, rejected };
+  return { ok: true, inserted: (ins && ins.inserted) || 0, generated: items.length, rejected, ...(rv.error ? { error: 'review_' + rv.error } : {}) };
 }
 
 /* ------------------------------------------------------------------ the module the learning routes use */
@@ -4877,7 +5181,8 @@ function createTutor({ log, limit, aiCore, aiFail, cur, learn, secret, fetchImpl
     const S = await learnS(db, s.user_id).catch(() => learnState(null));
     let g = null;
     if (mode === 'socratic') { try { g = cur && (await cur.ready(db)) ? await cur.grounding(db, msg) : null; } catch (e) { g = null; } }
-    const system = (mode === 'counsel' ? TC_COUNSEL_SYS : TC_SOCRATIC_SYS + (reveal ? TC_REVEAL_SYS : '')) + (g && g.text ? g.text : '');
+    /* Socratic tutor: pitched at this student's real level, tied to the open knots of their mistake notebook (parts/57-bank-pro.mjs) */
+    const system = (mode === 'counsel' ? TC_COUNSEL_SYS : TC_SOCRATIC_SYS + (reveal ? TC_REVEAL_SYS : bankTutorFocus(S))) + (g && g.text ? g.text : '');
     let out;
     try { out = await aiCore(env, db, { system, msgs, brief: learnBrief(S, []), userId: s.user_id, ih, cacheable: false, premium: !!s.premium_active, noGuests: true }); }
     catch (e) {
@@ -5785,6 +6090,18 @@ function createExams({ fetchImpl, log, limit, secretOf, loadState, submitExam, e
       out.history = on; out.premium = !!s.premium_active;
       return out;
     }
+    /* real analytics + Konkur تراز / rank RANGE (parts/66-rank.mjs). Only this account's own state and mock results;
+       the GPA is an optional query value the student typed (never stored here). Without the exams SQL: analytics from the
+       learner state only, and the estimate says which data it still needs. */
+    if (method === 'GET' && path === '/api/learn/rank') {
+      await limit(db, 'exam:rank:' + s.user_id, 600, 60);
+      const { S } = await loadState(db, s.user_id), on = await ready(db);
+      const mocks = on ? (await quiet(db.rpc('exam_mock_list', { user_id: s.user_id, limit: 20 }))) || [] : [];
+      const p = lmProfile(S.personal);
+      const out = rkReport({ S, mocks, topics: LEARN_TOPICS, gpa: url.searchParams.get('gpa'), stream: p.stream });
+      out.history = on;
+      return out;
+    }
     if (method === 'GET' && path === '/api/learn/strategy') {
       const { S } = await loadState(db, s.user_id), on = await ready(db);
       const last = on ? ((await quiet(db.rpc('exam_mock_list', { user_id: s.user_id, limit: 1 }))) || [])[0] : null;
@@ -5817,6 +6134,324 @@ function createExams({ fetchImpl, log, limit, secretOf, loadState, submitExam, e
     return undefined;
   }
   return { route, ready, ratings, itemUpdate, pickAdaptive };
+}
+
+/* ---------------------------------------------------------------- parts/66-rank.mjs */
+/* ============================================================================================================================
+   کاسپیر — real analytics + «تخمین تراز و بازهٔ رتبهٔ کنکور تجربی» (SHARED and PURE)
+   • The platform worker includes it (worker.src.mjs → parts/66-rank.mjs) and the bot bundle appends the SAME file
+     (cloudflare_workers/_work/build.py), so the Mini App, the platform and the bot show one set of numbers.
+   • Inputs are only the student's own real data: the learner state (learn_state: mastery, ability, stats, misses), the
+     student's own mock-Konkur results (exam_mocks via exam_mock_list) and an optional final-exam GPA the student typed.
+     No I/O here, no globals from either worker except what the caller passes in; every top-level name starts with rk / RK_.
+   • The estimate is a RANGE with a confidence note, never one exact number, and only after RK_MIN_MOCKS mock exams with
+     RK_MIN_Q answered questions. The public tables it uses (RK_DATA) are the verbatim copy of
+     data/konkur-rank/tajrobi.json, with the year and the source URL of every table (tests fail when the two drift).
+   • Brand rule: only «کاسپیر» reaches students; nothing here names a model or a provider.
+   ============================================================================================================================ */
+const RK_DATA = Object.freeze({"v":1,"group":"tajrobi","fetched":"2026-12-06","note":"Public estimate tables published by Iranian konkur-advice sites, calibrated on real published karnamehs. Sanjesh publishes no official percent→taraz→rank table; every number here is an estimate and Caspier shows ranges only.","formula":{"total":"taraz_kol = 0.4 * taraz_konkur + 0.6 * taraz_sabeghe (school-final records)","konkurShare":0.4,"recordsShare":0.6,"source":"https://moshaver.org/taraz-to-rotbe-konkur"},"coef":{"year":1404,"values":{"biology":12,"chemistry":9,"math":7,"physics":7,"geology":1},"source":"https://duntelco.com/2870/coefficients-and-subgroups-tajrobi-exam/"},"pctToTaraz":[{"id":"zankoplus-1404","year":1404,"name":"zankoplus.com — جدول درصد به تراز (کارنامه‌های واقعی ۱۴۰۴)","url":"https://zankoplus.com/taraz-calculator","points":[[0,4240],[5,4960],[10,5670],[15,6330],[20,6910],[25,7390],[30,7820],[35,8230],[40,8640],[45,9050],[50,9460],[55,9880],[60,10310],[65,10760],[70,11220],[75,11660],[80,12110],[85,12560],[90,13010],[95,13460],[100,13910]]},{"id":"jayervand-1405","year":1405,"name":"drhoseinjayervand.ir — جدول درصد به تراز کنکور ۱۴۰۵ (برازش روی کارنامه‌های ۱۴۰۳ و ۱۴۰۴)","url":"https://drhoseinjayervand.ir/takhmin-rotbe/tabdil-darsad-be-taraz","points":[[5,5344],[10,5859],[15,6374],[20,6889],[25,7404],[30,7919],[35,8434],[40,8948],[50,9978],[60,11008],[70,12037]]}],"gpaToRecords":{"id":"zankoplus-1404-gpa","year":1404,"name":"zankoplus.com — جدول معدل کتبی نهایی به تراز سوابق (تجربی)","url":"https://zankoplus.com/taraz-calculator","points":[[16,7090],[17,7690],[18,8390],[18.5,8820],[18.7,9110],[19,9340],[19.1,9490],[19.2,9590],[19.3,9720],[19.4,9880],[19.5,10050],[19.6,10250],[19.7,10480],[19.8,10700],[19.9,10940],[20,11170]]},"tarazToRank":[{"id":"zankoplus-1404-rank","year":1404,"name":"zankoplus.com — جدول تراز کل به رتبهٔ کشوری تجربی (بازهٔ ۹۰٪ رتبه‌های واقعی ۱۴۰۴)","url":"https://zankoplus.com/taraz-calculator","cols":["taraz","rank","low","high"],"points":[[13500,1,1,1],[13000,2,2,2],[12500,7,7,8],[12000,23,20,25],[11500,69,65,70],[11000,257,250,270],[10500,832,790,870],[10000,2400,2300,2500],[9500,6360,6100,6700],[9000,13700,13100,14400],[8500,24900,24000,26000],[8000,39700,38000,41500],[7500,58700,56000,61500],[7000,83300,79500,87500],[6500,114000,108500,119500],[6000,150000,143500,157500],[5500,192000,183500,202000],[5000,241000,230000,253500],[4500,311000,297000,327000],[4000,402000,383500,419000]]},{"id":"moshaver-1403-rank","year":1403,"name":"moshaver.org — تبدیل تراز کل به رتبهٔ کشوری تجربی (بر اساس ترازهای ۱۴۰۳)","url":"https://moshaver.org/taraz-to-rotbe-konkur","cols":["taraz","rank"],"points":[[12300,1],[12200,6],[12000,70],[11800,90],[11200,125],[10700,500],[10200,1300],[9750,3300],[9200,7000],[8600,13000],[8200,22000],[7700,40000],[7200,53000],[6850,75000],[6300,100000],[5900,149000],[5300,200000],[4950,260000],[4300,330000],[3900,390000],[3500,420000],[3000,520000]]}],"structure":{"year":1405,"questions":{"biology":45,"physics":30,"chemistry":35,"math":30,"geology":15},"source":"https://ana.ir/fa/news/1076547/"}});
+const RK_MIN_MOCKS = 2;                 /* mock exams needed before any تراز / rank range is shown */
+const RK_MIN_Q = 60;                    /* … and questions in them */
+const RK_MAX_AGE_DAYS = 150;            /* older mock results do not count toward the estimate */
+const RK_SUBJ = Object.freeze({ biology: 'زیست‌شناسی', chemistry: 'شیمی', physics: 'فیزیک', math: 'ریاضی' });
+const RK_SUBJECTS = Object.freeze(['biology', 'chemistry', 'physics', 'math']);
+const rkObj = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
+const rkNum = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : (typeof v === 'string' && v.trim() !== '' && Number.isFinite(Number(v)) ? Number(v) : null));
+const rkR = (x, d = 1) => { const k = Math.pow(10, d); return Math.round(x * k) / k; };
+const rkFa = (v) => (v === null || v === undefined || v !== v ? '—' : String(v).replace(/[0-9]/g, (d) => '۰۱۲۳۴۵۶۷۸۹'[d]).replace(/\./g, '٫').replace(/^-/, '−'));
+const rkFaN = (n) => rkFa(Math.round(n).toString().replace(/\B(?=(\d{3})+(?!\d))/g, ','));
+/* 2 significant digits (12,345 → 12,000; 873 → 870; 7 → 7): a range is never printed more precisely than it is */
+function rkRound(n, up) {
+  if (!(n > 0)) return 1;
+  if (n < 10) return Math.max(1, up ? Math.ceil(n) : Math.floor(n));
+  const k = Math.pow(10, Math.floor(Math.log10(n)) - 1);
+  return (up ? Math.ceil(n / k) : Math.floor(n / k)) * k;
+}
+
+/* ------------------------------------------------------------------ table lookups (linear, no extrapolation) */
+/* points [[x, y], …] ascending x → y at x, clamped at the ends; null when the table does not cover x and strict */
+function rkInterp(points, x, strict = false) {
+  if (!Array.isArray(points) || !points.length || !Number.isFinite(x)) return null;
+  const p = points.slice().sort((a, b) => a[0] - b[0]);
+  if (x <= p[0][0]) return strict && x < p[0][0] ? null : p[0][1];
+  if (x >= p[p.length - 1][0]) return strict && x > p[p.length - 1][0] ? null : p[p.length - 1][1];
+  for (let i = 1; i < p.length; i++) if (x <= p[i][0]) { const [x0, y0] = p[i - 1], [x1, y1] = p[i]; return y0 + (y1 - y0) * (x - x0) / (x1 - x0); }
+  return null;
+}
+/* local slope of a percent→taraz table at x (taraz per 1 percent) */
+function rkSlope(points, x) { const a = rkInterp(points, Math.max(0, x - 2.5)), b = rkInterp(points, Math.min(100, x + 2.5)); return a === null || b === null ? 0 : (b - a) / (Math.min(100, x + 2.5) - Math.max(0, x - 2.5)); }
+/* rank at a total taraz from one rank table (rows by taraz). Between rows the rank moves geometrically (ranks are skewed).
+   → {rank, low, high, below, above}: below = taraz under the table (rank is «more than» the last row) */
+function rkRankAt(table, taraz) {
+  const rows = table.points.slice().sort((a, b) => b[0] - a[0]), has = rows[0].length >= 4;
+  const pick = (r, k) => (has ? r[k] : r[1]);
+  if (taraz >= rows[0][0]) return { rank: pick(rows[0], 1), low: pick(rows[0], 2), high: pick(rows[0], 3), above: true };
+  const last = rows[rows.length - 1];
+  if (taraz <= last[0]) return { rank: pick(last, 1), low: pick(last, 2), high: pick(last, 3), below: taraz < last[0] };
+  for (let i = 1; i < rows.length; i++) {
+    if (taraz >= rows[i][0]) {
+      const a = rows[i - 1], b = rows[i], t = (a[0] - taraz) / (a[0] - b[0]);
+      const g = (k) => Math.exp(Math.log(Math.max(1, pick(a, k))) + (Math.log(Math.max(1, pick(b, k))) - Math.log(Math.max(1, pick(a, k)))) * t);
+      return { rank: g(1), low: g(2), high: g(3) };
+    }
+  }
+  return { rank: pick(last, 1), low: pick(last, 2), high: pick(last, 3) };
+}
+
+/* ------------------------------------------------------------------ the student's own mock results */
+/* exam_mock_list rows → [{at, size, weighted, subjects:{s:{n, correct, wrong, blank, pct}}}], newest first */
+function rkMockRows(mocks, now = Date.now()) {
+  const out = [];
+  for (const m of Array.isArray(mocks) ? mocks : []) {
+    if (!rkObj(m)) continue;
+    const at = Date.parse(m.created_at || m.submittedAt || '');
+    if (!Number.isFinite(at) || now - at > RK_MAX_AGE_DAYS * 864e5 || at > now + 864e5) continue;
+    const subjects = {}, sum = rkObj(m.summary) && Array.isArray(m.summary.subjects) ? m.summary.subjects : [];
+    for (const s of sum) {
+      if (!rkObj(s) || !RK_SUBJ[s.subject]) continue;
+      const n = rkNum(s.n) | 0, c = rkNum(s.correct) | 0, b = rkNum(s.blank) | 0;
+      if (n <= 0 || c < 0 || b < 0 || c + b > n) continue;
+      const w = s.wrong !== undefined ? rkNum(s.wrong) | 0 : n - c - b;
+      subjects[s.subject] = { n, correct: c, wrong: Math.max(0, w), blank: b, pct: rkR((3 * c - Math.max(0, w)) / (3 * n) * 100) };
+    }
+    if (!Object.keys(subjects).length && rkObj(m.subjects)) {      /* older rows: percent only, no counts */
+      for (const [k, v] of Object.entries(m.subjects)) { const p = rkNum(v); if (RK_SUBJ[k] && p !== null && p >= -34 && p <= 100) subjects[k] = { n: 0, correct: 0, wrong: 0, blank: 0, pct: p }; }
+    }
+    if (!Object.keys(subjects).length) continue;
+    const wv = rkNum(m.weighted);
+    out.push({ at, size: m.size === 'mini' ? 'mini' : 'full', weighted: wv !== null ? wv : rkR(rkWeighted(Object.fromEntries(Object.entries(subjects).map(([k, v]) => [k, v.pct])))), subjects });
+  }
+  return out.sort((a, b) => b.at - a.at);
+}
+/* the official coefficient-weighted mean percent of the subjects present (geology has no bank: it is left out, see notes) */
+function rkWeighted(pcts) {
+  const c = RK_DATA.coef.values; let s = 0, w = 0;
+  for (const k of RK_SUBJECTS) if (pcts[k] !== undefined && pcts[k] !== null) { s += c[k] * pcts[k]; w += c[k]; }
+  return w ? s / w : null;
+}
+function rkSd(xs) { if (xs.length < 2) return null; const m = xs.reduce((a, b) => a + b, 0) / xs.length; return Math.sqrt(xs.reduce((a, b) => a + (b - m) * (b - m), 0) / (xs.length - 1)); }
+/* least-squares slope of y over the row order (oldest → newest), per exam */
+function rkSlopeOf(ys) {
+  const n = ys.length; if (n < 2) return null;
+  const mx = (n - 1) / 2, my = ys.reduce((a, b) => a + b, 0) / n; let num = 0, den = 0;
+  ys.forEach((y, i) => { num += (i - mx) * (y - my); den += (i - mx) * (i - mx); });
+  return den ? num / den : null;
+}
+
+/* per subject from the mocks (accuracy, negative-mark impact, blanks) + practice (speed, accuracy, mastery) */
+function rkSubjects(rows, S, topics) {
+  const st = rkObj(S && S.stats) && rkObj(S.stats.s) ? S.stats.s : {}, mastery = rkObj(S && S.mastery) ? S.mastery : {};
+  const byTitle = new Map((topics || []).map((t) => [t.title, t]));
+  const out = [];
+  for (const k of RK_SUBJECTS) {
+    const x = { subject: k, title: RK_SUBJ[k], mock: null, practice: null, chapters: [] };
+    let n = 0, c = 0, w = 0, b = 0, pw = 0, ps = 0, cnt = 0;
+    rows.forEach((r, i) => { const s = r.subjects[k]; if (!s) return; cnt++; const wt = Math.pow(0.8, i); pw += wt * s.pct; ps += wt; n += s.n; c += s.correct; w += s.wrong; b += s.blank; });
+    if (cnt) {
+      x.mock = { exams: cnt, n, correct: c, wrong: w, blank: b, pct: rkR(pw / ps),
+        accAnswered: c + w ? Math.round(c / (c + w) * 100) : null,
+        negLoss: n ? rkR(w / (3 * n) * 100) : null,              /* percent points lost to −1/3 marking */
+        blankRate: n ? Math.round(b / n * 100) : null };
+    }
+    const p = Array.isArray(st[k]) ? st[k] : null;
+    if (p && p[0] > 0) x.practice = { n: p[0] | 0, acc: Math.round(p[1] / p[0] * 100), avgSec: p[3] ? Math.round(p[2] / p[3]) : null };
+    for (const [title, pct] of Object.entries(mastery)) { const t = byTitle.get(title); if (t && t.subject === k && typeof pct === 'number') x.chapters.push({ id: t.id, title, pct: Math.round(pct) }); }
+    x.chapters.sort((a, b2) => a.pct - b2.pct);
+    x.mastery = x.chapters.length ? Math.round(x.chapters.reduce((a, ch) => a + ch.pct, 0) / x.chapters.length) : null;
+    out.push(x);
+  }
+  return out;
+}
+/* trend: mock weighted % over time + practice accuracy of the last 4 weeks (from learn_state.stats.d) */
+function rkTrend(rows, S, now = Date.now()) {
+  const ys = rows.slice().reverse().map((r) => r.weighted).filter((v) => v !== null);
+  const slope = rkSlopeOf(ys);
+  const d = rkObj(S && S.stats) && rkObj(S.stats.d) ? S.stats.d : {}, weeks = [];
+  for (let wk = 3; wk >= 0; wk--) {
+    let n = 0, ok = 0;
+    for (let i = 0; i < 7; i++) { const k = new Date(now - (wk * 7 + i) * 864e5 + 210 * 60000).toISOString().slice(0, 10), r = d[k]; if (Array.isArray(r) && r[0]) { n += r[0]; ok += r[1]; } }
+    weeks.push({ n, acc: n ? Math.round(ok / n * 100) : null });
+  }
+  const accs = weeks.filter((w) => w.n >= 10).map((w) => w.acc), pSlope = accs.length >= 2 ? rkSlopeOf(accs) : null;
+  const label = (s, unit) => (s === null ? null : s >= unit ? 'رو به بالا' : s <= -unit ? 'رو به پایین' : 'ثابت');
+  return { mocks: ys.map((y) => rkR(y)), mockSlope: slope === null ? null : rkR(slope), mockLabel: label(slope, 1.5), weeks, practiceSlope: pSlope === null ? null : rkR(pSlope), practiceLabel: label(pSlope, 2) };
+}
+/* consistency: spread of mock results + how many of the last 14 days had practice */
+function rkConsistency(rows, S, now = Date.now()) {
+  const ys = rows.map((r) => r.weighted).filter((v) => v !== null), sd = rkSd(ys);
+  const d = rkObj(S && S.stats) && rkObj(S.stats.d) ? S.stats.d : {};
+  let active = 0;
+  for (let i = 0; i < 14; i++) { const r = d[new Date(now - i * 864e5 + 210 * 60000).toISOString().slice(0, 10)]; if (Array.isArray(r) && r[0] > 0) active++; }
+  return { mockSd: sd === null ? null : rkR(sd), mockLabel: sd === null ? null : sd <= 5 ? 'پایدار' : sd <= 10 ? 'نسبتاً پایدار' : 'پرنوسان', activeDays14: active,
+    habitLabel: active >= 10 ? 'منظم' : active >= 5 ? 'نیمه‌منظم' : active ? 'نامنظم' : null };
+}
+/* weakest concepts: unresolved repeated misses, then low-box concepts that are due */
+function rkWeakConcepts(S, topics, max = 5) {
+  const byTitle = new Map((topics || []).map((t) => [t.title, t])), out = [];
+  for (const [c, m] of Object.entries(rkObj(S && S.misses) ? S.misses : {})) {
+    if (!m || m.resolved || !(m.miss >= 2)) continue;
+    const t = byTitle.get(m.topic);
+    out.push({ concept: String(c).slice(0, 80), topic: m.topic || null, subject: t ? t.subject : null, miss: m.miss | 0 });
+  }
+  return out.sort((a, b) => b.miss - a.miss).slice(0, max);
+}
+
+/* ------------------------------------------------------------------ the estimate (range + confidence) */
+function rkNeed(rows) {
+  const q = rows.reduce((a, r) => a + Object.values(r.subjects).reduce((x, s) => x + s.n, 0), 0);
+  return { mocks: rows.length, questions: q, needMocks: RK_MIN_MOCKS, needQuestions: RK_MIN_Q, ok: rows.length >= RK_MIN_MOCKS && q >= RK_MIN_Q };
+}
+function rkGpa(v) { const n = rkNum(typeof v === 'string' ? v.replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 0x6f0)).replace('٫', '.') : v); return n !== null && n >= 10 && n <= 20 ? rkR(n, 2) : null; }
+function rkEstimate(rows, subjects, opts = {}) {
+  const need = rkNeed(rows);
+  if (!need.ok) return { ok: false, reason: 'need_data', need };
+  const pcts = {}, missing = [];
+  for (const s of subjects) { if (s.mock && s.mock.exams) pcts[s.subject] = s.mock.pct; else missing.push(s.subject); }
+  const P = rkWeighted(pcts);
+  if (P === null) return { ok: false, reason: 'need_data', need };
+  /* uncertainty: spread between this student's mocks, sampling error of the questions answered, and a fixed 3-point
+     allowance because Caspier's mock questions are not the real booklet (difficulty differs) */
+  const ys = rows.map((r) => r.weighted).filter((v) => v !== null), sd = rkSd(ys) || 0;
+  const f = Math.min(0.95, Math.max(0.05, (P + 33.4) / 133.4)), se = Math.sqrt(f * (1 - f) / Math.max(1, need.questions)) * 133.4;
+  const margin = rkR(Math.min(15, Math.max(4, 1.3 * Math.sqrt(sd * sd + se * se + 9) + (missing.length ? 2 : 0))));
+  const pLo = Math.max(0, P - margin), pHi = Math.min(100, P + margin), pMid = Math.max(0, Math.min(100, P));
+  const tk = (p) => RK_DATA.pctToTaraz.map((t) => rkInterp(t.points, p, true)).filter((v) => v !== null);
+  const at = (p, fn) => { const v = tk(p); return v.length ? fn(...v) : rkInterp(RK_DATA.pctToTaraz[0].points, p); };
+  const kLo = at(pLo, Math.min), kHi = at(pHi, Math.max), kMid = at(pMid, (...v) => v.reduce((a, b) => a + b, 0) / v.length);
+  const gpa = rkGpa(opts.gpa), G = RK_DATA.gpaToRecords;
+  const recIn = gpa !== null && gpa >= G.points[0][0];
+  const rec = recIn ? rkInterp(G.points, gpa) : null;
+  const sh = RK_DATA.formula;
+  const tot = (k) => sh.konkurShare * k + sh.recordsShare * (rec === null ? k : rec);
+  const tLo = tot(kLo), tHi = tot(kHi), tMid = tot(kMid);
+  let best = Infinity, worst = 0, below = false, top = false;
+  for (const tb of RK_DATA.tarazToRank) {
+    const a = rkRankAt(tb, tHi), b = rkRankAt(tb, tLo);
+    best = Math.min(best, a.low || a.rank); worst = Math.max(worst, b.high || b.rank); below = below || !!b.below; top = top || !!a.above;
+  }
+  const mid = rkRankAt(RK_DATA.tarazToRank[0], tMid).rank;
+  let score = 0;
+  if (rows.length >= 4) score++;
+  if (need.questions >= 200) score++;
+  if (rows.some((r) => r.size === 'full')) score++;
+  if (ys.length >= 2 && sd <= 6) score++;
+  if (rec !== null) score++;
+  if (missing.length) score -= 2;
+  const confidence = score >= 4 ? 'نسبتاً خوب' : score >= 2 ? 'متوسط' : 'کم';
+  const notes = [
+    'این یک برآورده، نه پیش‌بینی قطعی: درصدهای آزمون‌های جامع خودت (با نمرهٔ منفی) با جدول‌های عمومی منتشرشده به تراز و رتبه تبدیل شده.',
+    rec === null ? (gpa !== null ? 'معدلی که دادی بیرون از جدول تراز سوابقه؛ فرض کردیم تراز سوابقت هم‌سطح تراز آزمونت باشه.' : 'معدل نهایی‌ات رو ندادی؛ فرض کردیم تراز سوابقت (۶۰٪ نمرهٔ کل) هم‌سطح تراز آزمونت باشه.') : 'تراز سوابقت از معدل کتبی نهایی‌ای که دادی تخمین زده شد (۶۰٪ نمرهٔ کل).',
+    'سؤال‌های آزمون جامع کاسپیر همون دفترچهٔ سنجش نیست و سختی‌شون فرق داره؛ برای همین بازه رو پهن‌تر گرفتیم.',
+    'زمین‌شناسی (ضریب ۱) هنوز تو آزمون جامع کاسپیر نیست و حساب نشده.',
+    'رتبهٔ کشوریه؛ رتبه در سهمیه (منطقه) معمولاً بهتره.',
+  ];
+  if (missing.length) notes.push('درس‌های ' + missing.map((k) => RK_SUBJ[k]).join('، ') + ' تو آزمون‌های جامعت نبود؛ تخمین ضعیف‌تره.');
+  return { ok: true, estimate: true, label: 'تخمین کاسپیر', weightedPct: rkR(P), pctRange: [rkR(pLo), rkR(pHi)], margin,
+    konkurTaraz: { low: Math.round(kLo / 10) * 10, high: Math.round(kHi / 10) * 10 }, records: rec === null ? { assumed: true } : { gpa, taraz: Math.round(rec / 10) * 10 },
+    totalTaraz: { low: Math.round(tLo / 10) * 10, mid: Math.round(tMid / 10) * 10, high: Math.round(tHi / 10) * 10 },
+    rank: { best: rkRound(best, false), worst: rkRound(worst, true), worstOpen: below, bestTop: top, mid: rkRound(mid, false) },
+    confidence, notes, need, missing,
+    sources: rkSources() };
+}
+function rkSources() {
+  const out = [], seen = new Set();
+  const add = (name, url, year) => { if (!seen.has(url + name)) { seen.add(url + name); out.push({ name, url, year }); } };
+  for (const t of RK_DATA.pctToTaraz) add(t.name, t.url, t.year);
+  add(RK_DATA.gpaToRecords.name, RK_DATA.gpaToRecords.url, RK_DATA.gpaToRecords.year);
+  for (const t of RK_DATA.tarazToRank) add(t.name, t.url, t.year);
+  add('ضرایب دروس کنکور تجربی ' + RK_DATA.coef.year + ' (زیست ۱۲، شیمی ۹، ریاضی ۷، فیزیک ۷، زمین ۱)', RK_DATA.coef.source, RK_DATA.coef.year);
+  add('تراز کل = ۴۰٪ تراز آزمون + ۶۰٪ تراز سوابق', RK_DATA.formula.source, 1405);
+  return out;
+}
+
+/* ------------------------------------------------------------------ what would move the rank most (top 3 chapters) */
+/* each chapter's share of its subject's real Konkur questions is assumed equal (Sanjesh publishes no per-chapter count);
+   gain = bringing the chapter's mastery up to max(80, mastery + 25) capped at 95, counted only on the Konkur part (40%) */
+function rkMoves(subjects, est, topics, max = 3) {
+  const Q = RK_DATA.structure.questions, coef = RK_DATA.coef.values, sumC = RK_SUBJECTS.reduce((a, k) => a + coef[k], 0);
+  const P = est && est.ok ? est.weightedPct : null, slope = rkSlope(RK_DATA.pctToTaraz[0].points, P === null ? 30 : Math.max(0, P));
+  const out = [];
+  for (const s of subjects) {
+    const chs = (topics || []).filter((t) => t.subject === s.subject);
+    if (!chs.length) continue;
+    const known = new Map(s.chapters.map((c) => [c.title, c.pct]));
+    const prior = s.mock && s.mock.accAnswered !== null ? s.mock.accAnswered : s.practice ? s.practice.acc : null;
+    for (const t of chs) {
+      const m = known.has(t.title) ? known.get(t.title) : prior;
+      if (m === null || m === undefined) continue;
+      const target = Math.min(95, Math.max(80, m + 25));
+      if (target <= m) continue;
+      const dSubj = (target - m) / chs.length;                         /* subject percent points */
+      const dW = coef[s.subject] / sumC * dSubj;                        /* weighted percent points */
+      const dK = dW * slope, dT = RK_DATA.formula.konkurShare * dK;
+      const mv = { id: t.id, title: t.title, subject: s.subject, subjectTitle: s.title, mastery: Math.round(m), target: Math.round(target), noData: !known.has(t.title),
+        questions: rkR(Q[s.subject] / chs.length), weightedGain: rkR(dW, 2), tarazGain: Math.round(dK), totalGain: Math.round(dT) };
+      if (est && est.ok) {
+        const tb = RK_DATA.tarazToRank[0], from = rkRankAt(tb, est.totalTaraz.mid).rank, to = rkRankAt(tb, est.totalTaraz.mid + dT).rank;
+        mv.rankFrom = rkRound(from, false); mv.rankTo = rkRound(to, false); mv.rankGain = Math.max(0, rkRound(from - to, false));
+      }
+      out.push(mv);
+    }
+  }
+  return out.sort((a, b) => b.weightedGain - a.weightedGain || a.mastery - b.mastery).slice(0, max);
+}
+
+/* ------------------------------------------------------------------ the whole report (what the API / bot return) */
+function rkReport({ S, mocks, topics, gpa, now = Date.now(), stream = null } = {}) {
+  const st = rkObj(S) ? S : {}, rows = rkMockRows(mocks, now), tp = (topics || []).filter((t) => RK_SUBJ[t.subject]);
+  const subjects = rkSubjects(rows, st, tp);
+  const attempts = rkNum(st.attempts) | 0, correct = rkNum(st.correct) | 0;
+  const tajrobi = !stream || stream === 'tajrobi';
+  const est = tajrobi ? rkEstimate(rows, subjects, { gpa }) : { ok: false, reason: 'stream', need: rkNeed(rows) };
+  const negative = subjects.filter((s) => s.mock && s.mock.n).map((s) => ({ subject: s.subject, title: s.title, lost: s.mock.negLoss, wrong: s.mock.wrong, blankRate: s.mock.blankRate }))
+    .sort((a, b) => b.lost - a.lost);
+  return {
+    ok: true, v: 1, empty: !attempts && !rows.length,
+    overall: { attempts, accuracy: attempts ? Math.round(correct / attempts * 100) : null, mocks: rows.length },
+    subjects, negative, trend: rkTrend(rows, st, now), consistency: rkConsistency(rows, st, now), weakConcepts: rkWeakConcepts(st, tp),
+    estimate: est, moves: rkMoves(subjects, est, tp), minimum: { mocks: RK_MIN_MOCKS, questions: RK_MIN_Q },
+  };
+}
+
+/* ------------------------------------------------------------------ the bot's text (Telegram, plain) */
+function rkText(r, kind = 'rank') {
+  const L = [];
+  if (!r || !r.ok) return 'الان نتونستم تحلیلت رو بسازم؛ کمی بعد دوباره امتحان کن.';
+  if (kind === 'analysis') {
+    L.push('📊 تحلیل واقعی تو (از جواب‌ها و آزمون‌های خودت)');
+    if (r.empty) { L.push('', 'هنوز جوابی ثبت نکردی؛ چندتا سؤال تمرین کن یا یه آزمون جامع کوتاه بده.'); return L.join('\n'); }
+    L.push('', 'دقت کلی: ' + (r.overall.accuracy === null ? '—' : rkFa(r.overall.accuracy) + '٪') + ' از ' + rkFa(r.overall.attempts) + ' جواب');
+    for (const s of r.subjects) {
+      const bits = [];
+      if (s.mock) bits.push('آزمون جامع ' + rkFa(s.mock.pct) + '٪');
+      if (s.practice) bits.push('تمرین ' + rkFa(s.practice.acc) + '٪' + (s.practice.avgSec ? ' · ' + rkFa(s.practice.avgSec) + ' ثانیه' : ''));
+      if (s.mastery !== null) bits.push('تسلط ' + rkFa(s.mastery) + '٪');
+      if (bits.length) L.push('• ' + s.title + ': ' + bits.join(' · '));
+    }
+    if (r.negative.length && r.negative[0].lost > 0) L.push('', '➖ بیشترین نمرهٔ منفی: ' + r.negative[0].title + ' (' + rkFa(r.negative[0].lost) + ' درصد از دست رفت)');
+    if (r.trend.mockLabel) L.push('📈 روند آزمون‌های جامع: ' + r.trend.mockLabel);
+    else if (r.trend.practiceLabel) L.push('📈 روند دقت تمرین (۴ هفته): ' + r.trend.practiceLabel);
+    if (r.consistency.habitLabel) L.push('🗓 پیوستگی: ' + rkFa(r.consistency.activeDays14) + ' روز از ۱۴ روز اخیر (' + r.consistency.habitLabel + ')');
+    if (r.weakConcepts.length) L.push('', '🧩 ضعیف‌ترین مفهوم‌ها:', ...r.weakConcepts.slice(0, 3).map((w) => '• ' + w.concept + ' (' + rkFa(w.miss) + ' بار غلط)'));
+    return L.join('\n');
+  }
+  const e = r.estimate;
+  L.push('🎯 تخمین تراز و رتبهٔ کنکور تجربی');
+  if (!e.ok) {
+    if (e.reason === 'stream') L.push('', 'این تخمین فعلاً فقط برای رشتهٔ تجربیه.');
+    else L.push('', 'برای یه تخمین منصفانه دست‌کم ' + rkFa(RK_MIN_MOCKS) + ' آزمون جامع (روی هم ' + rkFa(RK_MIN_Q) + ' سؤال) لازمه. تا الان: ' + rkFa(e.need.mocks) + ' آزمون، ' + rkFa(e.need.questions) + ' سؤال.',
+      'یه آزمون جامع کوتاه بده تا بازه‌ی رتبه‌ات رو از عملکرد خودت حساب کنم.');
+  } else {
+    L.push('', 'درصد وزنی آزمون‌های جامعت: ' + rkFa(e.weightedPct) + '٪ (بازه ' + rkFa(e.pctRange[0]) + ' تا ' + rkFa(e.pctRange[1]) + ')',
+      'تراز کل تخمینی: ' + rkFaN(e.totalTaraz.low) + ' تا ' + rkFaN(e.totalTaraz.high),
+      'بازهٔ رتبهٔ کشوری: ' + rkFaN(e.rank.best) + ' تا ' + (e.rank.worstOpen ? 'بیشتر از ' : '') + rkFaN(e.rank.worst),
+      'اطمینان: ' + e.confidence, '', 'ℹ️ ' + e.notes[0]);
+  }
+  if (r.moves.length) {
+    L.push('', '🚀 بیشترین اثر روی رتبه‌ات:');
+    r.moves.forEach((m, i) => L.push(rkFa(i + 1) + ') ' + m.title + ' — تسلط ' + rkFa(m.mastery) + '٪' + (m.noData ? ' (تخمینی)' : '') + ' → ' + rkFa(m.target) + '٪' + (m.rankGain ? ' ≈ ' + rkFaN(m.rankGain) + ' پله بهتر' : ' · +' + rkFa(m.tarazGain) + ' تراز آزمون')));
+  }
+  return L.join('\n');
 }
 
 /* ---------------------------------------------------------------- parts/65-agent.mjs */
@@ -5853,6 +6488,7 @@ const AGR_SCREENS = Object.freeze({
   onboarding: { fa: 'پایه و رشته', alias: ['پایه و رشته', 'رشته'] },
   tour: { fa: 'راهنما', alias: ['راهنما', 'تور'] },
   plan: { fa: 'برنامه‌ریز کنکور', alias: ['برنامه‌ریز', 'برنامه ریز', 'برنامه کنکور'] },
+  rank: { fa: 'تحلیل و تخمین رتبه', alias: ['تخمین رتبه', 'تخمین تراز', 'رتبه', 'تراز'] },
 });
 const AGR_SCREEN_KEYS = Object.freeze(Object.keys(AGR_SCREENS));
 
@@ -5898,9 +6534,11 @@ const AGR_ACTIONS = Object.freeze([
   agrA('learn.exam_continue', 'ادامهٔ آزمون نیمه‌کاره' ),
   agrA('learn.exam_submit', 'تحویل و تصحیح آزمون فعال', { confirm: true, kind: 'write' }),
   agrA('learn.exam_results', 'نتیجهٔ آخرین آزمون'),
-  agrA('learn.analytics', 'تحلیل آزمون‌ها و گزارش هفتگی', {}),
+  agrA('learn.analytics', 'تحلیل واقعی من: دقت، سرعت، نمرهٔ منفی، روند، پیوستگی و ضعیف‌ترین مفهوم‌ها', {}),
+  agrA('learn.rank', 'تخمین تراز و بازهٔ رتبهٔ کنکور تجربی + سه فصلی که بیشترین اثر را دارند', { cmd: ['rank'], screen: 'rank' }),
   agrA('learn.progress', 'پیشرفت، دقت و پیوستگی (استریک)', { cmd: ['progress'], screen: 'progress' }),
   agrA('learn.mistakes', 'مرور اشتباه‌های سررسیدشده', { cmd: ['mistakes'], screen: 'mistakeLab' }),
+  agrA('learn.solution', 'راه‌حل گام‌به‌گام آخرین اشتباه (با تله‌ها و مفهوم کتاب)', { cmd: ['solution'] }),
   agrA('learn.week_plan', 'برنامهٔ مطالعهٔ این هفته', { cmd: ['plan'] }),
   agrA('learn.today_plan', 'برنامهٔ امروز از نقاط ضعف'),
   agrA('learn.medals', 'نشان‌ها (مدال‌ها)', { cmd: ['medals'] }),
@@ -6058,14 +6696,27 @@ function agrNeedsMap(text) {
 
 /* local, model-free navigation intent: "<screen alias> … باز کن / برو / نشون بده" → the action that opens it */
 const AGR_NAV_CUE = /(باز کن|بازش کن|برو به|برو تو|ببرم|منو ببر|نشونم بده|نشانم بده|نشون بده|کجاست|بیار بالا)/;
-const AGR_SCREEN_ACTION = Object.freeze({ settings: 'settings.show', tutor: 'chat.tutor', counselor: 'chat.counselor', voice: 'app.voice_start', premium: 'premium.status', onboarding: 'profile.onboarding', tour: 'help.tour', profile: 'profile.show', plan: 'plan.week' });
+const AGR_SCREEN_ACTION = Object.freeze({ rank: 'learn.rank', settings: 'settings.show', tutor: 'chat.tutor', counselor: 'chat.counselor', voice: 'app.voice_start', premium: 'premium.status', onboarding: 'profile.onboarding', tour: 'help.tour', profile: 'profile.show', plan: 'plan.week' });
+const AGR_RANK_CUE = /((رتبه|تراز)\s*(ام|م|کنکورم|کنکور من|من)?\s*(چند|چقدر|چی|چه)|(تخمین|پیش ?بینی|برآورد)\s*(رتبه|تراز)|(رتبه|تراز)(م|ام)?\s*(رو|را)?\s*(تخمین|پیش ?بینی|حدس))/;
 function agrNavIntent(raw) {
   const t = String(raw || '').replace(/\u200c/g, ' ').replace(/ي/g, 'ی').replace(/ك/g, 'ک').trim();
+  if (t && t.length <= 120 && AGR_RANK_CUE.test(t)) return { screen: 'rank', action: 'learn.rank' };
   if (!t || t.length > 120 || /[؟?]\s*$/.test(t) || !AGR_NAV_CUE.test(t)) return null;
-  for (const k of ['onboarding', 'plan', 'counselor', 'tutor', 'voice', 'settings', 'premium', 'tour', 'profile', 'mistakeLab', 'progress', 'exam', 'practice', 'coach', 'home']) {
+  for (const k of ['onboarding', 'plan', 'counselor', 'tutor', 'voice', 'settings', 'premium', 'tour', 'profile', 'rank', 'mistakeLab', 'progress', 'exam', 'practice', 'coach', 'home']) {
     if (AGR_SCREENS[k].alias.some((al) => t.includes(al.replace(/\u200c/g, ' ')))) return { screen: k, action: AGR_SCREEN_ACTION[k] || 'app.open' };
   }
   return null;
+}
+
+/* «خلاصه\nگام ۱: …\nگام ۲: …» (how the bank stores a worked solution inside explanation) → {summary, steps}. Shared by the
+   platform (bank solution view) and the bot (/solution). Old explanations without steps → {summary: text, steps: []}. */
+function agrSolutionSteps(explanation) {
+  const steps = [], rest = [];
+  for (const line of String(explanation == null ? '' : explanation).split(/\r?\n/)) {
+    const m = /^\s*گام\s*[0-9۰-۹]+\s*[:：)]\s*(.+)$/.exec(line);
+    if (m) { if (steps.length < 8) steps.push(m[1].trim().slice(0, 240)); } else if (line.trim()) rest.push(line.trim());
+  }
+  return { summary: rest.join(' ').slice(0, 1200), steps };
 }
 
 /* ---------------------------------------------------------------- ../../../cloudflare_workers/_work/planner_core.js */
@@ -7122,7 +7773,9 @@ function createApp(deps = {}) {
     const body = await readJson(request, 512).catch(() => ({}));
     const db = makeDb(env);
     await limit(db, 'learn:topup', 600, 6);
-    const done = await learn.topup(env, db, int(body.batches, 1, 1, 3), undefined, body.scope === 'curriculum' ? 'curriculum' : 'legacy');   /* curriculum: every mapped core book, with citations */
+    /* stream=tajrobi: only the Konkur Tajrobi books (biology, chemistry, physics, math, geology) — the curriculum map covers geology too */
+    const subjects = body.stream === 'tajrobi' ? ['biology', 'chemistry', 'physics', 'math', 'geology'] : undefined;
+    const done = await learn.topup(env, db, int(body.batches, 1, 1, 4), subjects, body.scope === 'curriculum' ? 'curriculum' : 'legacy');   /* curriculum: every mapped core book, with citations */
     return json(200, { ok: true, batches: done.map((d) => ({ topic: d.topic, ...(d.lesson ? { lesson: d.lesson } : {}), before: d.before, inserted: d.inserted || 0, skipped: !!d.skipped, error: d.error || null })) });
   }
 
@@ -7816,9 +8469,11 @@ export { tehranDayWindow, TEHRAN_DAY_WIN, LEARN_TOPICS, LEARN_SUBJECTS, LEARN_LE
   brandSafe, AI_IDENTITY, DEFAULT_TEXT_MODEL, textModel, aiqNormP, aiqEligibleP, aiqKeyP, aiqScopeP, infraScrubP, infraClientErrorP, infraQuotaP, infraLimitsP, infraFlushP, infraCountP, INFRA_FA, geminiFetch, geminiProbe, egressMode, egressErrorInfo, egressIsRegion, egressSign, geminiError,
   verifyInitData, sanitizePanel, mergePanel, panelBrief, planText, progressText, splitText, tgWebhookSecret, contactToPhone };
 export { EX_KONKUR, EX_FINALS, exMockPlan, exSign, exVerify, exMockScore, exTaraz, exRankBand, exStrategy, exStrategyFromState, exCauses, exBestHour, exWeekCompare, exAnalytics, exAbilityLabel, exTarget, exDueConcept, exReviewPlan, exFinalPlan, exFinalValidate, exFinalScore, exSeal, exOpen, learnElo, learnStatsAdd, learnStatsOf, LEARN_ELO_DIFF };
-export { AGR_ACTIONS, AGR_SCREENS, AGR_PARAMS, AGR_GROUPS, agrResolve, agrToolDecls, agrProductMap, agrNavIntent, agrNeedsMap, agrValidate, agrAllowed, agrIsOwner };
+export { AGR_ACTIONS, AGR_SCREENS, AGR_PARAMS, AGR_GROUPS, agrResolve, agrToolDecls, agrProductMap, agrNavIntent, agrNeedsMap, agrValidate, agrAllowed, agrIsOwner, agrSolutionSteps };
 export { createAiSched, guardRequestLimited };
+export { RK_DATA, RK_MIN_MOCKS, RK_MIN_Q, rkReport, rkText, rkEstimate, rkMockRows, rkMoves, rkRankAt, rkInterp, rkRound, rkGpa };
 export { ttsStyle, ttsPrompt, TTS_STYLE_DEFAULT };
+export { BANK_SKILLS, BANK_GEN_PROPS, BANK_REVIEW_SCHEMA, bankFixFa, bankLint, bankKeyCheck, bankOptionNamed, bankSim, bankNearDup, bankPro, bankCompose, bankReview, bankPrepare, bankSolution, bankTutorFocus, bankAdaptTarget, bankChapterRef };
 export { curNorm, curCite, curTargetCite, curGroundingText, curGenerateBatch, curContext, createCurriculum, CUR_SUBJECT_FA, CUR_REPORT_REASONS, CUR_VERIFY_SCHEMA };
 export { LM_GRADES, LM_STREAMS, LM_TARGETS, LM_CUR_SUBJECTS, lmProfile, lmProfilePatch, lmApplyPatch, lmOnboarded, lmNeedsOnboarding, lmDefaultExamDate, lmGrades, lmScopeTopics, lmScopeSubjects, lmScopeBooks, lmLabel, lmSubjectLabel, lmMemText, lmMemItem, lmMemAdd, lmChatFacts, lmRows, lmAbility, lmForgetting, lmRetune, lmHabits, lmRankTopics, lmWeekPlan, lmNightly, lmAiEligible, lmValidConsolidation, lmConsolidatePrompt, lmConsolidateLine, lmParseConsolidation, lmPromptSummary, lmFileView, lmNightWindow, lmJalaliToGregorian, createProfile };
 export { tcNorm, tcCrisis, tcJustTell, tcDistress, tcPlaceNext, tcPlaceResult, tcPlaceTotal, tcWeekPlan, tcWeekAdjust, tcWeekStart, tcReviewQueue, tcInterleave, tcCoachPlan, tcPlanLines, tcLessonClean, tcLessonPrompt, TC_CRISIS_REPLY, TC_SOCRATIC_SYS, TC_REVEAL_SYS, TC_COUNSEL_SYS, tutorProfile, createTutor };
