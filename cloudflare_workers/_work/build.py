@@ -39,7 +39,9 @@ LEGAL_SRC = R.parent / "platform" / "caspier-server" / "worker" / "parts" / "62-
 bot_src = bot_src.rstrip("\n") + "\n\n" + LEGAL_SRC.read_text(encoding="utf-8").rstrip("\n") + "\n\n" + (W / "legal.js").read_text(encoding="utf-8")
 # the agent: ONE action registry shared with the platform (its own file, verbatim) + the bot's handlers / confirm flow / audit
 AGR_SRC = R.parent / "platform" / "caspier-server" / "worker" / "parts" / "65-agent.mjs"
-bot_src = bot_src.rstrip("\n") + "\n\n" + AGR_SRC.read_text(encoding="utf-8").rstrip("\n") + "\n\n" + (W / "agent_bot.js").read_text(encoding="utf-8")
+# Konkur analytics + تراز / rank ranges: the platform's own file (verbatim, one source) before the bot's agent handlers use it
+RK_SRC = R.parent / "platform" / "caspier-server" / "worker" / "parts" / "66-rank.mjs"
+bot_src = bot_src.rstrip("\n") + "\n\n" + AGR_SRC.read_text(encoding="utf-8").rstrip("\n") + "\n\n" + RK_SRC.read_text(encoding="utf-8").rstrip("\n") + "\n\n" + (W / "agent_bot.js").read_text(encoding="utf-8")
 (bot_out_dir / "index.js").write_text(
     bot_src + "\n" + BC_START + "\n" + engine + BC_END + "\n" + "\nconst APP_HTML = String.raw`" + app + "`;\n"
     + "\nconst CAPTCHA_HTML = String.raw`" + captcha_html + "`;\n",

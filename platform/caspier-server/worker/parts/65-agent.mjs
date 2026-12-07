@@ -30,6 +30,7 @@ const AGR_SCREENS = Object.freeze({
   premium: { fa: 'پرمیوم', alias: ['پرمیوم', 'پریمیوم', 'اشتراک'] },
   onboarding: { fa: 'پایه و رشته', alias: ['پایه و رشته', 'رشته'] },
   tour: { fa: 'راهنما', alias: ['راهنما', 'تور'] },
+  rank: { fa: 'تحلیل و تخمین رتبه', alias: ['تخمین رتبه', 'تخمین تراز', 'رتبه', 'تراز'] },
 });
 const AGR_SCREEN_KEYS = Object.freeze(Object.keys(AGR_SCREENS));
 
@@ -71,7 +72,8 @@ const AGR_ACTIONS = Object.freeze([
   agrA('learn.exam_continue', 'ادامهٔ آزمون نیمه‌کاره' ),
   agrA('learn.exam_submit', 'تحویل و تصحیح آزمون فعال', { confirm: true, kind: 'write' }),
   agrA('learn.exam_results', 'نتیجهٔ آخرین آزمون'),
-  agrA('learn.analytics', 'تحلیل آزمون‌ها و گزارش هفتگی', {}),
+  agrA('learn.analytics', 'تحلیل واقعی من: دقت، سرعت، نمرهٔ منفی، روند، پیوستگی و ضعیف‌ترین مفهوم‌ها', {}),
+  agrA('learn.rank', 'تخمین تراز و بازهٔ رتبهٔ کنکور تجربی + سه فصلی که بیشترین اثر را دارند', { cmd: ['rank'], screen: 'rank' }),
   agrA('learn.progress', 'پیشرفت، دقت و پیوستگی (استریک)', { cmd: ['progress'], screen: 'progress' }),
   agrA('learn.mistakes', 'مرور اشتباه‌های سررسیدشده', { cmd: ['mistakes'], screen: 'mistakeLab' }),
   agrA('learn.week_plan', 'برنامهٔ مطالعهٔ این هفته', { cmd: ['plan'] }),
@@ -223,11 +225,13 @@ function agrNeedsMap(text) {
 
 /* local, model-free navigation intent: "<screen alias> … باز کن / برو / نشون بده" → the action that opens it */
 const AGR_NAV_CUE = /(باز کن|بازش کن|برو به|برو تو|ببرم|منو ببر|نشونم بده|نشانم بده|نشون بده|کجاست|بیار بالا)/;
-const AGR_SCREEN_ACTION = Object.freeze({ settings: 'settings.show', tutor: 'chat.tutor', counselor: 'chat.counselor', voice: 'app.voice_start', premium: 'premium.status', onboarding: 'profile.onboarding', tour: 'help.tour', profile: 'profile.show' });
+const AGR_SCREEN_ACTION = Object.freeze({ rank: 'learn.rank', settings: 'settings.show', tutor: 'chat.tutor', counselor: 'chat.counselor', voice: 'app.voice_start', premium: 'premium.status', onboarding: 'profile.onboarding', tour: 'help.tour', profile: 'profile.show' });
+const AGR_RANK_CUE = /((رتبه|تراز)\s*(ام|م|کنکورم|کنکور من|من)?\s*(چند|چقدر|چی|چه)|(تخمین|پیش ?بینی|برآورد)\s*(رتبه|تراز)|(رتبه|تراز)(م|ام)?\s*(رو|را)?\s*(تخمین|پیش ?بینی|حدس))/;
 function agrNavIntent(raw) {
   const t = String(raw || '').replace(/\u200c/g, ' ').replace(/ي/g, 'ی').replace(/ك/g, 'ک').trim();
+  if (t && t.length <= 120 && AGR_RANK_CUE.test(t)) return { screen: 'rank', action: 'learn.rank' };
   if (!t || t.length > 120 || /[؟?]\s*$/.test(t) || !AGR_NAV_CUE.test(t)) return null;
-  for (const k of ['onboarding', 'counselor', 'tutor', 'voice', 'settings', 'premium', 'tour', 'profile', 'mistakeLab', 'progress', 'exam', 'practice', 'coach', 'home']) {
+  for (const k of ['onboarding', 'counselor', 'tutor', 'voice', 'settings', 'premium', 'tour', 'profile', 'rank', 'mistakeLab', 'progress', 'exam', 'practice', 'coach', 'home']) {
     if (AGR_SCREENS[k].alias.some((al) => t.includes(al.replace(/\u200c/g, ' ')))) return { screen: k, action: AGR_SCREEN_ACTION[k] || 'app.open' };
   }
   return null;

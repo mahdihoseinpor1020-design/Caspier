@@ -1493,6 +1493,7 @@ const BOT_COMMANDS = [
   { command: "practice", description: "تمرین هوشمند (یک سؤال)" },
   { command: "exam", description: "آزمون کوتاه با تصحیح فوری" },
   { command: "progress", description: "پیشرفت درسی من" },
+  { command: "rank", description: "تخمین تراز و بازهٔ رتبهٔ کنکور" },
   { command: "ask", description: "پرسش از دستیار هوشمند" },
   { command: "coach", description: "مربی من: برنامهٔ روزانه و یادآوری" },
   { command: "tutor", description: "معلم خصوصی و مشاور تحصیلی" },

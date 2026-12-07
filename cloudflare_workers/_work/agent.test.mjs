@@ -256,3 +256,31 @@ test("e2e: local navigation intents run registry actions without a model call; M
   for (let i = 0; i < 10; i++) await send(w, msg(UID, "راهنما رو نشونم بده"));
   assert.match(last(w, UID).text, /آهسته‌تر/);
 });
+
+test("e2e: /rank and «رتبه‌ام چند میشه» — real analytics + rank RANGE from this account's own mocks; min-data gate; analytics as text", async () => {
+  const { w, bodies, model } = await world();
+  // the exams SQL is not installed → no crash, the honest minimum-data note
+  await send(w, msg(UID, "/rank"));
+  assert.match(last(w, UID).text, /تخمین تراز و رتبهٔ کنکور تجربی/);
+  assert.match(last(w, UID).text, /دست‌کم/);
+  assert.ok(btns(last(w, UID)).some((b) => b.web_app && /\?go=rank$/.test(b.web_app.url)));
+  // two mock exams of this account → a range (never a single rank), confidence and the top moves
+  const asked = [];
+  const day = (d) => new Date(Date.now() - d * 864e5).toISOString();
+  const sub = (s, n, c, b) => ({ subject: s, n, correct: c, blank: b });
+  const mock = (d, k) => ({ created_at: day(d), size: "mini", summary: { subjects: [sub("biology", 22, 12 + k, 4), sub("chemistry", 17, 8 + k, 4), sub("physics", 15, 6, 5), sub("math", 15, 6 + k, 4)] } });
+  w.db.rpc.exam_mock_list = (b, J) => (asked.push(b.p), J([mock(2, 1), mock(9, 0)]));
+  await send(w, msg(UID, "رتبه‌ام چند میشه"));
+  assert.equal(bodies.length, 0, "local intent, no model call");
+  assert.deepEqual(asked.map((p) => p.user_id), [PUID], "only this account's mocks");
+  const t = last(w, UID).text;
+  assert.match(t, /بازهٔ رتبهٔ کشوری: [۰-۹٬,]+ تا /);
+  assert.match(t, /اطمینان: /);
+  assert.match(t, /بیشترین اثر روی رتبه‌ات/);
+  assert.doesNotMatch(t, /Gemini|Google|gpt|model/i);
+  // analytics: the real numbers as text (not just a link to the Mini App)
+  model({ name: "learn", args: { op: "analytics" } });
+  await send(w, msg(UID, "عملکردم تو آزمون‌ها رو تحلیل کن"));
+  assert.match(last(w, UID).text, /تحلیل واقعی تو/);
+  assert.ok(btns(last(w, UID)).some((b) => b.web_app && /\?go=rank$/.test(b.web_app.url)));
+});
