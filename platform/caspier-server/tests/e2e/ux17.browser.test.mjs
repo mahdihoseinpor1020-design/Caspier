@@ -4,8 +4,8 @@
 //   U3 chats kept on the server (a fresh device gets them; delete reaches the server)
 //   U4 two accounts on one phone never see each other's chats (local copy wiped on switch, each gets their own back)
 //   U5 before the chats SQL is run the app keeps working with chats on the device
-//   U6 the official Caspier logo is on the home screen: visible, non-zero size, inside the screen, no layout shift, still under reduced
-//      motion, black tile/white eye on light and white tile/dark eye on dark, never filtered
+//   U6 the living Caspier logo (official tile + eye, alive) is on the home screen: visible, non-zero size, inside the screen, no layout
+//      shift, ANIMATING when motion is allowed (live instance + frames change + entrance animation), still under reduced motion
 // Imported by platform-ui.browser.test.mjs so the CI e2e job runs it; also runs alone: node --test tests/e2e/ux17.browser.test.mjs
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -207,7 +207,7 @@ async function homeMark(page) {
   return page.evaluate(() => {
     const o = document.querySelector('#view-home .home-orb') || document.querySelector('.home-orb');
     if (!o) return null;
-    const b = o.getBoundingClientRect(), cs = getComputedStyle(o), c = o.querySelector('svg.cs-logo');   /* the official logo (logo.js), drawn as an inline SVG */
+    const b = o.getBoundingClientRect(), cs = getComputedStyle(o), c = o.querySelector('.cs-host[data-mounted]');   /* the living mark (caspier-mark.js) mounted on the orb */
     const cb = c ? c.getBoundingClientRect() : { width: 0, height: 0 };
     return { w: b.width, h: b.height, left: b.left, right: b.right, top: b.top, display: cs.display, vis: cs.visibility, op: +cs.opacity,
       mounted: !!c, cw: cb.width, ch: cb.height, vw: document.documentElement.clientWidth };
@@ -217,7 +217,7 @@ test('U6 home logo: the Caspier mark renders on the first/home screen (visible, 
   const p = await startFakePlatform({ user: 'approved' });
   for (const reducedMotion of ['no-preference', 'reduce']) {
     const { ctx, page, errors } = await open(p, { ctxOpts: { reducedMotion } });
-    await until(page, () => !!document.querySelector('.home-orb svg.cs-logo') && !!window.CaspierLogo, 8000);
+    await until(page, () => !!document.querySelector('.home-orb .cs-host[data-mounted]') && !!window.CaspierMark, 8000);
     const greetTop0 = await page.evaluate(() => { let e = document.querySelector('#homeGreeting'), y = 0; while (e) { y += e.offsetTop; e = e.offsetParent; } return y; })   /* layout position (transforms of the entrance excluded) */;
     await page.waitForTimeout(900);   /* entrance done */
     const m = await homeMark(page);
@@ -232,23 +232,22 @@ test('U6 home logo: the Caspier mark renders on the first/home screen (visible, 
     assert.ok(await noHScroll(page) <= 1, 'no horizontal scroll');
     const greetTop1 = await page.evaluate(() => { let e = document.querySelector('#homeGreeting'), y = 0; while (e) { y += e.offsetTop; e = e.offsetParent; } return y; })   /* layout position (transforms of the entrance excluded) */;
     assert.ok(Math.abs(greetTop1 - greetTop0) < 1, 'no layout shift under the mark: ' + greetTop0 + ' → ' + greetTop1);
-    /* the official mark in light AND dark: black tile / light eye, then light tile / dark eye; the rail mark is the same logo */
+    /* motion: the home creature and the rail mark are live and their frames change; under reduced motion one still frame */
+    const mo = await page.evaluate(() => {
+      const host = document.querySelector('.home-orb .cs-host[data-mounted]'), inst = host && host.__csInst;
+      return { live: window.CaspierMark.live(), staticMode: !!(inst && inst.staticMode), rail: !!(window.CaspierLogo && window.CaspierLogo.live()),
+        railSvg: document.querySelectorAll('.brand-mark svg.cs-logo').length };
+    });
+    if (reducedMotion === 'no-preference') {
+      assert.ok(mo.live >= 1 && !mo.staticMode, 'home creature is a live (animating) instance: ' + JSON.stringify(mo));
+      assert.ok(mo.rail, 'the rail brand mark is the living mark');
+    } else {
+      assert.ok(mo.staticMode, 'reduced motion: the home creature is one still frame');
+      assert.ok(!mo.rail && mo.railSvg >= 1, 'reduced motion: the rail is the still official logo');
+    }
     for (const theme of ['light', 'dark']) {
       await page.evaluate((t) => document.documentElement.setAttribute('data-theme', t), theme);
-      await page.waitForTimeout(500);   /* the app's colour transition */
-      const c = await page.evaluate((t) => {
-        const sv = document.querySelector('.home-orb svg.cs-logo'), tile = sv && sv.querySelector('rect'), eye = sv && sv.querySelector('.cs-logo-eye');
-        const lum = (col) => { const m = String(col).match(/\d+(\.\d+)?/g) || [0, 0, 0]; return (0.2126 * m[0] + 0.7152 * m[1] + 0.0722 * m[2]) / 255; };
-        return { tile: tile ? lum(getComputedStyle(tile).fill) : -1, eye: eye ? lum(getComputedStyle(eye).fill) : -1, filter: sv ? getComputedStyle(sv).filter : '',
-          vb: sv && sv.getAttribute('viewBox'), paths: sv ? [...sv.querySelectorAll('path')].map((x) => x.getAttribute('d')) : [],
-          rail: [...document.querySelectorAll('.brand-mark svg.cs-logo')].length };
-      }, theme);
-      assert.equal(c.vb, '215 243 482 467', 'the official geometry');
-      assert.equal(c.paths.length, 2, 'upper + lower lens');
-      assert.equal(c.filter, 'none', theme + ': the logo is never filtered/tinted');
-      if (theme === 'light') assert.ok(c.tile < 0.1 && c.eye > 0.9, 'light: black tile, white eye ' + JSON.stringify(c));
-      else assert.ok(c.tile > 0.9 && c.eye < 0.1, 'dark: white tile, dark eye ' + JSON.stringify(c));
-      assert.ok(c.rail >= 1, 'the rail brand mark is the same official logo');
+      await page.waitForTimeout(300);
       assert.ok(await noHScroll(page) <= 1, theme + ': no horizontal scroll at 390 px');
     }
     if (reducedMotion === 'reduce') {

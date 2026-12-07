@@ -137,9 +137,6 @@ main{
 .cs-logo .cs-logo-eye{fill:var(--cs-logo-paper,#F6F6F6)}
 html.dark{--cs-logo-ink:#F6F6F6;--cs-logo-paper:#0B0B0C}
 .brand .cs-logo{width:20px;height:20px;flex:none}
-.stage-wrap .cs-logo{width:62%;height:62%}
-@keyframes cs-logo-in{from{opacity:0;transform:translateY(6px) scale(.94)}to{opacity:1;transform:none}}
-@media (prefers-reduced-motion:no-preference){.stage-wrap .cs-logo{animation:cs-logo-in .6s cubic-bezier(.16,1,.3,1) backwards}}
 .edition{
   font-size:11.5px;font-weight:600;color:var(--tx2);
   padding:5px 12px;border-radius:999px;
@@ -376,7 +373,8 @@ html[data-gfx="lite"] .bg{animation:none!important}
   <span class="edition" id="ed-badge">نسخه اصلی</span>
 </div>
 <div class="stage-wrap" id="hero-wrap">
-  <svg class="cs-logo" viewBox="215 243 482 467" role="img" aria-label="نشان کاسپیر" focusable="false"><rect x="215" y="243" width="482" height="467" rx="92" fill="currentColor"/><path class="cs-logo-eye" fill="#f6f6f6" d="M277 482H380C392 455 410 430 440 430H603C560 380 510 353 462 353C400 353 330 400 277 482Z"/><path class="cs-logo-eye" fill="#f6f6f6" d="M285 502H635C590 560 530 602 462 602C390 602 330 560 285 502Z"/></svg>
+  <div class="dial-ring"></div>
+  <canvas id="gl" aria-label="نشان فلزی کاسپیر"></canvas>
 </div>
 <div id="ui">
   <h1 id="sk-title">در حال آماده‌سازی...</h1>
@@ -581,6 +579,28 @@ function mesh(P, H, b, S) {
 function decode(s64, n) { var s = atob(s64), u = new Uint8Array(s.length), i; for (i = 0; i < s.length; i++) u[i] = s.charCodeAt(i); var a = new Int16Array(u.buffer), Q = []; for (i = 0; i < n; i++) Q.push([a[i * 2] / 10000, a[i * 2 + 1] / 10000]); return Q; }
 var LOGO = [decode("zP4oG0j+DRvD/fYaPP3yGrf84Bo2/LkatPuTGi/7ghqr+mcaLfo3Gqv5FRon+fwZpvjUGSX4rRmj94sZJfdYGaj2KBkr9vUYrvXDGDH1kRi39FcYOvQjGL3z8hdE87YXz/JyF1jyNRfh8fQWcPGrFv7wYxaI8CIWEfDiFZ/vmhUv71AVv+4FFU/uuhTh7WwUde0aFAntyhOd7HkTMewpE8br1hJc64MS9+oqEo/q0xEk6oIRu+ktEVjp0hD16HcQjOgiECnoxg/I52gPZOcODwLnsg6i5lMOQ+bzDeTllA2E5TUNJOXWDMDkfAxV5CoM7uPTC43jdQsu4xYLz+K2CnLiVAoY4vAJwOGKCWrhIgkO4b8Ir+BgCFDgAAjx36EHkd9CBzPf4Qba3nwGiN4RBjDeqwXS3UoFc93rBBPdjAS03CwEVdzNA/jbawOj2wIDUNuYAvnaMQKn2sYBUdpeAfTZ/QCV2Z0AONk8APDYy/8d2VT/mdkl/x/aIP+m2iD/Ldsg/7TbIP873CD/wdwg/0jdIP/P3SD/Vt4g/93eIP9k3yD/6t8g/3HgIP/44CD/f+Eg/wbiIP+N4iD/E+Mg/5rjIP8h5CD/qOQg/y/lIP+25SD/POYg/8PmIP9K5yD/0ecg/1joIP/f6CD/Zekg/+zpIP9z6iD/+uog/4HrIP8I7CD/juwg/xXtIP+c7SD/I+4g/6ruIP8u7zX/nu99/+3v6f8q8GIAZ/DaAKXwUgHp8MYBLfE6AnfxqwLI8RcDH/J+A3Hy6QPG8lIEG/O6BG7zJQXJ84gFMPTfBZr0MQYC9YgGbPXaBtb1LgdB9oAHt/bAByz3BAid904IEPiUCIj40AgG+QIJgvk2Cfz5bwl5+qIJ+frNCXn79gn9+xMKgfwtCgL9VQqE/XgKCv6ECpD+iwoU/6cKmf+6CiAAvQqnAL0KLgG9CrUBvQo7Ar0KwgK9CkkDvQrQA70KVwS9Ct4EvQpkBb0K6wW9CnIGvQr5Br0KgAe9CgcIvQqNCL0KFAm9CpsJvQoiCr0KqQq9CjALvQq2C70KPQy9CsQMvQpLDb0K0g29ClkOvQrfDr0KZg+9Cu0PvQp0EL0K+xC9CoIRvQoIEr0KjxK9ChYTvQqdE70KJBS9CqsUvQoxFb0KuBW9Cj8WvQrGFr0KTRe9CtQXvQpaGL0K4Ri9CmgZvQrvGb0Kdhq9Cv0avQqDG70KChy9CpEcvQoYHb0Knx29CiYevQqsHr0KMx++Crgf1AonIBwLICCZC8ofAAxrH2AMDh/CDLgeKQ1mHpQNCx74DawdWA5NHbcO7RwWD44cdg8vHNUPzxs0EG0bkRAJG+sQoxpDETsamRHYGfQRdBlPEgsZoxKiGPgSPRhSE9UXpxNpF/gT/hZJFI8WlhQfFuEUrhUrFT4VdhXOFMEVXRQKFugTThZ1E5QWARPZFooSGBcVEloXnxGbFyYR1xetEBIYMBBHGLYPgBg7D7UYvQ7mGEAOGhnCDUoZRg19GcUMpBlEDM0Zxgv9GUILExq9CikaPwpZGr0JfBo3CYsatQisGjQI1RqwB+8aKgf1GqQGBBsgBiEbmgUtGxQFPRuRBFobCgRjG4QDZBv9AmQbdgJkG+8BZBtoAWQb4QBkG1sAZBvU/10bUP9BGw==", 310), decode("hNoz+tLaxvkw22b5kNsG+fDbqPhT3Ez4uNzy9x/dm/eG3UT36N3o9k3ejva43jz2H9/l9YDfh/Xi3yv1S+DW9LXggvQX4Sb0eOHI89/hcPNJ4h7zr+LF8g/jZ/Jv4wjy0eOr8TrkV/Gl5ATxDOWt8HflW/Dg5QbwSOaw77PmXu8Z5wbvf+et7urnW+5V6Aruwui57S3paO2a6RftBerG7HHqdezd6iTsSuvV67rriesq7D7rnOz36hHts+qE7Wzq+e0p6nDu6unk7qXpWO9f6c/vIelI8OXowfCp6DnxbOiy8TDoK/L056fyvucl847nn/NW5xv0IOed9PzmHPXP5pv1oeYd9oDmnvZX5h/3Meai9xHmI/jo5aX4w+Uq+azlrPmK5S36YuWx+kjlOPtA5bz7JuU//Ablwvzm5Ej91uTP/dTkVv7U5Nz+0eRh/7vk5v+h5GwAnOTzAJzkegGc5AECnOSIAp/kDQOy5JEDzuQYBNTknwTU5CYF1eSsBd7kMAb85LUGE+U4BzDlvQdE5UMIWOXECH/lRQml5coJvOVNCt3lzQoG5lELI+bTC0bmTgx95s8MpeZNDdXmzQ0A504OJufJDlznRA+U58IPxOc9EPvnthA36C8Rc+ioEbDoHxLu6JMSM+kHE3npfhO46fMT+ullFETq1RSO6kkV1Oq9FRjrLhZi654WresPF/frfhdD7OkXlexRGOvsvRg77S0Zh+2aGdftARou7msage7UGtbuORsw76Ebhe8MHNjvcxwv8NwchPBBHd3wph028Q0ejvF1HuPx2B4/8jkfnfKeH/fy/x9U818gs/O+IBL0HiFx9IIhzPTtIR71VCJ19bYi0vUVIzH2dSOR9tQj8PYzJFD3kySv9/IkDvhSJW74sSXN+BAmLflwJoz5zCbv+RAnYfrmJtb6ZCb0+t0l9vpWJfb60CT2+kkk9vrCI/b6OyP2+rQi9votIvb6piH2+h8h9vqYIPb6ESD2+oof9voDH/b6fR72+vYd9vpvHfb66Bz2+mEc9vraG/b6Uxv2+swa9vpFGvb6vhn2+jcZ9vqwGPb6Khj2+qMX9vocF/b6lRb2+g4W9vqHFfb6ABX2+nkU9vryE/b6axP2+uQS9vpdEvb61hH2+lAR9vrJEPb6QhD2+rsP9vo0D/b6rQ72+iYO9vqfDfb6GA32+pEM9voKDPb6gwv2+v0K9vp2Cvb67wn2+mgJ9vrhCPb6Wgj2+tMH9vpMB/b6xQb2+j4G9vq3Bfb6MAX2+qoE9vojBPb6nAP2+hUD9vqOAvb6BwL2+oAB9vr5APb6cgD2+uv/9vpk//b63f72+lb+9vrQ/fb6Sf32+sL89vo7/Pb6tPv2+i379vqm+vb6H/r2+pj59voR+fb6ivj2+gP49vp99/b69vb2+m/29vro9fb6YfX2+tr09vpT9Pb6zPP2+kXz9vq+8vb6N/L2+rDx9voq8fb6o/D2+hzw9vqV7/b6Du/2+ofu9voA7vb6ee32+vLs9vpr7Pb65Ov2+l3r9vrW6vb6UOr2+snp9vpC6fb6u+j2+jTo9vqt5/b6Juf2+p/m9voY5vb6keX2+grl9vqD5Pb6/eP2+nbj9vrv4vb6aOL2+uHh9vpa4fb60+D2+kzg9vrF3/b6Pt/2+rfe9vow3vb6qd32+iPd9vqc3Pb6Fdz2+o7b9voH2+z6kdqx+g==", 319)];
 
+/* the hero emblem is the OFFICIAL eye: its upper and lower lens (the logo's own path data, viewBox 215 243 482 467) sampled into
+   two contours in the emblem's unit space (x ±1, y up), so the metallic 2-piece emblem spins, tilts and opens as the official mark */
+var EYE_UPPER = "M277 482H380C392 455 410 430 440 430H603C560 380 510 353 462 353C400 353 330 400 277 482Z",
+    EYE_LOWER = "M285 502H635C590 560 530 602 462 602C390 602 330 560 285 502Z";
+function eyeContour(d) {
+  var tk = d.match(/[MHCZ]|-?[\d.]+/g), i = 0, Q = [], x = 0, y = 0, cmd = "", k, s = 2 / 358, cx = 456, cy = 477.5;
+  function put(px, py) { var p = [(px - cx) * s, -(py - cy) * s], l = Q[Q.length - 1]; if (!l || Math.abs(l[0] - p[0]) + Math.abs(l[1] - p[1]) > 1e-4) Q.push(p); }
+  while (i < tk.length) {
+    if (/[MHCZ]/.test(tk[i])) cmd = tk[i++];
+    if (cmd === "M") { x = +tk[i++]; y = +tk[i++]; put(x, y); }
+    else if (cmd === "H") { x = +tk[i++]; put(x, y); }
+    else if (cmd === "C") { var a = +tk[i++], b = +tk[i++], c = +tk[i++], e = +tk[i++], f = +tk[i++], g = +tk[i++];
+      for (k = 1; k <= 28; k++) { var u = k / 28, w = 1 - u; put(w * w * w * x + 3 * w * w * u * a + 3 * w * u * u * c + u * u * u * f, w * w * w * y + 3 * w * w * u * b + 3 * w * u * u * e + u * u * u * g); }
+      x = f; y = g; }
+    else break;
+  }
+  var f0 = Q[0], fl = Q[Q.length - 1]; if (Math.abs(f0[0] - fl[0]) + Math.abs(f0[1] - fl[1]) < 1e-4) Q.pop();
+  var ar = 0; for (k = 0; k < Q.length; k++) { var p0 = Q[k], p1 = Q[(k + 1) % Q.length]; ar += p0[0] * p1[1] - p1[0] * p0[1]; }
+  return ar < 0 ? Q.reverse() : Q;
+}
+var EYE = [eyeContour(EYE_UPPER), eyeContour(EYE_LOWER)];
+
 /* ---------- interactive 2-piece Titanium Silver + Cobalt hero emblem ---------- */
 var K = { rotY: 2.5, rotX: 0, vY: 0, vX: 0, bY: 2.5, bX: 0, bvY: 0, bvX: 0, down: false, moved: 0, lx: 0, ly: 0, lt: 0, sc: 0.78, sv: 0, pr: 0, ex: 0, ev: 0, L: [-0.5, 0.6, 0.8] };
 var heroStarted = false;
@@ -590,7 +610,7 @@ function hero() {
   if (!cv) return;
   heroStarted = true;
   try { g = gfx(cv, { alpha: true, antialias: true, premultipliedAlpha: true }); if (!g) throw 0; } catch (e) { return flat(cv); }
-  var B = LOGO.map(function (Pq) { return g.mesh(mesh(Pq, 0.11, 0.013, 5)); });
+  var B = EYE.map(function (Pq) { return g.mesh(mesh(Pq, 0.11, 0.013, 5)); });
   var t0 = performance.now(), last = t0, running = false;
   function kick() { if (!running && !$("#hero-wrap").hidden) { running = true; last = performance.now(); requestAnimationFrame(frame); } }
   function frame(now) {
@@ -635,7 +655,7 @@ function hero() {
 }
 function flat(cv) {
   var n = 512; cv.width = cv.height = n; var x = cv.getContext("2d"), g = x.createLinearGradient(0, 0, n, n); g.addColorStop(0, "#E2E6EE"); g.addColorStop(1, "#0071E3"); x.fillStyle = g;
-  LOGO.forEach(function (Pq) { x.beginPath(); Pq.forEach(function (p, i) { var X = (p[0] * 0.43 + 0.5) * n, Y = (0.5 - p[1] * 0.43) * n; if (i) x.lineTo(X, Y); else x.moveTo(X, Y); }); x.closePath(); x.fill(); });
+  EYE.forEach(function (Pq) { x.beginPath(); Pq.forEach(function (p, i) { var X = (p[0] * 0.43 + 0.5) * n, Y = (0.5 - p[1] * 0.43) * n; if (i) x.lineTo(X, Y); else x.moveTo(X, Y); }); x.closePath(); x.fill(); });
 }
 
 /* ---------- 6 Titanium-Cobalt cast-metal medals (synced cleanly with Android MedalGraphics.kt) ---------- */
