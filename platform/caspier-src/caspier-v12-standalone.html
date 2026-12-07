@@ -5020,8 +5020,19 @@ html.motion-still .rk-w,html.motion-still .rk-band,body.motion-still .rk-w,body.
    Phone first (390 px): nothing wider than the screen, every control ≥ 44 px, RTL.
    ========================================================================== */
 
-/* ---- calm home: the decorative orb and the second status line go; the composer is the one thing that leads ---- */
-html.ux17 body .home-orb{display:none;}
+/* ---- calm home: the composer is the one thing that leads; the Caspier mark stays above the greeting, compact (fix/home-logo) ----
+   The box is sized before the mark mounts (fixed width = height), so nothing below it moves when it paints. Entrance is
+   transform/opacity only, and only when motion is allowed (reduced-motion, «بی‌حرکت» and the light graphics tier get a still mark). */
+html.ux17 body .home-orb{--hm:min(132px, 34vw); display:flex; width:var(--hm); height:var(--hm); min-height:0; max-width:100%; margin:0 auto 6px; flex:none; transition:none;}
+html.ux17[data-ui="13"] body .home-orb{width:var(--hm); height:var(--hm); margin:-6px auto -2px; transition:none;}
+html.ux17 body .home-orb > .cs-loader{width:100%; height:100%; max-height:100%; min-height:0;}
+@media (min-width:1040px){ html.ux17[data-ui="13"] body .home-orb{--hm:120px; margin:-6px 0 -2px;} }
+@keyframes ux17-mark-in{from{opacity:0; transform:translateY(8px) scale(.92)} to{opacity:1; transform:none}}
+@media (prefers-reduced-motion: no-preference){
+  html.ux17:not([data-perf="lite"]):not([data-gfx="lite"]) body:not(.motion-still) .home-orb > .cs-loader{
+    animation:ux17-mark-in var(--dur-slow, 600ms) var(--k-ease-out, cubic-bezier(.16,1,.3,1)) backwards;
+  }
+}
 html.ux17 body .home-hero{gap:14px;}
 html.ux17 body .home-suggest-row > :nth-child(n+4){display:none;}
 html.ux17 body .view-inner{overflow-x:clip;}
@@ -5065,6 +5076,11 @@ html[data-theme="dark"] .ctour-tip{background:#1c2236; color:#eef1fb;}
 body.ctour-on{overscroll-behavior:contain;}
 html.ux17 body .ctour-replay{margin-top:14px;}
 html.ux17 body .ctour-replay-btn{min-height:48px;}
+
+/* short landscape phones: the rail is the nav and height is scarce — the mark shrinks instead of pushing the composer down */
+@media (max-height:560px) and (orientation:landscape){
+  html.ux17 body .home-orb, html.ux17[data-ui="13"] body .home-orb{--hm:56px; margin:0 0 4px;}
+}
 </style>
 <style id="v18-unify">/* ============================================================================
    v18 — one look, one motion language for the screens added in v16–v17
