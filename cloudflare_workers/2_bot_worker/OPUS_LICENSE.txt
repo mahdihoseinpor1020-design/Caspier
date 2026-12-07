@@ -1,0 +1,3 @@
+opus.wasm — libopus (https://opus-codec.org, BSD 3-clause, Copyright Xiph.Org Foundation and contributors)
+compiled to WebAssembly by @evan/opus 1.0.3 (https://github.com/evanwashere/opus, MIT License,
+Copyright (c) 2021-present evanwashere). Used by the bot to encode spoken replies as OGG/Opus voice messages.

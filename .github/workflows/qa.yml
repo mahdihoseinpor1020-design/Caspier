@@ -62,8 +62,8 @@ jobs:
           cd platform/caspier-server
           node tools/build-worker.mjs >/dev/null
           node --test tests/learn-unit.test.mjs tests/curriculum-unit.test.mjs tests/bank-pro.test.mjs
-      - name: Fast voice tests (streamed sentences, chunked speech, cache, voice intent; live voice server side)
-        run: (cd platform/caspier-server && node tools/build-worker.mjs >/dev/null && node --test tests/voice-fast.test.mjs tests/voice-live.test.mjs)
+      - name: Fast voice tests (streamed sentences, chunked speech, cache, voice intent; live voice server side; speech clean-up, no header/odd-byte/click/tail crackle)
+        run: (cd platform/caspier-server && node tools/build-worker.mjs >/dev/null && node --test tests/voice-fast.test.mjs tests/voice-live.test.mjs tests/voice-audio.test.mjs)
 
       - name: Konkur analytics + rank range unit tests (data file, min-data gate, ordered ranges, GPA, top moves)
         run: (cd platform/caspier-server && node --test tests/rank-unit.test.mjs)

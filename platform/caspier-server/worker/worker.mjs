@@ -1795,7 +1795,7 @@ async function geminiVoice({ env, fetchImpl, system, mime, b64, signal, history,
 
 /* optional text → speech (only when AI_TTS_MODEL is set). Gemini returns 24 kHz 16-bit mono PCM; we wrap it in a WAV header. */
 function pcmToWavB64(pcmB64, rate = 24000) {
-  const pcm = Uint8Array.from(atob(pcmB64), (c) => c.charCodeAt(0));
+  const pcm = vfCleanPcm(Uint8Array.from(atob(pcmB64), (c) => c.charCodeAt(0)), rate);   /* no click / tail noise (parts/56-voice-fast.mjs) */
   const h = new DataView(new ArrayBuffer(44)), w = (o, s) => { for (let i = 0; i < 4; i++) h.setUint8(o + i, s.charCodeAt(i)); };
   w(0, 'RIFF'); h.setUint32(4, 36 + pcm.length, true); w(8, 'WAVE'); w(12, 'fmt '); h.setUint32(16, 16, true); h.setUint16(20, 1, true); h.setUint16(22, 1, true);
   h.setUint32(24, rate, true); h.setUint32(28, rate * 2, true); h.setUint16(32, 2, true); h.setUint16(34, 16, true); w(36, 'data'); h.setUint32(40, pcm.length, true);
@@ -2206,7 +2206,7 @@ async function vfTts({ call, env, text, signal, waitUntil }) {
   if (!models.length) return { ok: false, error: 'tts_off' };
   const voice = String((env && env.AI_TTS_VOICE) || 'Sulafat');
   const key = text.length <= VF_CACHE_MAX_TEXT ? await vfHash(models[0] + '|' + voice + '|' + vfTtsPrompt(env, '') + '|' + text) : '';
-  if (key) { const hit = await vfCacheGet(key); if (hit) return { ok: true, pcm: hit.pcm, rate: hit.rate, cached: true }; }
+  if (key) { const hit = await vfCacheGet(key); if (hit) return { ok: true, pcm: vfCleanPcm(hit.pcm, hit.rate), rate: hit.rate, cached: true }; }
   const body = JSON.stringify({ contents: [{ parts: [{ text: vfTtsPrompt(env, text) }] }], generationConfig: { responseModalities: ['AUDIO'], speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: voice } } } } });
   let last = 'empty';
   for (const m of models) {
@@ -2218,15 +2218,61 @@ async function vfTts({ call, env, text, signal, waitUntil }) {
     const part = j && j.candidates && j.candidates[0] && j.candidates[0].content && (j.candidates[0].content.parts || []).find((x) => x && x.inlineData && x.inlineData.data);
     if (!part) { last = 'empty'; continue; }
     const rate = parseInt((/rate=(\d+)/.exec(part.inlineData.mimeType || '') || [])[1], 10) || 24000;
-    const v = { pcm: vfB64ToBytes(part.inlineData.data), rate };
+    const v = { pcm: vfCleanPcm(vfB64ToBytes(part.inlineData.data), rate), rate };
     if (key) await vfCachePut(key, v, waitUntil);
     return { ok: true, ...v, cached: false };
   }
   return { ok: false, error: last };
 }
 
+/* Clean-up of EVERY speech clip, old and new paths (Gemini TTS = raw 24 kHz 16-bit mono little-endian PCM). The model's clips
+   end hard: often on a non-zero sample, a DC offset and a short burst of low-level noise after the last word. Played back to
+   back (and at the very end of a reply) that is the crackle «خش». Here: a stray RIFF/WAV header is dropped (never played as
+   samples), an odd trailing byte is cut, the DC offset removed, the quiet/noisy tail and lead trimmed (≤ 0.8 s / 0.3 s), then a
+   raised-cosine fade-in (8 ms) and fade-out (20 ms) so every clip starts and ends on exact zero. Safe to run twice. */
+const VF_TRIM_RMS = 400;                                   /* ≈ −38 dBFS over 10 ms: below this a window is tail noise, not speech */
+function vfPcmBody(u8) {                                   /* a WAV file → its data chunk; raw PCM unchanged */
+  if (u8.length < 12 || u8[0] !== 0x52 || u8[1] !== 0x49 || u8[2] !== 0x46 || u8[3] !== 0x46 || u8[8] !== 0x57 || u8[9] !== 0x41) return { pcm: u8, rate: 0 };
+  const dv = new DataView(u8.buffer, u8.byteOffset, u8.length); let o = 12, rate = 0;
+  while (o + 8 <= u8.length) {
+    const id = String.fromCharCode(u8[o], u8[o + 1], u8[o + 2], u8[o + 3]), size = dv.getUint32(o + 4, true);
+    if (id === 'fmt ' && o + 16 <= u8.length) rate = dv.getUint32(o + 12, true);
+    if (id === 'data') return { pcm: u8.subarray(o + 8, Math.min(u8.length, o + 8 + size)), rate };
+    o += 8 + size + (size & 1);
+  }
+  return { pcm: u8.subarray(Math.min(44, u8.length)), rate };
+}
+function vfCleanPcm(input, rate = 24000) {
+  const body = vfPcmBody(input instanceof Uint8Array ? input : new Uint8Array(input || 0));
+  const u8 = body.pcm; rate = body.rate || rate || 24000;
+  const n = u8.length >> 1;
+  if (!n) return new Uint8Array(0);
+  const dv = new DataView(u8.buffer, u8.byteOffset, n * 2), s = new Float64Array(n);
+  let sum = 0; for (let i = 0; i < n; i++) { s[i] = dv.getInt16(i * 2, true); sum += s[i]; }
+  const dc = sum / n; if (Math.abs(dc) >= 1) for (let i = 0; i < n; i++) s[i] -= dc;
+  const win = Math.max(1, Math.round(rate * 0.01));
+  const rms = (a, b) => { let e = 0; for (let i = a; i < b; i++) e += s[i] * s[i]; return Math.sqrt(e / Math.max(1, b - a)); };
+  let end = n; const tailMax = Math.round(rate * 0.8);
+  while (end - win > 0 && n - end < tailMax && rms(end - win, end) < VF_TRIM_RMS) end -= win;
+  end = Math.min(n, end + win);                             /* keep 10 ms of the natural decay; the fade takes it to zero */
+  let start = 0; const leadMax = Math.round(rate * 0.3);
+  while (start + win < end && start < leadMax && rms(start, start + win) < VF_TRIM_RMS) start += win;
+  start = Math.max(0, start - win);
+  { let k = 0; for (let i = start; i < end; i++) k += s[i]; k /= Math.max(1, end - start); if (Math.abs(k) >= 1) for (let i = start; i < end; i++) s[i] -= k; }   /* DC of the kept speech */
+  const m = end - start, out = new Uint8Array(m * 2), ov = new DataView(out.buffer);
+  const fi = Math.min(Math.round(rate * 0.008), m >> 2), fo = Math.min(Math.round(rate * 0.02), m >> 2);
+  for (let k = 0; k < m; k++) {
+    let v = s[start + k];
+    if (k < fi) v *= 0.5 - 0.5 * Math.cos(Math.PI * k / fi);
+    const r = m - 1 - k; if (r < fo) v *= 0.5 - 0.5 * Math.cos(Math.PI * r / fo);
+    ov.setInt16(k * 2, Math.max(-32768, Math.min(32767, Math.round(v))), true);
+  }
+  return out;
+}
+
 /* PCM chunks (same rate) → one WAV file; `gapMs` of silence between chunks (a natural pause between sentences) */
 function vfWav(chunks, rate, gapMs = 140) {
+  chunks = chunks.filter(Boolean).map((c) => (c.length & 1 ? c.subarray(0, c.length - 1) : c));   /* an odd byte would shift every later sample */
   const gap = Math.round(rate * gapMs / 1000) * 2;
   const len = chunks.reduce((a, c) => a + c.length, 0) + gap * Math.max(0, chunks.length - 1);
   const out = new Uint8Array(44 + len), h = new DataView(out.buffer);
@@ -8824,12 +8870,14 @@ function createApp(deps = {}) {
       const mime = String(body.mime || ''), b64 = typeof body.audio === 'string' ? body.audio : '';
       const maxB64 = /^audio\/(x-)?wav$/i.test(mime) ? VOICE_MAX_B64_WAV : VOICE_MAX_B64, live = body.live === true, history = live ? voiceHistory(body.history) : [];
       if (!VOICE_MIME.test(mime) || b64.length < 200 || b64.length > maxB64 || !/^[A-Za-z0-9+/]+={0,2}$/.test(b64)) throw new HttpError(400, 'bad_audio', { message: AI_MSG.bad_audio });
-      const ov = await adminOv(env, db), c = cfg(ovEnv(env, ov)), st = await settings(env, db), pick = pickAi(env, aiProviders);
+      /* latency: the gate reads and the two quota writes run side by side (each is a database round trip) */
+      const [ov, st] = await Promise.all([adminOv(env, db), settings(env, db)]);
+      const c = cfg(ovEnv(env, ov)), pick = pickAi(env, aiProviders);
       if (!st.ai || !pick || pick.name !== 'gemini' || pick.missing.length) throw new HttpError(503, 'ai_disabled', { message: AI_MSG.ai_disabled });
       const vOv = ovUserLimit(ov, s.tg_id, 'voice');
-      try { await limit(db, 'ai:v:' + s.user_id, 86400, vOv !== null ? vOv : s.premium_active ? c.voicePremium : c.voiceUser); }
-      catch (e) { if (e instanceof HttpError && e.status === 429) throw new HttpError(429, 'rate_limited', { ...e.extra, message: AI_MSG.rate_limited }); throw e; }
-      await limit(db, 'ai:all', 86400, c.aiGlobal);
+      const quota = await Promise.allSettled([limit(db, 'ai:v:' + s.user_id, 86400, vOv !== null ? vOv : s.premium_active ? c.voicePremium : c.voiceUser), limit(db, 'ai:all', 86400, c.aiGlobal)]);
+      if (quota[0].status === 'rejected') { const e = quota[0].reason; if (e instanceof HttpError && e.status === 429) throw new HttpError(429, 'rate_limited', { ...e.extra, message: AI_MSG.rate_limited }); throw e; }
+      if (quota[1].status === 'rejected') throw quota[1].reason;
       const rel = await aiSched.acquire(s.user_id);
       const t = timeout(25000); let out;
       try { out = await geminiVoice({ env, fetchImpl, system: PERSONA.LLM_SYS + '\n\n' + AI_IDENTITY + '\n\n' + AI_GUARD_SYS, mime, b64, signal: t.signal, history, live }); }
@@ -8854,6 +8902,7 @@ function createApp(deps = {}) {
       return json(200, { ok: true, vad: { hangoverMs: vfVadHangover(env) }, tts: vfTtsModels(env).length > 0 });
     }
     if (method === 'POST' && path === '/api/ai/voice-stream') {
+      const tIn = Date.now();
       const s = await requireAuth(request, env, db, url, true); await requireApproved(env, db, s);
       if (!/^application\/octet-stream\b/i.test(request.headers.get('content-type') || '')) throw new HttpError(415, 'unsupported_media_type');
       const maxBytes = Math.ceil(VOICE_MAX_B64_WAV * 3 / 4) + 16384;
@@ -8867,12 +8916,16 @@ function createApp(deps = {}) {
       const mime = String(meta.mime || ''), audio = raw.subarray(4 + metaLen);
       const maxAudio = /^audio\/(x-)?wav$/i.test(mime) ? Math.ceil(VOICE_MAX_B64_WAV * 3 / 4) : Math.ceil(VOICE_MAX_B64 * 3 / 4);
       if (!VOICE_MIME.test(mime) || audio.length < 150 || audio.length > maxAudio) throw new HttpError(400, 'bad_audio', { message: AI_MSG.bad_audio });
-      const ov = await adminOv(env, db), c = cfg(ovEnv(env, ov)), st = await settings(env, db), pick = pickAi(env, aiProviders);
+      /* latency: the gate reads and the two quota writes run side by side (each is a database round trip) */
+      const [ov, st] = await Promise.all([adminOv(env, db), settings(env, db)]);
+      const c = cfg(ovEnv(env, ov)), pick = pickAi(env, aiProviders);
       if (!st.ai || !pick || pick.name !== 'gemini' || pick.missing.length) throw new HttpError(503, 'ai_disabled', { message: AI_MSG.ai_disabled });
       const vOv = ovUserLimit(ov, s.tg_id, 'voice');
-      try { await limit(db, 'ai:v:' + s.user_id, 86400, vOv !== null ? vOv : s.premium_active ? c.voicePremium : c.voiceUser); }
-      catch (e) { if (e instanceof HttpError && e.status === 429) throw new HttpError(429, 'rate_limited', { ...e.extra, message: AI_MSG.rate_limited }); throw e; }
-      await limit(db, 'ai:all', 86400, c.aiGlobal);
+      const quota = await Promise.allSettled([limit(db, 'ai:v:' + s.user_id, 86400, vOv !== null ? vOv : s.premium_active ? c.voicePremium : c.voiceUser), limit(db, 'ai:all', 86400, c.aiGlobal)]);
+      if (quota[0].status === 'rejected') { const e = quota[0].reason; if (e instanceof HttpError && e.status === 429) throw new HttpError(429, 'rate_limited', { ...e.extra, message: AI_MSG.rate_limited }); throw e; }
+      if (quota[1].status === 'rejected') throw quota[1].reason;
+      const tGate = Date.now() - tIn;
+      if (meta.prev && typeof meta.prev === 'object') log('voice_fast_client', { first_audio: Math.max(0, Math.min(60000, parseInt(meta.prev.client_first_audio, 10) || 0)), server_first_audio: Math.max(0, Math.min(60000, parseInt(meta.prev.server_first_audio, 10) || 0)) });
       const rel = await aiSched.acquire(s.user_id);
       const t = timeout(30000);
       const { readable, writable } = new TransformStream();
@@ -8894,9 +8947,9 @@ function createApp(deps = {}) {
         throw aiFail(early.res ? await geminiError(early.res) : early.error);
       }
       const finish = turn.then((out) => {
-        if (out.ok) put(vfJsonFrame({ t: 'done', transcript: out.transcript, chunks: out.chunks, ms: out.ms }));
+        if (out.ok) put(vfJsonFrame({ t: 'done', transcript: out.transcript, chunks: out.chunks, ms: { ...out.ms, gate: tGate } }));
         else put(vfJsonFrame({ t: 'error', message: AI_MSG.ai_unavailable }));
-        log('voice_fast', { ok: !!out.ok, first_text: out.ms ? out.ms.first_text : 0, first_audio: out.ms ? out.ms.first_audio : 0, total: out.ms ? out.ms.total : 0, chunks: out.chunks || 0, cached: out.cached || 0 });
+        log('voice_fast', { ok: !!out.ok, gate: tGate, first_text: out.ms ? out.ms.first_text : 0, first_audio: out.ms ? out.ms.first_audio : 0, total: out.ms ? out.ms.total : 0, chunks: out.chunks || 0, cached: out.cached || 0 });
       }).finally(() => { t.done(); rel(); wr.close().catch(() => {}); });
       if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(finish);
       return new Response(readable, { status: 200, headers: { 'content-type': 'application/octet-stream', 'cache-control': 'no-store, no-transform', 'x-caspier-voice': 'stream', ...SEC } });
@@ -8979,7 +9032,7 @@ export { AGR_ACTIONS, AGR_SCREENS, AGR_PARAMS, AGR_GROUPS, agrResolve, agrToolDe
 export { createAiSched, guardRequestLimited };
 export { RK_DATA, RK_MIN_MOCKS, RK_MIN_Q, rkReport, rkText, rkEstimate, rkMockRows, rkMoves, rkRankAt, rkInterp, rkRound, rkGpa };
 export { ttsStyle, ttsPrompt, TTS_STYLE_DEFAULT };
-export { vfSplitter, vfSseText, vfTurn, vfTts, vfTtsModels, vfModel, vfVadHangover, vfWav, vfFrame, vfJsonFrame, vfAudioFrame, vfSpeakable, VF_SEP, VF_SPOKEN_SYS, VF_MODEL_DEFAULT, VF_TTS_DEFAULT };
+export { vfCleanPcm, vfSplitter, vfSseText, vfTurn, vfTts, vfTtsModels, vfModel, vfVadHangover, vfWav, vfFrame, vfJsonFrame, vfAudioFrame, vfSpeakable, VF_SEP, VF_SPOKEN_SYS, VF_MODEL_DEFAULT, VF_TTS_DEFAULT };
 export { BANK_SKILLS, BANK_GEN_PROPS, BANK_REVIEW_SCHEMA, bankFixFa, bankLint, bankKeyCheck, bankOptionNamed, bankSim, bankNearDup, bankPro, bankCompose, bankReview, bankPrepare, bankSolution, bankTutorFocus, bankAdaptTarget, bankChapterRef };
 export { curNorm, curCite, curTargetCite, curGroundingText, curGenerateBatch, curContext, createCurriculum, CUR_SUBJECT_FA, CUR_REPORT_REASONS, CUR_VERIFY_SCHEMA };
 export { LM_GRADES, LM_STREAMS, LM_TARGETS, LM_CUR_SUBJECTS, lmProfile, lmProfilePatch, lmApplyPatch, lmOnboarded, lmNeedsOnboarding, lmDefaultExamDate, lmGrades, lmScopeTopics, lmScopeSubjects, lmScopeBooks, lmLabel, lmSubjectLabel, lmMemText, lmMemItem, lmMemAdd, lmChatFacts, lmRows, lmAbility, lmForgetting, lmRetune, lmHabits, lmRankTopics, lmWeekPlan, lmNightly, lmAiEligible, lmValidConsolidation, lmConsolidatePrompt, lmConsolidateLine, lmParseConsolidation, lmPromptSummary, lmFileView, lmNightWindow, lmJalaliToGregorian, createProfile };

@@ -53,7 +53,7 @@ test('VL5 speech: default model + voice, PCM → WAV (rate from the mime), error
   const out = await geminiTts({ env: ENV, fetchImpl: f, text: 'سلام' });
   assert.equal(out.ok, true);
   const wav = Buffer.from(out.wav, 'base64');
-  assert.equal(wav.subarray(0, 4).toString(), 'RIFF'); assert.equal(wav.readUInt32LE(24), 16000); assert.equal(wav.length, 44 + 3200);
+  assert.equal(wav.subarray(0, 4).toString(), 'RIFF'); assert.equal(wav.readUInt32LE(24), 16000); assert.equal(wav.readUInt32LE(40), wav.length - 44); assert.ok(wav.length - 44 <= 3200 && (wav.length - 44) % 2 === 0);   /* silent tail trimmed (vfCleanPcm) */
   assert.match(f.calls[0].url, /\/models\/gemini-2\.5-flash-preview-tts:generateContent$/);
   assert.ok(f.calls[0].body.generationConfig.speechConfig.voiceConfig.prebuiltVoiceConfig.voiceName);
   const empty = await geminiTts({ env: ENV, fetchImpl: fakeUpstream(() => ({ candidates: [] })), text: 'x' }); assert.deepEqual(empty, { ok: false, error: 'empty' });

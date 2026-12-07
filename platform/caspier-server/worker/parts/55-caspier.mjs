@@ -118,7 +118,7 @@ async function geminiVoice({ env, fetchImpl, system, mime, b64, signal, history,
 
 /* optional text → speech (only when AI_TTS_MODEL is set). Gemini returns 24 kHz 16-bit mono PCM; we wrap it in a WAV header. */
 function pcmToWavB64(pcmB64, rate = 24000) {
-  const pcm = Uint8Array.from(atob(pcmB64), (c) => c.charCodeAt(0));
+  const pcm = vfCleanPcm(Uint8Array.from(atob(pcmB64), (c) => c.charCodeAt(0)), rate);   /* no click / tail noise (parts/56-voice-fast.mjs) */
   const h = new DataView(new ArrayBuffer(44)), w = (o, s) => { for (let i = 0; i < 4; i++) h.setUint8(o + i, s.charCodeAt(i)); };
   w(0, 'RIFF'); h.setUint32(4, 36 + pcm.length, true); w(8, 'WAVE'); w(12, 'fmt '); h.setUint32(16, 16, true); h.setUint16(20, 1, true); h.setUint16(22, 1, true);
   h.setUint32(24, rate, true); h.setUint32(28, rate * 2, true); h.setUint16(32, 2, true); h.setUint16(34, 16, true); w(36, 'data'); h.setUint32(40, pcm.length, true);
