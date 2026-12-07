@@ -40,7 +40,7 @@ jobs:
           CASPIER_EVAL_URL: ${{ vars.CASPIER_EVAL_URL }}
           IN_RUNS: ${{ inputs.runs }}
           IN_PATHS: ${{ inputs.paths }}
-        run: node tools/eval/voice-latency.mjs --runs "${IN_RUNS:-3}" --paths "${IN_PATHS:-direct-classic,direct-live,stream,live}" --out "$RUNNER_TEMP/voice"
+        run: node tools/eval/voice-latency.mjs --runs "${IN_RUNS:-2}" --paths "${IN_PATHS:-direct-classic,matrix}" --out "$RUNNER_TEMP/voice"
       - uses: actions/upload-artifact@v4
         if: always()
         with:

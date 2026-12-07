@@ -68,7 +68,9 @@ async function directClassic(pcm16) {
   const body = { systemInstruction: { parts: [{ text: 'تو «کاسپیر» هستی، معلم مهربان. پاسخ کوتاه فارسی محاوره‌ای، دو جمله.' }] },
     contents: [{ role: 'user', parts: [{ inlineData: { mimeType: 'audio/wav', data: b64(wav(pcm16, 16000)) } }, { text: 'این پیام صوتی است. اول متن حرف دانش‌آموز، بعد |||، بعد پاسخ.' }] }],
     generationConfig: { maxOutputTokens: 400, temperature: 0.5, thinkingConfig: { thinkingBudget: 0 } } };
-  const r = await fetch(`${G}/models/gemini-3.5-flash-lite:streamGenerateContent?alt=sse`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-goog-api-key': KEY }, body: JSON.stringify(body) });
+  const go = () => fetch(`${G}/models/${process.env.CLASSIC_MODEL || 'gemini-3.5-flash-lite'}:streamGenerateContent?alt=sse`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-goog-api-key': KEY }, body: JSON.stringify(body) });
+  let r = await go();
+  if (r.status === 400) { delete body.generationConfig.thinkingConfig; r = await go(); }
   if (!r.ok) return { ok: false, error: 'http_' + r.status + ' ' + redact(await r.text()) };
   const rd = r.body.getReader(), dec = new TextDecoder(); let buf = '', text = '', firstTok = 0, sentence = '';
   outer: for (;;) {
@@ -106,7 +108,7 @@ async function pump(send, pcm16, chunkMs = 40) {
 function silence(ms) { return new Uint8Array(Math.round(16 * ms) * 2); }
 
 function wsText(data) { return typeof data === 'string' ? data : Buffer.from(data).toString('utf8'); }
-async function directLive(pcm16, model) {
+async function directLive(pcm16, model, mode = 'auto', think = false) {
   return new Promise((resolve) => {
     const ws = new WebSocket(`wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=${encodeURIComponent(KEY)}`);
     ws.binaryType = 'arraybuffer';
@@ -116,9 +118,9 @@ async function directLive(pcm16, model) {
     ws.onopen = () => {
       tOpen = now() - t0;
       ws.send(JSON.stringify({ setup: { model: 'models/' + model,
-        generationConfig: { responseModalities: ['AUDIO'], speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: 'Sulafat' } } } },
+        generationConfig: { responseModalities: ['AUDIO'], speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: 'Sulafat' } } }, ...(think ? { thinkingConfig: { thinkingBudget: 0 } } : {}) },
         systemInstruction: { parts: [{ text: 'تو «کاسپیر» هستی، معلم مهربان. پاسخ کوتاه فارسی محاوره‌ای، دو جمله.' }] },
-        realtimeInputConfig: { automaticActivityDetection: { endOfSpeechSensitivity: 'END_SENSITIVITY_HIGH', silenceDurationMs: 400, prefixPaddingMs: 100 } },
+        realtimeInputConfig: mode === 'manual' ? { automaticActivityDetection: { disabled: true } } : { automaticActivityDetection: { endOfSpeechSensitivity: 'END_SENSITIVITY_HIGH', silenceDurationMs: 400, prefixPaddingMs: 100 } },
         inputAudioTranscription: {}, outputAudioTranscription: {} } }));
     };
     ws.onmessage = async (ev) => {
@@ -126,15 +128,18 @@ async function directLive(pcm16, model) {
       if (j.setupComplete) {
         tSetup = now() - t0;
         const send = (u8) => { if (ws.readyState === 1) ws.send(JSON.stringify({ realtimeInput: { audio: { data: b64(u8), mimeType: 'audio/pcm;rate=16000' } } })); };
+        if (mode === 'manual') ws.send(JSON.stringify({ realtimeInput: { activityStart: {} } }));
         tEnd = await pump(send, pcm16);
-        sil = setInterval(() => send(silence(40)), 40);                    /* a real mic keeps sending (room noise / silence) */
+        if (mode === 'manual') ws.send(JSON.stringify({ realtimeInput: { activityEnd: {} } }));
+        else if (mode === 'streamend') ws.send(JSON.stringify({ realtimeInput: { audioStreamEnd: true } }));
+        if (mode !== 'manual') sil = setInterval(() => send(silence(40)), 40);   /* a real mic keeps sending (room noise / silence) */
         return;
       }
       const sc = j.serverContent; if (!sc) return;
       if (sc.inputTranscription && !tHeard && tEnd) tHeard = now() - tEnd;
       const parts = sc.modelTurn?.parts || [];
       if (!tFirst && tEnd && parts.some((p) => p.inlineData && p.inlineData.data)) tFirst = now() - tEnd;
-      if (sc.turnComplete) { clearTimeout(to); finish({ ok: !!tFirst, model, connect: Math.round(tOpen), setup: Math.round(tSetup), heard_after_end: Math.round(tHeard), first_audio: Math.round(tFirst), error: tFirst ? '' : 'no_audio' }); }
+      if (sc.turnComplete) { clearTimeout(to); finish({ ok: !!tFirst, model, mode, think, connect: Math.round(tOpen), setup: Math.round(tSetup), heard_after_end: Math.round(tHeard), first_audio: Math.round(tFirst), error: tFirst ? '' : 'no_audio' }); }
     };
     ws.onclose = (ev) => { clearTimeout(to); finish({ ok: !!tFirst, model, first_audio: Math.round(tFirst), error: tFirst ? '' : 'closed_' + ev.code + ' ' + redact(ev.reason) }); };
     ws.onerror = () => {};
@@ -220,6 +225,14 @@ async function main() {
         else if (p === 'direct-live') {
           r = liveModel ? await directLive(pcm16, liveModel) : { ok: false, error: 'no realtime model' };
           if (!r.ok && i === 0 && pref.length > 1) { const k = pref.indexOf(liveModel); if (pref[k + 1]) { liveModel = pref[k + 1]; r = await directLive(pcm16, liveModel); } }
+        } else if (p === 'matrix') {
+          r = [];
+          const models = (process.env.LIVE_MODELS || 'gemini-2.5-flash-native-audio-latest,gemini-3.1-flash-live-preview,gemini-3.8-live,gemini-4-live').split(',');
+          for (const m of models) for (const [mode, think] of [['auto', false], ['auto', true], ['manual', true], ['streamend', true]]) {
+            const x = await directLive(pcm16, m, mode, think).catch((e) => ({ ok: false, error: redact(e && e.message) }));
+            console.log('matrix', m, mode, think, JSON.stringify(x)); r.push({ model: m, mode, think, ...x }); await sleep(800);
+          }
+          r = { ok: false, matrix: r };
         } else if (p === 'stream') r = await platformStream(pcm16, w.hangover);
         else if (p === 'live') r = await platformLive(pcm16);
         else r = { ok: false, error: 'unknown path' };
