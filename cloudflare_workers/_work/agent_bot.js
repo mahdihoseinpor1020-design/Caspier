@@ -308,6 +308,7 @@ const AGB_H = {
   "profile.status": (c) => agbCmd(c, "/status"),
   "profile.invite": (c) => agbCmd(c, "/invite"),
   "profile.notes": (c) => agbCmd(c, "/notes"),
+  "profile.memory": (c) => agbCmd(c, "/memory"),
   // settings
   "settings.show": async (c) => {
     const pu = await platformUser(c.env, c.uid);

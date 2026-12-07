@@ -2340,6 +2340,12 @@ async function handleUpdateInner(update, env, ctx = null) {
     return exwCommand(env, message.chat.id, userId);
   }
   // the AI tutor (tutor_bot.js): Socratic / counselor mode, mistakes due again, this week's plan
+  // /memory: what کاسپیر remembers about this student (memory_bot.js) — view, delete one, clear memory / conversations
+  if (/^\/(?:memory|hafeze)(?:@\w+)?(?:\s|$)/i.test(text)) {
+    const a = await proAccess(env, userId);
+    if (!a.ok) return sendMessage(env, message.chat.id, PRO_NO_ACCESS);
+    return mbMemoryView(env, message.chat.id, null, userId);
+  }
   const tutorCmd = (text.match(/^\/(tutor|mistakes|plan)(?:@\w+)?(?:\s|$)/i) || [])[1];
   if (tutorCmd) return tutorBotCommand(env, ctx, message, tutorCmd.toLowerCase());
   const deep = text.match(/^\/start(?:@\w+)?\s+(practice|exam|menu|progress|coach)$/i);
@@ -6798,18 +6804,30 @@ async function proAiMessage(env, ctx, message, row, text) {
   if (limited(`ai:${uid}`, 8)) return sendMessage(env, chatId, "⏳ کمی آهسته‌تر؛ چند ثانیه بعد دوباره بپرس.");
 
   // Shared answer cache (infra.js): a general study question already answered (same subject/grade) costs no allowance.
-  const aiqN = aiqEligible(text);
+  // Never while a conversation is going on (a reply, a back-reference, or the last turn < MB_LIVE_MS ago): then the answer must
+  // read this student's earlier messages (memory_bot.js), so it is not a "general" question any more.
+  const mix0 = await mbLoadIndex(env, uid).catch(() => mbIndex(null));
+  const live = !!message.reply_to_message || MB_BACKREF.test(String(text || "")) || (mix0.last && Date.now() - mix0.last < MB_LIVE_MS);
+  const aiqN = live ? null : aiqEligible(text);
   const aiqK = aiqN ? await aiqKey(aiqN) : null;
-  const store0 = ustore(env, uid);
   if (aiqK && (await platformSettings(env)).ai_enabled !== false) {
     const cached = await aiqGet(infraBotIo(env), aiqK);
     if (cached) {
       const answer = cleanAiText(brandSafe(cached));
-      const history0 = ((await store0.get("chat").catch(() => null)) || []).slice(-6);
-      await store0.put("chat", [...history0, { role: "user", content: cleanUserText(text, 1500) }, { role: "assistant", content: answer.slice(0, 900) }].slice(-6)).catch(() => {});
-      return sendMessage(env, chatId, answer, {
+      const seenC = react(env, chatId, message.message_id, "seen");
+      const sent = await sendMessage(env, chatId, answer, {
+        reply_parameters: { message_id: message.message_id, allow_sending_without_reply: true },
         reply_markup: await kb(env, uid, [[{ t: "🎯 یک سؤال از همین مبحث", a: "ps", g: "auto" }, { t: "🏠 منو", a: "h" }]]),
       });
+      await seenC;
+      await mbAppend(env, uid, [
+        { r: "u", t: cleanUserText(text, 1500), id: message.message_id },
+        { r: "a", t: answer, id: sent?.message_id },
+      ]).catch(() => null);
+      const rxC = await rxLoad(env, uid);
+      rxNoteBot(rxC, sent, answer);
+      await rxSave(env, uid, rxC);
+      return sent;
     }
   }
   // quota guard (infra.js): close to the free daily limits the assistant pauses with a friendly note; practice keeps working
@@ -6826,20 +6844,22 @@ async function proAiMessage(env, ctx, message, row, text) {
     return sendMessage(env, chatId, `⚠️ ${aiErrorText(qErr)}`, qErr === "rate_limited" ? { reply_markup: await kb(env, uid, [[{ t: "⭐ پرمیوم (سهمیه بیشتر)", a: "pm" }]]) } : {});
   }
   let brief = "";
-  if (platformUid && !aiqK) {
+  if (!aiqK) {
     // a general (cacheable) question is answered WITHOUT the student's data, so the cached answer holds nothing personal
-    try {
-      const [{ S }, recent] = await Promise.all([
-        learnLoad(env, platformUid),
-        lrpc(env, "learn_recent_attempts", { user_id: platformUid, limit: 20 }).catch(() => []),
-      ]);
-      brief = learnBrief(S, recent);
-      const mine = await personalSummary(env, platformUid, S); // «پروندهٔ من»: grade/stream, preferences, what was learned (≤ ~480 chars)
-      if (mine) brief += `\n${mine}`;
-    } catch {}
+    if (platformUid) {
+      try {
+        const [{ S }, recent] = await Promise.all([
+          learnLoad(env, platformUid),
+          lrpc(env, "learn_recent_attempts", { user_id: platformUid, limit: 20 }).catch(() => []),
+        ]);
+        brief = learnBrief(S, recent);
+        const mine = await personalSummary(env, platformUid, S); // «پروندهٔ من»: grade/stream, preferences, goals, what was learned
+        if (mine) brief += `\n${mine}`;
+      } catch {}
+    } else {
+      brief = await mbOwnSummary(env, uid).catch(() => ""); // no platform account: the long-term memory kept in the actor
+    }
   }
-  const store = ustore(env, uid);
-  const history = ((await store.get("chat").catch(() => null)) || []).slice(-6);
   const inGuard = aiGuardInput(cleanUserText(text, AI_GUARD_MAX));
   if (inGuard.blocked || !inGuard.text) {
     // asked for keys / the hidden instructions (or nothing left after the guard): fixed answer, no model call
@@ -6847,30 +6867,44 @@ async function proAiMessage(env, ctx, message, row, text) {
     return sendMessage(env, chatId, AI_GUARD_REFUSAL);
   }
   const msg = inGuard.text;
+  // conversation memory (memory_bot.js): recent turns + rolling summary + relevant older messages + the replied-to message
+  const mem = aiqK ? { history: [], lines: "" } : await mbContext(env, uid, message, msg).catch(() => ({ history: [], lines: "" }));
   // reactions & replies (reactions.js): the student's recent messages (numbered) and their reaction to our last answer
   const rx = rxNoteUser(await rxLoad(env, uid), message, msg);
   const rxLines = aiqK ? "" : rxPrompt(rx.st); // a cacheable answer stays independent of this chat
   const sysText =
-    PRO_AI_SYS + "\n\n" + AI_GUARD_SYS + "\n\n" + agbSystem(env, uid, msg) + (brief ? `\n\nخلاصه‌ی داده‌ی واقعی دانش‌آموز:\n${brief}` : "") + "\n\n" + RX_SYS + (rxLines ? `\n${rxLines}` : "");
+    PRO_AI_SYS + "\n\n" + AI_GUARD_SYS + "\n\n" + agbSystem(env, uid, msg) + (brief ? `\n\nخلاصه‌ی داده‌ی واقعی دانش‌آموز:\n${brief}` : "") +
+    (mem.lines ? `\n\n${MB_SYS}\n${mem.lines}` : "") + "\n\n" + RX_SYS + (rxLines ? `\n${rxLines}` : "");
   const out = await geminiChat(env, {
     toolDecls: agbToolDecls(env, uid),
     owner: agbIsOwner(env, uid),
     system: sysText,
-    history: aiqK ? [] : history, // a cacheable answer must not depend on this chat's earlier turns
+    history: aiqK ? [] : mem.history, // a cacheable answer must not depend on this chat's earlier turns
     message: msg,
   });
   await Promise.all([typing.stop(), seen]);
+  const userEntry = { r: "u", t: msg, id: message.message_id, re: message.reply_to_message?.message_id };
   if (!out.ok) {
     rx.st.bot = Date.now();
     await rxSave(env, uid, rx.st);
+    await mbAppend(env, uid, [userEntry]).catch(() => null); // what the student said is remembered even when the model failed
     return sendMessage(env, chatId, `⚠️ ${aiErrorText(out.error)}`);
   }
   const tags = rxParse(out.text);
   out.text = tags.text;
   if (out.text) out.text = aiGuardOutput(out.text, sysText);
   if (rxLines) rxMarkUsed(rx.st);
-  const replyTo = rxReplyTarget(rx.st, tags.replyTo, message.message_id, rx.burst);
+  const replyTo = rxReplyTarget(rx.st, tags.replyTo, message.message_id, rx.burst || rxQuoteAlways(env) || !!message.reply_to_message);
   const replyExtra = replyTo ? { reply_parameters: { message_id: replyTo, allow_sending_without_reply: true } } : {};
+  const remember = async (answerText, sent) => {
+    await mbAppend(env, uid, answerText ? [userEntry, { r: "a", t: answerText, id: sent?.message_id }] : [userEntry]).catch(() => null);
+    await mbLearn(env, uid, platformUid, msg); // «پروندهٔ من»: goals, grade, weak topics, preferences, mood, decisions
+    if (platformUid) {
+      const job = mbMirror(env, uid, platformUid);
+      if (ctx?.waitUntil) ctx.waitUntil(job);
+      else await job;
+    }
+  };
   const finish = async (sent, shown) => {
     rxNoteBot(rx.st, sent, shown);
     const d = rxDecide(rx.st.th, tags.reaction, msg);
@@ -6879,22 +6913,26 @@ async function proAiMessage(env, ctx, message, row, text) {
     await rxSave(env, uid, rx.st);
   };
   if (out.call) {
-    await store.put("chat", [...history, { role: "user", content: msg }].slice(-6)).catch(() => {});
+    let sent = null;
     if (out.text) {
       const shown = cleanAiText(out.text);
-      const sent = await sendMessage(env, chatId, shown, replyExtra).catch(() => null);
+      sent = await sendMessage(env, chatId, shown, replyExtra).catch(() => null);
       await finish(sent, shown);
-    } else await rxSave(env, uid, rx.st);
+      await remember(shown, sent);
+    } else {
+      await rxSave(env, uid, rx.st);
+      await remember("", null);
+    }
     return proRunAction(env, ctx, chatId, uid, row, out.call);
   }
   const answer = cleanAiText(out.text);
   if (aiqK && answer) await aiqPut(infraBotIo(env), aiqK, answer, guard);
-  await store.put("chat", [...history, { role: "user", content: msg }, { role: "assistant", content: answer.slice(0, 900) }].slice(-6)).catch(() => {});
   const sent = await sendMessage(env, chatId, answer || AI_MSG.ai_unavailable, {
     ...replyExtra,
     reply_markup: await kb(env, uid, [[{ t: "🎯 یک سؤال از همین مبحث", a: "ps", g: "auto" }, { t: "🏠 منو", a: "h" }]]),
   });
   await finish(sent, answer);
+  await remember(answer, sent);
   return sent;
 }
 
@@ -6943,10 +6981,19 @@ async function proVoiceMessage(env, ctx, message, row) {
     return sendMessage(env, chatId, `⚠️ ${AI_MSG.bad_audio}`);
   }
   const mime = String(v.mime_type || "audio/ogg").split(";")[0].toLowerCase();
-  const out = await geminiVoiceCall(env, { system: PRO_AI_SYS + "\n\n" + AI_GUARD_SYS, mime: /^audio\//.test(mime) ? mime : "audio/ogg", b64: bytesToB64(buf) });
+  // the voice answer reads the same conversation memory (summary + recent turns as text; the audio itself is never stored)
+  const memV = await mbContext(env, uid, message, "").catch(() => ({ history: [], lines: "" }));
+  const recentV = memV.history.slice(-6).map((h) => `${h.role === "assistant" ? "کاسپیر" : "دانش‌آموز"}: ${h.content.slice(0, 200)}`).join("\n");
+  const sysV = PRO_AI_SYS + "\n\n" + AI_GUARD_SYS + (memV.lines || recentV ? `\n\n${MB_SYS}\n${memV.lines}${recentV ? `\nآخرین پیام‌ها:\n${recentV}` : ""}` : "");
+  const out = await geminiVoiceCall(env, { system: sysV, mime: /^audio\//.test(mime) ? mime : "audio/ogg", b64: bytesToB64(buf) });
   await done();
   if (!out.ok) return sendMessage(env, chatId, `⚠️ ${aiErrorText(out.error)}`);
-  await sendMessage(env, chatId, `🎙 «${out.transcript || "…"}»\n\n${cleanAiText(out.answer) || AI_MSG.ai_unavailable}`);
+  const ansV = cleanAiText(out.answer) || AI_MSG.ai_unavailable;
+  const sentV = await sendMessage(env, chatId, `🎙 «${out.transcript || "…"}»\n\n${ansV}`, { reply_parameters: { message_id: message.message_id, allow_sending_without_reply: true } });
+  if (out.transcript) {
+    await mbAppend(env, uid, [{ r: "u", t: `🎙 ${out.transcript}`, id: message.message_id }, { r: "a", t: ansV, id: sentV?.message_id }]).catch(() => null);
+    await mbLearn(env, uid, pu.ok ? pu.user_id : null, out.transcript);
+  }
   const intent = detectIntent(out.transcript);
   if (intent) return proRunAction(env, ctx, chatId, uid, row, intent);
   return null;
@@ -6991,6 +7038,8 @@ async function handleProCallback(cb, env, ctx) {
     await answerCallback(env, cb.id);
     return sendChannelGate(env, chatId, nameOf(cb.from), "", member, uid);
   }
+
+  if (MB_ACTIONS.has(p.action)) return mbCallback(env, ctx, cb, p, chatId, mid, uid); // /memory: the student's own memory, delete / clear
 
   if (PERSONAL_ACTIONS.has(p.action)) {
     const a = await proAccess(env, uid);
@@ -7173,7 +7222,7 @@ async function handleInlineQuery(q, env) {
 // Bot profile: commands per scope, descriptions, default menu button.
 // Applied once per version from the cron watchdog, or on demand from the admin panel.
 // ---------------------------------------------------------------------------
-const BOT_PROFILE_VERSION = "tutor-2026-12-05a";
+const BOT_PROFILE_VERSION = "memory-2026-12-07a";
 const BOT_COMMANDS = [
   { command: "start", description: "شروع و منوی اصلی کاسپیر" },
   { command: "menu", description: "منوی اصلی" },
@@ -7184,6 +7233,7 @@ const BOT_COMMANDS = [
   { command: "ask", description: "پرسش از دستیار هوشمند" },
   { command: "coach", description: "مربی من: برنامهٔ روزانه و یادآوری" },
   { command: "tutor", description: "معلم خصوصی و مشاور تحصیلی" },
+  { command: "memory", description: "حافظهٔ کاسپیر دربارهٔ من" },
   { command: "mistakes", description: "مرور اشتباه‌هایی که سررسید شده" },
   { command: "plan", description: "برنامه‌ی مطالعه‌ی این هفته" },
   { command: "platform", description: "ورود به پلتفرم یادگیری" },
@@ -11766,6 +11816,7 @@ const RX_AI_OK = ["❤", "🔥", "👏", "🎉", "💯", "🙏", "🤗", "🏆",
 const RX_SUPPORT = ["❤", "🤗", "🙏"]; // the only answers to frustration / sadness
 const RX_NEG = new Set(["👎", "💔", "🤬", "😡", "🤮", "💩", "😢", "😭", "🤨", "😐", "🥱", "😴", "🤡", "🖕", "🤦"]);
 const RX_POS = new Set(["❤", "🔥", "👍", "👏", "😍", "🥰", "💯", "🤩", "🏆", "🎉", "❤‍🔥", "🙏", "👌", "🤗", "😁", "⚡", "🫡", "🤝", "😘", "💘"]);
+const RX_DEFAULT = { thanks: "🙏", good: "🎉", frustrated: "❤" }; // what a notable message gets when the model proposed nothing
 const RX_GAP = 3; // plain turns needed between two AI reactions (≈ at most 1 in 4)
 const RX_KEEP = 6; // recent student messages / AI answers / reactions kept per user
 const RX_FRESH_MS = 24 * 3600_000; // a reaction older than this is no longer "about the last answer"
@@ -11806,6 +11857,7 @@ function rxDecide(state, proposed, text) {
   const st = { since: Number.isFinite(state?.since) ? state.since : RX_GAP, last: !!state?.last };
   const kind = rxNotable(text);
   let e = rxValidAi(proposed);
+  if (!e && !rxNorm(proposed) && kind) e = RX_DEFAULT[kind] || ""; // the model said nothing on a notable message: the kind default
   if (e && kind === "frustrated" && !RX_SUPPORT.map(rxNorm).includes(e)) e = "❤"; // frustration gets support, never 🔥/🎉
   const ok = !!e && !!kind && st.since >= RX_GAP && !st.last;
   if (ok) return { emoji: e, state: { since: 0, last: true } };
@@ -11840,6 +11892,7 @@ function rxState(v) {
   const s = v && typeof v === "object" ? v : {};
   const e = rxEmpty();
   return {
+    ack: s.ack && typeof s.ack === "object" ? s.ack : {},
     ri: Array.isArray(s.ri) ? s.ri.slice(-RX_KEEP) : e.ri,
     bm: Array.isArray(s.bm) ? s.bm.slice(-RX_KEEP) : e.bm,
     fb: Array.isArray(s.fb) ? s.fb.slice(-RX_KEEP) : e.fb,
@@ -11899,10 +11952,11 @@ function rxNoteBot(st, sent, text, now = Date.now()) {
   st.bot = now;
   return st;
 }
-// a message_reaction on one of our recent answers → kept (newest wins per message); anything else is ignored
-function rxNoteReaction(st, mr, now = Date.now()) {
+// a message_reaction on one of our messages → kept (newest wins per message); x = a snippet of that message. `known` = a message
+// found in the full conversation log (memory_bot.js) when it is older than the last RX_KEEP answers. Anything else is ignored.
+function rxNoteReaction(st, mr, now = Date.now(), known = null) {
   const id = Number(mr?.message_id) || 0;
-  const b = st.bm.find((x) => x.id === id);
+  const b = st.bm.find((x) => x.id === id) || (known && known.r === "a" ? { id, x: rxSnip(known.t) } : null);
   if (!b) return false;
   const e = (Array.isArray(mr.new_reaction) ? mr.new_reaction : [])
     .filter((r) => r && r.type === "emoji")
@@ -11913,6 +11967,20 @@ function rxNoteReaction(st, mr, now = Date.now()) {
   if (e.length) st.fb = [...st.fb, { m: id, e, x: b.x, t: now, used: false }].slice(-RX_KEEP);
   return true;
 }
+const rxIsNeg = (list) => (list || []).some((x) => RX_NEG.has(x));
+const rxIsPos = (list) => !rxIsNeg(list) && (list || []).some((x) => RX_POS.has(x));
+// Whether to answer the reaction visibly now: 👎-like → a short question replying to that answer (once per RX_ACK_NEG_MS);
+// ❤-like → a small ❤ on the student's own question that answer was for (once per RX_ACK_POS_MS). Returns {neg, pos}.
+const RX_ACK_NEG_MS = 20 * 60_000;
+const RX_ACK_POS_MS = 10 * 60_000;
+function rxAckPlan(st, emojis, now = Date.now()) {
+  const ack = st.ack && typeof st.ack === "object" ? st.ack : {};
+  const neg = rxIsNeg(emojis) && now - (ack.n || 0) > RX_ACK_NEG_MS;
+  const pos = rxIsPos(emojis) && now - (ack.p || 0) > RX_ACK_POS_MS;
+  st.ack = { n: neg ? now : ack.n || 0, p: pos ? now : ack.p || 0 };
+  return { neg, pos };
+}
+const RX_NEG_ASK = "😕 دیدم این جوابم به دلت ننشست. بگو کجاش مشکل داشت (یا بنویس «ساده‌تر»، «کوتاه‌تر» یا «کامل‌تر») تا همین حالا درستش کنم.";
 
 // the system prompt addition (compact) — the tags the model may add at the very end of its answer
 const RX_SYS =
@@ -11927,16 +11995,42 @@ async function rxSave(env, uid, st) {
   await ustore(env, uid).put("rx", st).catch(() => {});
 }
 
-// webhook: message_reaction / message_reaction_count (allowed_updates). Never answers, never throws.
+// webhook: message_reaction / message_reaction_count (allowed_updates). Never throws.
+//  The student's reaction on any of our messages is SEEN: kept as context for the next answer, a 👎 also becomes a visible
+//  question (reply to that answer) and a feedback line in their long-term memory, a ❤ gets a small ❤ back on their question.
 async function rxOnUpdate(update, env) {
   try {
     const mr = update.message_reaction;
     if (!mr || !mr.user || mr.user.is_bot || mr.chat?.type !== "private") return null; // counts, anonymous, groups: ignored
     const uid = String(mr.user.id);
     const st = await rxLoad(env, uid);
-    if (rxNoteReaction(st, mr)) await rxSave(env, uid, st);
+    const inBm = st.bm.some((x) => x.id === Number(mr.message_id));
+    const known = !inBm && typeof mbFindById === "function" ? await mbFindById(env, uid, mr.message_id).catch(() => null) : null;
+    if (!rxNoteReaction(st, mr, Date.now(), known)) return null;
+    const fb = st.fb.find((f) => f.m === Number(mr.message_id));
+    const plan = fb ? rxAckPlan(st, fb.e) : { neg: false, pos: false };
+    await rxSave(env, uid, st);
+    const chatId = mr.chat.id;
+    if (plan.neg) {
+      await tgRaw(env, "sendMessage", { chat_id: chatId, text: RX_NEG_ASK, reply_parameters: { message_id: Number(mr.message_id), allow_sending_without_reply: true } }, 6000).catch(() => null);
+      if (typeof mbMemAdd === "function" && typeof platformUser === "function") {
+        const pu = await platformUser(env, uid).catch(() => ({ ok: false }));
+        await mbMemAdd(env, uid, pu.ok ? pu.user_id : null, [{ kind: "note", text: `بازخورد: جواب دربارهٔ «${rxSnip(fb.x, 50)}» را نپسندیدی.`, source: "chat" }]).catch(() => 0);
+      }
+    } else if (plan.pos && typeof mbRecent === "function") {
+      // the student's question our liked answer was for: the message right before it in the log
+      const recent = await mbRecent(env, uid, 40).catch(() => []);
+      const k = recent.findIndex((m) => m.id === Number(mr.message_id));
+      const q = k > 0 ? recent.slice(0, k).reverse().find((m) => m.r === "u" && m.id) : null;
+      if (q) await rxSetReaction(env, chatId, q.id, "❤");
+    }
   } catch {}
   return null;
+}
+// BOT_REPLY_QUOTE: unset / "always" = every AI answer is a reply to the student's message (Telegram quote), "smart" = only when
+// it removes ambiguity (several messages in a row, the student replied to something, or the model chose ⟦re=N⟧)
+function rxQuoteAlways(env) {
+  return String(env?.BOT_REPLY_QUOTE || "always").toLowerCase() !== "smart";
 }
 // the AI's own reaction (replaces the 👀 acknowledgement); silent on any failure
 function rxSetReaction(env, chatId, messageId, emoji) {
@@ -12082,8 +12176,10 @@ async function eraseExtendedUserData(env, userId) {
   }
   try {
     const store = ustore(env, uid);
-    for (const k of ["chat", "pu", "ex", "pr"]) jobs.push(store.del(k).catch(() => null));
+    for (const k of ["chat", "pu", "ex", "pr", "ltm", "tchat", "tlast"]) jobs.push(store.del(k).catch(() => null));
   } catch {}
+  // the full conversation log + reaction state (memory_bot.js / reactions.js)
+  if (typeof mbForgetHistory === "function") jobs.push(mbForgetHistory(env, uid).catch(() => null));
   jobs.push(
     (async () => {
       // only an EXISTING link is followed (never created here); the platform's account_delete cascades its sessions,
@@ -12092,6 +12188,7 @@ async function eraseExtendedUserData(env, userId) {
       const pid = r && r.linked ? String(r.user_id || "") : "";
       if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(pid)) {
         await dbRpc(env, "account_delete", { p: { user_id: pid } }).catch(() => null);
+        await kvSet(env, `chats:${pid}`, "").catch(() => null); // the no-SQL copy of the chats (parts/64-chats.mjs fallback)
       }
     })().catch(() => null)
   );
@@ -12303,29 +12400,64 @@ function lmMemItem(raw) {
     source: LM_MEM_SOURCES[raw.source] ? raw.source : 'student', at: lmIso(raw.at || raw.created_at) || null };
 }
 const lmMemNorm = (t) => lmMemText(t).replace(/[يى]/g, 'ی').replace(/ك/g, 'ک').replace(/[\s\u200c.،,!?؟]+/g, '').toLowerCase();
-/* add to a list (fallback storage): dedupe by text, newest last, keep student-written items over automatic ones when full */
+/* a fact that can only hold one value at a time (a goal, the preferred style, the name, the grade): a newer one REPLACES the older
+   automatic one instead of piling up. Derived from kind + wording, so nothing extra has to be stored (works for the SQL rows too). */
+function lmMemSlot(item) {
+  const it = lmMemItem(item); if (!it) return '';
+  const t = it.text;
+  if (it.kind === 'goal') return /^رتبهٔ هدف/.test(t) ? 'goal:rank' : 'goal';
+  if (it.kind === 'pref' && /^توضیح /.test(t)) return 'pref:style';
+  if (it.kind === 'pref' && /^جواب /.test(t)) return 'pref:length';
+  if (it.kind === 'habit' && /بهتر درس می‌خوانی/.test(t)) return 'habit:time';
+  if (it.kind === 'fact' && /^اسمت /.test(t)) return 'fact:name';
+  if (it.kind === 'fact' && /^پایه|^رشته/.test(t)) return 'fact:' + (/^پایه/.test(t) ? 'grade' : 'stream');
+  if (it.kind === 'fact' && /^حال و هوا/.test(t)) return 'fact:mood';
+  if (it.kind === 'note' && /^بازخورد:/.test(t)) return 'note:feedback';
+  if (it.kind === 'note' && /^تصمیمت:/.test(t)) return '';
+  return '';
+}
+/* add to a list (fallback storage): dedupe by text, a same-slot automatic item is replaced (updated over time), newest last,
+   keep student-written items over automatic ones when full */
 function lmMemAdd(list, item, max = 20) {
   const it = lmMemItem(item); if (!it) return { list, added: null };
-  const arr = (Array.isArray(list) ? list : []).map(lmMemItem).filter(Boolean);
+  let arr = (Array.isArray(list) ? list : []).map(lmMemItem).filter(Boolean);
   const k = lmMemNorm(it.text);
   if (arr.some((x) => lmMemNorm(x.text) === k)) return { list: arr, added: null, duplicate: true };
+  const slot = lmMemSlot(it), replaced = [];
+  if (slot) arr = arr.filter((x) => { const same = x.source !== 'student' && lmMemSlot(x) === slot; if (same) replaced.push(x); return !same; });
   arr.push(it);
   while (arr.length > max) { const i = arr.findIndex((x) => x.source !== 'student'); arr.splice(i >= 0 ? i : 0, 1); }
-  return { list: arr, added: it };
+  return { list: arr, added: it, replaced };
 }
-/* a few facts the student says about themself in chat, kept as short sentences they can see and delete (never raw chat text) */
+/* facts the student says about themself in chat, kept as short sentences they can see, fix and delete (never raw chat text):
+   goals, grade/stream, weak and strong subjects, preferences, study habits, mood signals and decisions. Persian, colloquial. */
+const LM_ZW = '[\u200c ]?';
+const LM_WORD = '[^\\s.?!\\u060C\\u061F]{2,14}';   // one word (no space or sentence mark)
+const LM_SUBJ = '(زیست(?:' + LM_ZW + 'شناسی)?|شیمی|فیزیک|ریاضی|حسابان|هندسه|گسسته|آمار|عربی|ادبیات|فارسی|دینی|زبان(?: انگلیسی)?|زمین' + LM_ZW + 'شناسی|ژنتیک|فتوسنتز|الکتریسیته|استوکیومتری|مشتق|انتگرال|حد|مثلثات|' + LM_WORD + '(?: ' + LM_WORD + ')?)';
+const LM_FA_DIG = (t) => String(t).replace(/[۰-۹]/g, (d) => '۰۱۲۳۴۵۶۷۸۹'.indexOf(d)).replace(/[٠-٩]/g, (d) => '٠١٢٣٤٥٦٧٨٩'.indexOf(d));
 const LM_CHAT_FACTS = [
-  [/(?:^|\s)(?:من\s+)?(?:تو|در)\s+(.{2,30}?)\s+(?:رو|را)?\s*(?:نمی[‌ ]?فهمم|مشکل دارم|ضعیفم|گیر دارم)/, (m) => 'در «' + m[1].trim() + '» احساس ضعف می‌کنی.', 'struggle'],
-  [/(?:ساده[‌ ]?تر|ساده)\s+(?:توضیح بده|بگو)/, () => 'توضیح ساده و قدم‌به‌قدم را بیشتر دوست داری.', 'pref'],
+  [new RegExp('(?:^|\\s)(?:من\\s+)?(?:تو|در|توی)\\s+' + LM_SUBJ + '\\s+(?:رو|را)?\\s*(?:نمی' + LM_ZW + 'فهمم|مشکل دارم|ضعیفم|ضعیف' + LM_ZW + 'ام|گیر دارم|بدم)'), (m) => 'در «' + m[1].trim() + '» احساس ضعف می‌کنی.', 'struggle'],
+  [new RegExp('(?:^|\\s)' + LM_SUBJ + '\\s+(?:رو|را)\\s+(?:اصلا\\s+)?(?:نمی' + LM_ZW + 'فهمم|بلد نیستم|نمی' + LM_ZW + 'تونم)'), (m) => 'در «' + m[1].trim() + '» احساس ضعف می‌کنی.', 'struggle'],
+  [new RegExp('(?:^|\\s)(?:تو|در|توی)\\s+' + LM_SUBJ + '\\s+(?:قوی' + LM_ZW + '(?:ام|م)|خوبم|عالی' + LM_ZW + '(?:ام|م))'), (m) => 'در «' + m[1].trim() + '» قوی هستی.', 'strength'],
+  [new RegExp('(?:^|\\s)' + LM_SUBJ + '\\s+(?:رو|را)\\s+(?:خیلی\\s+)?(?:خوب\\s+)?(?:بلدم|دوست دارم)'), (m) => '«' + m[1].trim() + '» را خوب بلدی یا دوستش داری.', 'strength'],
+  [/(?:ساده[‌ ]?تر|ساده)\s+(?:توضیح بده|بگو)|قدم به قدم بگو/, () => 'توضیح ساده و قدم‌به‌قدم را بیشتر دوست داری.', 'pref'],
   [/(?:کامل[‌ ]?تر|مفصل[‌ ]?تر|عمیق[‌ ]?تر)\s+(?:توضیح بده|بگو)/, () => 'توضیح کامل و عمیق را بیشتر دوست داری.', 'pref'],
+  [/(?:کوتاه[‌ ]?تر|خلاصه[‌ ]?تر|مختصر)\s+(?:بگو|جواب بده|بنویس)/, () => 'جواب کوتاه و خلاصه را بیشتر دوست داری.', 'pref'],
   [/(?:شب[‌ ]?ها|آخر شب)\s+(?:درس می[‌ ]?خونم|می[‌ ]?خونم|تمرکزم بیشتره)/, () => 'شب‌ها بهتر درس می‌خوانی.', 'habit'],
   [/(?:صبح[‌ ]?ها|صبح زود)\s+(?:درس می[‌ ]?خونم|می[‌ ]?خونم|تمرکزم بیشتره)/, () => 'صبح‌ها بهتر درس می‌خوانی.', 'habit'],
-  [/(?:می[‌ ]?خوام|هدفم)\s+(?:پزشکی|دندان[‌ ]?پزشکی|داروسازی|مهندسی\s+\S+|حقوق|روان[‌ ]?شناسی)\s*(?:قبول بشم|بخونم)?/, (m) => 'هدفت: ' + m[0].replace(/^(?:می[‌ ]?خوام|هدفم)\s+/, '').trim() + '.', 'goal'],
+  [/(?:می[‌ ]?خوام|هدفم|دوست دارم)\s+(?:رشته[‌ ]?ی?\s+)?(پزشکی|دندان[‌ ]?پزشکی|داروسازی|پرستاری|مامایی|فیزیوتراپی|مهندسی\s+\S+|حقوق|روان[‌ ]?شناسی|معماری|علوم کامپیوتر)\s*(?:قبول بشم|بخونم|بشم)?/, (m) => 'هدفت: ' + m[1].trim() + '.', 'goal'],
+  [/(?:رتبه|رتبه[‌ ]?ی)\s*(?:زیر|کمتر از|بالای)?\s*([0-9۰-۹٠-٩]{1,6})\s*(?:می[‌ ]?خوام|بیارم|هدفمه|بشم)/, (m) => 'رتبهٔ هدف: زیر ' + LM_FA_DIG(m[1]) + '.', 'goal'],
+  [/(?:^|\s)(?:من\s+)?(?:پایه[‌ ]?ی?\s+)?(دهم|یازدهم|دوازدهم|کنکوری|پشت کنکوری)(?:\s+(?:هستم|ام|م|ـم))(?:\s|$|[.!،])/, (m) => 'پایه: ' + (m[1] === 'کنکوری' || m[1] === 'پشت کنکوری' ? 'پشت کنکور/کنکوری' : m[1]) + '.', 'fact'],
+  [/(?:رشته[‌ ]?(?:ام|م|ی من)?)\s+(تجربی|ریاضی|انسانی)(?:\s+(?:است|هست|ه))?|(?:^|\s)(تجربی|ریاضی|انسانی)\s+(?:می[‌ ]?خونم|هستم)/, (m) => 'رشته: ' + (m[1] || m[2]) + '.', 'fact'],
+  [/(?:^|\s)(?:اسمم|اسم من)\s+([\u0600-\u06FFa-zA-Z]{2,15})(?:\s+(?:است|هست|ه))?(?:\s|$|[.!،])/, (m) => 'اسمت ' + m[1].replace(/ه$/, (x) => (m[1].length > 3 ? '' : x)) + ' است.', 'fact'],
+  [/(?:استرس|اضطراب)\s+(?:دارم|گرفتم)|(?:می[‌ ]?ترسم|نگرانم)\s+(?:از\s+)?(?:کنکور|امتحان|آزمون)/, () => 'حال و هوا: این روزها استرس امتحان داری.', 'fact'],
+  [/(?:انگیزه ندارم|بی[‌ ]?انگیزه[‌ ]?(?:ام|م)|خسته شدم از درس)/, () => 'حال و هوا: این روزها انگیزه‌ات پایین آمده.', 'fact'],
+  [/(?:تصمیم گرفتم|قرار گذاشتم|از فردا)\s+(.{4,60}?)(?:[.!؟?]|$)/, (m) => 'تصمیمت: ' + m[1].trim() + '.', 'note'],
 ];
 function lmChatFacts(text) {
   const t = String(text || '').slice(0, 600), out = [];
-  for (const [re, make, kind] of LM_CHAT_FACTS) { const m = t.match(re); if (m) { const s = lmMemText(make(m)); if (s.length >= 6 && s.length <= 120) out.push({ kind, text: s, source: 'chat' }); } }
-  return out.slice(0, 2);
+  for (const [re, make, kind] of LM_CHAT_FACTS) { const m = t.match(re); if (m) { const s = lmMemText(make(m)); if (s.length >= 6 && s.length <= 120 && !out.some((o) => o.text === s)) out.push({ kind, text: s, source: 'chat' }); } }
+  return out.slice(0, 3);
 }
 
 /* ------------------------------------------------------------------ nightly algorithms (deterministic; rows = compact attempts) */
@@ -12521,7 +12653,7 @@ function lmValidConsolidation(text, brand = (t) => t) {
 }
 
 /* ------------------------------------------------------------------ the compact summary the tutor / coach / chat read (token budget) */
-function lmPromptSummary(p, model, memory, max = 480) {
+function lmPromptSummary(p, model, memory, max = 560) {
   const parts = [];
   if (lmOnboarded(p)) parts.push('پایه و رشته: ' + lmLabel(p));
   if (p && p.examDateISO) { const d = Math.ceil((Date.parse(p.examDateISO) - Date.now()) / 864e5); if (d >= 0) parts.push(d + ' روز تا ' + (p.target === 'final' ? 'امتحان نهایی' : 'آزمون')); }
@@ -12530,7 +12662,10 @@ function lmPromptSummary(p, model, memory, max = 480) {
   if (model && model.habits && model.habits.bestHours) parts.push('بهترین ساعت تمرکز: ' + model.habits.bestHours[0] + ' تا ' + model.habits.bestHours[1]);
   if (model && model.weak && model.weak.length) parts.push('نیازمند تمرین: ' + model.weak.slice(0, 3).map((w) => w.topic).join('، '));
   if (model && model.strong && model.strong.length) parts.push('قوی در: ' + model.strong.slice(0, 2).map((w) => w.topic).join('، '));
-  const mem = (Array.isArray(memory) ? memory : []).map(lmMemItem).filter(Boolean).slice(-5).map((m) => m.text.slice(0, 70));
+  /* the most useful facts first (who they are, goals, what is hard, how they like answers), newest first inside a kind */
+  const PRI = { fact: 0, goal: 1, struggle: 2, pref: 3, strength: 4, habit: 5, note: 6 };
+  const mem = (Array.isArray(memory) ? memory : []).map(lmMemItem).filter(Boolean).map((m, i) => [m, i])
+    .sort((a, b) => (PRI[a[0].kind] ?? 9) - (PRI[b[0].kind] ?? 9) || b[1] - a[1]).slice(0, 8).map(([m]) => m.text.slice(0, 60));
   if (mem.length) parts.push('دربارهٔ دانش‌آموز: ' + mem.join(' | '));
   let s = parts.join('\n');
   if (s.length > max) s = s.slice(0, max - 1) + '…';
@@ -13282,6 +13417,7 @@ const AGR_ACTIONS = Object.freeze([
   agrA('profile.status', 'وضعیت پرونده و گزینش', { cmd: ['status', 'me', 'card'] }),
   agrA('profile.invite', 'رمز دعوت دوستان', { cmd: ['invite'] }),
   agrA('profile.notes', 'یادداشت‌های من', { cmd: ['notes', 'note'] }),
+  agrA('profile.memory', 'حافظهٔ کاسپیر دربارهٔ من: دیدن، پاک کردن یک مورد یا همه', { cmd: ['memory', 'hafeze'] }),
   /* ---- settings ---- */
   agrA('settings.show', 'همهٔ تنظیمات در یک نگاه', { screen: 'settings' }),
   agrA('settings.coach', 'مربی: برنامهٔ روزانه و یادآوری‌ها', { cmd: ['coach'], kind: 'settings', covers: ['coach.setup', 'coach.reminders'] }),
@@ -14059,6 +14195,7 @@ const AGB_H = {
   "profile.status": (c) => agbCmd(c, "/status"),
   "profile.invite": (c) => agbCmd(c, "/invite"),
   "profile.notes": (c) => agbCmd(c, "/notes"),
+  "profile.memory": (c) => agbCmd(c, "/memory"),
   // settings
   "settings.show": async (c) => {
     const pu = await platformUser(c.env, c.uid);
@@ -14177,6 +14314,420 @@ const AGB_H = {
   "admin.tools": (c) => sendMessage(c.env, c.chatId, "🛠 ابزارهای مدیر:\n/selftest · /coachadmin · /feedbacks · /reports · /captcha · /maintenance"),
 };
 const AGB_ACTION_CODES = new Set(["ag", "an", "ax"]);
+
+
+// ---------------------------------------------------------------------------
+// Conversation memory (bot) — every message of every student, kept per Telegram user and fed back compactly.
+//  • Full history: every student message and every AI answer is appended to the student's own log in the user actor's storage
+//    (Durable Object storage of CasperUserActor = one actor per Telegram id, so another student can never read it; casper_kv
+//    via ustore() when there is no actor). Chunked (MB_CHUNK per key), nothing is ever trimmed except by the student (/memory).
+//  • What the model sees (token budget, ≈ 1.2k characters on top of the recent turns):
+//      1) the last MB_RECENT messages as real chat turns,
+//      2) a rolling summary line: how long we have talked, the most frequent topics, and what the last session was about,
+//      3) up to MB_HITS older exchanges that match the new message (keyword retrieval over the whole log, newest wins ties),
+//      4) the text of the message the student replied to (Telegram reply), so «این یعنی چی؟» on an old answer is understood.
+//  • Long-term memory («پروندهٔ من»): facts the student says (goals, grade/stream, weak/strong topics, preferences, mood, decisions)
+//    are extracted with the SHARED learner model (lmChatFacts / lmMemAdd / lmMemSlot), deduplicated, a newer value replacing the
+//    older one (goal, style, grade …), and stored in the student's platform file (student_memory, or learn_state.personal.memo
+//    before the SQL) — the same list the platform's «پروندهٔ من» shows, edits and erases. A student with no platform account
+//    keeps it in their own actor storage. /memory shows it in the bot, with delete / clear buttons.
+//  • Server copy for the platform: the Telegram conversation is mirrored as one thread (kind 'assistant') of the student's
+//    account — app_chats (RUN_THIS_CHATS_IN_SUPABASE.sql) when installed, otherwise casper_kv chats:<account> (the platform's
+//    no-SQL fallback, parts/64-chats.mjs). Best effort, never blocks an answer.
+// ---------------------------------------------------------------------------
+const MB_CHUNK = 40; // messages per storage key
+const MB_RECENT = 10; // messages sent as real turns
+const MB_HITS = 3; // older exchanges retrieved per answer
+const MB_SCAN_DO = 30; // chunks scanned for retrieval with actor storage (≈ 1200 messages; local reads, no subrequests)
+const MB_SCAN_KV = 3; // … and without it (each read is a subrequest)
+const MB_TOPICS = 60; // topic words kept in the rolling summary
+const MB_MIRROR = 80; // messages mirrored to the platform thread
+const MB_STOP = new Set(
+  ("این اون آن که چی چیه چه چرا چطور چطوری کجا کی کدوم کدام برای از به با در تو رو را هم یه یک های ها ای می نمی است هست نیست بود شد شده کن کنم کنی کرد " +
+    "میشه میشود دارم داری داره باید بده بگو بگی لطفا لطفاً ممنون مرسی سلام خوبی آره نه اگه اگر ولی یا و هر همه خیلی بیشتر کمتر چند چندتا منو من ما تو شما اینو اونو " +
+    "سوال سؤال جواب توضیح بیشتر مثال درباره دربارهٔ مورد قبلی گفتی گفتم یادته یادت").split(/\s+/)
+);
+let mbMirrorMissingUntil = 0;
+const MB_LIVE_MS = 30 * 60_000; // a conversation is "going on" this long after the last message: no shared-cache answers then
+// the student points back at the conversation («یادته…», «قبلاً گفتم», «همون سؤال») → never a general cached answer
+const MB_BACKREF = /(?:یادت|یادته|یادتون|قبلا|قبلاً|دفعه[‌ ]?ی?\s*قبل|گفتم|گفتی|گفته\s*بودم|پرسیدم|پرسیده\s*بودم|همون|همین\s*(?:سؤال|سوال|مبحث|موضوع)|اون\s*(?:سؤال|سوال|جواب)|بالاتر|جواب\s*قبلی|\bremember\b)/i;
+// the system note in front of the memory lines (compact; the model must use it, never recite it)
+const MB_SYS =
+  "تو همه‌ی گفت‌وگوهای قبلی این دانش‌آموز را به خاطر داری. از خط‌های زیر برای پیوستگی استفاده کن (به پیام‌های قبلی و حرف‌هایش ارجاع بده وقتی کمک می‌کند)، ولی آن‌ها را عیناً تکرار نکن و چیزی که این‌جا نیست را از خودت نساز.";
+
+const mbNow = () => Date.now();
+function mbNorm(t) {
+  return String(t || "")
+    .replace(/[يى]/g, "ی")
+    .replace(/ك/g, "ک")
+    .replace(/[\u064B-\u065F\u0670\u0640]/g, "")
+    .replace(/[\u200c\u200d]/g, " ")
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}\s]+/gu, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+function mbTokens(t) {
+  const out = new Set();
+  for (const w of mbNorm(t).split(" ")) {
+    if (w.length < 3 || MB_STOP.has(w) || /^\d+$/.test(w)) continue;
+    out.add(w.replace(/(?:ها|های|هایی|ی|ای)$/u, "") || w);
+  }
+  return out;
+}
+const mbSnip = (t, n) => String(t || "").replace(/\s+/g, " ").trim().slice(0, n);
+
+function mbIndex(v) {
+  const s = v && typeof v === "object" ? v : {};
+  return {
+    n: Number(s.n) > 0 ? Number(s.n) : 0, // chunks used (the last one may be partial)
+    c: Number(s.c) >= 0 ? Number(s.c) : 0, // messages in the last chunk
+    total: Number(s.total) || 0,
+    first: Number(s.first) || 0,
+    last: Number(s.last) || 0,
+    topics: s.topics && typeof s.topics === "object" ? s.topics : {},
+  };
+}
+const mbStore = (env, uid) => ustore(env, uid);
+async function mbLoadIndex(env, uid) {
+  const st = mbStore(env, uid);
+  let ix = mbIndex(await st.get("mh").catch(() => null));
+  if (!ix.total) {
+    // first use: the earlier 6-message window ("chat") seeds the log, so nothing said before this version is lost
+    const old = (await st.get("chat").catch(() => null)) || [];
+    if (Array.isArray(old) && old.length) {
+      const at = mbNow() - 60_000;
+      const seed = old.filter((h) => h && typeof h.content === "string" && h.content).map((h) => ({ r: h.role === "assistant" ? "a" : "u", t: mbSnip(h.content, 1500), at }));
+      if (seed.length) {
+        await st.put("mh:0", seed).catch(() => {});
+        ix = { n: 1, c: seed.length, total: seed.length, first: at, last: at, topics: {} };
+        for (const m of seed) if (m.r === "u") mbCountTopics(ix, m.t);
+        await st.put("mh", ix).catch(() => {});
+      }
+    }
+  }
+  return ix;
+}
+function mbCountTopics(ix, text) {
+  for (const w of mbTokens(text)) ix.topics[w] = (ix.topics[w] || 0) + 1;
+  const keys = Object.keys(ix.topics);
+  if (keys.length > MB_TOPICS * 2) {
+    const keep = keys.sort((a, b) => ix.topics[b] - ix.topics[a]).slice(0, MB_TOPICS);
+    ix.topics = Object.fromEntries(keep.map((k) => [k, ix.topics[k]]));
+  }
+}
+async function mbChunk(env, uid, i) {
+  const v = await mbStore(env, uid).get(`mh:${i}`).catch(() => null);
+  return Array.isArray(v) ? v : [];
+}
+
+// append messages [{r:'u'|'a', t, id?, re?}] to the student's log (ordered by the actor's serial queue)
+async function mbAppend(env, uid, items) {
+  const add = (items || []).filter((m) => m && (m.r === "u" || m.r === "a") && String(m.t || "").trim());
+  if (!add.length) return null;
+  const st = mbStore(env, uid);
+  const ix = await mbLoadIndex(env, uid);
+  let i = ix.n ? ix.n - 1 : 0;
+  let chunk = ix.n ? await mbChunk(env, uid, i) : [];
+  if (!ix.n) ix.n = 1;
+  for (const m of add) {
+    if (chunk.length >= MB_CHUNK) {
+      await st.put(`mh:${i}`, chunk);
+      i++;
+      ix.n = i + 1;
+      chunk = [];
+    }
+    const at = Number(m.at) || mbNow();
+    const e = { r: m.r, t: mbSnip(m.t, 1500), at };
+    if (Number(m.id) > 0) e.id = Number(m.id);
+    if (Number(m.re) > 0) e.re = Number(m.re);
+    chunk.push(e);
+    ix.total++;
+    if (!ix.first) ix.first = at;
+    ix.last = at;
+    if (m.r === "u") mbCountTopics(ix, m.t);
+  }
+  ix.c = chunk.length;
+  await st.put(`mh:${i}`, chunk);
+  await st.put("mh", ix);
+  return ix;
+}
+
+// the last n messages (newest last)
+async function mbRecent(env, uid, n = MB_RECENT, ix0 = null) {
+  const ix = ix0 || (await mbLoadIndex(env, uid));
+  if (!ix.n) return [];
+  let out = await mbChunk(env, uid, ix.n - 1);
+  if (out.length < n && ix.n > 1) out = (await mbChunk(env, uid, ix.n - 2)).concat(out);
+  return out.slice(-n);
+}
+
+// find one of our messages (or the student's) by Telegram message id — reply / reaction context
+async function mbFindById(env, uid, id, ix0 = null) {
+  const mid = Number(id) || 0;
+  if (!mid) return null;
+  const ix = ix0 || (await mbLoadIndex(env, uid));
+  const scan = env && env.__ACTOR_STORAGE__ ? MB_SCAN_DO : MB_SCAN_KV;
+  for (let i = ix.n - 1; i >= 0 && i >= ix.n - scan; i--) {
+    const hit = (await mbChunk(env, uid, i)).find((m) => m.id === mid);
+    if (hit) return hit;
+  }
+  return null;
+}
+
+// keyword retrieval over older messages: [{q, a, at, score}] (student message + our answer right after it)
+async function mbRetrieve(env, uid, query, ix0 = null, skipRecent = MB_RECENT) {
+  const q = mbTokens(query);
+  if (!q.size) return [];
+  const ix = ix0 || (await mbLoadIndex(env, uid));
+  const scan = env && env.__ACTOR_STORAGE__ ? MB_SCAN_DO : MB_SCAN_KV;
+  const from = Math.max(0, ix.n - scan);
+  let all = [];
+  for (let i = from; i < ix.n; i++) all = all.concat(await mbChunk(env, uid, i));
+  const older = all.slice(0, Math.max(0, all.length - skipRecent));
+  const hits = [];
+  for (let k = 0; k < older.length; k++) {
+    const m = older[k];
+    if (m.r !== "u") continue;
+    const a = older[k + 1] && older[k + 1].r === "a" ? older[k + 1] : null;
+    const words = mbTokens(m.t + " " + (a ? a.t.slice(0, 300) : ""));
+    let score = 0;
+    for (const w of q) if (words.has(w)) score++;
+    if (score) hits.push({ q: m.t, a: a ? a.t : "", at: m.at, score: score + k / 1e6 });
+  }
+  return hits.sort((x, y) => y.score - x.score).slice(0, MB_HITS);
+}
+
+function mbAgo(at, now = mbNow()) {
+  const d = Math.max(0, now - (Number(at) || now));
+  if (d < 3600_000) return "کمی پیش";
+  if (d < 86400_000) return `${Math.round(d / 3600_000)} ساعت پیش`;
+  return `${Math.round(d / 86400_000)} روز پیش`;
+}
+// the rolling summary: compact, no raw personal data beyond the student's own topics
+function mbSummary(ix, recent, now = mbNow()) {
+  if (!ix.total) return "";
+  const top = Object.keys(ix.topics)
+    .sort((a, b) => ix.topics[b] - ix.topics[a])
+    .slice(0, 8);
+  const parts = [`تا حالا ${ix.total} پیام با هم داشته‌ایم (از ${mbAgo(ix.first, now)})`];
+  if (top.length) parts.push(`موضوع‌های پرتکرار: ${top.join("، ")}`);
+  const lastU = [...(recent || [])].reverse().find((m) => m.r === "u");
+  if (lastU && now - lastU.at > 6 * 3600_000) parts.push(`آخرین گفت‌وگو (${mbAgo(lastU.at, now)}) درباره‌ی «${mbSnip(lastU.t, 80)}» بود`);
+  return parts.join("؛ ");
+}
+
+// Everything the AI needs from the conversation memory → { history (turns), lines (system text), ix }
+async function mbContext(env, uid, message, text) {
+  const ix = await mbLoadIndex(env, uid);
+  const recent = await mbRecent(env, uid, MB_RECENT, ix);
+  const history = recent.map((m) => ({ role: m.r === "a" ? "assistant" : "user", content: m.r === "a" ? mbSnip(m.t, 700) : mbSnip(m.t, 600) }));
+  const lines = [];
+  const sum = mbSummary(ix, recent);
+  if (sum) lines.push(`حافظه‌ی گفت‌وگو: ${sum}.`);
+  const hits = await mbRetrieve(env, uid, text, ix);
+  if (hits.length) lines.push("از گفت‌وگوهای قبلی مرتبط: " + hits.map((h) => `«${mbSnip(h.q, 100)}»${h.a ? ` ← «${mbSnip(h.a, 160)}»` : ""} (${mbAgo(h.at)})`).join(" · "));
+  const rt = message && message.reply_to_message;
+  if (rt) {
+    const own = rt.from && rt.from.is_bot;
+    const rtText = mbSnip(rt.text || rt.caption || (await mbFindById(env, uid, rt.message_id, ix))?.t || "", 300);
+    if (rtText) lines.push(`دانش‌آموز به این پیام ${own ? "قبلیِ تو" : "قبلیِ خودش"} جواب داده: «${rtText}»`);
+  }
+  return { history, lines: lines.join("\n"), ix, lastAt: recent.length ? recent[recent.length - 1].at : 0 };
+}
+
+// ---- long-term memory («پروندهٔ من») — per student; platform file when linked, actor storage otherwise
+async function mbMemList(env, uid, puid) {
+  if (puid) {
+    const f = await personalRead(env, puid).catch(() => null);
+    if (f) return { where: f.sql ? "sql" : "state", items: f.memory || [], f };
+  }
+  const own = (await mbStore(env, uid).get("ltm").catch(() => null)) || [];
+  return { where: "own", items: (Array.isArray(own) ? own : []).map(lmMemItem).filter(Boolean) };
+}
+async function mbMemAdd(env, uid, puid, facts) {
+  const list = (facts || []).filter(Boolean);
+  if (!list.length) return 0;
+  const cur = await mbMemList(env, uid, puid);
+  if (cur.where === "sql") {
+    const slots = new Set(list.map(lmMemSlot).filter(Boolean));
+    for (const m of cur.items)
+      if (m.id && UUID_RE.test(m.id) && m.source !== "student" && slots.has(lmMemSlot(m)) && !list.some((x) => lmMemText(x.text) === m.text))
+        await personalRpc(env, "student_memory_delete", { user_id: puid, id: m.id });
+    let n = 0;
+    for (const it of list) {
+      const r = await personalRpc(env, "student_memory_add", { user_id: puid, kind: it.kind, text: it.text, source: it.source || "chat" });
+      if (r.ok) n++;
+    }
+    return n;
+  }
+  if (cur.where === "state") {
+    for (let i = 0; i < 4; i++) {
+      const { version, S } = await learnLoad(env, puid);
+      S.personal = S.personal || {};
+      let memo = S.personal.memo;
+      let added = 0;
+      for (const it of list) {
+        const r = lmMemAdd(memo, { ...it, id: "m" + Math.random().toString(36).slice(2, 8), at: new Date().toISOString() }, 20);
+        memo = r.list;
+        if (r.added) added++;
+      }
+      if (!added) return 0;
+      S.personal.memo = memo;
+      const w = await lrpc(env, "learn_state_put", { user_id: puid, state: S, expected_version: version }).catch(() => null);
+      if (w && w.ok) return added;
+    }
+    return 0;
+  }
+  let memo = cur.items;
+  let added = 0;
+  for (const it of list) {
+    const r = lmMemAdd(memo, { ...it, id: "m" + Math.random().toString(36).slice(2, 8), at: new Date().toISOString() }, 40);
+    memo = r.list;
+    if (r.added) added++;
+  }
+  if (added) await mbStore(env, uid).put("ltm", memo);
+  return added;
+}
+// facts said in this message → memory (best effort, never throws)
+async function mbLearn(env, uid, puid, text) {
+  try {
+    return await mbMemAdd(env, uid, puid, lmChatFacts(text));
+  } catch {
+    return 0;
+  }
+}
+// the compact long-term summary for the prompt (a linked student's file is read by personalSummary in proAiMessage)
+async function mbOwnSummary(env, uid) {
+  const own = (await mbStore(env, uid).get("ltm").catch(() => null)) || [];
+  return Array.isArray(own) && own.length ? lmPromptSummary(lmProfile(null), null, own) : "";
+}
+async function mbMemDelete(env, uid, puid, idx) {
+  const cur = await mbMemList(env, uid, puid);
+  const it = cur.items[idx];
+  if (!it) return false;
+  if (cur.where === "sql" && it.id && UUID_RE.test(it.id)) return !!(await personalRpc(env, "student_memory_delete", { user_id: puid, id: it.id })).ok;
+  if (cur.where === "state") {
+    for (let i = 0; i < 4; i++) {
+      const { version, S } = await learnLoad(env, puid);
+      const memo = S.personal && Array.isArray(S.personal.memo) ? S.personal.memo : [];
+      const j = memo.findIndex((m) => m && (it.id ? m.id === it.id : lmMemText(m.text) === it.text));
+      if (j < 0) return false;
+      memo.splice(j, 1);
+      const w = await lrpc(env, "learn_state_put", { user_id: puid, state: S, expected_version: version }).catch(() => null);
+      if (w && w.ok) return true;
+    }
+    return false;
+  }
+  const list = cur.items.filter((_, i) => i !== idx);
+  await mbStore(env, uid).put("ltm", list);
+  return true;
+}
+async function mbMemClear(env, uid, puid) {
+  if (puid) {
+    await personalRpc(env, "student_memory_clear", { user_id: puid });
+    for (let i = 0; i < 4; i++) {
+      const { version, S } = await learnLoad(env, puid).catch(() => ({ version: 0, S: null }));
+      if (!S || !S.personal || !Array.isArray(S.personal.memo) || !S.personal.memo.length) break;
+      S.personal.memo = [];
+      const w = await lrpc(env, "learn_state_put", { user_id: puid, state: S, expected_version: version }).catch(() => null);
+      if (w && w.ok) break;
+    }
+  }
+  await mbStore(env, uid).del("ltm").catch(() => {});
+}
+// forget the whole conversation log of this student (their own button)
+async function mbForgetHistory(env, uid) {
+  const st = mbStore(env, uid);
+  const ix = await mbLoadIndex(env, uid);
+  for (let i = 0; i < ix.n; i++) await st.del(`mh:${i}`).catch(() => {});
+  await st.del("mh").catch(() => {});
+  await st.del("chat").catch(() => {});
+  await st.del("rx").catch(() => {});
+}
+
+// ---- the platform copy of the Telegram conversation (one thread per student)
+async function mbThreadId(uid) {
+  const h = await sha256Hex(`caspier-bot-thread|${uid}`);
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-4${h.slice(13, 16)}-${"89ab"[parseInt(h[16], 16) % 4]}${h.slice(17, 20)}-${h.slice(20, 32)}`;
+}
+async function mbMirror(env, uid, puid) {
+  if (!puid) return false;
+  try {
+    const recent = await mbRecent(env, uid, MB_MIRROR);
+    if (!recent.length) return false;
+    const id = await mbThreadId(uid);
+    const t = { kind: "assistant", title: "گفت‌وگو در تلگرام", at: recent[0].at || mbNow(), up: recent[recent.length - 1].at || mbNow(), m: recent.map((m) => ({ r: m.r, t: mbSnip(m.t, 1600), at: m.at || 0 })) };
+    if (mbMirrorMissingUntil < mbNow()) {
+      try {
+        await lrpc(env, "chats_put", { id, ...t, user_id: puid });
+        return true;
+      } catch (e) {
+        if (!rpcMissing(e)) return false;
+        mbMirrorMissingUntil = mbNow() + 10 * 60_000;
+      }
+    }
+    // no app_chats: the platform's fallback store (same shape as parts/64-chats.mjs chatsFb)
+    const key = `chats:${puid}`;
+    let list = [];
+    try {
+      const v = JSON.parse((await kvGet(env, key)) || "[]");
+      if (Array.isArray(v)) list = v.filter((x) => x && typeof x.id === "string" && Array.isArray(x.m));
+    } catch {}
+    list = list.filter((x) => x.id !== id);
+    list.push({ id, ...t, m: t.m.slice(-60).map((x) => ({ ...x, t: x.t.slice(0, 900) })) });
+    list = list.sort((a, b) => (b.up || 0) - (a.up || 0)).slice(0, 12);
+    await kvSet(env, key, JSON.stringify(list));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// ---- /memory in the bot: what کاسپیر remembers, with delete / clear
+const MB_KIND_FA = { goal: "🎯", struggle: "🧩", strength: "💪", pref: "🎨", habit: "⏰", note: "📝", fact: "🙂" };
+async function mbMemoryView(env, chatId, messageId, uid, note = "") {
+  const pu = await platformUser(env, uid);
+  const puid = pu.ok ? pu.user_id : null;
+  const cur = await mbMemList(env, uid, puid);
+  const ix = await mbLoadIndex(env, uid);
+  const items = cur.items.slice(-15);
+  const off = cur.items.length - items.length;
+  const lines = items.map((m, i) => `${i + 1}. ${MB_KIND_FA[m.kind] || "📝"} ${m.text}`);
+  const text =
+    (note ? `${note}\n\n` : "") +
+    "🧠 حافظه‌ی کاسپیر درباره‌ی تو\n\n" +
+    (lines.length ? lines.join("\n") : "هنوز چیزی یادداشت نکرده‌ام. وقتی درباره‌ی هدف، پایه، درس‌های سخت یا سلیقه‌ات بگویی، این‌جا می‌آید.") +
+    `\n\n💬 تاریخچه‌ی گفت‌وگو: ${ix.total} پیام` +
+    "\n\nهمین فهرست در «پروندهٔ من» داخل برنامه هم هست و آن‌جا می‌توانی ویرایشش کنی.";
+  const del = items.slice(0, 8).map((_, i) => ({ t: `🗑 ${i + 1}`, a: "mmd", g: String(off + i) }));
+  const rows = [];
+  for (let i = 0; i < del.length; i += 4) rows.push(del.slice(i, i + 4));
+  rows.push([{ t: "🧹 پاک کردن حافظه", a: "mmc", g: "m" }, { t: "🧹 پاک کردن گفت‌وگوها", a: "mmc", g: "h" }]);
+  rows.push([{ t: "🏠 منو", a: "h" }]);
+  return showView(env, chatId, messageId, text, await kb(env, uid, rows));
+}
+const MB_ACTIONS = new Set(["mmv", "mmd", "mmc", "mmx"]);
+async function mbCallback(env, ctx, cb, p, chatId, mid, uid) {
+  await answerCallback(env, cb.id);
+  const pu = await platformUser(env, uid);
+  const puid = pu.ok ? pu.user_id : null;
+  if (p.action === "mmv") return mbMemoryView(env, chatId, mid, uid);
+  if (p.action === "mmd") {
+    const ok = await mbMemDelete(env, uid, puid, parseInt(p.arg, 10) || 0);
+    return mbMemoryView(env, chatId, mid, uid, ok ? "✅ پاک شد." : "این مورد پیدا نشد.");
+  }
+  if (p.action === "mmc") {
+    const what = p.arg === "h" ? "همه‌ی گفت‌وگوهایمان" : "همه‌ی چیزهایی که درباره‌ات یادداشت کرده‌ام";
+    return showView(env, chatId, mid, `مطمئنی ${what} پاک شود؟ این کار برنمی‌گردد.`, await kb(env, uid, [[{ t: "✅ بله، پاک کن", a: "mmx", g: p.arg === "h" ? "h" : "m" }, { t: "↩️ نه", a: "mmv" }]]));
+  }
+  if (p.action === "mmx") {
+    if (p.arg === "h") await mbForgetHistory(env, uid);
+    else await mbMemClear(env, uid, puid);
+    return mbMemoryView(env, chatId, mid, uid, "✅ پاک شد.");
+  }
+  return null;
+}
 
 // ==== BC_ENGINE (generated from _work/bc_engine.js; do not edit here) ====
 // ============================================================================

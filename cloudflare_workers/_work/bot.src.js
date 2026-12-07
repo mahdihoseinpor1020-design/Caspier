@@ -2340,6 +2340,12 @@ async function handleUpdateInner(update, env, ctx = null) {
     return exwCommand(env, message.chat.id, userId);
   }
   // the AI tutor (tutor_bot.js): Socratic / counselor mode, mistakes due again, this week's plan
+  // /memory: what کاسپیر remembers about this student (memory_bot.js) — view, delete one, clear memory / conversations
+  if (/^\/(?:memory|hafeze)(?:@\w+)?(?:\s|$)/i.test(text)) {
+    const a = await proAccess(env, userId);
+    if (!a.ok) return sendMessage(env, message.chat.id, PRO_NO_ACCESS);
+    return mbMemoryView(env, message.chat.id, null, userId);
+  }
   const tutorCmd = (text.match(/^\/(tutor|mistakes|plan)(?:@\w+)?(?:\s|$)/i) || [])[1];
   if (tutorCmd) return tutorBotCommand(env, ctx, message, tutorCmd.toLowerCase());
   const deep = text.match(/^\/start(?:@\w+)?\s+(practice|exam|menu|progress|coach)$/i);

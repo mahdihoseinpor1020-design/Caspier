@@ -205,7 +205,7 @@ test("RX8 e2e: tags never shown; kind reaction on good news; reaction on our ans
   await send(w, u1);
   const out1 = of(w, "sendMessage").at(-1).body;
   assert.equal(out1.text, "تبریک! خیلی عالیه.");
-  assert.equal(out1.reply_parameters, undefined, "single message → plain send");
+  assert.deepEqual(out1.reply_parameters, { message_id: u1.message.message_id, allow_sending_without_reply: true }, "the answer quotes the student's message (BOT_REPLY_QUOTE default)");
   assert.equal(of(w, "setMessageReaction").at(-1).body.reaction[0].emoji, "🎉", "replaces 👀");
   assert.match(prompts[0], /⟦r=EMOJI⟧/);
   // the student dislikes our answer (the fake Telegram numbers sent messages T.sent.length + 1000)
