@@ -93,6 +93,13 @@ function createProfile({ log, limit }) {
   /* facts the student says about themself in chat → visible, deletable memory items (best effort, never blocks the answer) */
   async function learnFromChat(db, uid, text) {
     const facts = lmChatFacts(text);
+    if (!facts.length) return 0;
+    /* a newer goal / style / grade replaces the older automatic one (SQL rows: delete the same-slot chat items first) */
+    const slots = new Set(facts.map(lmMemSlot).filter(Boolean));
+    if (slots.size) {
+      const f = await read(db, uid).catch(() => null);
+      if (f && f.sql) for (const m of f.memory) if (m.id && UUID.test(m.id) && m.source !== 'student' && slots.has(lmMemSlot(m)) && !facts.some((x) => lmMemText(x.text) === m.text)) await rpc(db, 'student_memory_delete', { user_id: uid, id: m.id }).catch(() => null);
+    }
     for (const f of facts) await addMemory(db, uid, f).catch(() => null);
     return facts.length;
   }

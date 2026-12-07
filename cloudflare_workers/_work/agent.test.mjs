@@ -189,25 +189,31 @@ test("e2e: confirm flow — signed, single-use, bound to the user; ✅ runs it, 
   const [ok, no] = btns(ask);
   assert.equal(ok.text, "✅ تأیید");
   assert.equal(no.text, "❌ لغو");
-  assert.equal(L.puts.length, 0, "nothing changed before the confirm");
+  // (the long-term memory may note the stated preference as a visible memory item; the SETTING itself waits for the confirm)
+  const styled = () => L.puts.filter((p) => p.state?.personal?.prefs?.style === "simple");
+  assert.equal(styled().length, 0, "nothing changed before the confirm");
   // another account pressing the same button: the signature is bound to the owner of the button
   await send(w, press("5151", ok.callback_data));
-  assert.equal(L.puts.length, 0);
+  assert.equal(styled().length, 0);
   // the real user confirms → the setting changes once
   await send(w, press(UID, ok.callback_data));
-  assert.equal(L.puts.length, 1);
-  assert.equal(L.puts[0].state.personal.prefs.style, "simple");
+  assert.equal(styled().length, 1);
+  assert.equal(styled()[0].state.personal.prefs.style, "simple");
   assert.ok(outs(w, UID).some((m) => /✅ سبک توضیح: ساده/.test(m.text)));
   // single use
+  const nPuts = L.puts.length;
   await send(w, press(UID, ok.callback_data));
-  assert.equal(L.puts.length, 1);
+  assert.equal(styled().length, 1);
+  assert.equal(L.puts.length, nPuts);
   assert.ok(w.T.calls.some((c) => c.method === "answerCallbackQuery" && /منقضی/.test(c.body.text || "")));
   // ❌ cancels
   model({ name: "settings", args: { op: "pace", pace: "fast" } });
   await send(w, msg(UID, "تندتر پیش بریم"));
   const n2 = btns(last(w, UID))[1];
+  const nPuts2 = L.puts.length;
   await send(w, press(UID, n2.callback_data));
-  assert.equal(L.puts.length, 1);
+  assert.equal(L.puts.length, nPuts2, "❌ changes nothing");
+  assert.ok(!L.puts.some((p) => p.state?.personal?.prefs?.pace === "fast"));
   assert.ok(outs(w, UID).some((m) => /لغو شد/.test(m.text)));
 });
 

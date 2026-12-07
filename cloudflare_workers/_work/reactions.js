@@ -26,6 +26,7 @@ const RX_AI_OK = ["❤", "🔥", "👏", "🎉", "💯", "🙏", "🤗", "🏆",
 const RX_SUPPORT = ["❤", "🤗", "🙏"]; // the only answers to frustration / sadness
 const RX_NEG = new Set(["👎", "💔", "🤬", "😡", "🤮", "💩", "😢", "😭", "🤨", "😐", "🥱", "😴", "🤡", "🖕", "🤦"]);
 const RX_POS = new Set(["❤", "🔥", "👍", "👏", "😍", "🥰", "💯", "🤩", "🏆", "🎉", "❤‍🔥", "🙏", "👌", "🤗", "😁", "⚡", "🫡", "🤝", "😘", "💘"]);
+const RX_DEFAULT = { thanks: "🙏", good: "🎉", frustrated: "❤" }; // what a notable message gets when the model proposed nothing
 const RX_GAP = 3; // plain turns needed between two AI reactions (≈ at most 1 in 4)
 const RX_KEEP = 6; // recent student messages / AI answers / reactions kept per user
 const RX_FRESH_MS = 24 * 3600_000; // a reaction older than this is no longer "about the last answer"
@@ -66,6 +67,7 @@ function rxDecide(state, proposed, text) {
   const st = { since: Number.isFinite(state?.since) ? state.since : RX_GAP, last: !!state?.last };
   const kind = rxNotable(text);
   let e = rxValidAi(proposed);
+  if (!e && !rxNorm(proposed) && kind) e = RX_DEFAULT[kind] || ""; // the model said nothing on a notable message: the kind default
   if (e && kind === "frustrated" && !RX_SUPPORT.map(rxNorm).includes(e)) e = "❤"; // frustration gets support, never 🔥/🎉
   const ok = !!e && !!kind && st.since >= RX_GAP && !st.last;
   if (ok) return { emoji: e, state: { since: 0, last: true } };
@@ -100,6 +102,7 @@ function rxState(v) {
   const s = v && typeof v === "object" ? v : {};
   const e = rxEmpty();
   return {
+    ack: s.ack && typeof s.ack === "object" ? s.ack : {},
     ri: Array.isArray(s.ri) ? s.ri.slice(-RX_KEEP) : e.ri,
     bm: Array.isArray(s.bm) ? s.bm.slice(-RX_KEEP) : e.bm,
     fb: Array.isArray(s.fb) ? s.fb.slice(-RX_KEEP) : e.fb,
@@ -159,10 +162,11 @@ function rxNoteBot(st, sent, text, now = Date.now()) {
   st.bot = now;
   return st;
 }
-// a message_reaction on one of our recent answers → kept (newest wins per message); anything else is ignored
-function rxNoteReaction(st, mr, now = Date.now()) {
+// a message_reaction on one of our messages → kept (newest wins per message); x = a snippet of that message. `known` = a message
+// found in the full conversation log (memory_bot.js) when it is older than the last RX_KEEP answers. Anything else is ignored.
+function rxNoteReaction(st, mr, now = Date.now(), known = null) {
   const id = Number(mr?.message_id) || 0;
-  const b = st.bm.find((x) => x.id === id);
+  const b = st.bm.find((x) => x.id === id) || (known && known.r === "a" ? { id, x: rxSnip(known.t) } : null);
   if (!b) return false;
   const e = (Array.isArray(mr.new_reaction) ? mr.new_reaction : [])
     .filter((r) => r && r.type === "emoji")
@@ -173,6 +177,20 @@ function rxNoteReaction(st, mr, now = Date.now()) {
   if (e.length) st.fb = [...st.fb, { m: id, e, x: b.x, t: now, used: false }].slice(-RX_KEEP);
   return true;
 }
+const rxIsNeg = (list) => (list || []).some((x) => RX_NEG.has(x));
+const rxIsPos = (list) => !rxIsNeg(list) && (list || []).some((x) => RX_POS.has(x));
+// Whether to answer the reaction visibly now: 👎-like → a short question replying to that answer (once per RX_ACK_NEG_MS);
+// ❤-like → a small ❤ on the student's own question that answer was for (once per RX_ACK_POS_MS). Returns {neg, pos}.
+const RX_ACK_NEG_MS = 20 * 60_000;
+const RX_ACK_POS_MS = 10 * 60_000;
+function rxAckPlan(st, emojis, now = Date.now()) {
+  const ack = st.ack && typeof st.ack === "object" ? st.ack : {};
+  const neg = rxIsNeg(emojis) && now - (ack.n || 0) > RX_ACK_NEG_MS;
+  const pos = rxIsPos(emojis) && now - (ack.p || 0) > RX_ACK_POS_MS;
+  st.ack = { n: neg ? now : ack.n || 0, p: pos ? now : ack.p || 0 };
+  return { neg, pos };
+}
+const RX_NEG_ASK = "😕 دیدم این جوابم به دلت ننشست. بگو کجاش مشکل داشت (یا بنویس «ساده‌تر»، «کوتاه‌تر» یا «کامل‌تر») تا همین حالا درستش کنم.";
 
 // the system prompt addition (compact) — the tags the model may add at the very end of its answer
 const RX_SYS =
@@ -187,16 +205,42 @@ async function rxSave(env, uid, st) {
   await ustore(env, uid).put("rx", st).catch(() => {});
 }
 
-// webhook: message_reaction / message_reaction_count (allowed_updates). Never answers, never throws.
+// webhook: message_reaction / message_reaction_count (allowed_updates). Never throws.
+//  The student's reaction on any of our messages is SEEN: kept as context for the next answer, a 👎 also becomes a visible
+//  question (reply to that answer) and a feedback line in their long-term memory, a ❤ gets a small ❤ back on their question.
 async function rxOnUpdate(update, env) {
   try {
     const mr = update.message_reaction;
     if (!mr || !mr.user || mr.user.is_bot || mr.chat?.type !== "private") return null; // counts, anonymous, groups: ignored
     const uid = String(mr.user.id);
     const st = await rxLoad(env, uid);
-    if (rxNoteReaction(st, mr)) await rxSave(env, uid, st);
+    const inBm = st.bm.some((x) => x.id === Number(mr.message_id));
+    const known = !inBm && typeof mbFindById === "function" ? await mbFindById(env, uid, mr.message_id).catch(() => null) : null;
+    if (!rxNoteReaction(st, mr, Date.now(), known)) return null;
+    const fb = st.fb.find((f) => f.m === Number(mr.message_id));
+    const plan = fb ? rxAckPlan(st, fb.e) : { neg: false, pos: false };
+    await rxSave(env, uid, st);
+    const chatId = mr.chat.id;
+    if (plan.neg) {
+      await tgRaw(env, "sendMessage", { chat_id: chatId, text: RX_NEG_ASK, reply_parameters: { message_id: Number(mr.message_id), allow_sending_without_reply: true } }, 6000).catch(() => null);
+      if (typeof mbMemAdd === "function" && typeof platformUser === "function") {
+        const pu = await platformUser(env, uid).catch(() => ({ ok: false }));
+        await mbMemAdd(env, uid, pu.ok ? pu.user_id : null, [{ kind: "note", text: `بازخورد: جواب دربارهٔ «${rxSnip(fb.x, 50)}» را نپسندیدی.`, source: "chat" }]).catch(() => 0);
+      }
+    } else if (plan.pos && typeof mbRecent === "function") {
+      // the student's question our liked answer was for: the message right before it in the log
+      const recent = await mbRecent(env, uid, 40).catch(() => []);
+      const k = recent.findIndex((m) => m.id === Number(mr.message_id));
+      const q = k > 0 ? recent.slice(0, k).reverse().find((m) => m.r === "u" && m.id) : null;
+      if (q) await rxSetReaction(env, chatId, q.id, "❤");
+    }
   } catch {}
   return null;
+}
+// BOT_REPLY_QUOTE: unset / "always" = every AI answer is a reply to the student's message (Telegram quote), "smart" = only when
+// it removes ambiguity (several messages in a row, the student replied to something, or the model chose ⟦re=N⟧)
+function rxQuoteAlways(env) {
+  return String(env?.BOT_REPLY_QUOTE || "always").toLowerCase() !== "smart";
 }
 // the AI's own reaction (replaces the 👀 acknowledgement); silent on any failure
 function rxSetReaction(env, chatId, messageId, emoji) {

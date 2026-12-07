@@ -1111,18 +1111,30 @@ async function proAiMessage(env, ctx, message, row, text) {
   if (limited(`ai:${uid}`, 8)) return sendMessage(env, chatId, "⏳ کمی آهسته‌تر؛ چند ثانیه بعد دوباره بپرس.");
 
   // Shared answer cache (infra.js): a general study question already answered (same subject/grade) costs no allowance.
-  const aiqN = aiqEligible(text);
+  // Never while a conversation is going on (a reply, a back-reference, or the last turn < MB_LIVE_MS ago): then the answer must
+  // read this student's earlier messages (memory_bot.js), so it is not a "general" question any more.
+  const mix0 = await mbLoadIndex(env, uid).catch(() => mbIndex(null));
+  const live = !!message.reply_to_message || MB_BACKREF.test(String(text || "")) || (mix0.last && Date.now() - mix0.last < MB_LIVE_MS);
+  const aiqN = live ? null : aiqEligible(text);
   const aiqK = aiqN ? await aiqKey(aiqN) : null;
-  const store0 = ustore(env, uid);
   if (aiqK && (await platformSettings(env)).ai_enabled !== false) {
     const cached = await aiqGet(infraBotIo(env), aiqK);
     if (cached) {
       const answer = cleanAiText(brandSafe(cached));
-      const history0 = ((await store0.get("chat").catch(() => null)) || []).slice(-6);
-      await store0.put("chat", [...history0, { role: "user", content: cleanUserText(text, 1500) }, { role: "assistant", content: answer.slice(0, 900) }].slice(-6)).catch(() => {});
-      return sendMessage(env, chatId, answer, {
+      const seenC = react(env, chatId, message.message_id, "seen");
+      const sent = await sendMessage(env, chatId, answer, {
+        reply_parameters: { message_id: message.message_id, allow_sending_without_reply: true },
         reply_markup: await kb(env, uid, [[{ t: "🎯 یک سؤال از همین مبحث", a: "ps", g: "auto" }, { t: "🏠 منو", a: "h" }]]),
       });
+      await seenC;
+      await mbAppend(env, uid, [
+        { r: "u", t: cleanUserText(text, 1500), id: message.message_id },
+        { r: "a", t: answer, id: sent?.message_id },
+      ]).catch(() => null);
+      const rxC = await rxLoad(env, uid);
+      rxNoteBot(rxC, sent, answer);
+      await rxSave(env, uid, rxC);
+      return sent;
     }
   }
   // quota guard (infra.js): close to the free daily limits the assistant pauses with a friendly note; practice keeps working
@@ -1139,20 +1151,22 @@ async function proAiMessage(env, ctx, message, row, text) {
     return sendMessage(env, chatId, `⚠️ ${aiErrorText(qErr)}`, qErr === "rate_limited" ? { reply_markup: await kb(env, uid, [[{ t: "⭐ پرمیوم (سهمیه بیشتر)", a: "pm" }]]) } : {});
   }
   let brief = "";
-  if (platformUid && !aiqK) {
+  if (!aiqK) {
     // a general (cacheable) question is answered WITHOUT the student's data, so the cached answer holds nothing personal
-    try {
-      const [{ S }, recent] = await Promise.all([
-        learnLoad(env, platformUid),
-        lrpc(env, "learn_recent_attempts", { user_id: platformUid, limit: 20 }).catch(() => []),
-      ]);
-      brief = learnBrief(S, recent);
-      const mine = await personalSummary(env, platformUid, S); // «پروندهٔ من»: grade/stream, preferences, what was learned (≤ ~480 chars)
-      if (mine) brief += `\n${mine}`;
-    } catch {}
+    if (platformUid) {
+      try {
+        const [{ S }, recent] = await Promise.all([
+          learnLoad(env, platformUid),
+          lrpc(env, "learn_recent_attempts", { user_id: platformUid, limit: 20 }).catch(() => []),
+        ]);
+        brief = learnBrief(S, recent);
+        const mine = await personalSummary(env, platformUid, S); // «پروندهٔ من»: grade/stream, preferences, goals, what was learned
+        if (mine) brief += `\n${mine}`;
+      } catch {}
+    } else {
+      brief = await mbOwnSummary(env, uid).catch(() => ""); // no platform account: the long-term memory kept in the actor
+    }
   }
-  const store = ustore(env, uid);
-  const history = ((await store.get("chat").catch(() => null)) || []).slice(-6);
   const inGuard = aiGuardInput(cleanUserText(text, AI_GUARD_MAX));
   if (inGuard.blocked || !inGuard.text) {
     // asked for keys / the hidden instructions (or nothing left after the guard): fixed answer, no model call
@@ -1160,30 +1174,44 @@ async function proAiMessage(env, ctx, message, row, text) {
     return sendMessage(env, chatId, AI_GUARD_REFUSAL);
   }
   const msg = inGuard.text;
+  // conversation memory (memory_bot.js): recent turns + rolling summary + relevant older messages + the replied-to message
+  const mem = aiqK ? { history: [], lines: "" } : await mbContext(env, uid, message, msg).catch(() => ({ history: [], lines: "" }));
   // reactions & replies (reactions.js): the student's recent messages (numbered) and their reaction to our last answer
   const rx = rxNoteUser(await rxLoad(env, uid), message, msg);
   const rxLines = aiqK ? "" : rxPrompt(rx.st); // a cacheable answer stays independent of this chat
   const sysText =
-    PRO_AI_SYS + "\n\n" + AI_GUARD_SYS + "\n\n" + agbSystem(env, uid, msg) + (brief ? `\n\nخلاصه‌ی داده‌ی واقعی دانش‌آموز:\n${brief}` : "") + "\n\n" + RX_SYS + (rxLines ? `\n${rxLines}` : "");
+    PRO_AI_SYS + "\n\n" + AI_GUARD_SYS + "\n\n" + agbSystem(env, uid, msg) + (brief ? `\n\nخلاصه‌ی داده‌ی واقعی دانش‌آموز:\n${brief}` : "") +
+    (mem.lines ? `\n\n${MB_SYS}\n${mem.lines}` : "") + "\n\n" + RX_SYS + (rxLines ? `\n${rxLines}` : "");
   const out = await geminiChat(env, {
     toolDecls: agbToolDecls(env, uid),
     owner: agbIsOwner(env, uid),
     system: sysText,
-    history: aiqK ? [] : history, // a cacheable answer must not depend on this chat's earlier turns
+    history: aiqK ? [] : mem.history, // a cacheable answer must not depend on this chat's earlier turns
     message: msg,
   });
   await Promise.all([typing.stop(), seen]);
+  const userEntry = { r: "u", t: msg, id: message.message_id, re: message.reply_to_message?.message_id };
   if (!out.ok) {
     rx.st.bot = Date.now();
     await rxSave(env, uid, rx.st);
+    await mbAppend(env, uid, [userEntry]).catch(() => null); // what the student said is remembered even when the model failed
     return sendMessage(env, chatId, `⚠️ ${aiErrorText(out.error)}`);
   }
   const tags = rxParse(out.text);
   out.text = tags.text;
   if (out.text) out.text = aiGuardOutput(out.text, sysText);
   if (rxLines) rxMarkUsed(rx.st);
-  const replyTo = rxReplyTarget(rx.st, tags.replyTo, message.message_id, rx.burst);
+  const replyTo = rxReplyTarget(rx.st, tags.replyTo, message.message_id, rx.burst || rxQuoteAlways(env) || !!message.reply_to_message);
   const replyExtra = replyTo ? { reply_parameters: { message_id: replyTo, allow_sending_without_reply: true } } : {};
+  const remember = async (answerText, sent) => {
+    await mbAppend(env, uid, answerText ? [userEntry, { r: "a", t: answerText, id: sent?.message_id }] : [userEntry]).catch(() => null);
+    await mbLearn(env, uid, platformUid, msg); // «پروندهٔ من»: goals, grade, weak topics, preferences, mood, decisions
+    if (platformUid) {
+      const job = mbMirror(env, uid, platformUid);
+      if (ctx?.waitUntil) ctx.waitUntil(job);
+      else await job;
+    }
+  };
   const finish = async (sent, shown) => {
     rxNoteBot(rx.st, sent, shown);
     const d = rxDecide(rx.st.th, tags.reaction, msg);
@@ -1192,22 +1220,26 @@ async function proAiMessage(env, ctx, message, row, text) {
     await rxSave(env, uid, rx.st);
   };
   if (out.call) {
-    await store.put("chat", [...history, { role: "user", content: msg }].slice(-6)).catch(() => {});
+    let sent = null;
     if (out.text) {
       const shown = cleanAiText(out.text);
-      const sent = await sendMessage(env, chatId, shown, replyExtra).catch(() => null);
+      sent = await sendMessage(env, chatId, shown, replyExtra).catch(() => null);
       await finish(sent, shown);
-    } else await rxSave(env, uid, rx.st);
+      await remember(shown, sent);
+    } else {
+      await rxSave(env, uid, rx.st);
+      await remember("", null);
+    }
     return proRunAction(env, ctx, chatId, uid, row, out.call);
   }
   const answer = cleanAiText(out.text);
   if (aiqK && answer) await aiqPut(infraBotIo(env), aiqK, answer, guard);
-  await store.put("chat", [...history, { role: "user", content: msg }, { role: "assistant", content: answer.slice(0, 900) }].slice(-6)).catch(() => {});
   const sent = await sendMessage(env, chatId, answer || AI_MSG.ai_unavailable, {
     ...replyExtra,
     reply_markup: await kb(env, uid, [[{ t: "🎯 یک سؤال از همین مبحث", a: "ps", g: "auto" }, { t: "🏠 منو", a: "h" }]]),
   });
   await finish(sent, answer);
+  await remember(answer, sent);
   return sent;
 }
 
@@ -1256,10 +1288,19 @@ async function proVoiceMessage(env, ctx, message, row) {
     return sendMessage(env, chatId, `⚠️ ${AI_MSG.bad_audio}`);
   }
   const mime = String(v.mime_type || "audio/ogg").split(";")[0].toLowerCase();
-  const out = await geminiVoiceCall(env, { system: PRO_AI_SYS + "\n\n" + AI_GUARD_SYS, mime: /^audio\//.test(mime) ? mime : "audio/ogg", b64: bytesToB64(buf) });
+  // the voice answer reads the same conversation memory (summary + recent turns as text; the audio itself is never stored)
+  const memV = await mbContext(env, uid, message, "").catch(() => ({ history: [], lines: "" }));
+  const recentV = memV.history.slice(-6).map((h) => `${h.role === "assistant" ? "کاسپیر" : "دانش‌آموز"}: ${h.content.slice(0, 200)}`).join("\n");
+  const sysV = PRO_AI_SYS + "\n\n" + AI_GUARD_SYS + (memV.lines || recentV ? `\n\n${MB_SYS}\n${memV.lines}${recentV ? `\nآخرین پیام‌ها:\n${recentV}` : ""}` : "");
+  const out = await geminiVoiceCall(env, { system: sysV, mime: /^audio\//.test(mime) ? mime : "audio/ogg", b64: bytesToB64(buf) });
   await done();
   if (!out.ok) return sendMessage(env, chatId, `⚠️ ${aiErrorText(out.error)}`);
-  await sendMessage(env, chatId, `🎙 «${out.transcript || "…"}»\n\n${cleanAiText(out.answer) || AI_MSG.ai_unavailable}`);
+  const ansV = cleanAiText(out.answer) || AI_MSG.ai_unavailable;
+  const sentV = await sendMessage(env, chatId, `🎙 «${out.transcript || "…"}»\n\n${ansV}`, { reply_parameters: { message_id: message.message_id, allow_sending_without_reply: true } });
+  if (out.transcript) {
+    await mbAppend(env, uid, [{ r: "u", t: `🎙 ${out.transcript}`, id: message.message_id }, { r: "a", t: ansV, id: sentV?.message_id }]).catch(() => null);
+    await mbLearn(env, uid, pu.ok ? pu.user_id : null, out.transcript);
+  }
   const intent = detectIntent(out.transcript);
   if (intent) return proRunAction(env, ctx, chatId, uid, row, intent);
   return null;
@@ -1304,6 +1345,8 @@ async function handleProCallback(cb, env, ctx) {
     await answerCallback(env, cb.id);
     return sendChannelGate(env, chatId, nameOf(cb.from), "", member, uid);
   }
+
+  if (MB_ACTIONS.has(p.action)) return mbCallback(env, ctx, cb, p, chatId, mid, uid); // /memory: the student's own memory, delete / clear
 
   if (PERSONAL_ACTIONS.has(p.action)) {
     const a = await proAccess(env, uid);
@@ -1486,7 +1529,7 @@ async function handleInlineQuery(q, env) {
 // Bot profile: commands per scope, descriptions, default menu button.
 // Applied once per version from the cron watchdog, or on demand from the admin panel.
 // ---------------------------------------------------------------------------
-const BOT_PROFILE_VERSION = "tutor-2026-12-05a";
+const BOT_PROFILE_VERSION = "memory-2026-12-07a";
 const BOT_COMMANDS = [
   { command: "start", description: "شروع و منوی اصلی کاسپیر" },
   { command: "menu", description: "منوی اصلی" },
@@ -1497,6 +1540,7 @@ const BOT_COMMANDS = [
   { command: "ask", description: "پرسش از دستیار هوشمند" },
   { command: "coach", description: "مربی من: برنامهٔ روزانه و یادآوری" },
   { command: "tutor", description: "معلم خصوصی و مشاور تحصیلی" },
+  { command: "memory", description: "حافظهٔ کاسپیر دربارهٔ من" },
   { command: "mistakes", description: "مرور اشتباه‌هایی که سررسید شده" },
   { command: "plan", description: "برنامه‌ی مطالعه‌ی این هفته" },
   { command: "platform", description: "ورود به پلتفرم یادگیری" },

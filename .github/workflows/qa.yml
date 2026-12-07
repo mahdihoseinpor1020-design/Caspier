@@ -50,6 +50,11 @@ jobs:
           node --test cloudflare_workers/_work/agent.test.mjs
           node --test cloudflare_workers/_work/planner.test.mjs
           node --test cloudflare_workers/_work/webhook_lock.test.mjs
+          node --test cloudflare_workers/_work/reactions.test.mjs
+          node --test cloudflare_workers/_work/memory.test.mjs
+
+      - name: Memory + server chats unit tests (long-term facts, dedupe/replace, chats without SQL, per-account isolation)
+        run: (cd platform/caspier-server && node --test tests/memory-unit.test.mjs tests/chats-unit.test.mjs tests/profile-unit.test.mjs)
 
       - name: Learning bank tests (generator gates, curriculum, Bank Pro)
         run: |

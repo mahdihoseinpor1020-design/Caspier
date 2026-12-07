@@ -164,29 +164,64 @@ function lmMemItem(raw) {
     source: LM_MEM_SOURCES[raw.source] ? raw.source : 'student', at: lmIso(raw.at || raw.created_at) || null };
 }
 const lmMemNorm = (t) => lmMemText(t).replace(/[يى]/g, 'ی').replace(/ك/g, 'ک').replace(/[\s\u200c.،,!?؟]+/g, '').toLowerCase();
-/* add to a list (fallback storage): dedupe by text, newest last, keep student-written items over automatic ones when full */
+/* a fact that can only hold one value at a time (a goal, the preferred style, the name, the grade): a newer one REPLACES the older
+   automatic one instead of piling up. Derived from kind + wording, so nothing extra has to be stored (works for the SQL rows too). */
+function lmMemSlot(item) {
+  const it = lmMemItem(item); if (!it) return '';
+  const t = it.text;
+  if (it.kind === 'goal') return /^رتبهٔ هدف/.test(t) ? 'goal:rank' : 'goal';
+  if (it.kind === 'pref' && /^توضیح /.test(t)) return 'pref:style';
+  if (it.kind === 'pref' && /^جواب /.test(t)) return 'pref:length';
+  if (it.kind === 'habit' && /بهتر درس می‌خوانی/.test(t)) return 'habit:time';
+  if (it.kind === 'fact' && /^اسمت /.test(t)) return 'fact:name';
+  if (it.kind === 'fact' && /^پایه|^رشته/.test(t)) return 'fact:' + (/^پایه/.test(t) ? 'grade' : 'stream');
+  if (it.kind === 'fact' && /^حال و هوا/.test(t)) return 'fact:mood';
+  if (it.kind === 'note' && /^بازخورد:/.test(t)) return 'note:feedback';
+  if (it.kind === 'note' && /^تصمیمت:/.test(t)) return '';
+  return '';
+}
+/* add to a list (fallback storage): dedupe by text, a same-slot automatic item is replaced (updated over time), newest last,
+   keep student-written items over automatic ones when full */
 function lmMemAdd(list, item, max = 20) {
   const it = lmMemItem(item); if (!it) return { list, added: null };
-  const arr = (Array.isArray(list) ? list : []).map(lmMemItem).filter(Boolean);
+  let arr = (Array.isArray(list) ? list : []).map(lmMemItem).filter(Boolean);
   const k = lmMemNorm(it.text);
   if (arr.some((x) => lmMemNorm(x.text) === k)) return { list: arr, added: null, duplicate: true };
+  const slot = lmMemSlot(it), replaced = [];
+  if (slot) arr = arr.filter((x) => { const same = x.source !== 'student' && lmMemSlot(x) === slot; if (same) replaced.push(x); return !same; });
   arr.push(it);
   while (arr.length > max) { const i = arr.findIndex((x) => x.source !== 'student'); arr.splice(i >= 0 ? i : 0, 1); }
-  return { list: arr, added: it };
+  return { list: arr, added: it, replaced };
 }
-/* a few facts the student says about themself in chat, kept as short sentences they can see and delete (never raw chat text) */
+/* facts the student says about themself in chat, kept as short sentences they can see, fix and delete (never raw chat text):
+   goals, grade/stream, weak and strong subjects, preferences, study habits, mood signals and decisions. Persian, colloquial. */
+const LM_ZW = '[\u200c ]?';
+const LM_WORD = '[^\\s.?!\\u060C\\u061F]{2,14}';   // one word (no space or sentence mark)
+const LM_SUBJ = '(زیست(?:' + LM_ZW + 'شناسی)?|شیمی|فیزیک|ریاضی|حسابان|هندسه|گسسته|آمار|عربی|ادبیات|فارسی|دینی|زبان(?: انگلیسی)?|زمین' + LM_ZW + 'شناسی|ژنتیک|فتوسنتز|الکتریسیته|استوکیومتری|مشتق|انتگرال|حد|مثلثات|' + LM_WORD + '(?: ' + LM_WORD + ')?)';
+const LM_FA_DIG = (t) => String(t).replace(/[۰-۹]/g, (d) => '۰۱۲۳۴۵۶۷۸۹'.indexOf(d)).replace(/[٠-٩]/g, (d) => '٠١٢٣٤٥٦٧٨٩'.indexOf(d));
 const LM_CHAT_FACTS = [
-  [/(?:^|\s)(?:من\s+)?(?:تو|در)\s+(.{2,30}?)\s+(?:رو|را)?\s*(?:نمی[‌ ]?فهمم|مشکل دارم|ضعیفم|گیر دارم)/, (m) => 'در «' + m[1].trim() + '» احساس ضعف می‌کنی.', 'struggle'],
-  [/(?:ساده[‌ ]?تر|ساده)\s+(?:توضیح بده|بگو)/, () => 'توضیح ساده و قدم‌به‌قدم را بیشتر دوست داری.', 'pref'],
+  [new RegExp('(?:^|\\s)(?:من\\s+)?(?:تو|در|توی)\\s+' + LM_SUBJ + '\\s+(?:رو|را)?\\s*(?:نمی' + LM_ZW + 'فهمم|مشکل دارم|ضعیفم|ضعیف' + LM_ZW + 'ام|گیر دارم|بدم)'), (m) => 'در «' + m[1].trim() + '» احساس ضعف می‌کنی.', 'struggle'],
+  [new RegExp('(?:^|\\s)' + LM_SUBJ + '\\s+(?:رو|را)\\s+(?:اصلا\\s+)?(?:نمی' + LM_ZW + 'فهمم|بلد نیستم|نمی' + LM_ZW + 'تونم)'), (m) => 'در «' + m[1].trim() + '» احساس ضعف می‌کنی.', 'struggle'],
+  [new RegExp('(?:^|\\s)(?:تو|در|توی)\\s+' + LM_SUBJ + '\\s+(?:قوی' + LM_ZW + '(?:ام|م)|خوبم|عالی' + LM_ZW + '(?:ام|م))'), (m) => 'در «' + m[1].trim() + '» قوی هستی.', 'strength'],
+  [new RegExp('(?:^|\\s)' + LM_SUBJ + '\\s+(?:رو|را)\\s+(?:خیلی\\s+)?(?:خوب\\s+)?(?:بلدم|دوست دارم)'), (m) => '«' + m[1].trim() + '» را خوب بلدی یا دوستش داری.', 'strength'],
+  [/(?:ساده[‌ ]?تر|ساده)\s+(?:توضیح بده|بگو)|قدم به قدم بگو/, () => 'توضیح ساده و قدم‌به‌قدم را بیشتر دوست داری.', 'pref'],
   [/(?:کامل[‌ ]?تر|مفصل[‌ ]?تر|عمیق[‌ ]?تر)\s+(?:توضیح بده|بگو)/, () => 'توضیح کامل و عمیق را بیشتر دوست داری.', 'pref'],
+  [/(?:کوتاه[‌ ]?تر|خلاصه[‌ ]?تر|مختصر)\s+(?:بگو|جواب بده|بنویس)/, () => 'جواب کوتاه و خلاصه را بیشتر دوست داری.', 'pref'],
   [/(?:شب[‌ ]?ها|آخر شب)\s+(?:درس می[‌ ]?خونم|می[‌ ]?خونم|تمرکزم بیشتره)/, () => 'شب‌ها بهتر درس می‌خوانی.', 'habit'],
   [/(?:صبح[‌ ]?ها|صبح زود)\s+(?:درس می[‌ ]?خونم|می[‌ ]?خونم|تمرکزم بیشتره)/, () => 'صبح‌ها بهتر درس می‌خوانی.', 'habit'],
-  [/(?:می[‌ ]?خوام|هدفم)\s+(?:پزشکی|دندان[‌ ]?پزشکی|داروسازی|مهندسی\s+\S+|حقوق|روان[‌ ]?شناسی)\s*(?:قبول بشم|بخونم)?/, (m) => 'هدفت: ' + m[0].replace(/^(?:می[‌ ]?خوام|هدفم)\s+/, '').trim() + '.', 'goal'],
+  [/(?:می[‌ ]?خوام|هدفم|دوست دارم)\s+(?:رشته[‌ ]?ی?\s+)?(پزشکی|دندان[‌ ]?پزشکی|داروسازی|پرستاری|مامایی|فیزیوتراپی|مهندسی\s+\S+|حقوق|روان[‌ ]?شناسی|معماری|علوم کامپیوتر)\s*(?:قبول بشم|بخونم|بشم)?/, (m) => 'هدفت: ' + m[1].trim() + '.', 'goal'],
+  [/(?:رتبه|رتبه[‌ ]?ی)\s*(?:زیر|کمتر از|بالای)?\s*([0-9۰-۹٠-٩]{1,6})\s*(?:می[‌ ]?خوام|بیارم|هدفمه|بشم)/, (m) => 'رتبهٔ هدف: زیر ' + LM_FA_DIG(m[1]) + '.', 'goal'],
+  [/(?:^|\s)(?:من\s+)?(?:پایه[‌ ]?ی?\s+)?(دهم|یازدهم|دوازدهم|کنکوری|پشت کنکوری)(?:\s+(?:هستم|ام|م|ـم))(?:\s|$|[.!،])/, (m) => 'پایه: ' + (m[1] === 'کنکوری' || m[1] === 'پشت کنکوری' ? 'پشت کنکور/کنکوری' : m[1]) + '.', 'fact'],
+  [/(?:رشته[‌ ]?(?:ام|م|ی من)?)\s+(تجربی|ریاضی|انسانی)(?:\s+(?:است|هست|ه))?|(?:^|\s)(تجربی|ریاضی|انسانی)\s+(?:می[‌ ]?خونم|هستم)/, (m) => 'رشته: ' + (m[1] || m[2]) + '.', 'fact'],
+  [/(?:^|\s)(?:اسمم|اسم من)\s+([\u0600-\u06FFa-zA-Z]{2,15})(?:\s+(?:است|هست|ه))?(?:\s|$|[.!،])/, (m) => 'اسمت ' + m[1].replace(/ه$/, (x) => (m[1].length > 3 ? '' : x)) + ' است.', 'fact'],
+  [/(?:استرس|اضطراب)\s+(?:دارم|گرفتم)|(?:می[‌ ]?ترسم|نگرانم)\s+(?:از\s+)?(?:کنکور|امتحان|آزمون)/, () => 'حال و هوا: این روزها استرس امتحان داری.', 'fact'],
+  [/(?:انگیزه ندارم|بی[‌ ]?انگیزه[‌ ]?(?:ام|م)|خسته شدم از درس)/, () => 'حال و هوا: این روزها انگیزه‌ات پایین آمده.', 'fact'],
+  [/(?:تصمیم گرفتم|قرار گذاشتم|از فردا)\s+(.{4,60}?)(?:[.!؟?]|$)/, (m) => 'تصمیمت: ' + m[1].trim() + '.', 'note'],
 ];
 function lmChatFacts(text) {
   const t = String(text || '').slice(0, 600), out = [];
-  for (const [re, make, kind] of LM_CHAT_FACTS) { const m = t.match(re); if (m) { const s = lmMemText(make(m)); if (s.length >= 6 && s.length <= 120) out.push({ kind, text: s, source: 'chat' }); } }
-  return out.slice(0, 2);
+  for (const [re, make, kind] of LM_CHAT_FACTS) { const m = t.match(re); if (m) { const s = lmMemText(make(m)); if (s.length >= 6 && s.length <= 120 && !out.some((o) => o.text === s)) out.push({ kind, text: s, source: 'chat' }); } }
+  return out.slice(0, 3);
 }
 
 /* ------------------------------------------------------------------ nightly algorithms (deterministic; rows = compact attempts) */
@@ -382,7 +417,7 @@ function lmValidConsolidation(text, brand = (t) => t) {
 }
 
 /* ------------------------------------------------------------------ the compact summary the tutor / coach / chat read (token budget) */
-function lmPromptSummary(p, model, memory, max = 480) {
+function lmPromptSummary(p, model, memory, max = 560) {
   const parts = [];
   if (lmOnboarded(p)) parts.push('پایه و رشته: ' + lmLabel(p));
   if (p && p.examDateISO) { const d = Math.ceil((Date.parse(p.examDateISO) - Date.now()) / 864e5); if (d >= 0) parts.push(d + ' روز تا ' + (p.target === 'final' ? 'امتحان نهایی' : 'آزمون')); }
@@ -391,7 +426,10 @@ function lmPromptSummary(p, model, memory, max = 480) {
   if (model && model.habits && model.habits.bestHours) parts.push('بهترین ساعت تمرکز: ' + model.habits.bestHours[0] + ' تا ' + model.habits.bestHours[1]);
   if (model && model.weak && model.weak.length) parts.push('نیازمند تمرین: ' + model.weak.slice(0, 3).map((w) => w.topic).join('، '));
   if (model && model.strong && model.strong.length) parts.push('قوی در: ' + model.strong.slice(0, 2).map((w) => w.topic).join('، '));
-  const mem = (Array.isArray(memory) ? memory : []).map(lmMemItem).filter(Boolean).slice(-5).map((m) => m.text.slice(0, 70));
+  /* the most useful facts first (who they are, goals, what is hard, how they like answers), newest first inside a kind */
+  const PRI = { fact: 0, goal: 1, struggle: 2, pref: 3, strength: 4, habit: 5, note: 6 };
+  const mem = (Array.isArray(memory) ? memory : []).map(lmMemItem).filter(Boolean).map((m, i) => [m, i])
+    .sort((a, b) => (PRI[a[0].kind] ?? 9) - (PRI[b[0].kind] ?? 9) || b[1] - a[1]).slice(0, 8).map(([m]) => m.text.slice(0, 60));
   if (mem.length) parts.push('دربارهٔ دانش‌آموز: ' + mem.join(' | '));
   let s = parts.join('\n');
   if (s.length > max) s = s.slice(0, max - 1) + '…';
