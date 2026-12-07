@@ -71,7 +71,7 @@ const CUR_GEN_SYS = 'تو طراح باتجربهٔ سؤال‌های چهارگ
   + 'فقط یک گزینه کاملاً درست باشد و سه گزینهٔ دیگر قطعاً نادرست ولی فریبنده؛ گزینه‌ها شماره یا حرف نداشته باشند؛ از «همهٔ موارد» و «هیچ‌کدام» پرهیز کن. '
   + 'فرمول‌ها را با متن ساده بنویس (مثلاً x^2، H2O). explanation: دلیل درستی گزینهٔ درست، دقیق و آموزشی، با اشاره به مفهوم کتاب. '
   + 'why_tempting: برای هر گزینهٔ نادرست کوتاه بگو چرا غلط است و چرا ممکن است دانش‌آموز را فریب دهد. concept: نام کوتاه مفهوم دقیق سؤال مطابق کتاب. '
-  + 'اگر متنی از کتاب داده شده، سؤال را فقط بر همان متن بنا کن. اگر از درستی محتوایی یا هم‌خوانی با کتاب مطمئن نیستی، آن سؤال را ننویس.';
+  + 'اگر متنی از کتاب داده شده، سؤال را فقط بر همان متن بنا کن. اگر از درستی محتوایی یا هم‌خوانی با کتاب مطمئن نیستی، آن سؤال را ننویس.' + BANK_GEN_SYS;
 const CUR_VERIFY_SYS = 'تو داور مستقل و سخت‌گیر سؤال‌های کنکور و امتحان نهایی ایران هستی. هر سؤال را خودت از اول حل کن (به پاسخ پیشنهادی دسترسی نداری) '
   + 'و شمارهٔ گزینهٔ درست را از ۰ تا ۳ بده. sure را فقط وقتی true بگذار که دقیقاً یک گزینه درست است. '
   + 'in_scope: آیا سؤال فقط با مطالب همان کتاب درسی رسمی و همان فصل/درس و صفحه‌هایی که گفته شده پاسخ‌پذیر است؟ '
@@ -111,14 +111,10 @@ async function curGenerateBatch({ env, db, fetchImpl, log, target, n, avoidConce
   finally { t.done(); }
   if (!gen.ok) { log('cur_gen_failed', { topic: topic.id, error: gen.error }); return { ok: false, error: gen.error, inserted: 0 }; }
   const items = Array.isArray(gen.data && gen.data.questions) ? gen.data.questions.slice(0, 10) : [];
-  const valid = [], seen = new Set(), rejected = {};
-  for (const it of items) {
-    const v = learnValidate(it, topic);
-    if (!v.ok) { rejected[v.reason] = (rejected[v.reason] || 0) + 1; continue; }
-    v.q.stem_hash = await learnStemHash(v.q.stem);
-    if (seen.has(v.q.stem_hash)) { rejected.duplicate = (rejected.duplicate || 0) + 1; continue; }
-    seen.add(v.q.stem_hash); valid.push(v.q);
-  }
+  const cite = curTargetCite(target);
+  /* quality gate: shape, Persian lint, key consistency, duplicates + near-duplicates of this chapter (parts/57-bank-pro.mjs) */
+  const prep = await bankPrepare({ items, topic, db, cite });
+  const valid = prep.valid.map((x) => x.q), rejected = prep.rejected;
   if (!valid.length) return { ok: true, inserted: 0, generated: items.length, rejected };
   /* stage 2: another pass that never sees the key solves every question and judges scope + consistency with the book */
   const vprompt = ctx + '\n\n' + valid.map((q, i) => 'سؤال ' + i + ': ' + q.stem + '\n' + q.options.map((o, k) => k + ') ' + o).join('\n')).join('\n\n')
@@ -133,20 +129,27 @@ async function curGenerateBatch({ env, db, fetchImpl, log, target, n, avoidConce
   } finally { vt.done(); }
   if (!ver.ok) { log('cur_verify_failed', { topic: topic.id, error: ver.error }); return { ok: false, error: ver.error, inserted: 0, generated: items.length }; }
   const answers = new Map((Array.isArray(ver.data && ver.data.answers) ? ver.data.answers : []).map((a) => [a && a.n, a]));
-  const cite = curTargetCite(target), at = new Date().toISOString(), passageIds = passages.map((p) => p.id).filter(Boolean);
-  const keep = [];
-  valid.forEach((q, i) => {
-    const a = answers.get(i);
+  const at = new Date().toISOString(), passageIds = passages.map((p) => p.id).filter(Boolean);
+  const agreed = [];
+  prep.valid.forEach((x, i) => {
+    const a = answers.get(i), q = x.q;
     const why = !a ? 'verify_missing' : a.sure !== true ? 'verify_unsure' : a.index !== q.correct_index ? 'verify_disagree'
       : a.in_scope !== true ? 'verify_out_of_book' : a.consistent !== true ? 'verify_inconsistent' : null;
     if (why) { rejected[why] = (rejected[why] || 0) + 1; return; }
-    keep.push({ ...q, source: 'gemini', model: c.genModel, lesson_key: target.lesson && target.lesson.key, book_code: target.book_code, cite,
-      verify: { stage1: 'blind_solve_agreed', stage2: 'in_scope_and_consistent', grounded_on: passageIds.length ? 'passages' : 'book_pages', passages: passageIds, at } });
+    agreed.push(x);
   });
+  /* stage 3: an independent solve that also sees the key and the steps (parts/57-bank-pro.mjs) */
+  const rv = await bankReview({ env, fetchImpl, log, items: agreed, ctx });
+  bankMerge(rejected, rv.rejected);
+  const keep = rv.keep.map((x) => ({ ...bankCompose(x.q, x.pro), source: 'gemini', model: c.genModel, lesson_key: target.lesson && target.lesson.key, book_code: target.book_code, cite,
+    verify: { stage1: 'blind_solve_agreed', stage2: 'in_scope_and_consistent', stage3: x.reviewed ? 'review_agreed' : 'review_skipped', gate: 'lint_key_neardup_ok',
+      grounded_on: passageIds.length ? 'passages' : 'book_pages', passages: passageIds, at,
+      pro: { skills: x.pro.skills, concepts: x.pro.concepts, time_target_s: x.pro.time_target_s, traps: x.pro.traps } } }));
   const ins = keep.length ? await db.rpc('cur_bank_insert', { questions: keep }) : { inserted: 0, duplicates: 0, rejected: 0 };
   if (ins && ins.duplicates) rejected.duplicate = (rejected.duplicate || 0) + ins.duplicates;
+  if (ins && ins.inserted) await bankProPut(db, rv.keep.map((x) => bankProRow(x.q, x.pro, x)));
   log('cur_gen', { topic: topic.id, lesson: target.lesson && target.lesson.key, generated: items.length, inserted: (ins && ins.inserted) || 0 });
-  return { ok: true, inserted: (ins && ins.inserted) || 0, generated: items.length, rejected };
+  return { ok: true, inserted: (ins && ins.inserted) || 0, generated: items.length, rejected, ...(rv.error ? { error: 'review_' + rv.error } : {}) };
 }
 
 /* ------------------------------------------------------------------ the module the learning routes use */

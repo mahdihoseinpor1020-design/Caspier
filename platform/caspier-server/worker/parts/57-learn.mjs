@@ -94,8 +94,10 @@ const LEARN_GEN_SCHEMA = {
       concept: { type: 'STRING' }, difficulty: { type: 'STRING', enum: LEARN_DIFFS.slice() }, stem: { type: 'STRING' },
       options: { type: 'ARRAY', items: { type: 'STRING' }, minItems: 4, maxItems: 4 }, correct_index: { type: 'INTEGER' },
       explanation: { type: 'STRING' }, why_tempting: { type: 'STRING' }, mistake_kind: { type: 'STRING', enum: LEARN_KINDS.slice() },
+      ...BANK_GEN_PROPS,                                              /* steps, traps, skills, concepts, time target (parts/57-bank-pro.mjs) */
     } } } },
 };
+LEARN_GEN_SCHEMA.properties.questions.items.required.push('steps', 'traps', 'skills', 'time_target_s');
 const LEARN_VERIFY_SCHEMA = {
   type: 'OBJECT', required: ['answers'],
   properties: { answers: { type: 'ARRAY', items: { type: 'OBJECT', required: ['n', 'index', 'sure'],
@@ -104,7 +106,7 @@ const LEARN_VERIFY_SCHEMA = {
 const LEARN_GEN_SYS = 'تو طراح باتجربه‌ی سؤال‌های چهارگزینه‌ای کنکور سراسری رشته‌ی تجربی ایران هستی و دقیقاً مطابق کتاب‌های درسی جدید پایه‌ی دهم، یازدهم و دوازدهم کار می‌کنی. '
   + 'سؤال‌ها فارسی معیار، علمی و بی‌ابهام باشند؛ فقط یک گزینه کاملاً درست باشد و سه گزینه‌ی دیگر قطعاً نادرست ولی فریبنده. گزینه‌ها شماره یا حرف نداشته باشند. '
   + 'از گزینه‌هایی مثل «همه‌ی موارد» یا «هیچ‌کدام» پرهیز کن. فرمول‌ها را با متن ساده بنویس (مثلاً x^2، H2O). در explanation دلیل درستی گزینه‌ی درست را کوتاه و دقیق بگو. '
-  + 'در why_tempting بگو چرا گزینه‌ی غلطِ جذاب دانش‌آموز را فریب می‌دهد. concept نام کوتاه مفهوم دقیقِ سؤال است. اگر از درستی محتوایی مطمئن نیستی، آن سؤال را ننویس.';
+  + 'در why_tempting بگو چرا گزینه‌ی غلطِ جذاب دانش‌آموز را فریب می‌دهد. concept نام کوتاه مفهوم دقیقِ سؤال است. اگر از درستی محتوایی مطمئن نیستی، آن سؤال را ننویس.' + BANK_GEN_SYS;
 const LEARN_VERIFY_SYS = 'تو یک داور دقیق سؤال‌های کنکور تجربی هستی. هر سؤال را خودت حل کن و شماره‌ی گزینه‌ی درست (۰ تا ۳، از اول فهرست) را بده. '
   + 'اگر سؤال مبهم است یا بیش از یک گزینه درست است یا هیچ گزینه‌ای درست نیست، sure را false بگذار.';
 
@@ -124,9 +126,9 @@ async function geminiJson({ env, fetchImpl, model, system, prompt, schema, maxTo
 
 const learnCfg = (env) => ({
   poolMin: int(env.LEARN_POOL_MIN, 12, 0, 500),           // below this a topic is refilled on demand
-  poolTarget: int(env.LEARN_POOL_TARGET, 30, 1, 2000),    // the scheduled / traffic top-up fills topics up to this
-  batch: int(env.LEARN_GEN_BATCH, 5, 1, 10),              // questions asked per Gemini call
-  genDaily: int(env.LEARN_GEN_DAILY, 48, 0, 2000),        // generation calls per day (each = 1 write + 1 check call); Gemini free tier allows a few hundred
+  poolTarget: int(env.LEARN_POOL_TARGET, 80, 1, 2000),    // the scheduled / traffic top-up fills topics up to this
+  batch: int(env.LEARN_GEN_BATCH, 6, 1, 10),              // questions asked per write call
+  genDaily: int(env.LEARN_GEN_DAILY, 120, 0, 2000),       // batches per day; each = 1 write call (main model) + 1 blind solve + 1 review (cheap model): ~120 + 240 calls, inside the free daily quotas
   genRpm: int(env.LEARN_GEN_RPM, 3, 1, 60),               // generation calls per minute (all users together)
   genModel: env.LEARN_GEN_MODEL || geminiModel(env),
   verifyModel: env.LEARN_VERIFY_MODEL || 'gemini-flash-lite-latest',
@@ -149,14 +151,9 @@ async function learnGenerateBatch({ env, db, fetchImpl, log, topic, n, avoidConc
   finally { t.done(); }
   if (!gen.ok) { log('learn_gen_failed', { topic: topic.id, error: gen.error }); return { ok: false, error: gen.error, inserted: 0 }; }
   const items = Array.isArray(gen.data && gen.data.questions) ? gen.data.questions.slice(0, 10) : [];
-  const valid = [], seen = new Set(), rejected = {};
-  for (const it of items) {
-    const v = learnValidate(it, topic);
-    if (!v.ok) { rejected[v.reason] = (rejected[v.reason] || 0) + 1; continue; }
-    v.q.stem_hash = await learnStemHash(v.q.stem);
-    if (seen.has(v.q.stem_hash)) { rejected.duplicate = (rejected.duplicate || 0) + 1; continue; }
-    seen.add(v.q.stem_hash); valid.push(v.q);
-  }
+  /* quality gate: shape, Persian lint, key consistency, duplicates + near-duplicates of this chapter (parts/57-bank-pro.mjs) */
+  const prep = await bankPrepare({ items, topic, db });
+  const valid = prep.valid.map((x) => x.q), rejected = prep.rejected;
   if (!valid.length) return { ok: true, inserted: 0, generated: items.length, rejected };
   /* second, cheap pass: another model solves every question blind; any disagreement (or "not sure") throws the question away */
   const vprompt = valid.map((q, i) => 'سؤال ' + i + ': ' + q.stem + '\n' + q.options.map((o, k) => k + ') ' + o).join('\n')).join('\n\n')
@@ -171,12 +168,16 @@ async function learnGenerateBatch({ env, db, fetchImpl, log, topic, n, avoidConc
   } finally { vt.done(); }
   if (!ver.ok) { log('learn_verify_failed', { topic: topic.id, error: ver.error }); return { ok: false, error: ver.error, inserted: 0, generated: items.length }; }
   const answers = new Map((Array.isArray(ver.data && ver.data.answers) ? ver.data.answers : []).map((a) => [a && a.n, a]));
-  const keep = valid.filter((q, i) => { const a = answers.get(i); const ok = !!(a && a.sure === true && a.index === q.correct_index); if (!ok) rejected.verify = (rejected.verify || 0) + 1; return ok; })
-    .map((q) => ({ ...q, source: 'gemini', model: c.genModel }));
+  const agreed = prep.valid.filter((x, i) => { const a = answers.get(i); const ok = !!(a && a.sure === true && a.index === x.q.correct_index); if (!ok) rejected.verify = (rejected.verify || 0) + 1; return ok; });
+  /* third pass: an independent solve that also sees the key and the steps — key, steps, single answer and language must all hold */
+  const rv = await bankReview({ env, fetchImpl, log, items: agreed });
+  bankMerge(rejected, rv.rejected);
+  const keep = rv.keep.map((x) => ({ ...bankCompose(x.q, x.pro), source: 'gemini', model: c.genModel }));
   const ins = keep.length ? await db.rpc('learn_bank_insert', { questions: keep }) : { inserted: 0, duplicates: 0, rejected: 0 };
   if (ins && ins.duplicates) rejected.duplicate = (rejected.duplicate || 0) + ins.duplicates;
+  if (ins && ins.inserted) await bankProPut(db, rv.keep.map((x) => bankProRow(x.q, x.pro, x)));
   log('learn_gen', { topic: topic.id, generated: items.length, inserted: (ins && ins.inserted) || 0 });
-  return { ok: true, inserted: (ins && ins.inserted) || 0, generated: items.length, rejected };
+  return { ok: true, inserted: (ins && ins.inserted) || 0, generated: items.length, rejected, ...(rv.error ? { error: 'review_' + rv.error } : {}) };
 }
 
 /* ------------------------------------------------------------------ learner model (pure; same rules the app's demo used) */
@@ -492,14 +493,15 @@ function createLearn({ fetchImpl, log, limit, aiCore, aiFail, aiSched = null, cu
   async function topup(env, db, batches = 1, subjects, scope) {
     if (scope === 'curriculum' && await curOn(db)) {                      /* every core book with a mapped table of contents, emptiest chapter first */
       const done = [];
-      for (const t of await cur.targets(db, Math.max(0, batches))) {
+      for (const t of await cur.targets(db, Math.max(0, batches), subjects && subjects.length ? subjects : undefined)) {
         const topic = { id: t.topic_id, subject: t.subject, grade: t.grade, title: t.topic_title, _target: t };
         done.push({ topic: t.topic_id, lesson: t.lesson && t.lesson.key, before: t.questions | 0, ...(await ensurePool(env, db, topic)) });
       }
       return done;
     }
     const c = learnCfg(env), counts = (await db.rpc('learn_bank_counts', {})) || {};
-    const topics = learnTopicsOf(subjects || Object.keys(LEARN_SUBJECTS)).map((t) => ({ t, n: counts[t.id] | 0 }))
+    const legacy = (subjects || Object.keys(LEARN_SUBJECTS)).filter((k) => LEARN_SUBJECTS[k]);
+    const topics = learnTopicsOf(legacy.length ? legacy : Object.keys(LEARN_SUBJECTS)).map((t) => ({ t, n: counts[t.id] | 0 }))
       .filter((x) => x.n < c.poolTarget).sort((a, b) => a.n - b.n || Math.random() - 0.5);
     const done = [];
     for (const x of topics.slice(0, Math.max(0, batches))) done.push({ topic: x.t.id, before: x.n, ...(await ensurePool(env, db, x.t)) });
@@ -551,8 +553,10 @@ function createLearn({ fetchImpl, log, limit, aiCore, aiFail, aiSched = null, cu
     const order = counts ? ranked.filter((x) => (counts[x.t.id] | 0) > 0) : ranked;   /* counts unknown (database hiccup): let the pick decide */
     const first = ranked[0];
     /* adaptive: the question's rating near the student's ability on this chapter (≈70% success, Elo), and a concept that is due for review first */
-    const tgt = order.length ? exTarget(S, order[0].t.title) : null;
-    const concept = body && typeof body.concept === 'string' ? body.concept.slice(0, 80) : order.length ? exDueConcept(S, order[0].t.title, Date.now()) : null;
+    /* a concept this student keeps missing in this chapter pulls the target one notch easier and is asked first (parts/57-bank-pro.mjs) */
+    const ad = order.length ? bankAdaptTarget(S, order[0].t.title, exTarget(S, order[0].t.title)) : { tgt: null, concept: null };
+    const tgt = ad.tgt;
+    const concept = body && typeof body.concept === 'string' ? body.concept.slice(0, 80) : order.length ? ad.concept || exDueConcept(S, order[0].t.title, Date.now()) : null;
     let pick = order.length ? await exams.pickAdaptive(db, s.user_id, order.map((x) => x.t.id), tgt.rating, concept) : null;
     if (!pick) pick = order.length ? await db.rpc('learn_pick', { user_id: s.user_id, topic_ids: order.map((x) => x.t.id), difficulty: tgt.difficulty, concept })
       : { ok: false, reason: 'empty' };
@@ -569,7 +573,8 @@ function createLearn({ fetchImpl, log, limit, aiCore, aiFail, aiSched = null, cu
     const m = S.mastery[q.topic];
     const reasons = [];
     if (forced) reasons.push('مبحثی که خودت انتخاب کردی');
-    if (concept && concept === q.concept) reasons.push('وقت مرور فاصله‌دار این مفهوم رسیده');
+    if (concept && concept === q.concept && ad.concept === concept) reasons.push('این مفهوم را چند بار اشتباه زدی؛ با سؤالی یک پله ساده‌تر دوباره می‌سازیمش');
+    else if (concept && concept === q.concept) reasons.push('وقت مرور فاصله‌دار این مفهوم رسیده');
     else if (typeof m === 'number' && m < 60) reasons.push('تسلط این مبحث پایین است');
     else if (typeof m !== 'number') reasons.push('این مبحث را هنوز تمرین نکرده‌ای');
     if (Object.values(S.misses).some((x) => x && x.topic === q.topic && !x.resolved)) reasons.push('روی همین مبحث اشتباه حل‌نشده داری');
@@ -588,7 +593,9 @@ function createLearn({ fetchImpl, log, limit, aiCore, aiFail, aiSched = null, cu
     if (sv.answered && sv.result) return { ...sv.result, duplicate: true };
     const q = sv.question, pickedIdx = learnLetterIndex(body.pickedLetter);
     if (pickedIdx === null) throw new HttpError(400, 'bad_answer');
-    const rt = (await exams.ratings(db, [q.id])).get(q.id); if (Number.isFinite(rt)) q.rating = rt;
+    const [rts, pros] = await Promise.all([exams.ratings(db, [q.id]), bankProGet(db, [q.id])]);
+    const rt = rts.get(q.id); if (Number.isFinite(rt)) q.rating = rt;
+    const solution = bankSolution(q, pros.get(q.id));                   /* step-by-step solution, traps, skills, time target, chapter */
     const correct = pickedIdx === q.correct_index, confRaw = typeof body.confidence === 'string' ? body.confidence : null, conf = LEARN_CONF[confRaw] || 'think';
     const source = q.cite || ((await curOn(db)) ? await cur.citeForTopic(db, q.topic_id).catch(() => null) : null);   /* «کتاب …، صفحهٔ …» */
     let elapsed = Number(body.elapsedMs); if (!(elapsed > 0 && elapsed < 30 * 60e3)) elapsed = Math.min(30 * 60e3, Math.max(0, Date.now() - Date.parse(sv.served_at)));
@@ -601,7 +608,9 @@ function createLearn({ fetchImpl, log, limit, aiCore, aiFail, aiSched = null, cu
       else if (!correct) insight = 'اشتباه با اطمینان پایین یعنی مفهوم نیم‌بند است، نه غایب. یک مرور کوتاه «' + q.concept + '» احتمالاً کافی است.';
       else insight = 'درست بود و اطمینانت هم متعادل — همین نقطه‌ی سالمِ یادگیری است.';
       const result = { adaptive: null, diagnosis: learnDiagnose(q, correct, conf, info.prior, info.missCount), correct, correctLetter: LEARN_LETTERS[q.correct_index],
-        reasoning: q.explanation, whyTempting: q.why_tempting || '', insight, conceptTag: q.concept, topic: q.topic, mistakeKind: correct ? null : q.mistake_kind, bankId: q.id,
+        reasoning: solution.summary, whyTempting: q.why_tempting || '', insight, conceptTag: q.concept, topic: q.topic, mistakeKind: correct ? null : q.mistake_kind, bankId: q.id,
+        solution: { ...solution, pickedTrap: !correct ? (solution.traps.find((t) => t.letter === LEARN_LETTERS[pickedIdx]) || null) : null, overTime: !!(solution.timeTargetSec && elapsed > solution.timeTargetSec * 1500) },
+        notebook: !correct ? { concept: q.concept, misses: info.missCount, screen: 'mistakeLab' } : null,
         ...(source ? { source } : {}) };
       return { payload: { serve_id: sid, picked: pickedIdx, correct, confidence: confRaw ? confRaw.slice(0, 20) : null, elapsed_ms: Math.round(elapsed), result }, out: result };
     });
@@ -609,14 +618,34 @@ function createLearn({ fetchImpl, log, limit, aiCore, aiFail, aiSched = null, cu
     if (c.dup) return { ...c.result, duplicate: true };
     const th = c.S.ability.t[q.topic];
     await exams.itemUpdate(db, [{ id: q.id, correct, theta: th ? th[0] : c.S.ability.all[0] }]);
-    return { ...c.out, state: c.S, question: { ...learnPublicQ(q), bankId: q.id, correctLetter: LEARN_LETTERS[q.correct_index], reasoning: q.explanation, whyTempting: q.why_tempting || '' } };
+    return { ...c.out, state: c.S, question: { ...learnPublicQ(q), bankId: q.id, correctLetter: LEARN_LETTERS[q.correct_index], reasoning: solution.summary, whyTempting: q.why_tempting || '' } };
   }
 
   async function mistakes(db, s) {
     const { S } = await loadState(db, s.user_id);
     const ids = [...new Set(Object.values(S.misses).map((m) => m && m.sampleId).filter((x) => UUID.test(String(x || ''))))].slice(0, 60);
-    const rows = ids.length ? await db.rpc('learn_questions_get', { ids }) : [];
-    return learnMistakesView(S, new Map((Array.isArray(rows) ? rows : []).map((q) => [q.id, q])));
+    const [rows, pros] = ids.length ? await Promise.all([db.rpc('learn_questions_get', { ids }), bankProGet(db, ids)]) : [[], new Map()];
+    const map = new Map((Array.isArray(rows) ? rows : []).map((q) => [q.id, q]));
+    const v = learnMistakesView(S, map);
+    /* the notebook links every pattern to its question's worked solution (only questions THIS student missed) */
+    for (const p of v.patterns) {
+      const m = S.misses[p.conceptTag], q = m && map.get(m.sampleId);
+      if (p.sample && q) { p.sample.bankId = q.id; p.sample.solution = bankSolution(q, pros.get(q.id)); p.sample.reasoning = p.sample.solution.summary; }
+    }
+    return v;
+  }
+  /* one worked solution from the student's own notebook: only a question that is the sample of one of THEIR mistakes */
+  async function solutionOf(db, s, body) {
+    const id = String((body && body.bankId) || '');
+    if (!UUID.test(id)) throw new HttpError(400, 'validation');
+    await limit(db, 'learn:sol:' + s.user_id, 600, 120);
+    const { S } = await loadState(db, s.user_id);
+    const owned = Object.values(S.misses).some((m) => m && m.sampleId === id);
+    if (!owned) throw new HttpError(404, 'question_not_found', { message: LEARN_MSG.question_gone });
+    const [rows, pros] = await Promise.all([db.rpc('learn_questions_get', { ids: [id] }), bankProGet(db, [id])]);
+    const q = Array.isArray(rows) && rows[0];
+    if (!q) throw new HttpError(404, 'question_not_found', { message: LEARN_MSG.question_gone });
+    return { bankId: q.id, question: { ...learnPublicQ(q), correctLetter: LEARN_LETTERS[q.correct_index] }, solution: bankSolution(q, pros.get(q.id)) };
   }
 
   async function sampleFor(db, topicTitle) {
@@ -848,6 +877,7 @@ function createLearn({ fetchImpl, log, limit, aiCore, aiFail, aiSched = null, cu
     if (method !== 'POST') return undefined;
     if (path === '/api/learn/question') return { ok: true, ...(await question(env, db, s, await readJson(request, 2048), ctx)) };
     if (path === '/api/learn/answer') return { ok: true, ...(await answer(env, db, s, await readJson(request, 2048))) };
+    if (path === '/api/learn/solution') return { ok: true, ...(await solutionOf(db, s, await readJson(request, 1024))) };
     if (path === '/api/learn/coach') return { ok: true, ...(await coach(env, db, s, await readJson(request, 16 * 1024), ih)) };
     if (path === '/api/learn/exam/start') return { ok: true, ...(await examStart(env, db, s, await readJson(request, 2048), ctx)) };
     if (path === '/api/learn/exam/submit') return { ok: true, ...(await examSubmit(env, db, s, await readJson(request, 8 * 1024))) };
@@ -870,5 +900,5 @@ function createLearn({ fetchImpl, log, limit, aiCore, aiFail, aiSched = null, cu
     }
     return undefined;
   }
-  return { route, topup, ensurePool, exams };
+  return { route, topup, ensurePool, exams, mistakes, solutionOf };
 }

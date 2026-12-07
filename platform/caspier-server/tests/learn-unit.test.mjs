@@ -54,7 +54,8 @@ function fakeGemini({ items, verify }) {
   const fetch = async (url, init) => {
     const body = JSON.parse(init.body); calls.push({ url: String(url), body });
     const isGen = !!body.generationConfig.responseSchema.properties.questions;
-    const data = isGen ? { questions: items } : { answers: verify };
+    const isReview = !!body.generationConfig.responseSchema.properties.reviews;   /* the third pass (bank pro review): agrees with every key it is shown */
+    const data = isGen ? { questions: items } : isReview ? { reviews: [...String(body.contents[0].parts[0].text).matchAll(/کلید پیشنهادی: (\d)/g)].map((m, n) => ({ n, solved_index: +m[1], key_ok: true, steps_ok: true, single_answer: true, language_ok: true })) } : { answers: verify };
     return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: JSON.stringify(data) }] } }] }), { status: 200 });
   };
   return { fetch, calls };
@@ -72,7 +73,8 @@ test('L4 generator: JSON mode + schema, strict validation, blind second check �
   assert.equal(r.ok, true); assert.equal(r.generated, 5); assert.equal(r.inserted, 1);
   assert.equal(r.rejected.options_not_distinct, 1); assert.equal(r.rejected.duplicate, 1); assert.equal(r.rejected.verify, 2);
   assert.equal(db.ins.length, 1); assert.equal(db.ins[0].source, 'gemini'); assert.match(db.ins[0].stem_hash, /^[0-9a-f]{64}$/);
-  assert.equal(g.calls.length, 2);
+  assert.equal(g.calls.length, 3, 'write + blind solve + review');
+  assert.match(JSON.stringify(g.calls[2].body.generationConfig.responseSchema), /reviews/);
   const gen = g.calls[0].body;
   assert.equal(gen.generationConfig.responseMimeType, 'application/json'); assert.deepEqual(gen.generationConfig.responseSchema, LEARN_GEN_SCHEMA);
   assert.match(gen.contents[0].parts[0].text, /دینامیک/); assert.match(gen.contents[0].parts[0].text, /شتاب/);

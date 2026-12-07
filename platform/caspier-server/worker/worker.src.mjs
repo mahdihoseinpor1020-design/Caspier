@@ -249,6 +249,7 @@ const timeout = (ms) => { const c = new AbortController(); const t = setTimeout(
 //#include parts/50-bot.mjs
 //#include parts/55-caspier.mjs
 //#include parts/56-egress.mjs
+//#include parts/57-bank-pro.mjs
 //#include parts/57-learn.mjs
 //#include parts/57-curriculum.mjs
 //#include parts/58-learner-model.mjs
@@ -649,7 +650,9 @@ function createApp(deps = {}) {
     const body = await readJson(request, 512).catch(() => ({}));
     const db = makeDb(env);
     await limit(db, 'learn:topup', 600, 6);
-    const done = await learn.topup(env, db, int(body.batches, 1, 1, 3), undefined, body.scope === 'curriculum' ? 'curriculum' : 'legacy');   /* curriculum: every mapped core book, with citations */
+    /* stream=tajrobi: only the Konkur Tajrobi books (biology, chemistry, physics, math, geology) — the curriculum map covers geology too */
+    const subjects = body.stream === 'tajrobi' ? ['biology', 'chemistry', 'physics', 'math', 'geology'] : undefined;
+    const done = await learn.topup(env, db, int(body.batches, 1, 1, 4), subjects, body.scope === 'curriculum' ? 'curriculum' : 'legacy');   /* curriculum: every mapped core book, with citations */
     return json(200, { ok: true, batches: done.map((d) => ({ topic: d.topic, ...(d.lesson ? { lesson: d.lesson } : {}), before: d.before, inserted: d.inserted || 0, skipped: !!d.skipped, error: d.error || null })) });
   }
 
@@ -1335,10 +1338,11 @@ export { tehranDayWindow, TEHRAN_DAY_WIN, LEARN_TOPICS, LEARN_SUBJECTS, LEARN_LE
   brandSafe, AI_IDENTITY, DEFAULT_TEXT_MODEL, textModel, aiqNormP, aiqEligibleP, aiqKeyP, aiqScopeP, infraScrubP, infraClientErrorP, infraQuotaP, infraLimitsP, infraFlushP, infraCountP, INFRA_FA, geminiFetch, geminiProbe, egressMode, egressErrorInfo, egressIsRegion, egressSign, geminiError,
   verifyInitData, sanitizePanel, mergePanel, panelBrief, planText, progressText, splitText, tgWebhookSecret, contactToPhone };
 export { EX_KONKUR, EX_FINALS, exMockPlan, exSign, exVerify, exMockScore, exTaraz, exRankBand, exStrategy, exStrategyFromState, exCauses, exBestHour, exWeekCompare, exAnalytics, exAbilityLabel, exTarget, exDueConcept, exReviewPlan, exFinalPlan, exFinalValidate, exFinalScore, exSeal, exOpen, learnElo, learnStatsAdd, learnStatsOf, LEARN_ELO_DIFF };
-export { AGR_ACTIONS, AGR_SCREENS, AGR_PARAMS, AGR_GROUPS, agrResolve, agrToolDecls, agrProductMap, agrNavIntent, agrNeedsMap, agrValidate, agrAllowed, agrIsOwner };
+export { AGR_ACTIONS, AGR_SCREENS, AGR_PARAMS, AGR_GROUPS, agrResolve, agrToolDecls, agrProductMap, agrNavIntent, agrNeedsMap, agrValidate, agrAllowed, agrIsOwner, agrSolutionSteps };
 export { createAiSched, guardRequestLimited };
 export { RK_DATA, RK_MIN_MOCKS, RK_MIN_Q, rkReport, rkText, rkEstimate, rkMockRows, rkMoves, rkRankAt, rkInterp, rkRound, rkGpa };
 export { ttsStyle, ttsPrompt, TTS_STYLE_DEFAULT };
+export { BANK_SKILLS, BANK_GEN_PROPS, BANK_REVIEW_SCHEMA, bankFixFa, bankLint, bankKeyCheck, bankOptionNamed, bankSim, bankNearDup, bankPro, bankCompose, bankReview, bankPrepare, bankSolution, bankTutorFocus, bankAdaptTarget, bankChapterRef };
 export { curNorm, curCite, curTargetCite, curGroundingText, curGenerateBatch, curContext, createCurriculum, CUR_SUBJECT_FA, CUR_REPORT_REASONS, CUR_VERIFY_SCHEMA };
 export { LM_GRADES, LM_STREAMS, LM_TARGETS, LM_CUR_SUBJECTS, lmProfile, lmProfilePatch, lmApplyPatch, lmOnboarded, lmNeedsOnboarding, lmDefaultExamDate, lmGrades, lmScopeTopics, lmScopeSubjects, lmScopeBooks, lmLabel, lmSubjectLabel, lmMemText, lmMemItem, lmMemAdd, lmChatFacts, lmRows, lmAbility, lmForgetting, lmRetune, lmHabits, lmRankTopics, lmWeekPlan, lmNightly, lmAiEligible, lmValidConsolidation, lmConsolidatePrompt, lmConsolidateLine, lmParseConsolidation, lmPromptSummary, lmFileView, lmNightWindow, lmJalaliToGregorian, createProfile };
 export { tcNorm, tcCrisis, tcJustTell, tcDistress, tcPlaceNext, tcPlaceResult, tcPlaceTotal, tcWeekPlan, tcWeekAdjust, tcWeekStart, tcReviewQueue, tcInterleave, tcCoachPlan, tcPlanLines, tcLessonClean, tcLessonPrompt, TC_CRISIS_REPLY, TC_SOCRATIC_SYS, TC_REVEAL_SYS, TC_COUNSEL_SYS, tutorProfile, createTutor };

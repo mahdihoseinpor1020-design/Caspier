@@ -893,7 +893,9 @@ function revealResult(data){
   document.querySelector('#feedback .result-tag').className = 'result-tag ' + (data.correct ? 'right' : 'wrong');
   document.querySelector('#feedback .result-tag').textContent = data.correct ? '✓ درست' : '✕ نادرست';
 
-  document.getElementById('fbReasoning').textContent = data.reasoning;
+  /* worked solution, one step at a time (modules/step-reveal.js); plain text for questions without steps */
+  const fbr = document.getElementById('fbReasoning');
+  if(window.StepReveal) StepReveal.mount(fbr, data.solution, data.reasoning); else fbr.textContent = data.reasoning;
   document.getElementById('fbTempting').textContent = data.whyTempting;
   document.getElementById('confNote').textContent = data.insight;
   renderDiagnosis(data.diagnosis);
@@ -1445,10 +1447,11 @@ function openPattern(index){
     <div class="fb-block" style="margin-top:14px;"><div class="fb-label">دفعات</div><div class="fb-text">${KSafe.esc(freqText(p))}</div></div>
     ${p.topCategory ? `<div class="fb-block"><div class="fb-label">نوع اشتباه غالب</div><div class="fb-text">${KSafe.esc(p.topCategory)}</div></div>` : ''}
     ${p.sample?.questionText ? `<div class="fb-block"><div class="fb-label">آخرین سوالی که روش اشتباه زدی</div><div class="fb-text">${KSafe.esc(p.sample.questionText)}</div></div>` : ''}
-    ${p.sample?.reasoning ? `<div class="fb-block"><div class="fb-label">استدلال درست</div><div class="fb-text">${KSafe.esc(p.sample.reasoning)}</div></div>` : ''}
+    ${p.sample?.reasoning ? `<div class="fb-block"><div class="fb-label">استدلال درست</div><div class="fb-text" id="patternSolution">${KSafe.esc(p.sample.reasoning)}</div></div>` : ''}
     ${p.sample?.insight ? `<div class="fb-block"><div class="fb-label">تحلیل کاسپیر</div><div class="fb-text">${KSafe.esc(p.sample.insight)}</div></div>` : ''}
     <button type="button" class="btn btn-primary btn-block" style="margin-top:10px;" data-act="pattern-practice" data-idx="${Number(index) | 0}">شروع تمرین هدفمند</button>
   `;
+  if(window.StepReveal && p.sample?.solution) StepReveal.mount(document.getElementById('patternSolution'), p.sample.solution, p.sample.reasoning);
   document.getElementById('patternModal').classList.add('open');
 }
 

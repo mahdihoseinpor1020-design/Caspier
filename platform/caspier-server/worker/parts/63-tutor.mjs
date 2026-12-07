@@ -109,7 +109,8 @@ function createTutor({ log, limit, aiCore, aiFail, cur, learn, secret, fetchImpl
     const S = await learnS(db, s.user_id).catch(() => learnState(null));
     let g = null;
     if (mode === 'socratic') { try { g = cur && (await cur.ready(db)) ? await cur.grounding(db, msg) : null; } catch (e) { g = null; } }
-    const system = (mode === 'counsel' ? TC_COUNSEL_SYS : TC_SOCRATIC_SYS + (reveal ? TC_REVEAL_SYS : '')) + (g && g.text ? g.text : '');
+    /* Socratic tutor: pitched at this student's real level, tied to the open knots of their mistake notebook (parts/57-bank-pro.mjs) */
+    const system = (mode === 'counsel' ? TC_COUNSEL_SYS : TC_SOCRATIC_SYS + (reveal ? TC_REVEAL_SYS : bankTutorFocus(S))) + (g && g.text ? g.text : '');
     let out;
     try { out = await aiCore(env, db, { system, msgs, brief: learnBrief(S, []), userId: s.user_id, ih, cacheable: false, premium: !!s.premium_active, noGuests: true }); }
     catch (e) {

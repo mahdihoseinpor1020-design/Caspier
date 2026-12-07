@@ -98,6 +98,7 @@ test('CN6 grounded generation keeps a question only when the blind solve agrees 
     const body = JSON.parse(init.body); calls.push(body);
     const sch = body.generationConfig.responseSchema;
     if (sch.properties.questions) return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: JSON.stringify({ questions: [mk(1), mk(2), mk(3), mk(4)] }) }] } }] }));
+    if (sch.properties.reviews) return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: JSON.stringify({ reviews: [...String(body.contents[0].parts[0].text).matchAll(/کلید پیشنهادی: (\d)/g)].map((m, n) => ({ n, solved_index: +m[1], key_ok: true, steps_ok: true, single_answer: true, language_ok: true })) }) }] } }] }));
     const answers = [{ n: 0, index: 1, sure: true, in_scope: true, consistent: true }, { n: 1, index: 2, sure: true, in_scope: false, consistent: true },
       { n: 2, index: 3, sure: true, in_scope: true, consistent: false }, { n: 3, index: 1, sure: true, in_scope: true, consistent: true }];
     return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: JSON.stringify({ answers }) }] } }] }));
@@ -111,6 +112,7 @@ test('CN6 grounded generation keeps a question only when the blind solve agrees 
   const vtext = calls[1].contents[0].parts[0].text;
   assert.doesNotMatch(vtext, /correct_index|explanation|توضیح کافی/, 'the checker sees stems and options only');
   assert.equal(calls[1].generationConfig.temperature, 0);
+  assert.equal(calls.length, 3, 'write + blind solve + review'); assert.ok(calls[2].generationConfig.responseSchema.properties.reviews);
 });
 
 test('CN7 before RUN_THIS_CURRICULUM_IN_SUPABASE.sql: the module reports not-ready (cached), grounding is empty, nothing throws', async () => {
@@ -123,7 +125,7 @@ test('CN7 before RUN_THIS_CURRICULUM_IN_SUPABASE.sql: the module reports not-rea
   assert.deepEqual(await cur.targets(db, 3), []);
 });
 
-test('CN8 the scheduled top-up asks for the curriculum scope every 3 hours and stays inside the free plan', () => {
+test('CN8 the scheduled top-up asks for the curriculum scope every hour and stays inside the free plan', () => {
   const wf = fs.readFileSync(new URL('../../../.github/workflows/learn-topup.yml', import.meta.url), 'utf8');
-  assert.match(wf, /cron: "17 \*\/3 \* \* \*"/); assert.match(wf, /\\"scope\\":\\"curriculum\\"/);
+  assert.match(wf, /cron: "17 \* \* \* \*"/); assert.match(wf, /\\"scope\\":\\"curriculum\\",\\"stream\\":\\"tajrobi\\"/);
 });
