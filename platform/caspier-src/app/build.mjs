@@ -48,6 +48,8 @@ if (TARGET === 'online' && DEMO_WORDING.test(html)) throw new Error('online buil
 html = html.replace('<!--@online-head-->', () => TARGET !== 'online' ? '' : [
   '<link rel="manifest" href="/manifest.webmanifest">',
   '<link rel="icon" type="image/png" sizes="64x64" href="/icons/favicon-64.png">',
+  '<link rel="icon" type="image/png" sizes="64x64" href="/icons/favicon-64-dark.png" media="(prefers-color-scheme: dark)">',
+  '<meta property="og:title" content="کاسپیر"><meta property="og:image" content="/icons/og-image.png"><meta name="twitter:card" content="summary_large_image">',
   '<link rel="apple-touch-icon" sizes="180x180" href="/icons/apple-touch-icon.png">',
   '<meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-capable" content="yes">',
   '<meta name="apple-mobile-web-app-title" content="کاسپیر">',

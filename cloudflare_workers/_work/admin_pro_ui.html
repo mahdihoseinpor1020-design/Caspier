@@ -13,7 +13,11 @@ html.dark{--bg:#0A0B0E;--s1:#16181D;--s2:#1E2027;--ln:rgba(245,245,247,.12);--tx
 html,body{margin:0;max-width:100%;overflow-x:hidden;background:var(--bg);color:var(--tx)}
 body{font:14px/1.7 Vazirmatn,"Segoe UI",Tahoma,system-ui,sans-serif;padding-bottom:calc(76px + env(safe-area-inset-bottom));min-height:100vh}
 header{position:sticky;top:0;z-index:5;display:flex;align-items:center;gap:8px;padding:max(10px,env(safe-area-inset-top)) 12px 10px;background:var(--s1);border-bottom:1px solid var(--ln)}
-header b{font-size:15px}header .sp{flex:1}
+header b{font-size:15px}
+.cs-logo{display:block;color:var(--cs-logo-ink,#0B0B0C);overflow:visible;flex:none}
+.cs-logo .cs-logo-eye{fill:var(--cs-logo-paper,#F6F6F6)}
+html.dark{--cs-logo-ink:#F6F6F6;--cs-logo-paper:#0B0B0C}
+header .cs-logo{width:20px;height:20px}header .sp{flex:1}
 .role{font-size:11px;border-radius:999px;padding:2px 9px;background:var(--tint);color:var(--acc);font-weight:700}
 main{max-width:860px;margin:0 auto;padding:10px}
 section[hidden]{display:none}
@@ -56,7 +60,7 @@ pre{white-space:pre-wrap;word-break:break-word;font-size:12px;margin:0}
 </style>
 </head>
 <body>
-<header><b>میز مدیریت کاسپیر</b><span class="role" id="role">…</span><span class="sp"></span><button id="refresh" aria-label="تازه‌سازی">⟳</button></header>
+<header><svg class="cs-logo" viewBox="215 243 482 467" aria-hidden="true" focusable="false"><rect x="215" y="243" width="482" height="467" rx="92" fill="currentColor"/><path class="cs-logo-eye" fill="#f6f6f6" d="M277 482H380C392 455 410 430 440 430H603C560 380 510 353 462 353C400 353 330 400 277 482Z"/><path class="cs-logo-eye" fill="#f6f6f6" d="M285 502H635C590 560 530 602 462 602C390 602 330 560 285 502Z"/></svg><b>میز مدیریت کاسپیر</b><span class="role" id="role">…</span><span class="sp"></span><button id="refresh" aria-label="تازه‌سازی">⟳</button></header>
 <main>
 <section id="v-dash"><div class="skel">در حال بارگذاری…</div></section>
 <section id="v-users" hidden></section>

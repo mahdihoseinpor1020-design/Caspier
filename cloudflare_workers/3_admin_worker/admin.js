@@ -3369,7 +3369,11 @@ html,body{margin:0;overflow-x:hidden;background:radial-gradient(70% 40% at 50% -
 body{font:14.5px/1.75 "Vazirmatn",-apple-system,BlinkMacSystemFont,"SF Pro Text",Tahoma,sans-serif;padding-bottom:calc(96px + env(safe-area-inset-bottom));min-height:100vh;-webkit-font-smoothing:antialiased}
 .top{position:sticky;top:0;z-index:8;display:flex;align-items:center;gap:8px;padding:max(10px,env(safe-area-inset-top)) 14px 10px;background:var(--dock);backdrop-filter:blur(22px) saturate(165%);-webkit-backdrop-filter:blur(22px) saturate(165%);border-bottom:1px solid var(--ln)}
 .wm{font-weight:800;font-size:15px;color:var(--tx);display:inline-flex;align-items:center;gap:7px;flex-shrink:0}
-.wm i{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--acc);box-shadow:0 0 0 4px var(--acc-tint)}
+/* the official Caspier mark */
+.cs-logo{display:block;color:var(--cs-logo-ink,#0B0B0C);overflow:visible;flex:none}
+.cs-logo .cs-logo-eye{fill:var(--cs-logo-paper,#F6F6F6)}
+html.dark{--cs-logo-ink:#F6F6F6;--cs-logo-paper:#0B0B0C}
+.wm .cs-logo{width:20px;height:20px}
 .top .sub{color:var(--mu);font-size:12px;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .top a,.top button.ghost{color:var(--tx);font-size:12px;text-decoration:none;border:1px solid var(--ln);background:var(--s2);border-radius:999px;padding:4px 13px;min-height:36px;display:inline-flex;align-items:center;font-weight:600;flex-shrink:0}
 main{max-width:1020px;margin:0 auto;padding:12px 12px 28px}
@@ -3493,7 +3497,7 @@ details{margin:8px 0}summary{cursor:pointer;color:var(--mu)}
  </div>
 </div>
 
-<header class="top"><span class="wm"><i></i>کاسپیر</span><span class="sub">میز گزینش و مدیریت</span><a href="/logout">خروج</a></header>
+<header class="top"><span class="wm"><svg class="cs-logo" viewBox="215 243 482 467" aria-hidden="true" focusable="false"><rect x="215" y="243" width="482" height="467" rx="92" fill="currentColor"/><path class="cs-logo-eye" fill="#f6f6f6" d="M277 482H380C392 455 410 430 440 430H603C560 380 510 353 462 353C400 353 330 400 277 482Z"/><path class="cs-logo-eye" fill="#f6f6f6" d="M285 502H635C590 560 530 602 462 602C390 602 330 560 285 502Z"/></svg>کاسپیر</span><span class="sub">میز گزینش و مدیریت</span><a href="/logout">خروج</a></header>
 <nav class="tabs" aria-label="بخش‌ها">
  <button data-t="curation"><svg viewBox="0 0 24 24"><path d="M9 12l2 2 4-4"/><circle cx="12" cy="12" r="9"/></svg><span>گزینش</span></button>
  <button data-t="users"><svg viewBox="0 0 24 24"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg><span>اعضا</span></button>
@@ -4792,7 +4796,7 @@ async function bcxRunBatch(env, io, opts = {}) {
 //  • No secret, token, phone number or raw IP ever leaves this file in a response (phones are masked).
 // ============================================================================
 
-const PRO_BUILD = "45bdd7aa82";
+const PRO_BUILD = "4c9854c5b0";
 const PRO_LEVEL = { support: 1, admin: 2, owner: 3 };
 const PRO_ROLES_KEY = "admin_roles";
 const PRO_OVR_KEY = "admin_overrides";
@@ -6507,7 +6511,11 @@ html.dark{--bg:#0A0B0E;--s1:#16181D;--s2:#1E2027;--ln:rgba(245,245,247,.12);--tx
 html,body{margin:0;max-width:100%;overflow-x:hidden;background:var(--bg);color:var(--tx)}
 body{font:14px/1.7 Vazirmatn,"Segoe UI",Tahoma,system-ui,sans-serif;padding-bottom:calc(76px + env(safe-area-inset-bottom));min-height:100vh}
 header{position:sticky;top:0;z-index:5;display:flex;align-items:center;gap:8px;padding:max(10px,env(safe-area-inset-top)) 12px 10px;background:var(--s1);border-bottom:1px solid var(--ln)}
-header b{font-size:15px}header .sp{flex:1}
+header b{font-size:15px}
+.cs-logo{display:block;color:var(--cs-logo-ink,#0B0B0C);overflow:visible;flex:none}
+.cs-logo .cs-logo-eye{fill:var(--cs-logo-paper,#F6F6F6)}
+html.dark{--cs-logo-ink:#F6F6F6;--cs-logo-paper:#0B0B0C}
+header .cs-logo{width:20px;height:20px}header .sp{flex:1}
 .role{font-size:11px;border-radius:999px;padding:2px 9px;background:var(--tint);color:var(--acc);font-weight:700}
 main{max-width:860px;margin:0 auto;padding:10px}
 section[hidden]{display:none}
@@ -6550,7 +6558,7 @@ pre{white-space:pre-wrap;word-break:break-word;font-size:12px;margin:0}
 </style>
 </head>
 <body>
-<header><b>میز مدیریت کاسپیر</b><span class="role" id="role">…</span><span class="sp"></span><button id="refresh" aria-label="تازه‌سازی">⟳</button></header>
+<header><svg class="cs-logo" viewBox="215 243 482 467" aria-hidden="true" focusable="false"><rect x="215" y="243" width="482" height="467" rx="92" fill="currentColor"/><path class="cs-logo-eye" fill="#f6f6f6" d="M277 482H380C392 455 410 430 440 430H603C560 380 510 353 462 353C400 353 330 400 277 482Z"/><path class="cs-logo-eye" fill="#f6f6f6" d="M285 502H635C590 560 530 602 462 602C390 602 330 560 285 502Z"/></svg><b>میز مدیریت کاسپیر</b><span class="role" id="role">…</span><span class="sp"></span><button id="refresh" aria-label="تازه‌سازی">⟳</button></header>
 <main>
 <section id="v-dash"><div class="skel">در حال بارگذاری…</div></section>
 <section id="v-users" hidden></section>

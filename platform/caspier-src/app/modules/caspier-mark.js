@@ -79,7 +79,6 @@
   /* ------------------------------------------------------------ shared state: quality, pointer, scheduler */
   var QUALITY = 'high', AUTO_LOW = false, LIVE = [], rafId = 0, lastNow = 0, slowSince = 0, meter = { fps: 60, acc: 0, n: 0, at: 0 };
   var PTR = { x: 0, y: 0, on: false, t: 0 }, ptrBound = false, GRAIN = null;
-  var SQ = []; for (var i = 0; i < 96; i++) { var a = i / 96 * TAU, c = Math.cos(a), s = Math.sin(a); SQ.push([(c < 0 ? -1 : 1) * Math.pow(Math.abs(c), .4), (s < 0 ? -1 : 1) * Math.pow(Math.abs(s), .4)]); }
   var G = { xl: -111.18, ax: 6.73, xr: 111.12, f1: .288, f2: .597, f3: .474, f4: .871, g1: .502, g4: .452, xl2: -109.26, xr2: 111.67, bx: 9.46, e1: .622, e2: .296, g: .669, h1: .482, h2: .613, j: .603, hu: 79.25, hl: 62.27 };
   var PTS = [[.8, -.7], [-.75, -.55], [.25, -.95], [-.4, .15]];
 
@@ -100,7 +99,8 @@
   }
 
   /* ------------------------------------------------------------ shapes */
-  function sq(c, hw, hh, oy) { c.beginPath(); for (var i = 0; i < SQ.length; i++) { var p = SQ[i]; if (i) c.lineTo(p[0] * hw, p[1] * hh + (oy || 0)); else c.moveTo(p[0] * hw, p[1] * hh + (oy || 0)); } c.closePath(); }
+  /* the body is the logo's own tile: a rounded rectangle with the logo's corner ratio (rx 92 of a 482 × 467 tile), so the rest pose IS the logo */
+  function sq(c, hw, hh, oy) { rrect(c, -hw, -hh + (oy || 0), hw * 2, hh * 2, hw * LOGO.r / (LOGO.w / 2)); }
   function heartPath(c, s) { c.beginPath(); c.moveTo(0, s * .9); c.bezierCurveTo(-s * 1.25, s * .05, -s * .85, -s * .95, 0, -s * .35); c.bezierCurveTo(s * .85, -s * .95, s * 1.25, s * .05, 0, s * .9); c.closePath(); }
   function rrect(c, x, y, w, h, r) { c.beginPath(); c.moveTo(x + r, y); c.lineTo(x + w - r, y); c.arcTo(x + w, y, x + w, y + r, r); c.lineTo(x + w, y + h - r); c.arcTo(x + w, y + h, x + w - r, y + h, r); c.lineTo(x + r, y + h); c.arcTo(x, y + h, x, y + h - r, r); c.lineTo(x, y + r); c.arcTo(x, y, x + r, y, r); c.closePath(); }
 
@@ -412,9 +412,9 @@
     pulse: function (p) { LIVE.forEach(function (it) { if (!it.dead && (it.beat === 'orb' || it.beat === 'mark')) it.pulse(p); }); },
     nudge: function (p) { LIVE.forEach(function (it) { if (!it.dead && it.visible && it.nudge && it.beat !== 'mark' && it.beat !== 'think') it.nudge(p); }); },
     ready: function (f) { try { f(); } catch (e) { /* caller's problem */ } },
-    toDataURL: function (size, bg, pad) {
+    toDataURL: function (size, bg, pad, ink, paper) {
       var c = document.createElement('canvas'); size = size || 64; c.width = c.height = size;
-      var g = c.getContext('2d'); if (!g) return null; paintLogo(g, size, bg, pad); try { return c.toDataURL('image/png'); } catch (e) { return null; }
+      var g = c.getContext('2d'); if (!g) return null; paintLogo(g, size, bg, pad, ink, paper); try { return c.toDataURL('image/png'); } catch (e) { return null; }
     },
     paintLogo: paintLogo
   };

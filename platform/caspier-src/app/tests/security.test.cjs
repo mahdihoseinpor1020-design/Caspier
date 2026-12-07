@@ -98,7 +98,7 @@ test('T6 parent handler rejects clear, unknown op, oversize, unknown key, bad ty
 function csFns() {
   const w = load(['security.js']);
   const src = fs.readFileSync(path.join(MOD, 'app-main.js'), 'utf8');
-  const a = src.indexOf('const CS_BEATS'), b = src.indexOf('/* brand mark from the same artwork');
+  const a = src.indexOf('const CS_BEATS'), b = src.indexOf('/* the home mark is the OFFICIAL logo');
   assert.ok(a > 0 && b > a, 'mark helpers not found in app-main.js');
   vm.runInContext(src.slice(a, b) + '\nthis.csHost = csHost; this.csLoaderHTML = csLoaderHTML;', w);
   return w;
