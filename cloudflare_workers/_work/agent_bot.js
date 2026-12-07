@@ -199,6 +199,32 @@ async function agbOpenApp(c, screen, lead = "") {
     reply_markup: { inline_keyboard: [[{ text: `📱 باز کردن «${AGR_SCREENS[s].fa}»`, web_app: { url: `${plat}/?go=${s}` } }]] },
   });
 }
+// real analytics + تراز / rank RANGE from this account's own learner state and mock results only (parts/66-rank.mjs, shared)
+async function agbRankReport(env, userId) {
+  const S = (await learnLoad(env, userId)).S;
+  let mocks = [];
+  try {
+    const m = await lrpc(env, "exam_mock_list", { user_id: userId, limit: 20 });
+    mocks = Array.isArray(m) ? m : [];
+  } catch (e) {
+    if (!rpcMissing(e)) throw e; // exams SQL not installed yet → analytics from the learner state only
+  }
+  return rkReport({ S, mocks, topics: LEARN_TOPICS, gpa: null, stream: lmProfile(S.personal).stream });
+}
+async function agbRank(c, kind) {
+  const pu = await agbPu(c);
+  if (!pu) return null;
+  let r;
+  try {
+    r = await agbRankReport(c.env, pu.user_id);
+  } catch (e) {
+    if (rpcMissing(e)) return sendMessage(c.env, c.chatId, PRO_MSG.bank_off);
+    throw e;
+  }
+  const plat = await platformUrl(c.env).catch(() => "");
+  const btn = plat ? { reply_markup: { inline_keyboard: [[{ text: kind === "rank" ? "📱 جزئیات تخمین در مینی‌اپ" : "📱 تحلیل کامل در مینی‌اپ", web_app: { url: `${plat}/?go=rank` } }]] } } : {};
+  return sendMessage(c.env, c.chatId, rkText(r, kind), btn);
+}
 async function agbPu(c) {
   const pu = await platformUser(c.env, c.uid);
   if (!pu.ok) {
@@ -259,7 +285,8 @@ const AGB_H = {
     if (ex && ex.found) return sendMessage(c.env, c.chatId, "📝 آزمونت هنوز تحویل نشده.", { reply_markup: await kb(c.env, c.uid, [[{ t: "▶️ ادامهٔ آزمون", a: "er" }]]) });
     return agbOpenApp(c, "exam", "📊 کارنامهٔ همهٔ آزمون‌هایت در مینی‌اپ است:");
   },
-  "learn.analytics": (c) => agbOpenApp(c, "exam", "📊 تحلیل کامل آزمون‌ها (درصد هر درس، روند و نقاط ضعف) در مینی‌اپ:"),
+  "learn.analytics": (c) => agbRank(c, "analysis"),
+  "learn.rank": (c) => agbRank(c, "rank"),
   "learn.progress": (c) => proProgress(c.env, c.chatId, null, c.uid),
   "learn.mistakes": (c) => tutorBotMistakes(c.env, c.chatId, null, c.uid),
   "learn.solution": async (c) => {

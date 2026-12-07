@@ -59,6 +59,8 @@
   function plain(d) { return d !== null && typeof d === 'object' && !Array.isArray(d); }
   function fnum(x) { return typeof x === 'number' && isFinite(x) ? x : 0; }
   var SCHEMAS = {
+    /* the optional final GPA the student typed for the rank estimate (this account only; wiped on account switch / sign-out) */
+    'kv:rank_gpa': function (d) { return typeof d === 'string' && /^\d{2}(\.\d{1,2})?$/.test(d) && +d >= 10 && +d <= 20 ? d : null; },
     profile: function (d) {
       if (!plain(d)) return null; var o = {};
       if (typeof d.bio === 'string') o.bio = d.bio.slice(0, 120);
@@ -131,7 +133,7 @@
   /* Another account signed in on this device: everything that belonged to the previous account is removed and nothing more is written
      until the page reloads (a module flushing its in-memory copy on the way out must not bring the old account's data back). */
   var ACCOUNT_KEYS = ['learner-state', 'tasks', 'island-timer', 'profile', 'quick-notes', 'chat', 'memory', 'panel-meta', 'tour',
-    'kv:coach_user_name', 'kv:coach_goal_minutes', 'kv:coach_onboarded'];
+    'kv:coach_user_name', 'kv:coach_goal_minutes', 'kv:coach_onboarded', 'kv:rank_gpa'];
   function switchOwner(tag) {
     if (typeof tag !== 'string' || !/^[0-9a-f]{12}$/.test(tag)) return false;
     var prev = load('owner');

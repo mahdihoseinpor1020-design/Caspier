@@ -55,6 +55,8 @@ jobs:
           cd platform/caspier-server
           node tools/build-worker.mjs >/dev/null
           node --test tests/learn-unit.test.mjs tests/curriculum-unit.test.mjs tests/bank-pro.test.mjs
+      - name: Konkur analytics + rank range unit tests (data file, min-data gate, ordered ranges, GPA, top moves)
+        run: (cd platform/caspier-server && node --test tests/rank-unit.test.mjs)
 
       - name: Persian lint (fails only when a count goes above the baseline)
         run: node tools/qa/persian-lint.mjs

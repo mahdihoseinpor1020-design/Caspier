@@ -2343,7 +2343,7 @@ async function handleUpdateInner(update, env, ctx = null) {
   const tutorCmd = (text.match(/^\/(tutor|mistakes|plan)(?:@\w+)?(?:\s|$)/i) || [])[1];
   if (tutorCmd) return tutorBotCommand(env, ctx, message, tutorCmd.toLowerCase());
   const deep = text.match(/^\/start(?:@\w+)?\s+(practice|exam|menu|progress|coach)$/i);
-  const proCmd = deep ? deep[1].toLowerCase() : (text.match(/^\/(practice|exam|progress|ask|coach)(?:@\w+)?(?:\s|$)/i) || [])[1]?.toLowerCase();
+  const proCmd = deep ? deep[1].toLowerCase() : (text.match(/^\/(practice|exam|progress|rank|ask|coach)(?:@\w+)?(?:\s|$)/i) || [])[1]?.toLowerCase();
   if (proCmd) {
     const a = await proAccess(env, userId);
     if (!a.ok) {
@@ -2354,6 +2354,7 @@ async function handleUpdateInner(update, env, ctx = null) {
     if (proCmd === "practice") return proPracticeMenu(env, message.chat.id, null, userId);
     if (proCmd === "exam") return proExamMenu(env, message.chat.id, null, userId);
     if (proCmd === "progress") return proProgress(env, message.chat.id, null, userId);
+    if (proCmd === "rank") return agbRun(env, ctx, message.chat.id, userId, a.row, "learn.rank", {}, { source: "cmd" });
     if (proCmd === "coach") return coachOpen(env, ctx, message.chat.id, null, userId);
     const q = text.replace(/^\/ask(?:@\w+)?\s*/i, "").trim();
     if (q) return proAiMessage(env, ctx, message, a.row, q);
@@ -4451,12 +4452,12 @@ async function handleAppBridge(request, env) {
         ? { ...memberRaw, ok: true, adminConfigWarning: true }
         : memberRaw;
     if (!member.ok) {
-      return J({ error: `اول عضویتت در ${member.channel} رو کامل کن.`, channel_required: true }, 403);
+      return J({ error: `اول عضو ${member.channel} شو.`, channel_required: true }, 403);
     }
 
     const access = await resolveAccessContext(env, row);
     if (!access.policyAccepted || !access.mainAppUnlocked) {
-      return J({ error: "دسترسی به نسخهٔ اصلی هنوز برای پرونده‌ات باز نشده." }, 403);
+      return J({ error: "دسترسی به نسخهٔ اصلی هنوز برای پرونده‌ات فعال نشده." }, 403);
     }
 
     const bridgeSec = await nativeBridgeSecret(env);

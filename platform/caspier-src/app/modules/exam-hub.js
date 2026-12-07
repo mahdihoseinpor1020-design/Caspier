@@ -196,6 +196,7 @@
       b.appendChild(el('details', { class: 'exh-det' }, el('summary', null, 'مرور پاسخ‌های ' + (({ biology: 'زیست‌شناسی', physics: 'فیزیک', chemistry: 'شیمی', math: 'ریاضی' })[p.subject] || '')), list));
     });
     try { if (root.CaspierData && root.CaspierData.reload) root.CaspierData.reload(); } catch (e) {}
+    refreshWidgets(true);
   }
 
   /* ------------------------------------------------------------ school finals */
@@ -245,6 +246,123 @@
     });
   }
 
+
+  /* ------------------------------------------------------------ real analytics + تراز / rank RANGE (server: /api/learn/rank) */
+  var GPA_KEY = 'rank_gpa', RK = { at: 0, body: null, gpa: null };
+  function gpaKv() { return root.CaspierStore && root.CaspierStore.kv; }   /* the storage layer: allowlisted key, per account */
+  function gpaGet() { try { var s = gpaKv(), v = s ? s.getItem(GPA_KEY) : null; return v && /^\d{2}(\.\d{1,2})?$/.test(v) ? v : ''; } catch (e) { return ''; } }
+  function gpaSet(v) { try { var s = gpaKv(); if (!s) return; if (v) s.setItem(GPA_KEY, v); else s.removeItem(GPA_KEY); } catch (e) {} }
+  function rankLoad(force) {
+    var g = gpaGet();
+    if (!force && RK.body && RK.gpa === g && Date.now() - RK.at < 10 * 60e3) return Promise.resolve(RK.body);
+    return api('GET', '/api/learn/rank' + (g ? '?gpa=' + encodeURIComponent(g) : '')).then(function (r) { RK = { at: Date.now(), body: r, gpa: g }; return r; });
+  }
+  function faN(n) { return fa(String(Math.round(n)).replace(/\B(?=(\d{3})+(?!\d))/g, ',')); }
+  function rankRange(e) { return faN(e.rank.best) + ' تا ' + (e.rank.worstOpen ? 'بیشتر از ' : '') + faN(e.rank.worst); }
+  /* the range as a bar on a log scale (rank 1 … 500,000): where the student's band sits, never a single point */
+  function rangeBar(e) {
+    var lg = function (r) { return Math.max(0, Math.min(100, Math.log10(Math.max(1, r)) / Math.log10(500000) * 100)); };
+    var a = lg(e.rank.best), b = lg(e.rank.worst), box = el('div', { class: 'rk-range', role: 'img', 'aria-label': 'بازهٔ رتبهٔ کشوری ' + rankRange(e) });
+    var band = el('i', { class: 'rk-band' }); band.style.insetInlineStart = a + '%'; band.style.width = Math.max(3, b - a) + '%';
+    box.appendChild(el('span', { class: 'rk-track' }, band));
+    box.appendChild(el('span', { class: 'rk-ax' }, el('small', null, 'رتبهٔ ۱'), el('small', null, '۵۰۰٬۰۰۰')));
+    return box;
+  }
+  function needCard(e) {
+    var n = e.need || { mocks: 0, questions: 0, needMocks: 2, needQuestions: 60 };
+    var pm = Math.min(100, Math.round(n.mocks / n.needMocks * 100)), pq = Math.min(100, Math.round(n.questions / n.needQuestions * 100));
+    return card('تخمین تراز و رتبه', el('p', null, e.reason === 'stream' ? 'این تخمین فعلاً فقط برای رشتهٔ تجربیه.' : 'برای یه تخمین منصفانه دست‌کم ' + fa(n.needMocks) + ' آزمون جامع (روی هم ' + fa(n.needQuestions) + ' سؤال) لازمه؛ از عملکرد خودت حساب می‌شه، نه عدد ساختگی.'),
+      e.reason === 'stream' ? null : bars([{ label: 'آزمون جامع', value: pm, text: fa(n.mocks) + ' از ' + fa(n.needMocks) }, { label: 'سؤال', value: pq, text: fa(n.questions) + ' از ' + fa(n.needQuestions) }]),
+      e.reason === 'stream' ? null : el('div', { class: 'exh-row' }, el('button', { type: 'button', class: 'exh-btn', on: { click: mockHome } }, 'آزمون جامع کوتاه')));
+  }
+  function movesCard(r) {
+    if (!r.moves || !r.moves.length) return null;
+    return card('بیشترین اثر روی رتبه‌ات', el('ol', { class: 'rk-moves' }, r.moves.map(function (m) {
+      return el('li', null, el('b', null, m.title), el('span', { class: 'exh-muted' }, m.subjectTitle + ' · تسلط ' + fa(m.mastery) + '٪' + (m.noData ? ' (تخمینی)' : '') + ' ← ' + fa(m.target) + '٪'),
+        el('span', { class: 'rk-gain' }, m.rankGain ? '≈ ' + faN(m.rankGain) + ' پله بهتر' : '+' + faN(m.tarazGain) + ' تراز آزمون'),
+        el('button', { type: 'button', class: 'exh-btn ghost rk-go', 'data-topic': m.id, on: { click: function () { practiceTopic(m); } } }, 'تمرین همین فصل'));
+    })), el('p', { class: 'exh-muted' }, 'فرض: سهم هر فصل از سؤال‌های کنکور در درس خودش برابره (سنجش سهم فصل‌ها رو منتشر نمی‌کنه)؛ فقط اثر روی ۴۰٪ سهم آزمون حساب شده.'));
+  }
+  function practiceTopic(m) {
+    close();
+    try { if (root.CaspierDeepLink) root.CaspierDeepLink.open('practice'); } catch (e) {}
+    toast('برو سراغ «' + m.title + '»');
+  }
+  function rankSheet() {
+    var b = sheet('تحلیل و تخمین رتبه'); busy(b);
+    rankLoad(true).then(function (r) { paintRank(b, r); }).catch(function (e) { fail(b, e, rankSheet); });
+  }
+  function paintRank(b, r) {
+    clear(b);
+    var e = r.estimate;
+    if (r.empty) b.appendChild(card(null, el('p', { class: 'exh-muted' }, 'هنوز جوابی ثبت نکردی؛ چندتا سؤال تمرین کن یا یه آزمون جامع کوتاه بده تا تحلیلت از داده‌ی خودت ساخته بشه.')));
+    if (e && e.ok) {
+      b.appendChild(card('تخمین تراز و رتبهٔ کنکور تجربی', el('div', { class: 'exh-tiles two' }, tile('تراز کل تخمینی', faN(e.totalTaraz.low) + '–' + faN(e.totalTaraz.high)), tile('رتبهٔ کشوری (بازه)', rankRange(e), 'اطمینان: ' + e.confidence)),
+        rangeBar(e), el('p', { class: 'exh-muted' }, 'درصد وزنی آزمون‌های جامعت: ' + fa(e.weightedPct) + '٪ (بازه ' + fa(e.pctRange[0]) + ' تا ' + fa(e.pctRange[1]) + ')'),
+        el('ul', { class: 'exh-tips rk-notes' }, e.notes.map(function (t) { return el('li', null, t); }))));
+    } else if (e) b.appendChild(needCard(e));
+    var mv = movesCard(r); if (mv) b.appendChild(mv);
+    /* optional GPA (device only) */
+    var gin = el('input', { class: 'exh-ta rk-gpa', type: 'text', inputmode: 'decimal', maxlength: 5, placeholder: 'مثلاً ۱۸٫۵', 'aria-label': 'معدل کتبی نهایی (اختیاری)' });
+    gin.value = fa(gpaGet()).replace(/٫/g, '٫');
+    var gsave = el('button', { type: 'button', class: 'exh-btn ghost' }, 'به‌روزرسانی تخمین');
+    gsave.addEventListener('click', function () {
+      var v = String(gin.value || '').replace(/[۰-۹]/g, function (d) { return String(d.charCodeAt(0) - 0x6f0); }).replace(/[٫,]/g, '.').trim();
+      if (v && !(/^\d{2}(\.\d{1,2})?$/.test(v) && +v >= 10 && +v <= 20)) { toast('معدل باید عددی بین ۱۰ و ۲۰ باشه'); return; }
+      gpaSet(v); gsave.disabled = true; rankLoad(true).then(function (x) { paintRank(b, x); paintWidgets(x); }).catch(function (er) { toast(er.msg); gsave.disabled = false; });
+    });
+    b.appendChild(card('معدل کتبی نهایی (اختیاری)', el('p', { class: 'exh-muted' }, '۶۰٪ نمرهٔ کل از سوابق تحصیلیه. اگه معدلت رو بدی تخمین دقیق‌تر می‌شه؛ فقط روی همین دستگاه می‌مونه.'), gin, el('div', { class: 'exh-row' }, gsave)));
+    /* real analytics */
+    var subs = r.subjects.filter(function (s) { return s.mock || s.practice || s.mastery !== null; });
+    if (subs.length) b.appendChild(card('هر درس: دقت، سرعت و تسلط', el('div', { class: 'rk-subj' }, subs.map(function (s) {
+      var bits = [];
+      if (s.mock) bits.push('جامع ' + fa(s.mock.pct) + '٪');
+      if (s.practice) bits.push('تمرین ' + fa(s.practice.acc) + '٪' + (s.practice.avgSec ? ' · ' + fa(s.practice.avgSec) + ' ث' : ''));
+      if (s.mastery !== null) bits.push('تسلط ' + fa(s.mastery) + '٪');
+      var v = s.mock ? Math.max(0, s.mock.pct) : s.mastery !== null ? s.mastery : s.practice ? s.practice.acc : 0;
+      return el('div', { class: 'rk-s' }, bars([{ label: s.title, value: v, text: fa(Math.round(v)) + '٪' }]), el('small', { class: 'exh-muted' }, bits.join(' · ')),
+        s.chapters.length ? el('details', { class: 'exh-det' }, el('summary', null, 'فصل‌ها'), bars(s.chapters.slice(0, 8).map(function (c) { return { label: c.title, value: c.pct, text: fa(c.pct) + '٪' }; }))) : null);
+    }))));
+    var neg = r.negative.filter(function (x) { return x.lost > 0; });
+    if (neg.length) b.appendChild(card('اثر نمرهٔ منفی', bars(neg.map(function (x) { return { label: x.title, value: Math.min(100, x.lost * 4), text: '−' + fa(x.lost) + ' درصد' }; })),
+      el('p', { class: 'exh-muted' }, 'هر غلط یک‌سوم یک درست کم می‌کنه؛ عدد یعنی چند درصد از نمرهٔ هر درس به‌خاطر غلط‌ها رفت.')));
+    var t = r.trend, c = r.consistency, trendBits = [];
+    if (t.mocks.length >= 2) b.appendChild(card('روند آزمون‌های جامع', lineChart(t.mocks.slice().reverse().map(function (y) { return Math.max(0, Math.min(100, y)); }), { label: 'روند درصد وزنی آزمون‌های جامع' }),
+      el('p', { class: 'exh-muted' }, (t.mockLabel || '') + ' · راست قدیمی‌تر، چپ تازه‌ترین')));
+    if (t.practiceLabel) trendBits.push('دقت تمرین در ۴ هفتهٔ اخیر: ' + t.practiceLabel);
+    if (c.mockLabel) trendBits.push('ثبات نتیجهٔ آزمون‌ها: ' + c.mockLabel + ' (انحراف ' + fa(c.mockSd) + ')');
+    if (c.habitLabel) trendBits.push('پیوستگی: ' + fa(c.activeDays14) + ' روز از ۱۴ روز اخیر (' + c.habitLabel + ')');
+    if (trendBits.length) b.appendChild(card('روند و پیوستگی', el('ul', { class: 'exh-tips' }, trendBits.map(function (x) { return el('li', null, x); }))));
+    if (r.weakConcepts.length) b.appendChild(card('ضعیف‌ترین مفهوم‌ها', el('ul', { class: 'exh-tips' }, r.weakConcepts.map(function (w) { return el('li', null, w.concept + ' — ' + fa(w.miss) + ' بار غلط' + (w.topic ? ' (' + w.topic + ')' : '')); }))));
+    if (e && e.ok && e.sources) b.appendChild(el('details', { class: 'exh-det exh-card' }, el('summary', null, 'منبع جدول‌ها'), el('ul', { class: 'exh-tips' }, e.sources.map(function (x) { return el('li', null, el('a', { href: x.url, target: '_blank', rel: 'noopener', class: 'exh-src' }, x.name + ' · ' + fa(x.year))); }))));
+  }
+  /* compact home / progress widget: the range, or honest progress toward the minimum data */
+  function widget(where) {
+    var w = el('section', { class: 'rk-w', 'data-rk': where, 'aria-label': 'تخمین رتبه', 'aria-live': 'polite' },
+      el('div', { class: 'rk-w-h' }, el('h3', null, 'تخمین رتبهٔ کنکور'), el('button', { type: 'button', class: 'exh-btn ghost rk-w-open', on: { click: rankSheet } }, 'تحلیل کامل')),
+      el('div', { class: 'rk-w-b' }, el('p', { class: 'exh-muted' }, 'یه لحظه…')));
+    return w;
+  }
+  function paintWidgets(r) {
+    var list = D.querySelectorAll('[data-rk] .rk-w-b');
+    for (var i = 0; i < list.length; i++) {
+      var box = list[i], e = r.estimate; clear(box);
+      if (e && e.ok) {
+        box.appendChild(el('p', { class: 'rk-w-big' }, rankRange(e)));
+        box.appendChild(rangeBar(e));
+        box.appendChild(el('p', { class: 'exh-muted' }, 'تراز کل ' + faN(e.totalTaraz.low) + '–' + faN(e.totalTaraz.high) + ' · اطمینان ' + e.confidence + ' · فقط یک برآورد'));
+      } else if (e && e.reason === 'stream') box.appendChild(el('p', { class: 'exh-muted' }, 'تخمین رتبه فعلاً فقط برای رشتهٔ تجربیه.'));
+      else {
+        var n = e && e.need ? e.need : { mocks: 0, needMocks: 2, questions: 0, needQuestions: 60 };
+        box.appendChild(el('p', { class: 'exh-muted' }, 'بعد از ' + fa(n.needMocks) + ' آزمون جامع (' + fa(n.needQuestions) + ' سؤال) بازهٔ رتبه‌ات از عملکرد خودت حساب می‌شه. تا الان: ' + fa(n.mocks) + ' آزمون، ' + fa(n.questions) + ' سؤال.'));
+      }
+      if (r.moves && r.moves[0]) box.appendChild(el('p', { class: 'rk-w-tip' }, 'بیشترین اثر: ' + r.moves[0].title));
+    }
+  }
+  function failWidgets() { var list = D.querySelectorAll('[data-rk] .rk-w-b'); for (var i = 0; i < list.length; i++) { clear(list[i]); list[i].appendChild(el('p', { class: 'exh-muted' }, 'الان در دسترس نیست.')); } }
+  var rkMounted = false;
+  function refreshWidgets(force) { rankLoad(force).then(paintWidgets).catch(failWidgets); }
+
   /* ------------------------------------------------------------ entry card (home + progress) */
   function entry(where) {
     return el('section', { class: 'exh-entry', 'data-exh': where, 'aria-label': 'آزمون و تحلیل' },
@@ -252,16 +370,20 @@
       el('div', { class: 'exh-row wrap' },
         el('button', { type: 'button', class: 'exh-btn', 'data-exh-open': 'mock', on: { click: mockHome } }, 'آزمون جامع کنکور'),
         el('button', { type: 'button', class: 'exh-btn ghost', 'data-exh-open': 'final', on: { click: finalsHome } }, 'امتحان نهایی'),
-        el('button', { type: 'button', class: 'exh-btn ghost', 'data-exh-open': 'dash', on: { click: dashboard } }, 'داشبورد تحلیلی')));
+        el('button', { type: 'button', class: 'exh-btn ghost', 'data-exh-open': 'dash', on: { click: dashboard } }, 'داشبورد تحلیلی'),
+        el('button', { type: 'button', class: 'exh-btn ghost', 'data-exh-open': 'rank', on: { click: rankSheet } }, 'تحلیل و تخمین رتبه')));
   }
   function mount() {
     if (!allowed()) return false;
     ['home', 'progress'].forEach(function (v) {
       var inner = D.querySelector('section[data-view="' + v + '"] .view-inner');
       if (inner && !inner.querySelector('[data-exh]')) inner.appendChild(entry(v));
+      if (inner && !inner.querySelector('[data-rk]')) { inner.appendChild(widget(v)); rkMounted = false; }
     });
+    if (!rkMounted) { rkMounted = true; refreshWidgets(false); }
     return true;
   }
   var tries = 0; (function poll() { if (mount() || ++tries > 120) { setInterval(mount, 5000); return; } setTimeout(poll, 500); })();
   D.addEventListener('keydown', function (e) { if (e.key === 'Escape' && SH && SH.classList.contains('open')) close(); });
+  root.CaspierExamHub = Object.freeze({ rank: function () { if (!allowed()) return false; rankSheet(); return true; }, dashboard: function () { if (!allowed()) return false; dashboard(); return true; } });
 })(typeof window !== 'undefined' ? window : this);
