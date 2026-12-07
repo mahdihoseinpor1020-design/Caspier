@@ -14026,7 +14026,7 @@ const AGR_ACTIONS = Object.freeze([
   agrA('settings.pace', 'سرعت درس (آرام/متعادل/تند)', { params: ['pace'], confirm: true, kind: 'settings', covers: ['lm.prefs.pace'] }),
   agrA('settings.lite_mode', 'حالت سبک / گرافیک کامل', { params: ['mode'], confirm: true, kind: 'settings', covers: ['ui.gfx.pick'] }),
   agrA('settings.appearance', 'ظاهر، تم، فونت، صدا و لرزش (در مینی‌اپ)', { kind: 'nav', covers: ['client:*'] }),
-  agrA('settings.voice_replies', 'همیشه صوتی جواب بده (روشن/خاموش)', { params: ['state'], kind: 'settings', covers: ['bot.voice_replies'] }),
+  agrA('settings.voice_replies', 'همیشه صوتی', { params: ['state'], kind: 'settings', covers: ['bot.voice_replies'] }),
   agrA('settings.tour_reset', 'نمایش دوبارهٔ راهنمای صفحه‌ها', { screen: 'tour', kind: 'nav', covers: ['ui.tour'] }),
   agrA('settings.delete_account', 'لغو عضویت / حذف کامل حساب', { cmd: ['stop', 'deleteme'], confirm: true, kind: 'destructive' }),
   /* ---- chat modes ---- */
@@ -14034,7 +14034,7 @@ const AGR_ACTIONS = Object.freeze([
   agrA('chat.counselor', 'مشاور تحصیلی', { screen: 'counselor', kind: 'settings' }),
   agrA('chat.assistant', 'برگشت به دستیار معمولی', { screen: 'coach', kind: 'settings' }),
   agrA('chat.ask', 'پرسش درسی از دستیار', { cmd: ['ask'] }),
-  agrA('chat.voice_reply', 'پاسخ صوتی (ویس) به یک پرسش یا به آخرین پاسخ', { params: ['text'] }),
+  agrA('chat.voice_reply', 'پاسخ صوتی (ویس)', { params: ['text'] }),
   /* ---- premium ---- */
   agrA('premium.status', 'وضعیت پرمیوم و دورهٔ رایگان', { screen: 'premium' }),
   agrA('premium.buy', 'خرید پرمیوم با ستاره (پرداخت را خود تلگرام تأیید می‌کند)', { cmd: ['premium'], confirm: true, kind: 'money' }),
