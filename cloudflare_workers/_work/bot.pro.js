@@ -1217,10 +1217,11 @@ async function proAiMessage(env, ctx, message, row, text) {
   };
   const finish = async (sent, shown) => {
     rxNoteBot(rx.st, sent, shown);
-    const d = rxIsCommand(text) ? { emoji: "", state: rx.st.th } : rxDecide(rx.st.th, tags.reaction, msg, Date.now(), message.message_id);
-    rx.st.th = d.state;
+    // the model's own reaction choice, through the rails only (allowed list, no echo, no commands, one per message)
+    const e = rxGuard(rx.st, tags.reaction, text, message.message_id);
+    if (e) rxNoteOwn(rx.st, message.message_id, e);
     await rxSave(env, uid, rx.st);
-    await rxReactLater(env, ctx, chatId, message.message_id, d.emoji); // replaces (or clears) the 👀 after a short pause
+    await rxReactLater(env, ctx, chatId, message.message_id, e); // replaces (or clears) the 👀 after a short pause
   };
   if (out.call) {
     let sent = null;

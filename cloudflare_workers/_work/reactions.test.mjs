@@ -9,93 +9,76 @@ import { fileURLToPath } from "node:url";
 import { loadWorkers, makeWorld, member } from "./pro_harness.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-function pure() {
+function pure({ model = null, hist = [] } = {}) {
   const calls = [];
+  const bodies = [];
   const mem = new Map();
+  const notes = [];
   const ctx = { Date, Math, Number, String, Array, Set, Promise, JSON, parseInt, calls };
   ctx.tgRaw = async (env, method, body) => (calls.push({ method, body }), { ok: true });
   ctx.ustore = () => ({ get: async (k) => mem.get(k) ?? null, put: async (k, v) => void mem.set(k, JSON.parse(JSON.stringify(v))) });
   ctx.aovBanned = () => false;
+  ctx.proGeminiKey = () => "k".repeat(30);
+  ctx.proGeminiModel = () => "m";
+  ctx.proGeminiUrl = () => "https://model";
+  ctx.fetchTimeoutSignal = () => null;
+  ctx.mbRecent = async () => hist;
+  ctx.mbMemAdd = async (env, uid, puid, f) => (notes.push(...f), f.length);
+  ctx.platformUser = async () => ({ ok: false });
+  // the mocked model: model(body) → a decision object, a raw string, or throws (= error / timeout)
+  ctx.geminiFetch = async (env, url, init) => {
+    const body = JSON.parse(init.body);
+    bodies.push(body);
+    const d = await model(body);
+    const text = typeof d === "string" ? d : JSON.stringify(d);
+    return { ok: true, json: async () => ({ candidates: [{ content: { parts: [{ text }] } }] }) };
+  };
   vm.createContext(ctx);
   vm.runInContext(
     fs.readFileSync(path.join(__dirname, "reactions.js"), "utf8") +
-      "\n;this.api={rxAllowed,rxValidAi,rxNotable,rxDecide,rxParse,rxState,rxEmpty,rxNoteUser,rxPrompt,rxMarkUsed,rxReplyTarget,rxNoteBot,rxNoteReaction,rxOnUpdate,rxSetReaction,rxFeedbackPlan,rxIsCommand,RX_SYS,RX_GAP,RX_KIND,RX_TELEGRAM};",
+      "\n;this.api={rxAllowed,rxGuard,rxNoteOwn,rxParse,rxState,rxEmpty,rxNoteUser,rxPrompt,rxMarkUsed,rxReplyTarget,rxNoteBot,rxNoteReaction,rxOnUpdate,rxSetReaction,rxFeedbackRails,rxIsCommand,RX_SYS,RX_FB_SYS,RX_TELEGRAM};",
     ctx
   );
-  return { api: ctx.api, calls, mem };
+  return { api: ctx.api, calls, mem, bodies, notes };
 }
 
-test("RX1 allowed emoji: Telegram's list (variation selector ignored), AI subset is kind only; junk rejected", () => {
+test("RX1 allowed emoji: Telegram's full list (variation selector ignored); junk rejected", () => {
   const { api } = pure();
   assert.equal(api.rxAllowed("❤️"), "❤");
-  assert.equal(api.rxAllowed("👎"), "👎");
+  assert.equal(api.rxAllowed("🗿"), "🗿");
   assert.equal(api.rxAllowed("🦖"), "", "not a Telegram reaction");
   assert.equal(api.rxAllowed("hello"), "");
-  assert.equal(api.rxValidAi("🔥"), "🔥");
-  for (const bad of ["👎", "💩", "🖕", "🤡", "🤮", "🦖", "", null, "❤❤"]) assert.equal(api.rxValidAi(bad), "", String(bad));
+  for (const e of api.RX_TELEGRAM) assert.ok(api.RX_SYS.includes(e) && api.RX_FB_SYS.includes(e), "model sees the full list: " + e);
 });
 
-test("RX2 own reactions: by meaning, most messages nothing, cooldowns, never the same emoji twice, never on commands", () => {
+test("RX2 own reaction = the model's choice through rails only: invalid dropped, no echo, no commands, one per message", () => {
   const { api } = pure();
-  const T0 = 1_800_000_000_000;
-  const MIN = 60_000;
-  const fresh = { since: 9, at: 0, le: "" };
-  assert.equal(api.rxDecide(fresh, "🔥", "فتوسنتز کجا انجام میشه؟", T0, 2).emoji, "", "a question: nothing, even if the model proposes");
-  assert.equal(api.rxDecide(fresh, "🔥", "/start", T0, 2).emoji, "", "a command: nothing");
-  assert.equal(api.rxDecide(fresh, "🎉", "/stats قبول شدم", T0, 2).emoji, "", "a command with good words: nothing");
-  assert.equal(api.rxIsCommand("  /help"), true);
-  assert.equal(api.rxDecide(fresh, "", "باشه", T0, 2).emoji, "", "plain message, no proposal: nothing");
-  let d = api.rxDecide(fresh, "🎉", "قبول شدم!! رتبه‌م ۳۰۰ شد", T0, 2);
-  assert.equal(d.emoji, "🎉", "good news → the model's 🎉");
-  assert.deepEqual({ ...d.state }, { since: 0, at: T0, le: "🎉" });
-  // cooldown: turn gap AND time
-  let st = d.state;
-  const out = [];
-  for (let i = 1; i <= 4; i++) {
-    d = api.rxDecide(st, "🎉", "ایول درست زدم", T0 + i * 5 * MIN, 4);
-    out.push(d.emoji);
-    st = d.state;
-  }
-  assert.deepEqual(out, ["", "", "", "🔥"], "3-turn gap + 15 min; never 🎉 twice in a row → 🔥");
-  assert.equal(api.rxDecide({ since: 9, at: T0, le: "" }, "🎉", "درست زدم", T0 + 5 * MIN, 2).emoji, "", "time cooldown alone holds");
-  // thanks only sometimes (salt parity), from its own pool
-  assert.equal(api.rxDecide(fresh, "", "خیلی ممنون", T0, 3).emoji, "");
-  assert.ok(["❤", "🙏", "🤗"].includes(api.rxDecide(fresh, "", "خیلی ممنون", T0, 4).emoji));
-  // frustration → support only (🤗/❤), even if the model proposed 🔥; shorter cooldown
-  const f = api.rxDecide({ since: 1, at: T0 - 4 * MIN, le: "" }, "🔥", "خسته شدم، دیگه نمی‌کشم", T0, 1).emoji;
-  assert.ok(["🤗", "❤"].includes(f), f);
-  // funny → 😁 now and then
-  assert.equal(api.rxDecide(fresh, "", "هههههه", T0, 3).emoji, "😁");
-  assert.equal(api.rxDecide(fresh, "", "هههههه", T0, 4).emoji, "");
-  // invalid proposal never passes; ambiguous message + valid proposal needs the double gap
-  assert.equal(api.rxDecide(fresh, "💩", "باشه", T0, 2).emoji, "");
-  assert.equal(api.rxDecide({ since: 4, at: 0 }, "👏", "امروز سه ساعت خوندم", T0, 2).emoji, "");
-  assert.equal(api.rxDecide({ since: 6, at: 0 }, "👏", "امروز سه ساعت خوندم", T0, 2).emoji, "👏");
-  // a long simulated chat: few reactions, all allowed, never two identical in a row, never two adjacent turns
-  const tg = new Set(api.RX_TELEGRAM);
-  const texts = ["مرسی", "قبول شدم", "چرا؟", "نمره‌م ۲۰ شد", "خسته شدم", "هههههه", "باشه", "ممنون عالی بود", "توضیح بده"];
-  st = { since: 3 };
-  const got = [];
-  for (let i = 0; i < 90; i++) {
-    d = api.rxDecide(st, "", texts[i % texts.length], T0 + i * 4 * MIN, 1000 + i);
-    got.push(d.emoji);
-    st = d.state;
-  }
-  const n = got.filter(Boolean);
-  assert.ok(n.length > 0 && n.length <= 90 / 4, `most messages get nothing (${n.length}/90)`);
-  for (const e of n) assert.ok(tg.has(e), e);
-  for (let i = 1; i < got.length; i++) assert.ok(!(got[i] && got[i - 1]), "never two turns in a row");
-  for (let i = 1; i < n.length; i++) assert.notEqual(n[i], n[i - 1], "varied emoji");
-  for (const k of Object.values(api.RX_KIND)) for (const e of k) assert.ok(tg.has(e) && api.rxValidAi(e), e);
+  const st = api.rxEmpty();
+  assert.equal(api.rxGuard(st, "🗿", "این سؤال رو ببین", 10), "🗿", "any Telegram emoji the model picks is honored");
+  assert.equal(api.rxGuard(st, "🦖", "متن", 10), "", "not in Telegram's list");
+  assert.equal(api.rxGuard(st, "", "متن", 10), "");
+  assert.equal(api.rxGuard(st, "👀", "متن", 10), "", "our seen marker is not a reaction");
+  assert.equal(api.rxGuard(st, "🔥", "قبول شدم 🔥🔥", 10), "", "never echo the student's own emoji");
+  assert.equal(api.rxGuard(st, "❤", "مرسی ❤️", 10), "", "echo check ignores variation selectors");
+  assert.equal(api.rxGuard(st, "🎉", "/start", 10), "", "never on commands");
+  api.rxNoteOwn(st, 10, "🎉");
+  assert.equal(api.rxGuard(st, "🔥", "متن", 10), "", "max one bot reaction per message");
+  assert.equal(api.rxGuard(st, "🔥", "متن", 11), "🔥");
+  for (const e of ["🤗", "🏆", "😎", "🤓", "🫡"]) api.rxNoteOwn(st, 12, e);
+  assert.equal(JSON.stringify(st.ue), JSON.stringify(["🤗", "🏆", "😎", "🤓", "🫡"]), "last emojis kept for the prompt");
+  assert.match(api.rxPrompt(st), /واکنش‌های اخیر خودت \(تکرارشان نکن\): 🤗 🏆 😎 🤓 🫡/);
 });
 
-test("RX3 tags: parsed and removed (tail, middle, brackets, Persian digits); text never keeps a tag", () => {
+test("RX3 tags: structured decision parsed and removed (json, null, legacy, Persian digits); text never keeps a tag", () => {
   const { api } = pure();
-  assert.deepEqual({ ...api.rxParse("آفرین! جوابت درسته.\n⟦r=🔥⟧ ⟦re=2⟧") }, { text: "آفرین! جوابت درسته.", reaction: "🔥", replyTo: 2 });
-  assert.deepEqual({ ...api.rxParse("جواب [[re=#۳]] اینه") }, { text: "جواب  اینه", reaction: "", replyTo: 3 });
-  assert.deepEqual({ ...api.rxParse("فقط متن") }, { text: "فقط متن", reaction: "", replyTo: 0 });
+  const a = api.rxParse('آفرین! جوابت درسته.\n⟦rx={"react":"🏆","why":"بالاخره حلش کرد"}⟧ ⟦re=2⟧');
+  assert.deepEqual({ ...a }, { text: "آفرین! جوابت درسته.", reaction: "🏆", why: "بالاخره حلش کرد", replyTo: 2 });
+  assert.equal(api.rxParse('متن ⟦rx={"react":null,"why":"سؤال عادی"}⟧').reaction, "");
+  assert.equal(api.rxParse('متن ⟦rx={"react":"❤️","why":"x"⟧').reaction, "❤", "broken json: react still read");
+  assert.deepEqual({ ...api.rxParse("جواب [[re=#۳]] اینه") }, { text: "جواب  اینه", reaction: "", why: "", replyTo: 3 });
   assert.equal(api.rxParse("x ⟦r=❤️⟧").reaction, "❤");
-  assert.ok(!/[⟦⟧]/.test(api.rxParse("a ⟦r=🔥 b").text));
+  assert.equal(api.rxParse("فقط متن").text, "فقط متن");
+  assert.ok(!/[⟦⟧]/.test(api.rxParse("a ⟦rx=🔥 b").text));
 });
 
 test("RX4 reply mapping: the model's #N → that message id; default = current only for several messages in a row", () => {
@@ -119,66 +102,101 @@ test("RX4 reply mapping: the model's #N → that message id; default = current o
   // the prompt lists the recent numbered messages (more than one) and stays compact
   const p = api.rxPrompt(r.st, (t0 + 61) * 1000);
   assert.match(p, /#1 «سؤال اول درباره میتوز» · #2 «و سؤال دوم درباره میوز» · #3 «ممنون»/);
-  assert.ok(api.RX_SYS.length < 420, "compact system addition");
+  assert.ok(api.RX_SYS.length < 900, "compact system addition");
   // only the last 6 are kept
   for (let i = 0; i < 10; i++) r = api.rxNoteUser(r.st, { message_id: 20 + i, date: t0 + 100 + i }, "x" + i);
   assert.equal(r.st.ri.length, 6);
 });
 
-test("RX5 received reactions: feedback, never mirrored; 👎 → one reply-to question per message; ❤ → stored signal", async () => {
-  const { api, mem, calls } = pure();
-  const st = api.rxEmpty();
-  api.rxNoteBot(st, { message_id: 500 }, "میتوز دو مرحله دارد…");
-  mem.set("rx", st);
-  const up = (mid, emoji, extra = {}) => ({
-    update_id: 1,
-    message_reaction: { chat: { id: 7, type: "private" }, message_id: mid, user: { id: 7 }, date: 1, old_reaction: [], new_reaction: emoji ? [{ type: "emoji", emoji }] : [], ...extra },
-  });
-  await api.rxOnUpdate(up(499, "👎"), {}); // not ours
-  assert.equal(mem.get("rx").fb.length, 0);
-  await api.rxOnUpdate(up(500, "👎", { chat: { id: -100, type: "supergroup" } }), {}); // groups ignored
-  assert.equal(mem.get("rx").fb.length, 0);
-  assert.equal(calls.length, 0);
-  await api.rxOnUpdate(up(500, "👎"), {});
-  let asks = calls.filter((c) => c.method === "sendMessage");
-  assert.equal(asks.length, 1);
-  assert.equal(asks[0].body.reply_parameters.message_id, 500, "replies to THAT answer");
-  assert.match(asks[0].body.text, /کجاش مشکل داشت/);
-  let s = api.rxState(mem.get("rx"));
-  assert.match(api.rxPrompt(s), /واکنش 👎[\s\S]*ساده‌تر/);
-  await api.rxOnUpdate(up(500, null), {}); // removed …
-  await api.rxOnUpdate(up(500, "💩"), {}); // … and negative again: no second question on the same message
-  assert.equal(calls.filter((c) => c.method === "sendMessage").length, 1, "once per message");
-  await api.rxOnUpdate(up(500, "❤️"), {}); // changed their mind: stored, nothing visible, no echo
-  s = api.rxState(mem.get("rx"));
-  assert.equal(s.fb.length, 1);
-  assert.ok(s.pf.p >= 1, "positive signal counted");
-  assert.match(api.rxPrompt(s), /واکنش ❤[\s\S]*ادامه بده/);
-  assert.equal(calls.filter((c) => c.method === "setMessageReaction").length, 0, "never mirrors the reaction");
+const upd = (mid, emoji, extra = {}) => ({
+  update_id: 1,
+  message_reaction: { chat: { id: 7, type: "private" }, message_id: mid, user: { id: 7 }, date: 1, old_reaction: [], new_reaction: emoji ? [{ type: "emoji", emoji }] : [], ...extra },
+});
+const HIST = [
+  { r: "u", t: "بالاخره مسئله‌ی میتوز رو خودم حل کردم", id: 40 },
+  { r: "a", t: "میتوز دو مرحله دارد…", id: 500 },
+];
+function seeded(opts) {
+  const p = pure({ hist: HIST, ...opts });
+  const st = p.api.rxEmpty();
+  p.api.rxNoteBot(st, { message_id: 500 }, "میتوز دو مرحله دارد…");
+  p.mem.set("rx", st);
+  return p;
+}
+
+test("RX5 student's reaction → the model decides (react / reply / both); its own words; reply_to that bot message; stored", async () => {
+  let d = { action: "both", emoji: "🏆", text: "دیدی گفتم از پسش برمیای؟ 😄", note: "توضیح مرحله‌به‌مرحله را دوست دارد" };
+  const { api, calls, mem, bodies, notes } = seeded({ model: () => d });
+  await api.rxOnUpdate(upd(499, "❤"), {}); // not ours
+  await api.rxOnUpdate(upd(500, "❤", { chat: { id: -100, type: "supergroup" } }), {}); // groups ignored
+  assert.equal(bodies.length, 0, "no model call for those");
+  await api.rxOnUpdate(upd(500, "❤️"), {});
+  assert.equal(bodies.length, 1, "one compact call");
+  const u = bodies[0].contents[0].parts[0].text;
+  assert.match(u, /پیام تو: «میتوز دو مرحله دارد…»/);
+  assert.match(u, /پیام قبلی دانش‌آموز: «بالاخره مسئله‌ی میتوز/);
+  assert.match(u, /واکنش دانش‌آموز روی پیام تو: ❤/);
+  assert.equal(bodies[0].generationConfig.responseMimeType, "application/json");
+  assert.match(bodies[0].systemInstruction.parts[0].text, /کاسپیر/);
+  const r = calls.find((c) => c.method === "setMessageReaction");
+  assert.equal(r.body.message_id, 40, "reaction goes on the student's previous message");
+  assert.equal(r.body.reaction[0].emoji, "🏆");
+  const m = calls.find((c) => c.method === "sendMessage");
+  assert.equal(m.body.text, d.text, "the model's own text, not a template");
+  assert.equal(m.body.reply_parameters.message_id, 500);
+  assert.equal(notes.length, 1);
+  assert.match(notes[0].text, /مرحله‌به‌مرحله/);
+  const s = api.rxState(mem.get("rx"));
+  assert.match(api.rxPrompt(s), /واکنش ❤ گذاشت/, "context line for the next answer");
   api.rxMarkUsed(s);
-  assert.equal(api.rxPrompt(s), "", "used once");
-  await api.rxOnUpdate(up(500, null), {}); // reaction removed
-  assert.equal(mem.get("rx").fb.length, 0);
-  await api.rxOnUpdate({ update_id: 2, message_reaction_count: { chat: { id: -1 }, message_id: 1, reactions: [] } }, {}); // ignored, no throw
+  assert.doesNotMatch(api.rxPrompt(s), /واکنش ❤/, "used once");
+  // a second reaction on the same message: the model may be asked, but nothing more is sent
+  const n = calls.length;
+  await api.rxOnUpdate(upd(500, "🔥"), {});
+  assert.equal(calls.length, n, "acted once per message");
+  await api.rxOnUpdate({ update_id: 2, message_reaction_count: { chat: { id: -1 }, message_id: 1, reactions: [] } }, {}); // no throw
 });
 
-test("RX5b feedback plan: 🤔 → one clarify offer; 🤣 → nothing; warm line rare (latest fresh answer, once a day)", () => {
-  const { api } = pure();
+test("RX5b rails on the feedback decision: none, invalid emoji, echo, command, reply cap, model failure → nothing", async () => {
+  // none
+  let p = seeded({ model: () => ({ action: "none", emoji: null, text: null, note: null }) });
+  await p.api.rxOnUpdate(upd(500, "👍"), {});
+  assert.equal(p.calls.length, 0);
+  // invalid emoji dropped (a reply alone still allowed)
+  p = seeded({ model: () => ({ action: "react", emoji: "🦖" }) });
+  await p.api.rxOnUpdate(upd(500, "👍"), {});
+  assert.equal(p.calls.length, 0, "invalid emoji dropped");
+  // echo of the student's own reaction dropped
+  p = seeded({ model: () => ({ action: "react", emoji: "❤" }) });
+  await p.api.rxOnUpdate(upd(500, "❤️"), {});
+  assert.equal(p.calls.length, 0, "no echo");
+  // the student's previous message was a command → no reaction on it
+  p = pure({ hist: [{ r: "u", t: "/start", id: 40 }, { r: "a", t: "سلام!", id: 500 }], model: () => ({ action: "react", emoji: "🤗" }) });
+  const st = p.api.rxEmpty();
+  p.api.rxNoteBot(st, { message_id: 500 }, "سلام!");
+  p.mem.set("rx", st);
+  await p.api.rxOnUpdate(upd(500, "👍"), {});
+  assert.equal(p.calls.length, 0, "never react to commands");
+  // model error / timeout / junk → nothing
+  for (const bad of [() => { throw new Error("timeout"); }, () => "not json", () => null]) {
+    p = seeded({ model: bad });
+    await p.api.rxOnUpdate(upd(500, "👎"), {});
+    assert.equal(p.calls.length, 0, "fail-safe");
+    assert.equal(p.api.rxState(p.mem.get("rx")).fb.length, 1, "signal still stored for the next answer");
+  }
+  // unsolicited reply cap: ≤1 per 10 min per user
   const T0 = 1_800_000_000_000;
-  const st = api.rxState(api.rxEmpty());
-  api.rxNoteBot(st, { message_id: 600 }, "جواب", T0);
-  assert.equal(api.rxFeedbackPlan(st, 600, ["🤔"], T0), "clarify");
-  assert.equal(api.rxFeedbackPlan(st, 600, ["🤔"], T0), "", "once per message");
-  assert.equal(api.rxFeedbackPlan(st, 600, ["🤣"], T0), "");
-  assert.equal(api.rxFeedbackPlan(st, 600, ["👍"], T0), "", "a plain 👍: stored only");
-  assert.equal(api.rxFeedbackPlan(st, 600, ["❤"], T0 + 60_000), "warm", "600 % 3 == 0, latest, fresh");
-  assert.equal(api.rxFeedbackPlan(st, 600, ["❤"], T0 + 120_000), "", "at most once a day");
-  api.rxNoteBot(st, { message_id: 603 }, "جواب ۲", T0 + 3 * 3600_000);
-  assert.equal(api.rxFeedbackPlan(st, 603, ["❤"], T0 + 3 * 3600_000 + 1000), "", "still within the day");
-  api.rxNoteBot(st, { message_id: 606 }, "جواب ۳", T0 + 30 * 3600_000);
-  assert.equal(api.rxFeedbackPlan(st, 600, ["❤"], T0 + 30 * 3600_000 + 1000), "", "not our latest answer");
-  assert.equal(api.rxFeedbackPlan(st, 606, ["❤"], T0 + 30 * 3600_000 + 1000), "warm");
-  assert.equal(api.rxFeedbackPlan(st, 606, [], T0), "");
+  const s2 = pure().api.rxEmpty();
+  const rails = pure().api.rxFeedbackRails;
+  const d = { action: "reply", text: "  باشه،   دفعه بعد کوتاه‌تر  " };
+  const a = rails(s2, d, { mid: 1, prev: null, used: [], now: T0 });
+  assert.equal(a.reply, "باشه، دفعه بعد کوتاه‌تر");
+  s2.ur = T0;
+  assert.equal(rails(s2, d, { mid: 2, prev: null, used: [], now: T0 + 5 * 60_000 }).reply, "", "capped within 10 min");
+  assert.equal(rails(s2, d, { mid: 3, prev: null, used: [], now: T0 + 11 * 60_000 }).reply, "باشه، دفعه بعد کوتاه‌تر");
+  assert.equal(rails(s2, { action: "reply", text: "x" }, { mid: 1, prev: null, used: [], now: T0 + 11 * 60_000 }).reply, "x");
+  s2.ack = [4];
+  assert.deepEqual({ ...rails(s2, d, { mid: 4, prev: null, used: [], now: T0 + 99 * 60_000 }) }, { react: "", reply: "", note: "" }, "once per message");
 });
 
 test("RX6 setReaction: validated, silent on failure", async () => {
@@ -239,11 +257,23 @@ async function send(w, u) {
 }
 const of = (w, m) => w.T.calls.filter((c) => c.method === m);
 
-test("RX8 e2e: tags never shown; kind reaction on good news after the answer; 👎 → question; ❤ never mirrored; 👀 cleared", async () => {
+test("RX8 e2e: model-chosen reaction after the answer (tags hidden); student's reaction → model decides; no echo; failure → nothing", async () => {
   const w = await world();
   const prompts = [];
-  let reply = "تبریک! خیلی عالیه. ⟦r=🎉⟧";
+  const fbCalls = [];
+  let reply = 'وای چه خبر خوبی! ⟦rx={"react":"🏆","why":"قبولی"}⟧';
+  let fb = () => ({ action: "none" });
   w.setGemini((body, J) => {
+    if (body.generationConfig?.responseMimeType === "application/json") {
+      fbCalls.push(body);
+      let d;
+      try {
+        d = fb(body);
+      } catch {
+        return new Response("err", { status: 500 });
+      }
+      return J({ candidates: [{ content: { parts: [{ text: JSON.stringify(d) }] } }] });
+    }
     prompts.push(body.systemInstruction.parts.map((p) => p.text).join("\n"));
     return J({ candidates: [{ content: { parts: [{ text: reply }] } }] });
   });
@@ -251,37 +281,46 @@ test("RX8 e2e: tags never shown; kind reaction on good news after the answer; �
   const u1 = msg("قبول شدم!! تو آزمون آزمایشی رتبه‌م خیلی خوب شد", now);
   await send(w, u1);
   const out1 = of(w, "sendMessage").at(-1).body;
-  assert.equal(out1.text, "تبریک! خیلی عالیه.");
-  assert.deepEqual(out1.reply_parameters, { message_id: u1.message.message_id, allow_sending_without_reply: true });
+  assert.equal(out1.text, "وای چه خبر خوبی!");
+  assert.equal(fbCalls.length, 0, "own reaction rides on the main call: no extra model call");
   const r1 = of(w, "setMessageReaction").at(-1).body;
-  assert.equal(r1.reaction[0].emoji, "🎉", "replaces 👀");
-  const iAns = w.T.calls.findIndex((c) => c.method === "sendMessage" && c.body.text === "تبریک! خیلی عالیه.");
+  assert.equal(r1.reaction[0].emoji, "🏆", "the model's free choice, replaces 👀");
+  const iAns = w.T.calls.findIndex((c) => c.method === "sendMessage" && c.body.text === "وای چه خبر خوبی!");
   assert.ok(w.T.calls.findLastIndex((c) => c.method === "setMessageReaction") > iAns, "our reaction comes after the answer");
-  assert.match(prompts[0], /⟦r=EMOJI⟧/);
+  assert.match(prompts[0], /⟦rx=/);
   const ours = w.T.sent.length + 1000;
   const react = (e) => ({ update_id: 800000 + seq++, message_reaction: { chat: { id: Number(UID), type: "private" }, message_id: ours, user: { id: Number(UID) }, date: now, old_reaction: [], new_reaction: e ? [{ type: "emoji", emoji: e }] : [] } });
-  // ❤ on our answer: no ❤ (or any reaction) put back on the student's message
+  // ❤ on our answer: the model wants to echo ❤ → dropped by the rail; nothing visible
+  fb = () => ({ action: "react", emoji: "❤" });
   const nR = of(w, "setMessageReaction").length;
   const nS = of(w, "sendMessage").length;
   await send(w, react("❤️"));
+  assert.equal(fbCalls.length, 1);
   assert.equal(of(w, "setMessageReaction").length, nR, "no echo");
-  // 👎: one question replying to that answer; a second 👎 on it: nothing more
+  // model failure → nothing
+  fb = () => {
+    throw new Error("boom");
+  };
+  await send(w, react("🤔"));
+  assert.equal(of(w, "sendMessage").length, nS, "fail-safe");
+  // 👎: the model writes its own short reply, replying to that answer
+  fb = () => ({ action: "reply", text: "ای بابا، کجاش گنگ بود؟ بگو تا یه جور دیگه بگم." });
   await send(w, react("👎"));
   assert.equal(of(w, "sendMessage").length, nS + 1);
+  assert.equal(of(w, "sendMessage").at(-1).body.text, "ای بابا، کجاش گنگ بود؟ بگو تا یه جور دیگه بگم.");
   assert.equal(of(w, "sendMessage").at(-1).body.reply_parameters.message_id, ours);
-  await send(w, react("👎"));
-  assert.equal(of(w, "sendMessage").length, nS + 1, "once per message");
-  assert.equal(of(w, "setMessageReaction").length, nR, "still no reaction from us");
-  reply = "منظورم جواب سؤال اولت بود. ⟦re=1⟧ ⟦r=🔥⟧";
+  await send(w, react("💩"));
+  assert.equal(of(w, "sendMessage").length, nS + 1, "acted once per message");
+  // next answer: feedback context line + our last emojis; a command never gets a reaction; no tag → 👀 cleared
+  reply = "منظورم جواب سؤال اولت بود. ⟦re=1⟧";
   const u2 = msg("بیشتر توضیح بده لطفاً", now + 30);
   await send(w, u2);
   const out2 = of(w, "sendMessage").at(-1).body;
   assert.equal(out2.text, "منظورم جواب سؤال اولت بود.");
   assert.deepEqual(out2.reply_parameters, { message_id: u1.message.message_id, allow_sending_without_reply: true });
   const last = of(w, "setMessageReaction").filter((c) => c.body.message_id === u2.message.message_id);
-  assert.equal(last[0].body.reaction[0].emoji, "👀");
-  assert.deepEqual(last.at(-1).body.reaction, [], "no reaction of ours: the 👀 is cleared");
+  assert.deepEqual(last.at(-1).body.reaction, [], "no reaction chosen: the 👀 is cleared");
   assert.match(prompts[1], /#1 «قبول شدم/);
-  assert.match(prompts[1], /واکنش 👎/);
-  for (const c of of(w, "setMessageReaction")) for (const r of c.body.reaction) assert.ok(new Set(["👀", "🎉"]).has(r.emoji), r.emoji);
+  assert.match(prompts[1], /واکنش 💩/, "the latest reaction on that answer");
+  assert.match(prompts[1], /واکنش‌های اخیر خودت \(تکرارشان نکن\): 🏆/);
 });

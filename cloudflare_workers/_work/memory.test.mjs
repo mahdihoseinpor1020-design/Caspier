@@ -142,41 +142,49 @@ test("MEM4 replies: the answer quotes the student's message; a reply to an old b
   assert.equal(lastSend(w, A).reply_parameters.message_id, m2.message.message_id);
 });
 
-test("MEM5 reactions: kind emoji or nothing on thanks; 👎 on an OLD answer → one question + memory; ❤ never mirrored", async () => {
+test("MEM5 reactions: the AI decides; 👎 on an OLD answer → the model sees it, its own reply + memory note; ❤ never mirrored", async () => {
   const { w, states, prompts, setReply } = await world();
-  setReply("خواهش می‌کنم!"); // the model proposes no reaction
+  let fb = () => ({ action: "none" });
+  const fbSeen = [];
+  const main = { r: "خواهش می‌کنم!" };
+  setReply((body) => {
+    if (body.generationConfig?.responseMimeType === "application/json") {
+      fbSeen.push(body.contents[0].parts[0].text);
+      return JSON.stringify(fb());
+    }
+    return main.r;
+  });
   const t1 = msg(A, "خیلی ممنون، عالی بود");
   await send(w, t1);
   const r1 = calls(w, "setMessageReaction", A).filter((c) => c.body.message_id === t1.message.message_id).at(-1).body.reaction;
-  assert.ok(r1.length === 0 || ["❤", "🙏", "🤗"].includes(r1[0].emoji), JSON.stringify(r1));
+  assert.deepEqual(r1, [], "the model chose no reaction → none (the 👀 is cleared)");
   // an answer that falls out of the last 6 kept for reactions, then a 👎 on it
-  setReply("گلیکولیز در سیتوپلاسم انجام می‌شود.");
+  main.r = "گلیکولیز در سیتوپلاسم انجام می‌شود.";
   await send(w, msg(A, "گلیکولیز کجای سلول انجام میشه"));
   const oldAnswer = w.T.sent.length + 1000;
-  setReply("باشه.");
+  main.r = "باشه.";
   for (let i = 0; i < 8; i++) await send(w, msg(A, `پرسش ${i + 1} درباره‌ی نیرو و حرکت`));
+  fb = () => ({ action: "reply", text: "اوه، جواب گلیکولیز بد بود؟ بگو کجاش تا درستش کنم.", note: "جواب کوتاه گلیکولیز را نپسندید" });
   await send(w, reaction(A, oldAnswer, "👎"));
+  assert.match(fbSeen.at(-1), /گلیکولیز در سیتوپلاسم/, "the model sees that old answer");
   const ask = lastSend(w, A);
-  assert.match(ask.text, /به دلت ننشست/);
-  assert.equal(ask.reply_parameters.message_id, oldAnswer, "the question replies to that answer");
+  assert.equal(ask.text, "اوه، جواب گلیکولیز بد بود؟ بگو کجاش تا درستش کنم.");
+  assert.equal(ask.reply_parameters.message_id, oldAnswer, "the reply goes to that answer");
   assert.ok((states[PA].data.personal.memo || []).some((m) => /^بازخورد:/.test(m.text) && /گلیکولیز/.test(m.text)), "feedback kept in memory");
   const nAsk = calls(w, "sendMessage", A).length;
   await send(w, reaction(A, oldAnswer, "👎"));
-  assert.equal(calls(w, "sendMessage", A).length, nAsk, "one question per message");
+  assert.equal(calls(w, "sendMessage", A).length, nAsk, "one reply per message");
   await send(w, msg(A, "یه سؤال دیگه از فیزیک"));
   assert.match(prompts.at(-1).sys, /واکنش 👎/, "the next answer knows");
-  // ❤ on our last answer → nothing put on the student's question (no mirroring)
+  // ❤ on our last answer; the model wants ❤ back → dropped by the no-echo rail
   const q = msg(A, "قانون دوم نیوتن رو توضیح بده");
-  setReply("F = m·a");
+  main.r = "F = m·a";
   await send(w, q);
   const liked = w.T.sent.length + 1000;
   const before = calls(w, "setMessageReaction", A).length;
+  fb = () => ({ action: "react", emoji: "❤" });
   await send(w, reaction(A, liked, "❤️"));
   assert.equal(calls(w, "setMessageReaction", A).length, before, "no reaction echoed");
-  assert.ok(!calls(w, "setMessageReaction", A).some((c) => c.body.message_id === q.message.message_id && c.body.reaction.some((r) => r.emoji === "❤")));
-  // every reaction the bot ever sent is from Telegram's fixed list
-  const allowed = new Set(["👀", "👌", "🙏", "🔥", "🎉", "💯", "✍", "❤", "👏", "🤗", "🏆", "😍", "🤩", "👍", "🫡", "🥰", "⚡", "🤝", "😁", "❤‍🔥"]);
-  for (const c of calls(w, "setMessageReaction")) for (const r of c.body.reaction) assert.ok(allowed.has(r.emoji), r.emoji);
 });
 
 test("MEM6 cache: a live conversation never gets a shared cached answer; the platform copy is written (no SQL → key/value fallback)", async () => {
