@@ -1046,7 +1046,7 @@ function detectIntent(raw) {
   return null;
 }
 
-async function proRunAction(env, ctx, chatId, uid, row, call) {
+async function proRunAction(env, ctx, chatId, uid, row, call, message = null) {
   if (!call) return null;
   switch (call.name) {
     case "start_exam":
@@ -1077,7 +1077,7 @@ async function proRunAction(env, ctx, chatId, uid, row, call) {
     case "download_app":
       return sendMessage(env, chatId, APP_SOON_TEXT);
     case "agent": // a registry action the model asked for (agent_bot.js: permission, confirm, rate limit, audit)
-      return agbRun(env, ctx, chatId, uid, row, call.args.id, call.args.params, { source: "model", denied: call.args.denied });
+      return agbRun(env, ctx, chatId, uid, row, call.args.id, call.args.params, { source: "model", denied: call.args.denied, message });
     default:
       return null;
   }
@@ -1096,9 +1096,17 @@ function cleanAiText(t) {
 async function proAiMessage(env, ctx, message, row, text) {
   const chatId = message.chat.id;
   const uid = String(message.from.id);
+  // an explicit reaction request («ری‌اکشن بزن», «یه قلب بزن», «لایک کن»; reactions.js) is always honoured. Only the emoji named
+  // and nothing else asked → the registry action at once (no AI quota); otherwise the model answers and MUST react.
+  const ask = rxAskIntent(text, !!message.reply_to_message);
+  if (ask && ask.pure && ask.named)
+    return agbRun(env, ctx, chatId, uid, row, "reactions.react", { target: ask.target, emoji: ask.named }, { source: "intent", message });
   // crisis messages get the help lines (no model call); in tutor mode the Socratic tutor / counselor answers (tutor_bot.js)
   const tutorOut = await tutorBotIntercept(env, ctx, message, row, text);
-  if (tutorOut !== undefined) return tutorOut;
+  if (tutorOut !== undefined) {
+    if (ask) await rxDoRequest(env, chatId, uid, message, { target: ask.target, emoji: ask.named }, { clearCurrent: true }).catch(() => null);
+    return tutorOut;
+  }
   const voiceOut = await vrIntercept(env, ctx, message, row, text); // «ویس بده» / «همیشه صوتی جواب بده» (voice_reply.js)
   if (voiceOut !== undefined) return voiceOut;
   const intent = detectCoachIntent(text) || detectIntent(text);
@@ -1108,7 +1116,7 @@ async function proAiMessage(env, ctx, message, row, text) {
     await ack;
     return out;
   }
-  const nav = agrNavIntent(text); // "تنظیمات رو باز کن", "معلم خصوصی رو باز کن" … — the registry, without spending AI quota
+  const nav = ask ? null : agrNavIntent(text); // "تنظیمات رو باز کن", "معلم خصوصی رو باز کن" … — the registry, without spending AI quota
   if (nav) return agbRun(env, ctx, chatId, uid, row, nav.action, nav.action === "app.open" ? { screen: nav.screen } : {}, { source: "nav" });
   if (limited(`ai:${uid}`, 8)) return sendMessage(env, chatId, "⏳ کمی آهسته‌تر؛ چند ثانیه بعد دوباره بپرس.");
 
@@ -1116,7 +1124,7 @@ async function proAiMessage(env, ctx, message, row, text) {
   // Never while a conversation is going on (a reply, a back-reference, or the last turn < MB_LIVE_MS ago): then the answer must
   // read this student's earlier messages (memory_bot.js), so it is not a "general" question any more.
   const mix0 = await mbLoadIndex(env, uid).catch(() => mbIndex(null));
-  const live = !!message.reply_to_message || MB_BACKREF.test(String(text || "")) || (mix0.last && Date.now() - mix0.last < MB_LIVE_MS);
+  const live = !!ask || !!message.reply_to_message || MB_BACKREF.test(String(text || "")) || (mix0.last && Date.now() - mix0.last < MB_LIVE_MS);
   const aiqN = live ? null : aiqEligible(text);
   const aiqK = aiqN ? await aiqKey(aiqN) : null;
   if (aiqK && (await platformSettings(env)).ai_enabled !== false) {
@@ -1184,7 +1192,7 @@ async function proAiMessage(env, ctx, message, row, text) {
   const rxLines = aiqK ? "" : rxPrompt(rx.st); // a cacheable answer stays independent of this chat
   const sysText =
     PRO_AI_SYS + "\n\n" + AI_GUARD_SYS + "\n\n" + agbSystem(env, uid, msg) + (brief ? `\n\nخلاصه‌ی داده‌ی واقعی دانش‌آموز:\n${brief}` : "") +
-    (mem.lines ? `\n\n${MB_SYS}\n${mem.lines}` : "") + "\n\n" + RX_SYS + (rxLines ? `\n${rxLines}` : "");
+    (mem.lines ? `\n\n${MB_SYS}\n${mem.lines}` : "") + "\n\n" + RX_SYS + (rxLines ? `\n${rxLines}` : "") + (ask ? `\n${rxAskPrompt(ask)}` : "");
   const out = await geminiChat(env, {
     toolDecls: agbToolDecls(env, uid),
     owner: agbIsOwner(env, uid),
@@ -1204,6 +1212,20 @@ async function proAiMessage(env, ctx, message, row, text) {
   out.text = tags.text;
   if (out.text) out.text = aiGuardOutput(out.text, sysText);
   if (rxLines) rxMarkUsed(rx.st);
+  // an asked-for reaction (the student's request, or the model saw one: "ask":true) bypasses the "often none" / no-echo /
+  // one-per-message rails; still Telegram's list only (closest + one short line when the named emoji is not a reaction).
+  // When the model called reactions.react itself, that action does it (the request's named emoji wins over the model's).
+  const rxCall = out.call && out.call.name === "agent" && out.call.args?.id === "reactions.react";
+  if (rxCall && ask) out.call.args.params = { ...out.call.args.params, ...(ask.named ? { emoji: ask.named } : {}), target: out.call.args.params?.target || ask.target };
+  const asked = rxCall ? null : ask || (tags.ask && tags.reaction ? { named: "", target: tags.on === "replied" ? "replied" : "current" } : null);
+  let askPick = null;
+  if (asked) {
+    const rep = Number(message.reply_to_message?.message_id) || 0;
+    const onReplied = rep && (asked === ask ? tags.on !== "current" && ask.target === "replied" : asked.target === "replied");
+    askPick = { ...rxPickAsked(asked.named, tags.reaction, rx.st.ue), id: onReplied ? rep : message.message_id };
+  }
+  const subLine = (t) => (askPick && askPick.sub && askPick.from && !String(t || "").includes(askPick.e) ? rxSubLine(askPick.from, askPick.e) : "");
+  if (askPick && subLine(out.text)) out.text = out.text ? `${out.text}\n${subLine(out.text)}` : subLine("");
   const replyTo = rxReplyTarget(rx.st, tags.replyTo, message.message_id, rx.burst || rxQuoteAlways(env) || !!message.reply_to_message);
   const replyExtra = replyTo ? { reply_parameters: { message_id: replyTo, allow_sending_without_reply: true } } : {};
   const remember = async (answerText, sent) => {
@@ -1216,7 +1238,14 @@ async function proAiMessage(env, ctx, message, row, text) {
     }
   };
   const finish = async (sent, shown) => {
-    rxNoteBot(rx.st, sent, shown);
+    if (sent || shown) rxNoteBot(rx.st, sent, shown);
+    if (rxCall) return rxSave(env, uid, rx.st); // reactions.react (the model's call) puts the reaction itself
+    if (askPick) {
+      rxNoteOwn(rx.st, askPick.id, askPick.e);
+      await rxSave(env, uid, rx.st);
+      if (askPick.id !== message.message_id) await rxReactLater(env, ctx, chatId, message.message_id, ""); // our 👀 goes
+      return rxReactLater(env, ctx, chatId, askPick.id, askPick.e);
+    }
     // the model's own reaction choice, through the rails only (allowed list, no echo, no commands, one per message)
     const e = rxGuard(rx.st, tags.reaction, text, message.message_id);
     if (e) rxNoteOwn(rx.st, message.message_id, e);
@@ -1231,13 +1260,18 @@ async function proAiMessage(env, ctx, message, row, text) {
       await finish(sent, shown);
       await remember(shown, sent);
     } else {
-      await rxSave(env, uid, rx.st);
-      await rxReactLater(env, ctx, chatId, message.message_id, "");
+      await finish(null, "");
       await remember("", null);
     }
-    return proRunAction(env, ctx, chatId, uid, row, out.call);
+    return proRunAction(env, ctx, chatId, uid, row, out.call, message);
   }
   const answer = cleanAiText(out.text);
+  if (!answer && askPick) {
+    // only the reaction was asked for and the model chose to say nothing: the reaction is the answer
+    await finish(null, "");
+    await remember("", null);
+    return null;
+  }
   if (aiqK && answer) await aiqPut(infraBotIo(env), aiqK, answer, guard);
   const sent = await sendMessage(env, chatId, answer || AI_MSG.ai_unavailable, {
     ...replyExtra,

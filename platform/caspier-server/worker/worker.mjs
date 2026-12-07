@@ -6943,6 +6943,8 @@ const AGR_PARAMS = Object.freeze({
   hours: { t: 'int', min: 1, max: 12, d: 'ساعت مطالعه در روز' },
   exam_date: { t: 'date', d: 'تاریخ کنکور شمسی (سال-ماه-روز)' },
   weekday: { t: 'enum', v: ['sat', 'sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'none'], d: 'روز استراحت هفته' },
+  target: { t: 'enum', v: ['current', 'replied'], d: 'روی کدام پیام (همین پیام / پیامی که ریپلای کرده)' },
+  emoji: { t: 'text', max: 16, d: 'ایموجی' },
 });
 
 const AGR_GROUPS = Object.freeze({
@@ -6954,6 +6956,7 @@ const AGR_GROUPS = Object.freeze({
   help: { fa: 'راهنما و پشتیبانی', en: 'Guide, tour, support message, payment support, refund request, terms, privacy, feedback, rules.' },
   plan: { fa: 'برنامه‌ریز کنکور', en: 'Konkur study plan of THIS student: today, week, make, adjust hours/exam date/day off, catch up a missed day, stop.' },
   app: { fa: 'مینی‌اپ', en: 'Open the Mini App at a screen, home menu, live voice session.' },
+  reactions: { fa: 'واکنش', en: 'Put a Telegram reaction on the student\'s message (or the message they replied to) when they ASK for one, e.g. «ری‌اکشن بزن», «یه قلب بزن», «لایک کن». emoji = the one they named, else a fitting one.' },
   admin: { fa: 'مدیریت (فقط مالک)', en: 'OWNER ONLY: stats, maintenance, broadcast draft, refunds, admin tools.' },
 });
 
@@ -7030,6 +7033,8 @@ const AGR_ACTIONS = Object.freeze([
   agrA('app.menu', 'منوی اصلی ربات', { cmd: ['start', 'menu'], kind: 'nav' }),
   agrA('app.voice_start', 'شروع گفتگوی صوتی زنده', { screen: 'voice', kind: 'nav' }),
   agrA('app.download', 'اپلیکیشن اندروید', { cmd: ['apk', 'app'] }),
+  /* ---- reactions (Telegram chat) ---- */
+  agrA('reactions.react', 'ری‌اکشن روی پیام، وقتی خودش بخواهد', { params: ['target', 'emoji'], kind: 'write' }),
   /* ---- owner only (always confirmed) ---- */
   agrA('admin.stats', 'خلاصهٔ آمار', { perm: 'owner', confirm: true, kind: 'admin' }),
   agrA('admin.maintenance_on', 'روشن کردن حالت به‌روزرسانی', { params: ['minutes'], perm: 'owner', confirm: true, kind: 'admin', cmd: ['maintenance', 'maintenance_on'] }),

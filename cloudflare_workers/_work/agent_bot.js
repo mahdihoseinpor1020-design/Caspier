@@ -383,6 +383,12 @@ const AGB_H = {
   "chat.counselor": (c) => tutorBotCallback(c.env, c.ctx, agbCb(c), { action: "tm", arg: "c" }, c.chatId, null, c.uid),
   "chat.assistant": (c) => tutorBotCallback(c.env, c.ctx, agbCb(c), { action: "tm", arg: "" }, c.chatId, null, c.uid),
   "chat.voice_reply": (c, p) => vrReply(c.env, c.ctx, c.chatId, c.uid, c.row, p.text || "", { message: c.message }),
+  // reactions (reactions.js): the student asked for a reaction — on their message, or the one they replied to; named emoji or a fitting one
+  "reactions.react": async (c, p) => {
+    if (!c.message) return null;
+    const r = await rxDoRequest(c.env, c.chatId, c.uid, c.message, p, { clearCurrent: true });
+    return r ? { ok: true, reaction: r.e, message_id: r.target } : null;
+  },
   "chat.ask": (c) => sendMessage(c.env, c.chatId, "🤖 سؤالت را همین‌جا بنویس (یا پیام صوتی بفرست)؛ دستیار هوشمند کاسپیر جواب می‌دهد."),
   // premium (never pushed: buy runs only on the student's request and after confirm; Telegram confirms the payment itself)
   "premium.status": async (c) => {

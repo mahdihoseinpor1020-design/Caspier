@@ -6747,7 +6747,7 @@ function detectIntent(raw) {
   return null;
 }
 
-async function proRunAction(env, ctx, chatId, uid, row, call) {
+async function proRunAction(env, ctx, chatId, uid, row, call, message = null) {
   if (!call) return null;
   switch (call.name) {
     case "start_exam":
@@ -6778,7 +6778,7 @@ async function proRunAction(env, ctx, chatId, uid, row, call) {
     case "download_app":
       return sendMessage(env, chatId, APP_SOON_TEXT);
     case "agent": // a registry action the model asked for (agent_bot.js: permission, confirm, rate limit, audit)
-      return agbRun(env, ctx, chatId, uid, row, call.args.id, call.args.params, { source: "model", denied: call.args.denied });
+      return agbRun(env, ctx, chatId, uid, row, call.args.id, call.args.params, { source: "model", denied: call.args.denied, message });
     default:
       return null;
   }
@@ -6797,9 +6797,17 @@ function cleanAiText(t) {
 async function proAiMessage(env, ctx, message, row, text) {
   const chatId = message.chat.id;
   const uid = String(message.from.id);
+  // an explicit reaction request («ری‌اکشن بزن», «یه قلب بزن», «لایک کن»; reactions.js) is always honoured. Only the emoji named
+  // and nothing else asked → the registry action at once (no AI quota); otherwise the model answers and MUST react.
+  const ask = rxAskIntent(text, !!message.reply_to_message);
+  if (ask && ask.pure && ask.named)
+    return agbRun(env, ctx, chatId, uid, row, "reactions.react", { target: ask.target, emoji: ask.named }, { source: "intent", message });
   // crisis messages get the help lines (no model call); in tutor mode the Socratic tutor / counselor answers (tutor_bot.js)
   const tutorOut = await tutorBotIntercept(env, ctx, message, row, text);
-  if (tutorOut !== undefined) return tutorOut;
+  if (tutorOut !== undefined) {
+    if (ask) await rxDoRequest(env, chatId, uid, message, { target: ask.target, emoji: ask.named }, { clearCurrent: true }).catch(() => null);
+    return tutorOut;
+  }
   const voiceOut = await vrIntercept(env, ctx, message, row, text); // «ویس بده» / «همیشه صوتی جواب بده» (voice_reply.js)
   if (voiceOut !== undefined) return voiceOut;
   const intent = detectCoachIntent(text) || detectIntent(text);
@@ -6809,7 +6817,7 @@ async function proAiMessage(env, ctx, message, row, text) {
     await ack;
     return out;
   }
-  const nav = agrNavIntent(text); // "تنظیمات رو باز کن", "معلم خصوصی رو باز کن" … — the registry, without spending AI quota
+  const nav = ask ? null : agrNavIntent(text); // "تنظیمات رو باز کن", "معلم خصوصی رو باز کن" … — the registry, without spending AI quota
   if (nav) return agbRun(env, ctx, chatId, uid, row, nav.action, nav.action === "app.open" ? { screen: nav.screen } : {}, { source: "nav" });
   if (limited(`ai:${uid}`, 8)) return sendMessage(env, chatId, "⏳ کمی آهسته‌تر؛ چند ثانیه بعد دوباره بپرس.");
 
@@ -6817,7 +6825,7 @@ async function proAiMessage(env, ctx, message, row, text) {
   // Never while a conversation is going on (a reply, a back-reference, or the last turn < MB_LIVE_MS ago): then the answer must
   // read this student's earlier messages (memory_bot.js), so it is not a "general" question any more.
   const mix0 = await mbLoadIndex(env, uid).catch(() => mbIndex(null));
-  const live = !!message.reply_to_message || MB_BACKREF.test(String(text || "")) || (mix0.last && Date.now() - mix0.last < MB_LIVE_MS);
+  const live = !!ask || !!message.reply_to_message || MB_BACKREF.test(String(text || "")) || (mix0.last && Date.now() - mix0.last < MB_LIVE_MS);
   const aiqN = live ? null : aiqEligible(text);
   const aiqK = aiqN ? await aiqKey(aiqN) : null;
   if (aiqK && (await platformSettings(env)).ai_enabled !== false) {
@@ -6885,7 +6893,7 @@ async function proAiMessage(env, ctx, message, row, text) {
   const rxLines = aiqK ? "" : rxPrompt(rx.st); // a cacheable answer stays independent of this chat
   const sysText =
     PRO_AI_SYS + "\n\n" + AI_GUARD_SYS + "\n\n" + agbSystem(env, uid, msg) + (brief ? `\n\nخلاصه‌ی داده‌ی واقعی دانش‌آموز:\n${brief}` : "") +
-    (mem.lines ? `\n\n${MB_SYS}\n${mem.lines}` : "") + "\n\n" + RX_SYS + (rxLines ? `\n${rxLines}` : "");
+    (mem.lines ? `\n\n${MB_SYS}\n${mem.lines}` : "") + "\n\n" + RX_SYS + (rxLines ? `\n${rxLines}` : "") + (ask ? `\n${rxAskPrompt(ask)}` : "");
   const out = await geminiChat(env, {
     toolDecls: agbToolDecls(env, uid),
     owner: agbIsOwner(env, uid),
@@ -6905,6 +6913,20 @@ async function proAiMessage(env, ctx, message, row, text) {
   out.text = tags.text;
   if (out.text) out.text = aiGuardOutput(out.text, sysText);
   if (rxLines) rxMarkUsed(rx.st);
+  // an asked-for reaction (the student's request, or the model saw one: "ask":true) bypasses the "often none" / no-echo /
+  // one-per-message rails; still Telegram's list only (closest + one short line when the named emoji is not a reaction).
+  // When the model called reactions.react itself, that action does it (the request's named emoji wins over the model's).
+  const rxCall = out.call && out.call.name === "agent" && out.call.args?.id === "reactions.react";
+  if (rxCall && ask) out.call.args.params = { ...out.call.args.params, ...(ask.named ? { emoji: ask.named } : {}), target: out.call.args.params?.target || ask.target };
+  const asked = rxCall ? null : ask || (tags.ask && tags.reaction ? { named: "", target: tags.on === "replied" ? "replied" : "current" } : null);
+  let askPick = null;
+  if (asked) {
+    const rep = Number(message.reply_to_message?.message_id) || 0;
+    const onReplied = rep && (asked === ask ? tags.on !== "current" && ask.target === "replied" : asked.target === "replied");
+    askPick = { ...rxPickAsked(asked.named, tags.reaction, rx.st.ue), id: onReplied ? rep : message.message_id };
+  }
+  const subLine = (t) => (askPick && askPick.sub && askPick.from && !String(t || "").includes(askPick.e) ? rxSubLine(askPick.from, askPick.e) : "");
+  if (askPick && subLine(out.text)) out.text = out.text ? `${out.text}\n${subLine(out.text)}` : subLine("");
   const replyTo = rxReplyTarget(rx.st, tags.replyTo, message.message_id, rx.burst || rxQuoteAlways(env) || !!message.reply_to_message);
   const replyExtra = replyTo ? { reply_parameters: { message_id: replyTo, allow_sending_without_reply: true } } : {};
   const remember = async (answerText, sent) => {
@@ -6917,7 +6939,14 @@ async function proAiMessage(env, ctx, message, row, text) {
     }
   };
   const finish = async (sent, shown) => {
-    rxNoteBot(rx.st, sent, shown);
+    if (sent || shown) rxNoteBot(rx.st, sent, shown);
+    if (rxCall) return rxSave(env, uid, rx.st); // reactions.react (the model's call) puts the reaction itself
+    if (askPick) {
+      rxNoteOwn(rx.st, askPick.id, askPick.e);
+      await rxSave(env, uid, rx.st);
+      if (askPick.id !== message.message_id) await rxReactLater(env, ctx, chatId, message.message_id, ""); // our 👀 goes
+      return rxReactLater(env, ctx, chatId, askPick.id, askPick.e);
+    }
     // the model's own reaction choice, through the rails only (allowed list, no echo, no commands, one per message)
     const e = rxGuard(rx.st, tags.reaction, text, message.message_id);
     if (e) rxNoteOwn(rx.st, message.message_id, e);
@@ -6932,13 +6961,18 @@ async function proAiMessage(env, ctx, message, row, text) {
       await finish(sent, shown);
       await remember(shown, sent);
     } else {
-      await rxSave(env, uid, rx.st);
-      await rxReactLater(env, ctx, chatId, message.message_id, "");
+      await finish(null, "");
       await remember("", null);
     }
-    return proRunAction(env, ctx, chatId, uid, row, out.call);
+    return proRunAction(env, ctx, chatId, uid, row, out.call, message);
   }
   const answer = cleanAiText(out.text);
+  if (!answer && askPick) {
+    // only the reaction was asked for and the model chose to say nothing: the reaction is the answer
+    await finish(null, "");
+    await remember("", null);
+    return null;
+  }
   if (aiqK && answer) await aiqPut(infraBotIo(env), aiqK, answer, guard);
   const sent = await sendMessage(env, chatId, answer || AI_MSG.ai_unavailable, {
     ...replyExtra,
@@ -11818,6 +11852,9 @@ async function exwCallback(env, cb, p, chatId, mid, uid) {
 //  3) Rails only (rxGuard): emoji must be in Telegram's list, never the same emoji the student just used on their own
 //     message, never on commands, one bot reaction per message, ≤1 unsolicited reply per 10 min per user, and on any model
 //     error / timeout: nothing. Reactions are sent after the answer (ctx.waitUntil + RX_DELAY_MS); the 👀 is cleared.
+//     EXCEPT an explicit request («ری‌اکشن بزن», «یه قلب بزن», «لایک کن»; rxAskIntent / the model's "ask":true / the registry
+//     action reactions.react): it is always honoured — the named emoji (or the closest Telegram one + a short line) or a fitting
+//     one, on the student's message or the message they replied to; only Telegram's list still applies.
 //  4) ⟦re=N⟧: the model may answer as a reply to the student's recent message #N. Tags are stripped before anything is
 //     shown, cached or stored. Maintenance mode drops reaction updates (mtGateUpdate).
 // ---------------------------------------------------------------------------
@@ -11860,13 +11897,16 @@ function rxNoteOwn(st, mid, e) {
   return st;
 }
 
-// The model's tail tags → { text (tags removed), reaction, why, replyTo (the short number N or 0) }
+// The model's tail tags → { text (tags removed), reaction, why, replyTo (the short number N or 0), ask (the student asked for it),
+//   on ("replied" = put it on the message the student replied to) }
 const RX_TAG_RE = /[⟦\[]{1,2}\s*(rx|r|re)\s*[=:]\s*(\{[^⟧\n]{0,300}?\}|[^\]⟧\n]{0,24})\s*[\]⟧]{1,2}/gi;
 function rxParse(raw) {
   let reaction = "";
   let why = "";
   let replyTo = 0;
   let seen = false;
+  let ask = false;
+  let on = "";
   const text = String(raw || "")
     .replace(RX_TAG_RE, (_, k, v) => {
       const key = k.toLowerCase();
@@ -11883,6 +11923,8 @@ function rxParse(raw) {
           }
           reaction = j && typeof j.react === "string" ? rxNorm(j.react) : "";
           why = j && typeof j.why === "string" ? j.why.slice(0, 120) : "";
+          ask = !!(j && j.ask === true);
+          on = j && j.on === "replied" ? "replied" : j && j.on === "current" ? "current" : "";
         } else if (!/^null$/i.test(val)) reaction = rxNorm(val);
       }
       if (key === "re" && !replyTo) replyTo = parseInt(val.replace(/[#\s]/g, "").replace(/[۰-۹]/g, (d) => "۰۱۲۳۴۵۶۷۸۹".indexOf(d)), 10) || 0;
@@ -11891,7 +11933,7 @@ function rxParse(raw) {
     .replace(/[⟦⟧]/g, "")
     .replace(/[ \t]+\n/g, "\n")
     .trim();
-  return { text, reaction, why, replyTo };
+  return { text, reaction, why, replyTo, ask, on };
 }
 
 // ---- per-user state: { ri: [{n, id, d, x}] student messages, bm: [{id, x}] AI answers, fb: [{m, e, x, t, used}] reactions,
@@ -11978,7 +12020,9 @@ function rxNoteReaction(st, mr, now = Date.now(), known = null) {
 const RX_SYS =
   "تو مثل یک دوست و معلم گرم و بامزهٔ واقعی هستی. اگر یک آدم واقعی واقعاً روی پیام دانش‌آموز واکنش می‌گذاشت، در انتهای جواب بنویس " +
   '⟦rx={"react":"EMOJI","why":"دلیل کوتاه"}⟧ و EMOJI را آزادانه و خلاقانه از این فهرست تلگرام انتخاب کن: ' + RX_TELEGRAM.join("") +
-  '. با توجه به پیام، گفتگو، حافظه و حال‌وهوای دانش‌آموز تصمیم بگیر؛ متنوع باش و تکراری نه؛ اغلب واکنشی لازم نیست ({"react":null}). ' +
+  '. با توجه به پیام، گفتگو، حافظه و حال‌وهوای دانش‌آموز تصمیم بگیر؛ متنوع باش و تکراری نه؛ وقتی خودت تصمیم می‌گیری، اغلب واکنشی لازم نیست ({"react":null}). ' +
+  'اما اگر صریحاً واکنش خواست («ری‌اکشن بزن»، «یه قلب بزن»، «لایک کن») حتماً بگذار با "ask":true: همان ایموجی که گفت ' +
+  '(نبود: نزدیک‌ترینش و کوتاه بگو) یا یکی مناسب؛ اگر منظورش پیامی است که ریپلای کرده "on":"replied". ' +
   "اگر جوابت به یکی از پیام‌های شماره‌دار اخیر است و ابهام را رفع می‌کند، ⟦re=N⟧ هم بگذار.";
 
 // the compact call for a student's reaction on OUR message
@@ -12120,6 +12164,149 @@ function rxReactLater(env, ctx, chatId, messageId, emoji) {
     return Promise.resolve(null);
   }
   return job;
+}
+
+// ---------------------------------------------------------------------------
+// Explicit requests («ری‌اکشن بزن», «یه قلب بزن», «لایک کن», «یه 🔥 بذار روش»): the student ASKED, so a reaction is owed.
+// This is the one place a cheap pattern is used; it only recognises the request — normal reactions stay the model's choice.
+// An asked reaction skips the "often none" / no-echo / one-per-message rails, but stays inside Telegram's list: a named emoji
+// that is not a Telegram reaction becomes the closest one, and the student is told in one short line.
+// Target: the student's own message, or the message they replied to when they replied to one.
+// ---------------------------------------------------------------------------
+// names the student may use instead of the emoji (checked in order: «دل شکسته» before «قلب», «دیسلایک» before «لایک»)
+const RX_NAMES = [
+  [/(دل\s*شکسته|قلب\s*شکسته|broken\s*heart)/i, "💔"],
+  [/(قلب\s*آتی?ش|قلب\s*آتش|قلب\s*سوزان)/, "❤‍🔥"],
+  [/(قلب|لاو|love|heart)/i, "❤"],
+  [/(دیس\s*لایک|دیسلایک|dislike)/i, "👎"],
+  [/(لایک|like)/i, "👍"],
+  [/(آتی?ش|آتش|فایر|fire)/i, "🔥"],
+  [/(خنده|خندون|خندان|قهقهه)/, "🤣"],
+  [/(گریه)/, "😭"],
+  [/(تشویق|دست\s*زدن|کف\s*زدن|دست|کف)/, "👏"],
+  [/(صد|۱۰۰|100)/, "💯"],
+  [/(جام|کاپ|قهرمان)/, "🏆"],
+  [/(جشن|تبریک)/, "🎉"],
+  [/(دعا|ممنون|مرسی|تشکر)/, "🙏"],
+  [/(اوکی|ok)/i, "👌"],
+  [/(بوس|ماچ)/, "😘"],
+  [/(فکر)/, "🤔"],
+  [/(تعجب|شوکه)/, "😱"],
+  [/(بغل)/, "🤗"],
+  [/(خواب)/, "😴"],
+  [/(عینکی|خفن|باحال|cool)/i, "😎"],
+  [/(ستاره|star)/i, "⭐"],
+  [/(گل|رز)/, "🌹"],
+];
+// a common emoji that is not a Telegram reaction → the closest one that is
+const RX_CLOSE = {
+  "😂": "🤣", "😆": "😁", "😄": "😁", "😃": "😁", "😀": "😁", "😋": "😁", "🙂": "🥰", "😊": "🥰", "☺": "🥰", "♥": "❤", "💖": "❤",
+  "💗": "❤", "💓": "❤", "💕": "❤", "💞": "❤", "💙": "❤", "💚": "❤", "💛": "❤", "💜": "❤", "🧡": "❤", "🖤": "❤", "🤍": "❤",
+  "🤎": "❤", "🩷": "❤", "🩵": "❤", "❣": "❤", "🫶": "❤", "💝": "💘", "😻": "😍", "⭐": "🤩", "🌟": "🤩", "✨": "🤩", "💪": "🔥",
+  "✅": "👌", "✔": "👌", "🆗": "👌", "✌": "👌", "🥳": "🎉", "🎊": "🎉", "🌹": "❤", "🌸": "🥰", "💐": "🥰", "🌷": "🥰",
+  "😮": "😱", "😲": "😱", "😯": "😱", "😔": "😢", "☹": "😢", "🙁": "😢", "😞": "😢", "😥": "😢", "😓": "😢", "😜": "🤪",
+  "😝": "🤪", "🤭": "🙊", "🤫": "🙊", "😏": "😎", "🥇": "🏆", "🏅": "🏆", "👊": "🤝", "🙌": "👏", "👋": "🫡", "😠": "😡",
+  "🤦": "🤷", "🙄": "🥱", "😪": "😴", "😶": "😐", "😑": "😐", "😙": "😘", "😚": "😘", "😗": "😘", "🥲": "😢", "🤑": "🤩",
+};
+const RX_FALLBACK = ["❤", "👍", "🔥", "🥰", "👏", "🤩"];
+const RX_EMOJI_RE = /\p{Extended_Pictographic}(?:\uFE0F|\u200D\p{Extended_Pictographic}\uFE0F?|[\u{1F3FB}-\u{1F3FF}])*/u;
+// a named / proposed emoji → { e: a Telegram reaction or "", sub: true when it had to change }
+function rxClosest(raw) {
+  const n = rxNorm(raw);
+  if (!n) return { e: "", sub: false };
+  const ok = rxAllowed(n);
+  if (ok) return { e: ok, sub: false };
+  const bare = n.replace(/[\u{1F3FB}-\u{1F3FF}]/gu, "").replace(/\u200D[♀♂]$/u, "");
+  if (rxAllowed(bare)) return { e: rxAllowed(bare), sub: false }; // a skin tone / gender variant of a reaction
+  const c = RX_CLOSE[bare] || RX_CLOSE[bare.replace(/\u200D.*$/u, "")] || "";
+  return c ? { e: c, sub: true } : { e: "", sub: true };
+}
+// the asked emoji → what is actually put: the named one (or its closest), else the model's pick, else a varied friendly one
+function rxPickAsked(named, proposed, recent = []) {
+  if (named) {
+    const c = rxClosest(named);
+    if (c.e) return { e: c.e, sub: c.sub, from: rxNorm(named) };
+  }
+  const p = rxClosest(proposed);
+  if (p.e) return { e: p.e, sub: !!named, from: named ? rxNorm(named) : "" };
+  const used = (recent || []).map(rxNorm);
+  return { e: RX_FALLBACK.find((x) => !used.includes(x)) || RX_FALLBACK[0], sub: !!named, from: named ? rxNorm(named) : "" };
+}
+const RX_FA = (t) => String(t || "").replace(/\u200c/g, " ").replace(/ي/g, "ی").replace(/ك/g, "ک").replace(/\s+/g, " ").trim();
+const RX_V = "(?:بزن|بزنی|بزنید|بزنین|بذار|بذاری|بذارید|بگذار|بگذاری|بگذارید|بده|بدی|بکن|بکنی|کن|کنی|کنید)(?![\\u0621-\\u064A\\u067E\\u0686\\u0698\\u06A9\\u06AF\\u06CC])";
+const RX_ASK_WORD = new RegExp("(?:ری ?اکشن|ریاکشن|ری ?اکت|ریکت|reaction|react|واکنش)(?:\\s*(?:\\S+\\s*){0,4}?)" + RX_V, "i");
+const RX_ASK_LIKE = new RegExp("(?:دیس ?لایک|لایک)(?:ش|شو|ش رو)?\\s*(?:\\S+\\s*){0,2}?" + RX_V, "i");
+const RX_ASK_PUT = new RegExp("(?:^|\\s)(?:یه|یک|یدونه|یه دونه)?\\s*(\\S{1,14})\\s*(?:(?:روش|روی ?ش|رو پیامم|روی پیامم|رو پیام من|روی پیام من|روی (?:این|اون|آن) پیام|رو (?:این|اون) پیام|روی اون|رو اون|روی این|رو این|براش|برام|واسش|واسم)\\s*)?(?:بزن|بزنی|بزنید|بذار|بذاری|بگذار|بگذاری)(?![\\u0621-\\u064A\\u067E\\u0686\\u0698\\u06A9\\u06AF\\u06CC])");
+const RX_ASK_NEG = /(نزن|نذار|نگذار|نکن|برش ?دار|بردار|پاکش کن|پاک کن|حذف)/;
+const RX_FILL = new Set(["لطفا", "لطفاً", "لطفن", "میشه", "می شه", "میشد", "بی زحمت", "یه", "یک", "یدونه", "دونه", "روش", "رو", "روی", "این", "اون", "آن",
+  "پیام", "پیامم", "پیاممو", "پیامم رو", "من", "به", "هم", "و", "برام", "براش", "واسش", "واسم", "عزیزم", "عزیز", "کاسپیر", "داداش", "رفیق",
+  "خواهشا", "خواهشاً", "مرسی", "ممنون", "دیگه", "بیا", "اینجا", "ببینم", "ش", "شو", "باشه", "خب", "پس", "یکی"]);
+// → null, or { named: the emoji / name's emoji or "", target: "replied"|"current", pure: nothing else was asked }
+function rxAskIntent(raw, hasReply = false) {
+  const t = RX_FA(raw);
+  if (!t || t.length > 200 || /^\//.test(t) || RX_ASK_NEG.test(t)) return null;
+  let m = t.match(RX_ASK_WORD) || t.match(RX_ASK_LIKE);
+  let named = "";
+  if (!m) {
+    const p = t.match(RX_ASK_PUT);
+    if (!p) return null;
+    const w = p[1];
+    const em = w.match(RX_EMOJI_RE);
+    if (em) named = em[0];
+    else {
+      const hit = RX_NAMES.find(([re]) => new RegExp("^(?:" + re.source + ")$", re.flags).test(w));
+      if (!hit) return null; // «یه سوال بزن», «یه تست بذار»: not a reaction
+      named = hit[1];
+    }
+    m = p;
+  } else {
+    const em = t.match(RX_EMOJI_RE);
+    if (em) named = em[0];
+    else if (/دیس ?لایک/.test(m[0])) named = "👎";
+    else if (/لایک/.test(m[0])) named = "👍";
+    else {
+      const near = t.replace(m[0], " ");
+      const hit = RX_NAMES.slice(0, 3).find(([re]) => re.test(near)) || (/(قلب)/.test(m[0]) ? RX_NAMES[2] : null);
+      if (hit) named = hit[1];
+    }
+  }
+  const rest = t
+    .replace(m[0], " ")
+    .replace(new RegExp(RX_EMOJI_RE.source, "gu"), " ")
+    .replace(/[؟?!.،,:؛]+/g, " ")
+    .split(/\s+/)
+    .filter((x) => x && !RX_FILL.has(x) && !RX_NAMES.some(([re]) => re.test(x) && x.length <= 8));
+  return { named, target: hasReply ? "replied" : "current", pure: rest.length === 0 };
+}
+// the prompt line for an explicit request (the model writes a short natural line or nothing, and MUST put the tag)
+function rxAskPrompt(ask) {
+  return (
+    "⚠️ دانش‌آموز صریحاً خواسته روی " + (ask.target === "replied" ? "پیامی که به آن ریپلای کرده" : "پیامش") + " واکنش (ری‌اکشن) بگذاری؛ این بار حتماً " +
+    '⟦rx={"react":"EMOJI","ask":true}⟧ بگذار' +
+    (ask.named ? ` و EMOJI همان ${ask.named} باشد (اگر در فهرست تلگرام نیست، نزدیک‌ترینش و کوتاه بگو).` : " و خودت یک ایموجی مناسب از فهرست انتخاب کن.") +
+    " متن جوابت یک جملهٔ خیلی کوتاه و طبیعی باشد یا اگر چیز دیگری نپرسیده، خالی."
+  );
+}
+// the short line when the asked emoji is not a Telegram reaction
+function rxSubLine(from, e) {
+  return `«${from}» جزو واکنش‌های تلگرام نیست؛ به‌جاش ${e} گذاشتم.`;
+}
+// put an asked-for reaction (registry action reactions.react, the local intent, tutor mode). message = the student's update message.
+// p = { target: "current"|"replied", emoji }. Returns { e, target, sub } (or null when there is nothing to react on).
+async function rxDoRequest(env, chatId, uid, message, p = {}, opts = {}) {
+  const cur = Number(message?.message_id) || 0;
+  const rep = Number(message?.reply_to_message?.message_id) || 0;
+  const target = p.target === "current" || !rep ? cur : rep;
+  if (!target || !chatId) return null;
+  const st = await rxLoad(env, uid);
+  const pick = rxPickAsked(p.emoji || "", opts.proposed || "", st.ue);
+  rxNoteOwn(st, target, pick.e);
+  await rxSave(env, uid, st);
+  await rxSetReaction(env, chatId, target, pick.e);
+  if (target !== cur && cur && opts.clearCurrent) await rxClearReaction(env, chatId, cur); // our 👀 on the request itself goes
+  if (pick.sub && pick.from && !opts.quiet)
+    await tgRaw(env, "sendMessage", { chat_id: chatId, text: rxSubLine(pick.from, pick.e), reply_parameters: { message_id: cur || target, allow_sending_without_reply: true } }, 6000).catch(() => null);
+  return { e: pick.e, target, sub: pick.sub, from: pick.from };
 }
 
 // ============================================================================
@@ -14172,6 +14359,8 @@ const AGR_PARAMS = Object.freeze({
   hours: { t: 'int', min: 1, max: 12, d: 'ساعت مطالعه در روز' },
   exam_date: { t: 'date', d: 'تاریخ کنکور شمسی (سال-ماه-روز)' },
   weekday: { t: 'enum', v: ['sat', 'sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'none'], d: 'روز استراحت هفته' },
+  target: { t: 'enum', v: ['current', 'replied'], d: 'روی کدام پیام (همین پیام / پیامی که ریپلای کرده)' },
+  emoji: { t: 'text', max: 16, d: 'ایموجی' },
 });
 
 const AGR_GROUPS = Object.freeze({
@@ -14183,6 +14372,7 @@ const AGR_GROUPS = Object.freeze({
   help: { fa: 'راهنما و پشتیبانی', en: 'Guide, tour, support message, payment support, refund request, terms, privacy, feedback, rules.' },
   plan: { fa: 'برنامه‌ریز کنکور', en: 'Konkur study plan of THIS student: today, week, make, adjust hours/exam date/day off, catch up a missed day, stop.' },
   app: { fa: 'مینی‌اپ', en: 'Open the Mini App at a screen, home menu, live voice session.' },
+  reactions: { fa: 'واکنش', en: 'Put a Telegram reaction on the student\'s message (or the message they replied to) when they ASK for one, e.g. «ری‌اکشن بزن», «یه قلب بزن», «لایک کن». emoji = the one they named, else a fitting one.' },
   admin: { fa: 'مدیریت (فقط مالک)', en: 'OWNER ONLY: stats, maintenance, broadcast draft, refunds, admin tools.' },
 });
 
@@ -14259,6 +14449,8 @@ const AGR_ACTIONS = Object.freeze([
   agrA('app.menu', 'منوی اصلی ربات', { cmd: ['start', 'menu'], kind: 'nav' }),
   agrA('app.voice_start', 'شروع گفتگوی صوتی زنده', { screen: 'voice', kind: 'nav' }),
   agrA('app.download', 'اپلیکیشن اندروید', { cmd: ['apk', 'app'] }),
+  /* ---- reactions (Telegram chat) ---- */
+  agrA('reactions.react', 'ری‌اکشن روی پیام، وقتی خودش بخواهد', { params: ['target', 'emoji'], kind: 'write' }),
   /* ---- owner only (always confirmed) ---- */
   agrA('admin.stats', 'خلاصهٔ آمار', { perm: 'owner', confirm: true, kind: 'admin' }),
   agrA('admin.maintenance_on', 'روشن کردن حالت به‌روزرسانی', { params: ['minutes'], perm: 'owner', confirm: true, kind: 'admin', cmd: ['maintenance', 'maintenance_on'] }),
@@ -15114,6 +15306,12 @@ const AGB_H = {
   "chat.counselor": (c) => tutorBotCallback(c.env, c.ctx, agbCb(c), { action: "tm", arg: "c" }, c.chatId, null, c.uid),
   "chat.assistant": (c) => tutorBotCallback(c.env, c.ctx, agbCb(c), { action: "tm", arg: "" }, c.chatId, null, c.uid),
   "chat.voice_reply": (c, p) => vrReply(c.env, c.ctx, c.chatId, c.uid, c.row, p.text || "", { message: c.message }),
+  // reactions (reactions.js): the student asked for a reaction — on their message, or the one they replied to; named emoji or a fitting one
+  "reactions.react": async (c, p) => {
+    if (!c.message) return null;
+    const r = await rxDoRequest(c.env, c.chatId, c.uid, c.message, p, { clearCurrent: true });
+    return r ? { ok: true, reaction: r.e, message_id: r.target } : null;
+  },
   "chat.ask": (c) => sendMessage(c.env, c.chatId, "🤖 سؤالت را همین‌جا بنویس (یا پیام صوتی بفرست)؛ دستیار هوشمند کاسپیر جواب می‌دهد."),
   // premium (never pushed: buy runs only on the student's request and after confirm; Telegram confirms the payment itself)
   "premium.status": async (c) => {
