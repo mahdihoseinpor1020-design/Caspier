@@ -30,11 +30,12 @@ const AGR_SCREENS = Object.freeze({
   premium: { fa: 'پرمیوم', alias: ['پرمیوم', 'پریمیوم', 'اشتراک'] },
   onboarding: { fa: 'پایه و رشته', alias: ['پایه و رشته', 'رشته'] },
   tour: { fa: 'راهنما', alias: ['راهنما', 'تور'] },
+  plan: { fa: 'برنامه‌ریز کنکور', alias: ['برنامه‌ریز', 'برنامه ریز', 'برنامه کنکور'] },
   rank: { fa: 'تحلیل و تخمین رتبه', alias: ['تخمین رتبه', 'تخمین تراز', 'رتبه', 'تراز'] },
 });
 const AGR_SCREEN_KEYS = Object.freeze(Object.keys(AGR_SCREENS));
 
-/* strict parameter schemas: t = enum | int | text | topic | charge */
+/* strict parameter schemas: t = enum | int | text | topic | charge | date */
 const AGR_PARAMS = Object.freeze({
   subject: { t: 'enum', v: ['biology', 'chemistry', 'physics', 'math', 'auto'], d: 'درس' },
   count: { t: 'int', min: 3, max: 20, d: 'تعداد سؤال' },
@@ -51,6 +52,9 @@ const AGR_PARAMS = Object.freeze({
   screen: { t: 'enum', v: AGR_SCREEN_KEYS, d: 'صفحهٔ مینی‌اپ' },
   text: { t: 'text', max: 600, d: 'متن' },
   charge_id: { t: 'charge', d: 'شناسهٔ پرداخت' },
+  hours: { t: 'int', min: 1, max: 12, d: 'ساعت مطالعه در روز' },
+  exam_date: { t: 'date', d: 'تاریخ کنکور شمسی (سال-ماه-روز)' },
+  weekday: { t: 'enum', v: ['sat', 'sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'none'], d: 'روز استراحت هفته' },
 });
 
 const AGR_GROUPS = Object.freeze({
@@ -60,6 +64,7 @@ const AGR_GROUPS = Object.freeze({
   chat: { fa: 'گفتگو', en: 'Switch chat mode: private tutor, counselor, normal assistant.' },
   premium: { fa: 'پرمیوم', en: 'Premium status, Stars purchase (only when the student asks), one-time trial.' },
   help: { fa: 'راهنما و پشتیبانی', en: 'Guide, tour, support message, payment support, refund request, terms, privacy, feedback, rules.' },
+  plan: { fa: 'برنامه‌ریز کنکور', en: 'Konkur study plan of THIS student: today, week, make, adjust hours/exam date/day off, catch up a missed day, stop.' },
   app: { fa: 'مینی‌اپ', en: 'Open the Mini App at a screen, home menu, live voice session.' },
   admin: { fa: 'مدیریت (فقط مالک)', en: 'OWNER ONLY: stats, maintenance, broadcast draft, refunds, admin tools.' },
 });
@@ -80,6 +85,13 @@ const AGR_ACTIONS = Object.freeze([
   agrA('learn.week_plan', 'برنامهٔ مطالعهٔ این هفته', { cmd: ['plan'] }),
   agrA('learn.today_plan', 'برنامهٔ امروز از نقاط ضعف'),
   agrA('learn.medals', 'نشان‌ها (مدال‌ها)', { cmd: ['medals'] }),
+  /* ---- Konkur study planner (planner_core.js) ---- */
+  agrA('plan.today', 'برنامهٔ کنکور امروز', { screen: 'plan' }),
+  agrA('plan.week', 'برنامهٔ کنکور این هفته و فازها'),
+  agrA('plan.make', 'ساختن برنامهٔ کنکور (ساعت، تاریخ، روز استراحت)', { params: ['hours', 'exam_date', 'weekday'], confirm: true, kind: 'settings', covers: ['plan.setup'] }),
+  agrA('plan.adjust', 'تغییر ساعت، تاریخ کنکور یا روز استراحت', { params: ['hours', 'exam_date', 'weekday'], confirm: true, kind: 'settings', covers: ['plan.hours', 'plan.exam', 'plan.off'] }),
+  agrA('plan.catchup', 'امروز نشد؛ برنامه را جبرانی بچین', { confirm: true, kind: 'write' }),
+  agrA('plan.stop', 'خاموش کردن برنامهٔ کنکور', { confirm: true, kind: 'settings', covers: ['plan.stop'] }),
   /* ---- profile ---- */
   agrA('profile.show', 'پروندهٔ من: پایه، رشته، هدف و حافظه', { screen: 'profile' }),
   agrA('profile.onboarding', 'تنظیم پایه، رشته و هدف (قدم‌به‌قدم)', { screen: 'onboarding', kind: 'settings' }),
@@ -165,6 +177,7 @@ function agrValidate(action, raw) {
     if (s.t === 'enum') { if (s.v.includes(String(v))) out[name] = String(v); }
     else if (s.t === 'int') { const n = Math.round(Number(String(v).replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 0x6f0)))); if (Number.isFinite(n)) out[name] = Math.max(s.min, Math.min(s.max, n)); }
     else if (s.t === 'topic') { if (/^[a-z]{1,3}\d{2}-\d{1,2}$/.test(String(v))) out[name] = String(v); }
+    else if (s.t === 'date') { const t = String(v).replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 0x6f0)).replace(/[/.]/g, '-').trim(); const m = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(t); if (m && ((+m[1] >= 1400 && +m[1] <= 1420) || (+m[1] >= 2024 && +m[1] <= 2045)) && +m[2] >= 1 && +m[2] <= 12 && +m[3] >= 1 && +m[3] <= 31) out[name] = m[1] + '-' + m[2].padStart(2, '0') + '-' + m[3].padStart(2, '0'); }
     else if (s.t === 'charge') { if (/^[A-Za-z0-9_.:-]{6,200}$/.test(String(v))) out[name] = String(v); }
     else if (s.t === 'text') { const t = String(v).replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, '').replace(/[<>]/g, '').trim().slice(0, s.max); if (t) out[name] = t; }
   }
@@ -228,13 +241,13 @@ function agrNeedsMap(text) {
 
 /* local, model-free navigation intent: "<screen alias> … باز کن / برو / نشون بده" → the action that opens it */
 const AGR_NAV_CUE = /(باز کن|بازش کن|برو به|برو تو|ببرم|منو ببر|نشونم بده|نشانم بده|نشون بده|کجاست|بیار بالا)/;
-const AGR_SCREEN_ACTION = Object.freeze({ rank: 'learn.rank', settings: 'settings.show', tutor: 'chat.tutor', counselor: 'chat.counselor', voice: 'app.voice_start', premium: 'premium.status', onboarding: 'profile.onboarding', tour: 'help.tour', profile: 'profile.show' });
+const AGR_SCREEN_ACTION = Object.freeze({ rank: 'learn.rank', settings: 'settings.show', tutor: 'chat.tutor', counselor: 'chat.counselor', voice: 'app.voice_start', premium: 'premium.status', onboarding: 'profile.onboarding', tour: 'help.tour', profile: 'profile.show', plan: 'plan.week' });
 const AGR_RANK_CUE = /((رتبه|تراز)\s*(ام|م|کنکورم|کنکور من|من)?\s*(چند|چقدر|چی|چه)|(تخمین|پیش ?بینی|برآورد)\s*(رتبه|تراز)|(رتبه|تراز)(م|ام)?\s*(رو|را)?\s*(تخمین|پیش ?بینی|حدس))/;
 function agrNavIntent(raw) {
   const t = String(raw || '').replace(/\u200c/g, ' ').replace(/ي/g, 'ی').replace(/ك/g, 'ک').trim();
   if (t && t.length <= 120 && AGR_RANK_CUE.test(t)) return { screen: 'rank', action: 'learn.rank' };
   if (!t || t.length > 120 || /[؟?]\s*$/.test(t) || !AGR_NAV_CUE.test(t)) return null;
-  for (const k of ['onboarding', 'counselor', 'tutor', 'voice', 'settings', 'premium', 'tour', 'profile', 'rank', 'mistakeLab', 'progress', 'exam', 'practice', 'coach', 'home']) {
+  for (const k of ['onboarding', 'plan', 'counselor', 'tutor', 'voice', 'settings', 'premium', 'tour', 'profile', 'rank', 'mistakeLab', 'progress', 'exam', 'practice', 'coach', 'home']) {
     if (AGR_SCREENS[k].alias.some((al) => t.includes(al.replace(/\u200c/g, ' ')))) return { screen: k, action: AGR_SCREEN_ACTION[k] || 'app.open' };
   }
   return null;

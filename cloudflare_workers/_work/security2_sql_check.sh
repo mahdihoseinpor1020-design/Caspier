@@ -30,6 +30,7 @@ F cloudflare_workers/RUN_THIS_TUTOR_IN_SUPABASE.sql
 F cloudflare_workers/RUN_THIS_PROFILE_IN_SUPABASE.sql
 F cloudflare_workers/RUN_THIS_CAPTCHA_IN_SUPABASE.sql
 F cloudflare_workers/RUN_THIS_ADMIN_IN_SUPABASE.sql
+F cloudflare_workers/RUN_THIS_PLANNER_IN_SUPABASE.sql
 Q() { P -d $DB -v ON_ERROR_STOP=1 -At -c "$1"; }
 fail() { echo "security2 SQL check FAILED: $*"; exit 1; }
 # the live project's chat table (created outside these files) and an old too-open policy

@@ -80,6 +80,8 @@ jobs:
           bash cloudflare_workers/_work/admin_sql_check.sh
           # the tutor SQL (profiles, mistakes notebook, lesson cache, crisis day counts): applied twice, behaviour + grants
           bash cloudflare_workers/_work/tutor_sql_check.sh
+          # the Konkur study planner SQL (student_study_plans): applied twice, versioned get/put, isolation, grants
+          bash cloudflare_workers/_work/planner_sql_check.sh
           # «پروندهٔ من» SQL: applied twice, onboarding/memory/nightly claim-commit-resume, cascade delete, grants
           bash cloudflare_workers/_work/profile_sql_check.sh
           # backup → restore round trip (pg_dump + REST modes), encryption, refusal of a wrong passphrase / tampered file

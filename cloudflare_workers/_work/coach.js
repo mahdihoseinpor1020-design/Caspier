@@ -192,6 +192,11 @@ function coachTutorPlan(profile, S, cards, now) {
   return { blocks, main, due: due.length, total: blocks.reduce((s, b) => s + b.min, 0), tutor: true };
 }
 function coachPlan(profile, S, cards, now) {
+  // the Konkur study planner (planner_core.js, saved as profile.kp by /api/planner + the bot's «برنامه» actions) wins when it is on
+  if (coachObj(profile) && coachObj(profile.kp) && typeof kpCoachPlan === "function") {
+    const kp = kpCoachPlan(profile.kp, S, now, LEARN_TOPICS);
+    if (kp) return kp;
+  }
   const fromTutor = coachTutorPlan(profile, S, cards, now);
   if (fromTutor) return fromTutor;
   const P = coachProfile(profile);
@@ -221,6 +226,7 @@ function coachPlan(profile, S, cards, now) {
   return { blocks, main: main ? main.t : null, due: due.length, total: blocks.reduce((s, b) => s + b.min, 0) };
 }
 function coachPlanLines(plan) {
+  if (plan && plan.kp && typeof plan.lines === "string") return plan.lines;
   return plan.blocks
     .map((b) => {
       if (b.kind === "study") return `• ${fa(b.min)} دقیقه — «${b.topic.title}» ${b.m === null ? "(هنوز تمرینی ثبت نشده؛ شروع تازه)" : `(تسلط فعلی ${fa(b.m)}٪)`}`;
