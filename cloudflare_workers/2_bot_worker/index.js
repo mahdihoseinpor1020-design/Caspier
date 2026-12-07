@@ -6837,6 +6837,7 @@ async function proAiMessage(env, ctx, message, row, text) {
       const rxC = await rxLoad(env, uid);
       rxNoteBot(rxC, sent, answer);
       await rxSave(env, uid, rxC);
+      await rxReactLater(env, ctx, chatId, message.message_id, ""); // a general question: the 👀 goes, no reaction
       return sent;
     }
   }
@@ -6917,10 +6918,10 @@ async function proAiMessage(env, ctx, message, row, text) {
   };
   const finish = async (sent, shown) => {
     rxNoteBot(rx.st, sent, shown);
-    const d = rxDecide(rx.st.th, tags.reaction, msg);
+    const d = rxIsCommand(text) ? { emoji: "", state: rx.st.th } : rxDecide(rx.st.th, tags.reaction, msg, Date.now(), message.message_id);
     rx.st.th = d.state;
-    if (d.emoji) await rxSetReaction(env, chatId, message.message_id, d.emoji); // replaces the 👀; silent on failure
     await rxSave(env, uid, rx.st);
+    await rxReactLater(env, ctx, chatId, message.message_id, d.emoji); // replaces (or clears) the 👀 after a short pause
   };
   if (out.call) {
     let sent = null;
@@ -6931,6 +6932,7 @@ async function proAiMessage(env, ctx, message, row, text) {
       await remember(shown, sent);
     } else {
       await rxSave(env, uid, rx.st);
+      await rxReactLater(env, ctx, chatId, message.message_id, "");
       await remember("", null);
     }
     return proRunAction(env, ctx, chatId, uid, row, out.call);
@@ -11806,17 +11808,17 @@ async function exwCallback(env, cb, p, chatId, mid, uid) {
 
 // ---------------------------------------------------------------------------
 // Reactions & replies (Telegram Bot API) — the AI chat's sense of how its answers land, and its own small gestures.
-//  1) Users' reactions: `message_reaction` updates (private chats; groups need the bot to be an admin) on the AI's recent answers
-//     are kept per user (actor storage, one small key, no SQL) and handed to the model once, as a short context line:
-//     👎/💔/… → ask what was wrong and do better; ❤️/🔥/… → keep that style. `message_reaction_count` (anonymous counts in
-//     groups/channels) is accepted and ignored.
-//  2) The AI may react to the student's message, only when it truly fits: the model adds an optional tail tag ⟦r=EMOJI⟧,
-//     the server checks it against Telegram's reaction list AND a small kind subset, requires an emotionally notable message
-//     (thanks, good news, a correct answer, frustration → ❤️ only) and throttles (≥ 3 plain turns between two reactions:
-//     at most ~1 in 4, never two in a row). Failures are silent.
+//  1) Users' reactions (`message_reaction`, private chats) on our answers are FEEDBACK, read in context — never echoed back:
+//     👎/💩/😢… → one short question replying to THAT answer (once per message) + a memory note; 🤔/🤨 → one offer of a
+//     clearer version (once per message); ❤/🔥/👍… → a stored preference signal, usually nothing visible (at most one brief
+//     warm line a day, only on the latest fresh answer); 🤣/😁 → nothing. The next answer gets one context line either way.
+//  2) The AI's own reaction on a student's message: cheap heuristics read the message (good news, thanks, frustration,
+//     a joke, a question, a command); the main model call's optional tail tag ⟦r=EMOJI⟧ is its reading of the context and
+//     only settles the ambiguous cases. Human rhythm: most messages get nothing, questions and commands never, thanks only
+//     sometimes, never the same emoji twice in a row, a turn gap + time cooldown per user. Sent after the answer via
+//     ctx.waitUntil with a small delay; the transient 👀 is cleared when there is no reaction.
 //  3) Replies: the model may add ⟦re=N⟧ (N = the short number of one of the student's recent messages, listed in the prompt)
-//     when replying to that message removes ambiguity. Default: reply to the current message only when the student sent
-//     several messages in a row; otherwise a plain send. Always allow_sending_without_reply.
+//     when replying to that message removes ambiguity. Always allow_sending_without_reply.
 // Tags are stripped before anything is shown, cached or stored. Maintenance mode drops reaction updates (mtGateUpdate).
 // ---------------------------------------------------------------------------
 
@@ -11829,11 +11831,17 @@ const RX_TELEGRAM = [
 ];
 // what the AI itself may put on a student's message: warm, never mocking or crude
 const RX_AI_OK = ["❤", "🔥", "👏", "🎉", "💯", "🙏", "🤗", "🏆", "😍", "🤩", "👍", "👌", "✍", "🫡", "🥰", "⚡", "🤝", "😁", "❤‍🔥"];
-const RX_SUPPORT = ["❤", "🤗", "🙏"]; // the only answers to frustration / sadness
-const RX_NEG = new Set(["👎", "💔", "🤬", "😡", "🤮", "💩", "😢", "😭", "🤨", "😐", "🥱", "😴", "🤡", "🖕", "🤦"]);
+const RX_NEG = new Set(["👎", "💔", "🤬", "😡", "🤮", "💩", "😢", "😭", "🥱", "😴", "🤡", "🖕", "🤦"]);
+const RX_CONFUSED = new Set(["🤔", "🤨", "😐", "🤷", "🤷‍♂", "🤷‍♀"]); // "not clear" → offer a clearer version
 const RX_POS = new Set(["❤", "🔥", "👍", "👏", "😍", "🥰", "💯", "🤩", "🏆", "🎉", "❤‍🔥", "🙏", "👌", "🤗", "😁", "⚡", "🫡", "🤝", "😘", "💘"]);
-const RX_DEFAULT = { thanks: "🙏", good: "🎉", frustrated: "❤" }; // what a notable message gets when the model proposed nothing
+// what each kind of message may get (all in Telegram's list); the model's proposal wins when it is in the pool
+const RX_KIND = { good: ["🎉", "🔥", "👏", "🏆", "💯"], thanks: ["❤", "🙏", "🤗"], frustrated: ["🤗", "❤"], funny: ["😁"] };
 const RX_GAP = 3; // plain turns needed between two AI reactions (≈ at most 1 in 4)
+const RX_COOL_MS = 15 * 60_000; // and at least this long (frustration: RX_COOL_SUPPORT_MS, one turn)
+const RX_COOL_SUPPORT_MS = 3 * 60_000;
+const RX_WARM_MS = 24 * 3600_000; // at most one warm line a day for a liked answer
+const RX_WARM = ["خوشحالم که به کارت اومد 🌱", "مرسی که گفتی؛ با همین روش ادامه می‌دیم 💪", "دمت گرم! هر جا گیر کردی، من هستم."];
+const RX_LOVE = new Set(["❤", "🥰", "😍", "❤‍🔥", "🙏", "🤗", "💘"]);
 const RX_KEEP = 6; // recent student messages / AI answers / reactions kept per user
 const RX_FRESH_MS = 24 * 3600_000; // a reaction older than this is no longer "about the last answer"
 const RX_BURST_S = 120; // two student messages this close, the second written before our reply arrived = "several in a row"
@@ -11856,6 +11864,7 @@ const RX_RE = {
   frustrated:
     /(?:خسته\s*شدم|ناامید|نا\s*امید|دیگه\s*نمی\s*‌?(?:کشم|تونم)|بریدم|اعصابم|استرس|می\s*‌?ترسم|گریه|حالم\s*بده|افتضاح|داغونم|حوصله\s*ندارم|قبول\s*نمی\s*‌?شم|نمی\s*‌?فهمم\s*اصلا|😢|😭|😞|😔|💔|\bfrustrat|\bgive up\b)/i,
   thanks: /(?:ممنون|مرسی|متشکر|سپاس|دمت\s*گرم|دستت\s*درد\s*نکنه|قربونت|عالی\s*بود|خیلی\s*خوب\s*بود|\bthanks?\b|\bthx\b|🙏|❤|😍|🥰)/i,
+  funny: /(?:😂|🤣|😆|😹|خخخ+|ه{4,}|\blol\b|\bhaha)/i,
   good:
     /(?:قبول\s*شدم|رتبه(?:‌|\s)?(?:م|ام)\s|تراز(?:‌|\s)?(?:م|ام)\s|نمره(?:‌|\s)?(?:م|ام)\s|بیست\s*شدم|۲۰\s*گرفتم|درست\s*(?:زدم|بود|گفتم|شد)|جواب(?:‌|\s)?(?:م|ام)?\s*درست|بالاخره|فهمیدم|یاد\s*گرفتم|موفق\s*شدم|تموم\s*کردم|خبر\s*خوب|خوشحالم|ایول|هورا|🎉|🔥|💪|\bpassed\b|\bgot it\b)/i,
 };
@@ -11864,20 +11873,36 @@ function rxNotable(text) {
   if (RX_RE.frustrated.test(t)) return "frustrated";
   if (RX_RE.good.test(t)) return "good";
   if (RX_RE.thanks.test(t)) return "thanks";
+  if (RX_RE.funny.test(t)) return "funny";
   return "";
 }
 
-// The server's final word on the model's proposed reaction. state.since = plain AI turns since the last AI reaction.
-// → { emoji: "" | "❤", state: next state }
-function rxDecide(state, proposed, text) {
-  const st = { since: Number.isFinite(state?.since) ? state.since : RX_GAP, last: !!state?.last };
-  const kind = rxNotable(text);
-  let e = rxValidAi(proposed);
-  if (!e && !rxNorm(proposed) && kind) e = RX_DEFAULT[kind] || ""; // the model said nothing on a notable message: the kind default
-  if (e && kind === "frustrated" && !RX_SUPPORT.map(rxNorm).includes(e)) e = "❤"; // frustration gets support, never 🔥/🎉
-  const ok = !!e && !!kind && st.since >= RX_GAP && !st.last;
-  if (ok) return { emoji: e, state: { since: 0, last: true } };
-  return { emoji: "", state: { since: Math.min(99, st.since + 1), last: false } };
+const RX_QUESTION = /[؟?]|^\s*(?:چرا|چطور|چگونه|کجا|کی|چی|چه|آیا|میشه|می‌شه|توضیح|حل\s*کن)/;
+const rxIsCommand = (t) => /^\s*\//.test(String(t || ""));
+// The server's final word on the AI's own reaction. state = { since: plain turns since the last reaction, at: its ms,
+// le: the last emoji }, salt = the message id (deterministic variety). → { emoji: "" | one emoji, state }
+function rxDecide(state, proposed, text, now = Date.now(), salt = 0) {
+  const st = { since: Number.isFinite(state?.since) ? state.since : RX_GAP, at: Number(state?.at) || 0, le: rxNorm(state?.le) };
+  const skip = { emoji: "", state: { since: Math.min(99, st.since + 1), at: st.at, le: st.le } };
+  const t = String(text || "").trim();
+  if (!t || rxIsCommand(t)) return skip;
+  const kind = rxNotable(t);
+  const prop = rxValidAi(proposed);
+  let pool = RX_KIND[kind];
+  if (!pool) {
+    if (!prop || RX_QUESTION.test(t)) return skip; // a plain question / message: nothing
+    pool = [prop]; // ambiguous: the model read the context and proposed one; allowed rarely (double gap)
+  }
+  const support = kind === "frustrated";
+  const gap = support ? 1 : kind ? RX_GAP : RX_GAP * 2;
+  if (st.since < gap || now - st.at < (support ? RX_COOL_SUPPORT_MS : RX_COOL_MS)) return skip;
+  const h = Math.abs(Math.floor(Number(salt) || 0));
+  if (kind === "thanks" && h % 2) return skip; // thanks: only sometimes
+  if (kind === "funny" && h % 3) return skip; // a joke: now and then
+  let e = pool.includes(prop) ? prop : pool[h % pool.length];
+  if (e === st.le) e = pool.find((x) => x !== st.le) || "";
+  if (!e) return skip;
+  return { emoji: e, state: { since: 0, at: now, le: e } };
 }
 
 // The model's tail tags → { text (tags removed), reaction, replyTo (the short number N or 0) }
@@ -11900,15 +11925,16 @@ function rxParse(raw) {
 }
 
 // ---- per-user state: { ri: [{n, id, d, x}] student messages, bm: [{id, x}] AI answers, fb: [{e, x, t, used}] reactions,
-//      th: {since, last} throttle, bot: ms of our last AI answer, seq: next short number }
+//      th: {since, at, le} throttle, ack: {m: [ids answered], w: ms of the last warm line}, pf: {p, n} feedback counts, bot: ms of our last AI answer, seq: next short number }
 function rxEmpty() {
-  return { ri: [], bm: [], fb: [], th: { since: RX_GAP, last: false }, bot: 0, seq: 1 };
+  return { ri: [], bm: [], fb: [], th: { since: RX_GAP, at: 0, le: "" }, ack: { m: [], w: 0 }, pf: { p: 0, n: 0 }, bot: 0, seq: 1 };
 }
 function rxState(v) {
   const s = v && typeof v === "object" ? v : {};
   const e = rxEmpty();
   return {
-    ack: s.ack && typeof s.ack === "object" ? s.ack : {},
+    ack: { m: Array.isArray(s.ack?.m) ? s.ack.m.slice(-20) : [], w: Number(s.ack?.w) || 0 },
+    pf: { p: Number(s.pf?.p) || 0, n: Number(s.pf?.n) || 0 },
     ri: Array.isArray(s.ri) ? s.ri.slice(-RX_KEEP) : e.ri,
     bm: Array.isArray(s.bm) ? s.bm.slice(-RX_KEEP) : e.bm,
     fb: Array.isArray(s.fb) ? s.fb.slice(-RX_KEEP) : e.fb,
@@ -11938,11 +11964,14 @@ function rxPrompt(st, now = Date.now()) {
   const fb = st.fb.filter((f) => !f.used && now - f.t < RX_FRESH_MS).at(-1);
   if (fb) {
     const e = (fb.e || []).join("");
-    const neg = (fb.e || []).some((x) => RX_NEG.has(x));
-    const pos = !neg && (fb.e || []).some((x) => RX_POS.has(x));
+    const neg = rxIsNeg(fb.e);
+    const conf = !neg && (fb.e || []).some((x) => RX_CONFUSED.has(x));
+    const pos = !neg && !conf && rxIsPos(fb.e);
     const how = neg
-      ? "یعنی راضی نبوده: کوتاه بپرس کجای جوابت مشکل داشت و این بار بهتر و دقیق‌تر جواب بده."
-      : pos
+      ? "یعنی راضی نبوده: این بار ساده‌تر، دقیق‌تر و کوتاه‌تر جواب بده."
+      : conf
+        ? "یعنی برایش گنگ بوده: ساده‌تر و با یک مثال توضیح بده."
+        : pos
         ? "یعنی پسندیده: همین سبک و لحن را ادامه بده."
         : "";
     if (how) lines.push(`دانش‌آموز به جواب قبلی‌ات («${fb.x}») واکنش ${e} داد؛ ${how}`);
@@ -11985,23 +12014,35 @@ function rxNoteReaction(st, mr, now = Date.now(), known = null) {
 }
 const rxIsNeg = (list) => (list || []).some((x) => RX_NEG.has(x));
 const rxIsPos = (list) => !rxIsNeg(list) && (list || []).some((x) => RX_POS.has(x));
-// Whether to answer the reaction visibly now: 👎-like → a short question replying to that answer (once per RX_ACK_NEG_MS);
-// ❤-like → a small ❤ on the student's own question that answer was for (once per RX_ACK_POS_MS). Returns {neg, pos}.
-const RX_ACK_NEG_MS = 20 * 60_000;
-const RX_ACK_POS_MS = 10 * 60_000;
-function rxAckPlan(st, emojis, now = Date.now()) {
-  const ack = st.ack && typeof st.ack === "object" ? st.ack : {};
-  const neg = rxIsNeg(emojis) && now - (ack.n || 0) > RX_ACK_NEG_MS;
-  const pos = rxIsPos(emojis) && now - (ack.p || 0) > RX_ACK_POS_MS;
-  st.ack = { n: neg ? now : ack.n || 0, p: pos ? now : ack.p || 0 };
-  return { neg, pos };
+// What a reaction on our answer `mid` leads to: "ask" (👎-like: one question replying to that answer), "clarify" (🤔-like:
+// one offer of a clearer version) — each once per message; "warm" (rare: a strong ❤-like on our latest answer, sent < 10 min
+// ago, at most once a day, every third message id); otherwise "" (stored only). Never an echo of the emoji.
+function rxFeedbackPlan(st, mid, emojis, now = Date.now()) {
+  const e = emojis || [];
+  if (!e.length) return "";
+  const neg = rxIsNeg(e);
+  const conf = !neg && e.some((x) => RX_CONFUSED.has(x));
+  const pos = !neg && !conf && rxIsPos(e);
+  st.pf = { p: (st.pf?.p || 0) + (pos ? 1 : 0), n: (st.pf?.n || 0) + (neg || conf ? 1 : 0) };
+  if (neg || conf) {
+    if (st.ack.m.includes(mid)) return "";
+    st.ack.m = [...st.ack.m, mid].slice(-20);
+    return neg ? "ask" : "clarify";
+  }
+  const latest = st.bm.at(-1)?.id === mid && now - (st.bot || 0) < 10 * 60_000;
+  if (pos && latest && e.some((x) => RX_LOVE.has(x)) && now - (st.ack.w || 0) > RX_WARM_MS && mid % 3 === 0) {
+    st.ack.w = now;
+    return "warm";
+  }
+  return "";
 }
-const RX_NEG_ASK = "😕 دیدم این جوابم به دلت ننشست. بگو کجاش مشکل داشت (یا بنویس «ساده‌تر»، «کوتاه‌تر» یا «کامل‌تر») تا همین حالا درستش کنم.";
+const RX_NEG_ASK = "😕 به نظر می‌رسه این جوابم به دلت ننشست. بگو کجاش مشکل داشت (یا بنویس «ساده‌تر»، «کوتاه‌تر» یا «کامل‌تر») تا درستش کنم.";
+const RX_CLARIFY = "🙂 اگه جایی از این جواب گنگ بود، بگو کدوم قسمت؛ یا بنویس «ساده‌تر» تا با یک مثال دوباره توضیح بدم.";
 
 // the system prompt addition (compact) — the tags the model may add at the very end of its answer
 const RX_SYS =
   "در صورت تناسب واقعی، در انتهای جواب (بعد از متن) می‌توانی این برچسب‌ها را بگذاری: " +
-  "⟦r=EMOJI⟧ یعنی واکنش روی پیام دانش‌آموز، فقط برای خبر خوب، تشکر، جواب درست یا دلگرمی وقتی ناامید است (❤ 🔥 👏 🎉 💯 🙏 🤗 🏆)؛ بیشتر وقت‌ها نگذار. " +
+  "⟦r=EMOJI⟧ یعنی واکنش روی پیام دانش‌آموز، فقط وقتی یک آدم واقعی واکنش می‌داد: خبر خوب 🎉🔥، تشکر ❤🙏، ناراحتی 🤗، شوخی 😁؛ برای سؤال و بیشتر پیام‌ها نگذار. " +
   "⟦re=N⟧ یعنی جوابت به پیام شماره‌ی N از فهرست پیام‌های اخیر است؛ فقط وقتی ابهام را رفع می‌کند.";
 
 async function rxLoad(env, uid) {
@@ -12011,34 +12052,31 @@ async function rxSave(env, uid, st) {
   await ustore(env, uid).put("rx", st).catch(() => {});
 }
 
-// webhook: message_reaction / message_reaction_count (allowed_updates). Never throws.
-//  The student's reaction on any of our messages is SEEN: kept as context for the next answer, a 👎 also becomes a visible
-//  question (reply to that answer) and a feedback line in their long-term memory, a ❤ gets a small ❤ back on their question.
+// webhook: message_reaction / message_reaction_count (allowed_updates). Never throws. The student's reaction on one of our
+// messages is feedback (rxFeedbackPlan); it is never mirrored back as a reaction.
 async function rxOnUpdate(update, env) {
   try {
     const mr = update.message_reaction;
     if (!mr || !mr.user || mr.user.is_bot || mr.chat?.type !== "private") return null; // counts, anonymous, groups: ignored
     const uid = String(mr.user.id);
+    const mid = Number(mr.message_id);
     const st = await rxLoad(env, uid);
-    const inBm = st.bm.some((x) => x.id === Number(mr.message_id));
-    const known = !inBm && typeof mbFindById === "function" ? await mbFindById(env, uid, mr.message_id).catch(() => null) : null;
+    const inBm = st.bm.some((x) => x.id === mid);
+    const known = !inBm && typeof mbFindById === "function" ? await mbFindById(env, uid, mid).catch(() => null) : null;
     if (!rxNoteReaction(st, mr, Date.now(), known)) return null;
-    const fb = st.fb.find((f) => f.m === Number(mr.message_id));
-    const plan = fb ? rxAckPlan(st, fb.e) : { neg: false, pos: false };
+    const fb = st.fb.find((f) => f.m === mid);
+    const plan = fb ? rxFeedbackPlan(st, mid, fb.e) : "";
     await rxSave(env, uid, st);
     const chatId = mr.chat.id;
-    if (plan.neg) {
-      await tgRaw(env, "sendMessage", { chat_id: chatId, text: RX_NEG_ASK, reply_parameters: { message_id: Number(mr.message_id), allow_sending_without_reply: true } }, 6000).catch(() => null);
-      if (typeof mbMemAdd === "function" && typeof platformUser === "function") {
+    const reply = { reply_parameters: { message_id: mid, allow_sending_without_reply: true } };
+    if (plan === "ask" || plan === "clarify") {
+      await tgRaw(env, "sendMessage", { chat_id: chatId, text: plan === "ask" ? RX_NEG_ASK : RX_CLARIFY, ...reply }, 6000).catch(() => null);
+      if (plan === "ask" && typeof mbMemAdd === "function" && typeof platformUser === "function") {
         const pu = await platformUser(env, uid).catch(() => ({ ok: false }));
         await mbMemAdd(env, uid, pu.ok ? pu.user_id : null, [{ kind: "note", text: `بازخورد: جواب دربارهٔ «${rxSnip(fb.x, 50)}» را نپسندیدی.`, source: "chat" }]).catch(() => 0);
       }
-    } else if (plan.pos && typeof mbRecent === "function") {
-      // the student's question our liked answer was for: the message right before it in the log
-      const recent = await mbRecent(env, uid, 40).catch(() => []);
-      const k = recent.findIndex((m) => m.id === Number(mr.message_id));
-      const q = k > 0 ? recent.slice(0, k).reverse().find((m) => m.r === "u" && m.id) : null;
-      if (q) await rxSetReaction(env, chatId, q.id, "❤");
+    } else if (plan === "warm") {
+      await tgRaw(env, "sendMessage", { chat_id: chatId, text: RX_WARM[mid % RX_WARM.length] }, 6000).catch(() => null);
     }
   } catch {}
   return null;
@@ -12053,6 +12091,25 @@ function rxSetReaction(env, chatId, messageId, emoji) {
   const e = rxAllowed(emoji);
   if (!e || !chatId || !messageId) return Promise.resolve(null);
   return tgRaw(env, "setMessageReaction", { chat_id: chatId, message_id: messageId, reaction: [{ type: "emoji", emoji: e }] }, 4000).catch(() => null);
+}
+// remove our transient 👀 when the answer gets no reaction of its own
+function rxClearReaction(env, chatId, messageId) {
+  if (!chatId || !messageId) return Promise.resolve(null);
+  return tgRaw(env, "setMessageReaction", { chat_id: chatId, message_id: messageId, reaction: [] }, 4000).catch(() => null);
+}
+// after the answer is out: a small natural pause, then our reaction (or clear the 👀) — never delays the answer itself
+function rxReactLater(env, ctx, chatId, messageId, emoji) {
+  const v = parseInt(env?.RX_DELAY_MS ?? "800", 10);
+  const ms = Number.isFinite(v) ? Math.min(3000, Math.max(0, v)) : 800;
+  const job = (async () => {
+    if (ms) await new Promise((r) => setTimeout(r, ms));
+    return emoji ? rxSetReaction(env, chatId, messageId, emoji) : rxClearReaction(env, chatId, messageId);
+  })().catch(() => null);
+  if (ctx?.waitUntil) {
+    ctx.waitUntil(job);
+    return Promise.resolve(null);
+  }
+  return job;
 }
 
 // ============================================================================

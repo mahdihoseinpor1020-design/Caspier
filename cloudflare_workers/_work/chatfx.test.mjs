@@ -157,8 +157,9 @@ test("F3 AI answer: 👀 reaction on the question, typing kept alive while the m
   });
   const u = msg("فتوسنتز کجا انجام میشه؟ توضیح بده لطفا");
   await send(w, u);
-  const r = of(w, "setMessageReaction").at(-1);
-  assert.deepEqual(r.body, { chat_id: Number(UID), message_id: u.message.message_id, reaction: [{ type: "emoji", emoji: "👀" }] });
+  const rs = of(w, "setMessageReaction");
+  assert.deepEqual(rs[0].body, { chat_id: Number(UID), message_id: u.message.message_id, reaction: [{ type: "emoji", emoji: "👀" }] });
+  assert.deepEqual(rs.at(-1).body.reaction, [], "a plain question: the 👀 is cleared after the answer");
   const acts = of(w, "sendChatAction");
   assert.ok(acts.length >= 2 && acts.length <= 6, `repeated, capped (${acts.length})`);
   const reply = w.T.calls.findIndex((c) => c.method === "sendMessage" && /کلروپلاست/.test(c.body.text));

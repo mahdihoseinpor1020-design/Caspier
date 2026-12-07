@@ -1136,6 +1136,7 @@ async function proAiMessage(env, ctx, message, row, text) {
       const rxC = await rxLoad(env, uid);
       rxNoteBot(rxC, sent, answer);
       await rxSave(env, uid, rxC);
+      await rxReactLater(env, ctx, chatId, message.message_id, ""); // a general question: the 👀 goes, no reaction
       return sent;
     }
   }
@@ -1216,10 +1217,10 @@ async function proAiMessage(env, ctx, message, row, text) {
   };
   const finish = async (sent, shown) => {
     rxNoteBot(rx.st, sent, shown);
-    const d = rxDecide(rx.st.th, tags.reaction, msg);
+    const d = rxIsCommand(text) ? { emoji: "", state: rx.st.th } : rxDecide(rx.st.th, tags.reaction, msg, Date.now(), message.message_id);
     rx.st.th = d.state;
-    if (d.emoji) await rxSetReaction(env, chatId, message.message_id, d.emoji); // replaces the 👀; silent on failure
     await rxSave(env, uid, rx.st);
+    await rxReactLater(env, ctx, chatId, message.message_id, d.emoji); // replaces (or clears) the 👀 after a short pause
   };
   if (out.call) {
     let sent = null;
@@ -1230,6 +1231,7 @@ async function proAiMessage(env, ctx, message, row, text) {
       await remember(shown, sent);
     } else {
       await rxSave(env, uid, rx.st);
+      await rxReactLater(env, ctx, chatId, message.message_id, "");
       await remember("", null);
     }
     return proRunAction(env, ctx, chatId, uid, row, out.call);
