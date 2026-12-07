@@ -327,26 +327,7 @@ function withTimeout(promise, ms) {
   ]);
 }
 
-// Hand an incoming Telegram update to its user's actor. Waits up to ~8s so
-// Telegram retries if something truly fails; slow work keeps running after.
-async function dispatchUpdateToActor(rawHook, update, env, ctx) {
-  const uid = updateUserId(update);
-  if (!uid) return false;
-  const job = actorStub(env, uid)
-    .fetch("https://actor.internal/actor/update", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: rawHook,
-    })
-    .then(async (r) => {
-      await r.arrayBuffer().catch(() => null);
-      if (!r.ok) throw new Error(`actor HTTP ${r.status}`);
-      return "ok";
-    });
-  const res = await withTimeout(job, 8000);
-  if (res === "__timeout__") ctx?.waitUntil?.(job.catch(() => {}));
-  return true;
-}
+// Hand an incoming Telegram update to its user's actor: stabDispatch (stability.js) — retry + inline fallback.
 
 async function dispatcherEnqueue(env, items) {
   if (!env.DISPATCHER || !items.length) return false;
@@ -521,12 +502,15 @@ export class CasperUserActor {
         update = JSON.parse(await request.text());
       } catch {}
       if (!update) return new Response("bad update", { status: 400 });
+      // Telegram re-delivers an update when the webhook was slow or failed: each update_id is answered once (stabSeen)
+      if (await stabSeen(this, update.update_id)) return new Response("dup");
       try {
         await this.serial(() => handleUpdate(update, this.env, ctx));
       } catch (e) {
         const msg = String(e?.message || "update_failed").slice(0, 180);
         console.error("actor update failed:", msg);
         ctx.waitUntil(kvSet(this.env, "bot_last_error", `${new Date().toISOString()} · update error: ${msg}`));
+        await stabFallbackReply(this.env, update); // never silence: a gentle Persian line instead
       }
       return new Response("ok");
     }
@@ -1014,10 +998,17 @@ async function route(request, env, ctx, local = false) {
     } catch {
       return new Response("Invalid JSON", { status: 400 });
     }
-    if (env.USER_ACTOR && !local && (await dispatchUpdateToActor(rawHook, updateObj, env, ctx))) {
-      return new Response("ok", { status: 200 });
+    if (env.USER_ACTOR && !local) {
+      // the user's actor answers; when the Durable Object itself fails twice, the update is handled right here (no silence)
+      const via = await stabDispatch(rawHook, updateObj, env, ctx);
+      if (via !== "inline") return new Response("ok", { status: 200 });
     }
-    await handleUpdate(updateObj, env, ctx);
+    try {
+      await handleUpdate(updateObj, env, ctx);
+    } catch (e) {
+      console.error("inline update failed:", String(e?.message || "unknown").slice(0, 160));
+      await stabFallbackReply(env, updateObj);
+    }
     kickOutbox(env, ctx, 10, 3);
     return new Response("ok", { status: 200 });
   } catch (error) {
@@ -9423,28 +9414,89 @@ async function geminiFetch(env, url, init = {}, direct = (u, i) => fetch(u, i)) 
   return res;
 }
 
+// Circuit breaker (per isolate): a model that failed or hung STAB_BREAK_FAILS times within STAB_BREAK_WINDOW_MS is
+// skipped (moved to the end of the chain, still a last resort) for STAB_BREAK_OPEN_MS, so a sick model costs nobody 7 s.
+const GEMINI_HOP_MS = 7000;            // a hop with no response headers by then: try the next model (it keeps running)
+const GEMINI_HOP_SLOW_MS = 15000;      // speech / audio hops (larger, slower first byte)
+const GEMINI_LAST_HOP_MS = 25000;      // the last resort still ends: a synthetic 504 instead of a silent hang
+const GEMINI_BREAK_FAILS = 2;
+const GEMINI_BREAK_WINDOW_MS = 60_000;
+const GEMINI_BREAK_OPEN_MS = 60_000;
+const geminiBreaker = new Map(); // model → { fails, at, until }
+function geminiBreakerOpen(model, now = Date.now()) {
+  const b = geminiBreaker.get(model);
+  return !!b && b.until > now;
+}
+function geminiBreakerNote(model, ok, now = Date.now()) {
+  if (ok) {
+    geminiBreaker.delete(model);
+    return;
+  }
+  const b = geminiBreaker.get(model) || { fails: 0, at: 0, until: 0 };
+  if (now - b.at > GEMINI_BREAK_WINDOW_MS) b.fails = 0;
+  b.fails++;
+  b.at = now;
+  if (b.fails >= GEMINI_BREAK_FAILS) {
+    b.until = now + GEMINI_BREAK_OPEN_MS;
+    console.log(JSON.stringify({ evt: "gemini_breaker_open", model: String(model).slice(0, 60) }));
+  }
+  geminiBreaker.set(model, b);
+}
+// healthy models first (in order), the ones with an open breaker after them
+function geminiBreakerOrder(chain, now = Date.now()) {
+  const ok = chain.filter((m) => !geminiBreakerOpen(m, now));
+  return ok.length ? ok.concat(chain.filter((m) => geminiBreakerOpen(m, now))) : chain.slice();
+}
+function geminiTimeoutResponse(model) {
+  return new Response(JSON.stringify({ error: { code: 504, message: "model_timeout", status: "DEADLINE_EXCEEDED" } }), {
+    status: 504,
+    headers: { "content-type": "application/json", "x-caspier-ai-timeout": String(model || "").slice(0, 60) },
+  });
+}
+function geminiHopRace(attempt, ms) {
+  let t;
+  return Promise.race([attempt.finally(() => clearTimeout(t)), new Promise((r) => (t = setTimeout(() => r(null), ms)))]);
+}
+
 // Drop-in replacement for fetch(url, init) at every Gemini call site of the bot.
 // `init` keeps its x-goog-api-key header: it is used only by the direct fallback.
-// A 404 for the model (alias retired / renamed) retries gemini-2.5-flash, then gemini-2.0-flash.
+// Every hop has a deadline (no hop can hang the student), a model that keeps failing is skipped for a minute (breaker),
+// and the chain always ends in a Response (a synthetic 504 when every model hung) so callers send their graceful reply.
 async function geminiFetchChain(env, url, init = {}, direct = (u, i) => fetch(u, i)) {
   const m = GEMINI_URL_RE.exec(String(url));
   if (!m) return geminiFetchOnce(env, url, init, direct);
   const asked = decodeURIComponent(m[2]);
   const first = geminiModelSwap.get(asked) || asked;
-  const chain = /tts/i.test(asked) ? [...new Set([first, GEMINI_TTS_FALLBACK])] : /image|embed|audio/i.test(asked) ? [asked] : [first, ...GEMINI_FALLBACK_MODELS.filter((x) => x !== first)];
+  const slow = /tts|audio/i.test(asked);
+  const base = /tts/i.test(asked) ? [...new Set([first, GEMINI_TTS_FALLBACK])] : /image|embed|audio/i.test(asked) ? [asked] : [first, ...GEMINI_FALLBACK_MODELS.filter((x) => x !== first)];
+  const chain = base.length > 1 ? geminiBreakerOrder(base) : base;
   let res;
   let gone404 = false;
   for (let i = 0; i < chain.length; i++) {
+    if (init.signal && init.signal.aborted) break;
+    const last = i === chain.length - 1;
     const attempt = geminiFetchOnce(env, m[1] + encodeURIComponent(chain[i]) + m[3], init, direct);
-    // the configured model (often an overloaded alias) may hang: after GEMINI_FIRST_TRY_MS move on to the next model
-    res = i === 0 && chain.length > 1 ? await Promise.race([attempt, new Promise((r) => setTimeout(() => r(null), GEMINI_FIRST_TRY_MS))]) : await attempt;
+    const ms = last ? (chain.length > 1 ? GEMINI_LAST_HOP_MS : 0) : slow ? GEMINI_HOP_SLOW_MS : GEMINI_HOP_MS;
+    try {
+      res = ms ? await geminiHopRace(attempt, ms) : await attempt;
+    } catch (e) {
+      if (init.signal && init.signal.aborted) throw e;
+      geminiBreakerNote(chain[i], false);
+      console.log(JSON.stringify({ evt: "gemini_model_error", model: chain[i].slice(0, 60), next: chain[i + 1] || null }));
+      if (last) throw e;
+      continue;
+    }
     if (res === null) {
       attempt.catch(() => {});
-      console.log(JSON.stringify({ evt: "gemini_model_slow", model: chain[i].slice(0, 60), next: chain[i + 1] }));
+      geminiBreakerNote(chain[i], false);
+      console.log(JSON.stringify({ evt: "gemini_model_slow", model: chain[i].slice(0, 60), next: chain[i + 1] || null }));
+      res = geminiTimeoutResponse(chain[i]);
       continue;
     }
     geminiUsedModel.set(res, chain[i]);
-    if (!GEMINI_NEXT_MODEL_STATUS.has(res.status) || i === chain.length - 1) {
+    const retryable = GEMINI_NEXT_MODEL_STATUS.has(res.status);
+    if (res.status !== 404) geminiBreakerNote(chain[i], !retryable);
+    if (!retryable || last) {
       if (res.ok && chain[i] !== asked && gone404) geminiModelSwap.set(asked, chain[i]);
       return res;
     }
@@ -9452,7 +9504,8 @@ async function geminiFetchChain(env, url, init = {}, direct = (u, i) => fetch(u,
     console.log(JSON.stringify({ evt: res.status === 404 ? "gemini_model_404" : "gemini_model_busy", http: res.status, model: chain[i].slice(0, 60), next: chain[i + 1] }));
     if (chain[i] === first && first !== asked) geminiModelSwap.delete(asked);
   }
-  return res;
+  if (!res && init.signal && init.signal.aborted) throw init.signal.reason || new DOMException("The operation was aborted.", "AbortError");
+  return res || geminiTimeoutResponse(chain[chain.length - 1]);
 }
 
 // One attempt through the egress object (or direct when it is off / refuses / is unreachable).
@@ -10168,11 +10221,29 @@ async function infraWatchdog(env, io, now = Date.now()) {
   }
   // an alert that reached nobody is tried again next run (unless there are no admins at all: then the dedup state is kept)
   if (text && admins.length && !sent) for (const k of plan.alert) if (plan.state.problems[k]) plan.state.problems[k].last_alert = 0;
+  // uptime record: per Tehran-less UTC day, how many watchdog rounds ran and how many found nothing wrong (14 days kept)
+  plan.state.uptime = infraUptimeNote(prev && prev.uptime, !Object.keys(problems).length, now);
   infraWatchdogMem = plan.state;
   if (dbOk) await io.kvSet("infra_watchdog", JSON.stringify(plan.state)).catch(() => {});
   return { ok: !Object.keys(problems).length, problems: Object.keys(problems), alerted: plan.alert, recovered: plan.recovered.map((r) => r.k), sent };
 }
 let infraWatchdogMem = null;
+function infraUptimeNote(prev, ok, now = Date.now()) {
+  const day = new Date(now).toISOString().slice(0, 10);
+  const u = prev && typeof prev === "object" ? { ...prev } : {};
+  const d = u[day] && typeof u[day] === "object" ? { ...u[day] } : { runs: 0, ok: 0 };
+  d.runs = (Number(d.runs) || 0) + 1;
+  d.ok = (Number(d.ok) || 0) + (ok ? 1 : 0);
+  u[day] = d;
+  for (const k of Object.keys(u).sort().slice(0, -14)) delete u[k];
+  return u;
+}
+function infraUptimeSummary(u) {
+  const days = Object.keys(u || {}).sort();
+  let runs = 0, ok = 0;
+  for (const k of days) { runs += Number(u[k].runs) || 0; ok += Number(u[k].ok) || 0; }
+  return { days: days.length, rounds: runs, healthy_pct: runs ? Math.round((ok / runs) * 1000) / 10 : null };
+}
 
 // ------------------------------------------------------------------ engineer-only access
 function infraEngineerOk(request, env) {
@@ -10309,7 +10380,7 @@ async function infraHealth(request, env, base) {
     default_text_model: geminiTextModel(env),
     quota: q,
     isolate_pending: infraMeter.pending,
-    watchdog: wd ? { last_run: wd.last_run ? new Date(wd.last_run).toISOString() : null, problems: Object.keys(wd.problems || {}) } : null,
+    watchdog: wd ? { last_run: wd.last_run ? new Date(wd.last_run).toISOString() : null, problems: Object.keys(wd.problems || {}), uptime: infraUptimeSummary(wd.uptime) } : null,
     admins_for_alerts: infraAdminIds(env).length,
     platform_hosts: infraUrlList(env.PLATFORM_URL, env.PLATFORM_ALT_URLS).length,
   };
@@ -13011,6 +13082,85 @@ async function plannerBotApply(env, chatId, uid, patch, lead) {
     return sendMessage(env, chatId, `${lead}\n\n${plannerBotText(v, "today")}`, { reply_markup: await plannerBotRows(env, uid, true) });
   }
   return sendMessage(env, chatId, PLANNER_BOT_MSG.busy);
+}
+
+// ---------------------------------------------------------------------------
+// Stability rails (stability.js): every Telegram update is answered exactly once, and never with silence.
+//  • stabDispatch: the webhook hands the update to the user's actor; a Durable Object failure is retried once with jitter,
+//    then the update is handled inline in this Worker (no 500 → no Telegram re-delivery storm, no lost message).
+//  • stabSeen: per-user dedupe of update_id in the actor's storage (Telegram re-delivers after a slow/failed webhook).
+//  • stabFallbackReply: when handling throws, the student gets one gentle Persian line instead of nothing.
+// ---------------------------------------------------------------------------
+const STAB_ACTOR_WAIT_MS = 8000;
+const STAB_SEEN_KEEP = 64;
+const STAB_FALLBACK_TEXT = "ببخشید، همین الان یه مشکل کوچیک پیش اومد و نتونستم جوابت رو کامل بدم 🙏 چند ثانیه دیگه همون پیام رو دوباره بفرست.";
+const STAB_FALLBACK_CB = "یه لحظه مشکل پیش اومد؛ دوباره بزن 🙏";
+
+async function stabDispatch(rawHook, update, env, ctx, waitMs = STAB_ACTOR_WAIT_MS) {
+  const uid = updateUserId(update);
+  if (!uid) return "inline";
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const job = actorStub(env, uid)
+      .fetch("https://actor.internal/actor/update", { method: "POST", headers: { "Content-Type": "application/json" }, body: rawHook })
+      .then(async (r) => {
+        await r.arrayBuffer().catch(() => null);
+        if (!r.ok) throw new Error(`actor HTTP ${r.status}`);
+        return "ok";
+      });
+    let res;
+    try {
+      res = await withTimeout(job, waitMs);
+    } catch (e) {
+      console.warn(JSON.stringify({ evt: "actor_dispatch_failed", attempt, err: String(e?.message || e).slice(0, 120) }));
+      if (attempt === 0) {
+        await sleep(120 + Math.floor(Math.random() * 280));
+        continue;
+      }
+      return "inline";
+    }
+    if (res === "__timeout__") ctx?.waitUntil?.(job.catch(() => {}));
+    return "actor";
+  }
+  return "inline";
+}
+
+async function stabSeen(actor, id) {
+  const n = Number(id);
+  if (!Number.isFinite(n) || n <= 0) return false;
+  const st = actor?.state?.storage;
+  if (!Array.isArray(actor.__stabSeen)) {
+    let arr = null;
+    try {
+      arr = st && typeof st.get === "function" ? await st.get("stab_seen") : null;
+    } catch {}
+    actor.__stabSeen = Array.isArray(arr) ? arr : [];
+  }
+  if (actor.__stabSeen.includes(n)) {
+    console.log(JSON.stringify({ evt: "update_duplicate_skipped" }));
+    return true;
+  }
+  actor.__stabSeen.push(n);
+  if (actor.__stabSeen.length > STAB_SEEN_KEEP) actor.__stabSeen.splice(0, actor.__stabSeen.length - STAB_SEEN_KEEP);
+  try {
+    if (st && typeof st.put === "function") await st.put("stab_seen", actor.__stabSeen);
+  } catch {}
+  return false;
+}
+
+async function stabFallbackReply(env, update) {
+  try {
+    const cq = update?.callback_query;
+    if (cq?.id) {
+      await tgRaw(env, "answerCallbackQuery", { callback_query_id: cq.id, text: STAB_FALLBACK_CB, show_alert: false }, 6000);
+      return true;
+    }
+    const m = update?.message;
+    if (m?.chat?.id && m.chat.type === "private" && !m.successful_payment) {
+      await tgRaw(env, "sendMessage", { chat_id: m.chat.id, text: STAB_FALLBACK_TEXT, reply_parameters: { message_id: m.message_id, allow_sending_without_reply: true } }, 6000);
+      return true;
+    }
+  } catch {}
+  return false;
 }
 
 // ============================================================================
