@@ -82,6 +82,8 @@ function agbParamsFa(action, p) {
     let v = p[k];
     if (k === "subject") v = v === "auto" ? "خودکار" : LEARN_SUBJECTS[v] || v;
     else if (k === "screen") v = AGR_SCREENS[v]?.fa || v;
+    else if (k === "hours") v = `${fa(v)} ساعت`;
+    else if (k === "weekday") v = v === "none" ? "بدون روز استراحت" : KP_WEEK_FA[PLANNER_BOT_WD[v]];
     else if (k === "grade") v = LM_GRADES[v] || v;
     else if (k === "stream") v = LM_STREAMS[v] || v;
     else if (k === "goal") v = LM_TARGETS[v] || v;
@@ -307,6 +309,16 @@ const AGB_H = {
   "learn.week_plan": (c) => tutorBotPlan(c.env, c.chatId, null, c.uid),
   "learn.today_plan": (c) => coachTodayPlan(c.env, c.ctx, c.chatId, null, c.uid),
   "learn.medals": (c) => agbCmd(c, "/medals"),
+  // Konkur study planner (planner_bot.js + the shared planner_core.js)
+  "plan.today": (c) => plannerBotShow(c.env, c.chatId, c.uid, "today"),
+  "plan.week": (c) => plannerBotShow(c.env, c.chatId, c.uid, "week"),
+  "plan.make": (c, p) => plannerBotApply(c.env, c.chatId, c.uid, plannerBotPatch(p, { on: true, restart: true }), "✅ برنامهٔ کنکورت ساخته شد."),
+  "plan.adjust": async (c, p) =>
+    p.hours || p.exam_date || p.weekday
+      ? plannerBotApply(c.env, c.chatId, c.uid, plannerBotPatch(p), "✅ برنامه به‌روز شد.")
+      : sendMessage(c.env, c.chatId, "⚙️ بگو چه چیزی عوض شود؛ مثلاً «روزی ۵ ساعت»، «کنکور ۱۴۰۶/۰۴/۱۰» یا «جمعه‌ها استراحت».", { reply_markup: await kb(c.env, c.uid, [[agbBtn("📱 برنامه‌ریز در مینی‌اپ", "plan.today")]]) }),
+  "plan.catchup": (c) => plannerBotApply(c.env, c.chatId, c.uid, { skip: true }, "😌 اشکالی ندارد؛ امروز را جبرانی چیدم و باقی برنامه آرام تنظیم شد."),
+  "plan.stop": (c) => plannerBotApply(c.env, c.chatId, c.uid, { on: false }, ""),
   // profile («پروندهٔ من»)
   "profile.show": async (c) => {
     const pu = await agbPu(c);
