@@ -24,6 +24,9 @@ function geminiReply(body) {
     qs.push({ ...qs[0], stem: 'کوتاه' });
     return { status: 200, text: JSON.stringify({ questions: qs }) };
   }
+  if (sch && sch.properties && sch.properties.reviews) {                  // third pass (bank pro review): agrees with every key it is shown
+    return { status: 200, text: JSON.stringify({ reviews: [...String(body.contents[0].parts[0].text).matchAll(/کلید پیشنهادی: (\d)/g)].map((m, n) => ({ n, solved_index: +m[1], key_ok: true, steps_ok: true, single_answer: true, language_ok: true })) }) };
+  }
   if (sch && sch.properties && sch.properties.answers) {                  // check call: agrees on all but the third question
     const text = body.contents[0].parts[0].text;
     const answers = [...text.matchAll(/سؤال (\d+): [^\n]*شماره (\d+) /g)].map((m) => ({ n: +m[1], index: (+m[2]) % 4, sure: true }));

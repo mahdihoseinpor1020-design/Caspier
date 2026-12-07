@@ -2411,6 +2411,14 @@ async function handleUpdateInner(update, env, ctx = null) {
       : sendMessage(env, message.chat.id, "🏅 کلکسیون نشان‌ها بعد از تأیید اولیه با /start برات فعال می‌شه.");
   }
 
+  // /solution: the worked, step-by-step solution of the newest open mistake (registry action learn.solution)
+  if (cmd(/^\/solution(?:@\w+)?(?:\s|$)/i)) {
+    const u = await dbGetUser(env, userId);
+    return u?.status === "verified"
+      ? agbRun(env, ctx, message.chat.id, userId, u, "learn.solution", {}, { source: "button" })
+      : sendMessage(env, message.chat.id, "🧩 راه‌حل اشتباه‌ها بعد از تأیید اولیه با /start برات فعال می‌شه.");
+  }
+
   if (cmd(/^\/invite(?:@\w+)?(?:\s|$)/i)) {
     const u = await dbGetUser(env, userId);
     return u?.status === "verified"
@@ -4433,7 +4441,7 @@ async function handleAppBridge(request, env) {
     if (auth.error) return auth.error;
     const { id, row } = auth;
     if (!row || row.status !== "verified") {
-      return J({ error: "ابتدا احراز حساب خود را در ربات تکمیل کنید." }, 403);
+      return J({ error: "اول احراز حسابت رو تو ربات کامل کن." }, 403);
     }
     if (limited(`bridge:${id}`, 20)) return J({ error: RETRY }, 429);
 
@@ -4443,12 +4451,12 @@ async function handleAppBridge(request, env) {
         ? { ...memberRaw, ok: true, adminConfigWarning: true }
         : memberRaw;
     if (!member.ok) {
-      return J({ error: `ابتدا عضویت در ${member.channel} را تکمیل کنید.`, channel_required: true }, 403);
+      return J({ error: `اول عضویتت در ${member.channel} رو کامل کن.`, channel_required: true }, 403);
     }
 
     const access = await resolveAccessContext(env, row);
     if (!access.policyAccepted || !access.mainAppUnlocked) {
-      return J({ error: "دسترسی به نسخه اصلی هنوز برای پرونده شما فعال نشده است." }, 403);
+      return J({ error: "دسترسی به نسخهٔ اصلی هنوز برای پرونده‌ات باز نشده." }, 403);
     }
 
     const bridgeSec = await nativeBridgeSecret(env);
@@ -13267,6 +13275,7 @@ const AGR_ACTIONS = Object.freeze([
   agrA('learn.analytics', 'تحلیل آزمون‌ها و گزارش هفتگی', {}),
   agrA('learn.progress', 'پیشرفت، دقت و پیوستگی (استریک)', { cmd: ['progress'], screen: 'progress' }),
   agrA('learn.mistakes', 'مرور اشتباه‌های سررسیدشده', { cmd: ['mistakes'], screen: 'mistakeLab' }),
+  agrA('learn.solution', 'راه‌حل گام‌به‌گام آخرین اشتباه (با تله‌ها و مفهوم کتاب)', { cmd: ['solution'] }),
   agrA('learn.week_plan', 'برنامهٔ مطالعهٔ این هفته', { cmd: ['plan'] }),
   agrA('learn.today_plan', 'برنامهٔ امروز از نقاط ضعف'),
   agrA('learn.medals', 'نشان‌ها (مدال‌ها)', { cmd: ['medals'] }),
@@ -13424,6 +13433,17 @@ function agrNavIntent(raw) {
     if (AGR_SCREENS[k].alias.some((al) => t.includes(al.replace(/\u200c/g, ' ')))) return { screen: k, action: AGR_SCREEN_ACTION[k] || 'app.open' };
   }
   return null;
+}
+
+/* «خلاصه\nگام ۱: …\nگام ۲: …» (how the bank stores a worked solution inside explanation) → {summary, steps}. Shared by the
+   platform (bank solution view) and the bot (/solution). Old explanations without steps → {summary: text, steps: []}. */
+function agrSolutionSteps(explanation) {
+  const steps = [], rest = [];
+  for (const line of String(explanation == null ? '' : explanation).split(/\r?\n/)) {
+    const m = /^\s*گام\s*[0-9۰-۹]+\s*[:：)]\s*(.+)$/.exec(line);
+    if (m) { if (steps.length < 8) steps.push(m[1].trim().slice(0, 240)); } else if (line.trim()) rest.push(line.trim());
+  }
+  return { summary: rest.join(' ').slice(0, 1200), steps };
 }
 
 // ============================================================================
@@ -13690,6 +13710,21 @@ const AGB_H = {
   "learn.analytics": (c) => agbOpenApp(c, "exam", "📊 تحلیل کامل آزمون‌ها (درصد هر درس، روند و نقاط ضعف) در مینی‌اپ:"),
   "learn.progress": (c) => proProgress(c.env, c.chatId, null, c.uid),
   "learn.mistakes": (c) => tutorBotMistakes(c.env, c.chatId, null, c.uid),
+  "learn.solution": async (c) => {
+    // the newest open mistake → its worked solution («گام ۱: …» lines inside explanation, see agrSolutionSteps)
+    const pu = await agbPu(c);
+    if (!pu) return null;
+    const S = await learnLoad(c.env, pu.user_id).then((r) => r.S).catch(() => null);
+    const last = Object.entries((S && S.misses) || {}).filter(([, m]) => m && !m.resolved && m.sampleId).sort((a, b) => (b[1].lastAt || 0) - (a[1].lastAt || 0))[0];
+    const rows = last ? await lrpc(c.env, "learn_questions_get", { ids: [last[1].sampleId] }).catch(() => null) : null;
+    const q = Array.isArray(rows) ? rows[0] : null;
+    if (!q) return sendMessage(c.env, c.chatId, "📒 اشتباه بازی برای نمایش راه‌حل نداری. یک تمرین بزن تا دفترت پر شود.", { reply_markup: await kb(c.env, c.uid, [[{ t: "🎯 تمرین", a: "ps", g: "auto" }]]) });
+    const sol = agrSolutionSteps(q.explanation);
+    const steps = sol.steps.map((x, i) => `${tcFa(i + 1)}) ${x}`).join("\n");
+    const text = `🧩 راه‌حل گام‌به‌گام · «${last[0]}»\n\n${String(q.stem).slice(0, 600)}\n\n✅ جواب: ${LEARN_LETTERS[q.correct_index] || ""}\n${sol.summary}` +
+      (steps ? `\n\n${steps}` : "") + (q.why_tempting ? `\n\n⚠️ تله‌ها: ${String(q.why_tempting).slice(0, 500)}` : "");
+    return sendMessage(c.env, c.chatId, text.slice(0, 3900), { reply_markup: await kb(c.env, c.uid, [[agbBtn("📒 مرور اشتباه‌ها", "learn.mistakes")]]) });
+  },
   "learn.week_plan": (c) => tutorBotPlan(c.env, c.chatId, null, c.uid),
   "learn.today_plan": (c) => coachTodayPlan(c.env, c.ctx, c.chatId, null, c.uid),
   "learn.medals": (c) => agbCmd(c, "/medals"),

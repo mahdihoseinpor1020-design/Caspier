@@ -262,6 +262,21 @@ const AGB_H = {
   "learn.analytics": (c) => agbOpenApp(c, "exam", "📊 تحلیل کامل آزمون‌ها (درصد هر درس، روند و نقاط ضعف) در مینی‌اپ:"),
   "learn.progress": (c) => proProgress(c.env, c.chatId, null, c.uid),
   "learn.mistakes": (c) => tutorBotMistakes(c.env, c.chatId, null, c.uid),
+  "learn.solution": async (c) => {
+    // the newest open mistake → its worked solution («گام ۱: …» lines inside explanation, see agrSolutionSteps)
+    const pu = await agbPu(c);
+    if (!pu) return null;
+    const S = await learnLoad(c.env, pu.user_id).then((r) => r.S).catch(() => null);
+    const last = Object.entries((S && S.misses) || {}).filter(([, m]) => m && !m.resolved && m.sampleId).sort((a, b) => (b[1].lastAt || 0) - (a[1].lastAt || 0))[0];
+    const rows = last ? await lrpc(c.env, "learn_questions_get", { ids: [last[1].sampleId] }).catch(() => null) : null;
+    const q = Array.isArray(rows) ? rows[0] : null;
+    if (!q) return sendMessage(c.env, c.chatId, "📒 اشتباه بازی برای نمایش راه‌حل نداری. یک تمرین بزن تا دفترت پر شود.", { reply_markup: await kb(c.env, c.uid, [[{ t: "🎯 تمرین", a: "ps", g: "auto" }]]) });
+    const sol = agrSolutionSteps(q.explanation);
+    const steps = sol.steps.map((x, i) => `${tcFa(i + 1)}) ${x}`).join("\n");
+    const text = `🧩 راه‌حل گام‌به‌گام · «${last[0]}»\n\n${String(q.stem).slice(0, 600)}\n\n✅ جواب: ${LEARN_LETTERS[q.correct_index] || ""}\n${sol.summary}` +
+      (steps ? `\n\n${steps}` : "") + (q.why_tempting ? `\n\n⚠️ تله‌ها: ${String(q.why_tempting).slice(0, 500)}` : "");
+    return sendMessage(c.env, c.chatId, text.slice(0, 3900), { reply_markup: await kb(c.env, c.uid, [[agbBtn("📒 مرور اشتباه‌ها", "learn.mistakes")]]) });
+  },
   "learn.week_plan": (c) => tutorBotPlan(c.env, c.chatId, null, c.uid),
   "learn.today_plan": (c) => coachTodayPlan(c.env, c.ctx, c.chatId, null, c.uid),
   "learn.medals": (c) => agbCmd(c, "/medals"),

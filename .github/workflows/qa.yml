@@ -50,6 +50,12 @@ jobs:
           node --test cloudflare_workers/_work/agent.test.mjs
           node --test cloudflare_workers/_work/webhook_lock.test.mjs
 
+      - name: Learning bank tests (generator gates, curriculum, Bank Pro)
+        run: |
+          cd platform/caspier-server
+          node tools/build-worker.mjs >/dev/null
+          node --test tests/learn-unit.test.mjs tests/curriculum-unit.test.mjs tests/bank-pro.test.mjs
+
       - name: Persian lint (fails only when a count goes above the baseline)
         run: node tools/qa/persian-lint.mjs
 

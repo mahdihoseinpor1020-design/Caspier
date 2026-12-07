@@ -2411,6 +2411,14 @@ async function handleUpdateInner(update, env, ctx = null) {
       : sendMessage(env, message.chat.id, "🏅 کلکسیون نشان‌ها بعد از تأیید اولیه با /start برات فعال می‌شه.");
   }
 
+  // /solution: the worked, step-by-step solution of the newest open mistake (registry action learn.solution)
+  if (cmd(/^\/solution(?:@\w+)?(?:\s|$)/i)) {
+    const u = await dbGetUser(env, userId);
+    return u?.status === "verified"
+      ? agbRun(env, ctx, message.chat.id, userId, u, "learn.solution", {}, { source: "button" })
+      : sendMessage(env, message.chat.id, "🧩 راه‌حل اشتباه‌ها بعد از تأیید اولیه با /start برات فعال می‌شه.");
+  }
+
   if (cmd(/^\/invite(?:@\w+)?(?:\s|$)/i)) {
     const u = await dbGetUser(env, userId);
     return u?.status === "verified"
@@ -4433,7 +4441,7 @@ async function handleAppBridge(request, env) {
     if (auth.error) return auth.error;
     const { id, row } = auth;
     if (!row || row.status !== "verified") {
-      return J({ error: "ابتدا احراز حساب خود را در ربات تکمیل کنید." }, 403);
+      return J({ error: "اول احراز حسابت رو تو ربات کامل کن." }, 403);
     }
     if (limited(`bridge:${id}`, 20)) return J({ error: RETRY }, 429);
 
@@ -4443,12 +4451,12 @@ async function handleAppBridge(request, env) {
         ? { ...memberRaw, ok: true, adminConfigWarning: true }
         : memberRaw;
     if (!member.ok) {
-      return J({ error: `ابتدا عضویت در ${member.channel} را تکمیل کنید.`, channel_required: true }, 403);
+      return J({ error: `اول عضویتت در ${member.channel} رو کامل کن.`, channel_required: true }, 403);
     }
 
     const access = await resolveAccessContext(env, row);
     if (!access.policyAccepted || !access.mainAppUnlocked) {
-      return J({ error: "دسترسی به نسخه اصلی هنوز برای پرونده شما فعال نشده است." }, 403);
+      return J({ error: "دسترسی به نسخهٔ اصلی هنوز برای پرونده‌ات باز نشده." }, 403);
     }
 
     const bridgeSec = await nativeBridgeSecret(env);
