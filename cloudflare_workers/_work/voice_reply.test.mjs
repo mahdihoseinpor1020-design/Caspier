@@ -11,6 +11,10 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { loadWorkers, makeWorld, member } from "./pro_harness.mjs";
 
+const here0 = path.dirname(fileURLToPath(import.meta.url));
+/* what entry.js does in the Worker: the precompiled libopus module for the voice encoder */
+globalThis.__CASPIER_OPUS_WASM = new WebAssembly.Module(fs.readFileSync(path.resolve(here0, "../2_bot_worker/opus.wasm")));
+
 const here = path.dirname(fileURLToPath(import.meta.url));
 const regSrc = fs.readFileSync(path.resolve(here, "../../platform/caspier-server/worker/parts/65-agent.mjs"), "utf8");
 const R = await import("data:text/javascript;base64," + Buffer.from(regSrc + "\nexport { agrVoiceIntent, AGR_BY_ID };").toString("base64"));
@@ -42,7 +46,8 @@ const sse = (parts) =>
   new Response(parts.map((t) => "data: " + JSON.stringify({ candidates: [{ content: { parts: [{ text: t }] } }] }) + "\r\n\r\n").join(""), {
     headers: { "content-type": "text/event-stream" },
   });
-const pcm = (n = 4800) => ({ candidates: [{ content: { parts: [{ inlineData: { mimeType: "audio/L16;codec=pcm;rate=24000", data: Buffer.alloc(n, 2).toString("base64") } }] } }] });
+const tonePcm = (n) => { const b = Buffer.alloc(n * 2); for (let i = 0; i < n; i++) b.writeInt16LE(Math.round(8000 * Math.sin(2 * Math.PI * 220 * i / 24000)), i * 2); return b; };
+const pcm = (n = 12000) => ({ candidates: [{ content: { parts: [{ inlineData: { mimeType: "audio/L16;codec=pcm;rate=24000", data: tonePcm(n).toString("base64") } }] } }] });
 async function world({ env = {}, voiceLimit = 15 } = {}) {
   const mods = await loadWorkers();
   const w = makeWorld(mods, { legacyBroadcasts: false, env: { GEMINI_API_KEY: "k".repeat(30), AI_VOICE_DAILY: String(voiceLimit), ...env } });
@@ -92,7 +97,7 @@ async function send(w, text) {
 const audios = (w) => w.T.calls.filter((c) => c.method === "sendAudio" || c.method === "sendVoice");
 const texts = (w) => w.T.calls.filter((c) => c.method === "sendMessage" && String(c.body.chat_id) === UID).map((c) => c.body.text);
 
-test("e2e: «فتوسنتز چیه؟ ویس بده» → fastest model streams a short spoken answer → ONE audio file + short caption, no long text", async () => {
+test("e2e: «فتوسنتز چیه؟ ویس بده» → fastest model streams a short spoken answer → ONE real voice message (OGG/Opus) + short caption", async () => {
   const { w, G, rate } = await world();
   await send(w, "فتوسنتز چیه؟ ویس بده");
   assert.equal(G.stream.length, 1, "one streamed model call");
@@ -106,14 +111,18 @@ test("e2e: «فتوسنتز چیه؟ ویس بده» → fastest model streams a
   assert.ok(!G.tts.some((t) => /gemini/i.test(t.text)), "brand filter before speech");
   const a = audios(w);
   assert.equal(a.length, 1);
-  assert.equal(a[0].method, "sendAudio");
+  assert.equal(a[0].method, "sendVoice", "a real voice message (waveform bubble), not a music file");
   assert.equal(a[0].body.chat_id, UID);
   assert.match(a[0].body.caption, /^🎙 فتوسنتز یعنی/);
   assert.ok(a[0].body.caption.length <= 200, "short caption");
-  const f = a[0].body.audio;
-  assert.equal(f.type, "audio/wav");
-  assert.equal(Buffer.from(f.bytes.subarray(0, 4)).toString(), "RIFF");
-  assert.equal(new DataView(f.bytes.buffer, f.bytes.byteOffset).getUint32(24, true), 24000);
+  const f = a[0].body.voice;
+  assert.equal(f.type, "audio/ogg");
+  const ogg = Buffer.from(f.bytes);
+  assert.equal(ogg.subarray(0, 4).toString(), "OggS");
+  assert.ok(ogg.indexOf("OpusHead") > 0 && ogg.indexOf("OpusTags") > 0, "Opus identification + comment headers");
+  assert.equal(ogg.readUInt32LE(ogg.indexOf("OpusHead") + 12), 24000, "input rate in OpusHead");
+  assert.ok(Number(a[0].body.duration) >= 1, "duration sent");
+  assert.ok(ogg.length < 24000 * 2, "compressed (Opus), not raw PCM: " + ogg.length);
   assert.equal(texts(w).length, 0, "no long text message besides the audio");
   assert.ok([...rate.keys()].some((k) => k.startsWith(`ai:v:${PUID}:`)), "the shared VOICE allowance was spent");
   assert.ok(w.maxSubrequests() <= 50, "within the free-plan subrequest budget: " + w.maxSubrequests());
@@ -155,6 +164,7 @@ test("e2e: speech fails → the same answer as text with a note; sending fails �
   w.T.failAudio = true;
   await send(w, "میتوز چیه؟ ویس بده");
   assert.equal(audios(w).length, 1, "tried once");
+  assert.equal(audios(w)[0].method, "sendVoice", "sendVoice → text (never a music file)");
   assert.match(texts(w).at(-1), /پخش صوتی الان ممکن نشد/);
 });
 
@@ -178,4 +188,28 @@ test("e2e: speech switched off (AI_TTS_MODEL=off) → a short note, then the nor
   assert.equal(G.tts.length, 0);
   assert.ok(texts(w).some((t) => /فعلاً فعال نیست/.test(t)));
   assert.equal(G.chat.length, 1);
+});
+
+test("opus: the OGG is well formed (page CRCs, BOS/EOS, granule = preskip + samples×2) and the old WAV only on VOICE_SEND_AS=audio", async () => {
+  const { w } = await world({ env: { VOICE_SEND_AS: "audio" } });
+  await send(w, "فتوسنتز چیه؟ ویس بده");
+  assert.equal(audios(w)[0].method, "sendAudio");
+  const { w: w2 } = await world();
+  await send(w2, "فتوسنتز چیه؟ ویس بده");
+  const ogg = Buffer.from(audios(w2)[0].body.voice.bytes);
+  const T = new Uint32Array(256); for (let i = 0; i < 256; i++) { let r = i << 24; for (let k = 0; k < 8; k++) r = r & 0x80000000 ? (r << 1) ^ 0x04c11db7 : r << 1; T[i] = r >>> 0; }
+  let o = 0, pages = 0, last = null;
+  while (o < ogg.length) {
+    assert.equal(ogg.subarray(o, o + 4).toString(), "OggS");
+    const segs = ogg[o + 26], lace = ogg.subarray(o + 27, o + 27 + segs), len = 27 + segs + lace.reduce((a, b) => a + b, 0);
+    const page = Buffer.from(ogg.subarray(o, o + len)), crc = page.readUInt32LE(22); page.writeUInt32LE(0, 22);
+    let c = 0; for (const b of page) c = ((c << 8) ^ T[((c >>> 24) ^ b) & 0xff]) >>> 0;
+    assert.equal(c, crc, "page " + pages + " CRC");
+    if (pages === 0) assert.equal(ogg[o + 5], 2, "BOS");
+    last = { flags: ogg[o + 5], granule: ogg.readUInt32LE(o + 6) };
+    o += len; pages++;
+  }
+  assert.ok(pages >= 3); assert.equal(last.flags, 4, "EOS");
+  const preskip = ogg.readUInt16LE(ogg.indexOf("OpusHead") + 10);
+  assert.ok(preskip > 0 && last.granule > preskip);
 });

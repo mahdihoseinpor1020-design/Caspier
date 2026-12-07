@@ -6,8 +6,9 @@
 //    ask for them too, with the agent's rate limit and audit
 //  • the answer: the fastest model of the chain streams a SHORT spoken answer (parts/56-voice-fast.mjs, shared with the
 //    platform), cut into ≤ 3 chunks; speech for each chunk starts as soon as it is written (≤ 2 at once); the chunks are joined
-//    into one WAV (24 kHz mono) and sent with sendAudio + a short caption. Opus/OGG cannot be encoded inside a Worker (no
-//    encoder without WASM) and the speech model only returns PCM, so sendVoice is not possible; VOICE_SEND_AS=voice tries it first.
+//    (each clip cleaned: no click/tail noise), encoded to OGG/Opus inside the Worker (opus_voice.js, libopus WASM) and sent
+//    with sendVoice + a short caption: a real voice message (waveform bubble). If the voice cannot be made or sent → text.
+//    VOICE_SEND_AS=audio (explicit opt-out only) sends the old WAV music file instead.
 //  • «ویس بده» with no question speaks the last answer again (no model call, speech only)
 //  • quota: the platform's shared VOICE allowance (aiQuota kind "voice": free AI_VOICE_DAILY 15, premium 60), plus the burst limiter
 //  • length cap VF_MAX_SPEAK (≈ 40 s); any failure → the same answer as text (never a silent drop)
@@ -76,32 +77,37 @@ async function vrSpeakText(env, text) {
   return { text: chunks.join(" "), audio: out };
 }
 
-// one WAV → Telegram (sendAudio; sendVoice first only when VOICE_SEND_AS=voice). Multipart upload, same token as tgRaw.
-async function vrSendAudio(env, chatId, wav, caption, seconds, replyTo) {
-  const methods = String(env.VOICE_SEND_AS || "").toLowerCase() === "voice" ? ["sendVoice", "sendAudio"] : ["sendAudio"];
-  for (const method of methods) {
-    const fd = new FormData();
-    fd.append("chat_id", String(chatId));
-    fd.append("caption", caption);
-    if (seconds) fd.append("duration", String(Math.max(1, Math.round(seconds))));
-    if (method === "sendAudio") {
-      fd.append("title", VR_MSG.title);
-      fd.append("performer", "کاسپیر");
-    }
-    if (replyTo) fd.append("reply_parameters", JSON.stringify({ message_id: replyTo, allow_sending_without_reply: true }));
-    fd.append(method === "sendVoice" ? "voice" : "audio", new Blob([wav], { type: "audio/wav" }), "caspier.wav");
-    infraCount("bot.tg");
-    try {
-      const sig = fetchTimeoutSignal(20000);
-      const r = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/${method}`, { method: "POST", body: fd, ...(sig ? { signal: sig } : {}) });
-      const d = await r.json().catch(() => ({}));
-      if (d && d.ok) return d.result || { ok: true };
-      console.log(JSON.stringify({ evt: "voice_reply_send_failed", method, code: d?.error_code || r.status }));
-    } catch {
-      console.log(JSON.stringify({ evt: "voice_reply_send_failed", method, code: "network" }));
-    }
+// one Telegram upload (multipart, same token as tgRaw) → the sent message or null
+async function vrUpload(env, method, chatId, field, blob, filename, caption, seconds, replyTo, extra = {}) {
+  const fd = new FormData();
+  fd.append("chat_id", String(chatId));
+  fd.append("caption", caption);
+  if (seconds) fd.append("duration", String(Math.max(1, Math.round(seconds))));
+  for (const [k, v] of Object.entries(extra)) fd.append(k, v);
+  if (replyTo) fd.append("reply_parameters", JSON.stringify({ message_id: replyTo, allow_sending_without_reply: true }));
+  fd.append(field, blob, filename);
+  infraCount("bot.tg");
+  try {
+    const sig = fetchTimeoutSignal(20000);
+    const r = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/${method}`, { method: "POST", body: fd, ...(sig ? { signal: sig } : {}) });
+    const d = await r.json().catch(() => ({}));
+    if (d && d.ok) return d.result || { ok: true };
+    console.log(JSON.stringify({ evt: "voice_reply_send_failed", method, code: d?.error_code || r.status }));
+  } catch {
+    console.log(JSON.stringify({ evt: "voice_reply_send_failed", method, code: "network" }));
   }
   return null;
+}
+// the spoken answer → Telegram: a real VOICE message (OGG/Opus, sendVoice). Fallback is the caller's text answer, not a music file.
+async function vrSendSpeech(env, chatId, parts, rate, caption, replyTo) {
+  const wav = vfWav(parts, rate);                                     // cleaned clips joined with a short natural pause
+  const seconds = (wav.length - 44) / (rate * 2);
+  if (String(env.VOICE_SEND_AS || "").toLowerCase() === "audio") {
+    return vrUpload(env, "sendAudio", chatId, "audio", new Blob([wav], { type: "audio/wav" }), "caspier.wav", caption, seconds, replyTo, { title: VR_MSG.title, performer: "کاسپیر" });
+  }
+  let ogg = null;
+  try { ogg = opusEncodeOgg(wav.subarray(44), rate).ogg; } catch (e) { console.log(JSON.stringify({ evt: "voice_reply_opus_failed", error: String((e && e.message) || e).slice(0, 60) })); return null; }
+  return vrUpload(env, "sendVoice", chatId, "voice", new Blob([ogg], { type: "audio/ogg" }), "caspier.ogg", caption, seconds, replyTo);
 }
 
 // The spoken answer. opts.auto = «همیشه صوتی» mode: on any limit the caller answers as text instead (returns undefined).
@@ -179,8 +185,7 @@ async function vrReply(env, ctx, chatId, uid, row, question, opts = {}) {
   const parts = pcm.filter(Boolean);
   let sent = null;
   if (parts.length) {
-    const wav = vfWav(parts, rate);
-    sent = await vrSendAudio(env, chatId, wav, vrCaption(answer), (wav.length - 44) / (rate * 2), message?.message_id);
+    sent = await vrSendSpeech(env, chatId, parts, rate, vrCaption(answer), message?.message_id);
   }
   await done();
   if (!sent) sent = await sendMessage(env, chatId, `${answer || AI_MSG.ai_unavailable}\n\n${VR_MSG.text_fallback}`).catch(() => null);

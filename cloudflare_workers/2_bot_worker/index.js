@@ -15762,7 +15762,7 @@ async function vfTts({ call, env, text, signal, waitUntil }) {
   if (!models.length) return { ok: false, error: 'tts_off' };
   const voice = String((env && env.AI_TTS_VOICE) || 'Sulafat');
   const key = text.length <= VF_CACHE_MAX_TEXT ? await vfHash(models[0] + '|' + voice + '|' + vfTtsPrompt(env, '') + '|' + text) : '';
-  if (key) { const hit = await vfCacheGet(key); if (hit) return { ok: true, pcm: hit.pcm, rate: hit.rate, cached: true }; }
+  if (key) { const hit = await vfCacheGet(key); if (hit) return { ok: true, pcm: vfCleanPcm(hit.pcm, hit.rate), rate: hit.rate, cached: true }; }
   const body = JSON.stringify({ contents: [{ parts: [{ text: vfTtsPrompt(env, text) }] }], generationConfig: { responseModalities: ['AUDIO'], speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: voice } } } } });
   let last = 'empty';
   for (const m of models) {
@@ -15774,15 +15774,61 @@ async function vfTts({ call, env, text, signal, waitUntil }) {
     const part = j && j.candidates && j.candidates[0] && j.candidates[0].content && (j.candidates[0].content.parts || []).find((x) => x && x.inlineData && x.inlineData.data);
     if (!part) { last = 'empty'; continue; }
     const rate = parseInt((/rate=(\d+)/.exec(part.inlineData.mimeType || '') || [])[1], 10) || 24000;
-    const v = { pcm: vfB64ToBytes(part.inlineData.data), rate };
+    const v = { pcm: vfCleanPcm(vfB64ToBytes(part.inlineData.data), rate), rate };
     if (key) await vfCachePut(key, v, waitUntil);
     return { ok: true, ...v, cached: false };
   }
   return { ok: false, error: last };
 }
 
+/* Clean-up of EVERY speech clip, old and new paths (Gemini TTS = raw 24 kHz 16-bit mono little-endian PCM). The model's clips
+   end hard: often on a non-zero sample, a DC offset and a short burst of low-level noise after the last word. Played back to
+   back (and at the very end of a reply) that is the crackle «خش». Here: a stray RIFF/WAV header is dropped (never played as
+   samples), an odd trailing byte is cut, the DC offset removed, the quiet/noisy tail and lead trimmed (≤ 0.8 s / 0.3 s), then a
+   raised-cosine fade-in (8 ms) and fade-out (20 ms) so every clip starts and ends on exact zero. Safe to run twice. */
+const VF_TRIM_RMS = 400;                                   /* ≈ −38 dBFS over 10 ms: below this a window is tail noise, not speech */
+function vfPcmBody(u8) {                                   /* a WAV file → its data chunk; raw PCM unchanged */
+  if (u8.length < 12 || u8[0] !== 0x52 || u8[1] !== 0x49 || u8[2] !== 0x46 || u8[3] !== 0x46 || u8[8] !== 0x57 || u8[9] !== 0x41) return { pcm: u8, rate: 0 };
+  const dv = new DataView(u8.buffer, u8.byteOffset, u8.length); let o = 12, rate = 0;
+  while (o + 8 <= u8.length) {
+    const id = String.fromCharCode(u8[o], u8[o + 1], u8[o + 2], u8[o + 3]), size = dv.getUint32(o + 4, true);
+    if (id === 'fmt ' && o + 16 <= u8.length) rate = dv.getUint32(o + 12, true);
+    if (id === 'data') return { pcm: u8.subarray(o + 8, Math.min(u8.length, o + 8 + size)), rate };
+    o += 8 + size + (size & 1);
+  }
+  return { pcm: u8.subarray(Math.min(44, u8.length)), rate };
+}
+function vfCleanPcm(input, rate = 24000) {
+  const body = vfPcmBody(input instanceof Uint8Array ? input : new Uint8Array(input || 0));
+  const u8 = body.pcm; rate = body.rate || rate || 24000;
+  const n = u8.length >> 1;
+  if (!n) return new Uint8Array(0);
+  const dv = new DataView(u8.buffer, u8.byteOffset, n * 2), s = new Float64Array(n);
+  let sum = 0; for (let i = 0; i < n; i++) { s[i] = dv.getInt16(i * 2, true); sum += s[i]; }
+  const dc = sum / n; if (Math.abs(dc) >= 1) for (let i = 0; i < n; i++) s[i] -= dc;
+  const win = Math.max(1, Math.round(rate * 0.01));
+  const rms = (a, b) => { let e = 0; for (let i = a; i < b; i++) e += s[i] * s[i]; return Math.sqrt(e / Math.max(1, b - a)); };
+  let end = n; const tailMax = Math.round(rate * 0.8);
+  while (end - win > 0 && n - end < tailMax && rms(end - win, end) < VF_TRIM_RMS) end -= win;
+  end = Math.min(n, end + win);                             /* keep 10 ms of the natural decay; the fade takes it to zero */
+  let start = 0; const leadMax = Math.round(rate * 0.3);
+  while (start + win < end && start < leadMax && rms(start, start + win) < VF_TRIM_RMS) start += win;
+  start = Math.max(0, start - win);
+  { let k = 0; for (let i = start; i < end; i++) k += s[i]; k /= Math.max(1, end - start); if (Math.abs(k) >= 1) for (let i = start; i < end; i++) s[i] -= k; }   /* DC of the kept speech */
+  const m = end - start, out = new Uint8Array(m * 2), ov = new DataView(out.buffer);
+  const fi = Math.min(Math.round(rate * 0.008), m >> 2), fo = Math.min(Math.round(rate * 0.02), m >> 2);
+  for (let k = 0; k < m; k++) {
+    let v = s[start + k];
+    if (k < fi) v *= 0.5 - 0.5 * Math.cos(Math.PI * k / fi);
+    const r = m - 1 - k; if (r < fo) v *= 0.5 - 0.5 * Math.cos(Math.PI * r / fo);
+    ov.setInt16(k * 2, Math.max(-32768, Math.min(32767, Math.round(v))), true);
+  }
+  return out;
+}
+
 /* PCM chunks (same rate) → one WAV file; `gapMs` of silence between chunks (a natural pause between sentences) */
 function vfWav(chunks, rate, gapMs = 140) {
+  chunks = chunks.filter(Boolean).map((c) => (c.length & 1 ? c.subarray(0, c.length - 1) : c));   /* an odd byte would shift every later sample */
   const gap = Math.round(rate * gapMs / 1000) * 2;
   const len = chunks.reduce((a, c) => a + c.length, 0) + gap * Math.max(0, chunks.length - 1);
   const out = new Uint8Array(44 + len), h = new DataView(out.buffer);
@@ -15886,6 +15932,90 @@ async function vfTurn({ call, env, system, history = [], audio = null, text = ''
   return { ok: true, transcript, answer, chunks: idx, cached, ms };
 }
 
+// ---------------------------------------------------------------------------
+// Spoken replies as a REAL Telegram voice message (waveform bubble): 24 kHz mono 16-bit PCM → Opus (libopus in WebAssembly,
+// precompiled module from entry.js) → Ogg container (RFC 7845). The encoder glue follows @evan/opus 1.0.3 (MIT,
+// Copyright (c) 2021-present evanwashere); libopus is BSD (Xiph.Org). No network, no state beyond one lazily made instance.
+// ---------------------------------------------------------------------------
+const OPUS_RATE = 24000;            // Gemini speech rate: Opus takes 24 kHz input directly (players decode at 48 kHz)
+const OPUS_FRAME = 480;             // 20 ms at 24 kHz
+const OPUS_BITRATE = 28000;         // speech, mono: clear and small (≈ 3.5 KB per second)
+let opusLib = null;
+function opusInstance() {
+  if (opusLib) return opusLib;
+  const mod = globalThis.__CASPIER_OPUS_WASM;
+  if (!mod) throw new Error("opus_wasm_missing");
+  let wasm = null;
+  const inst = new WebAssembly.Instance(mod, {
+    wasi_snapshot_preview1: { fd_seek() {}, fd_write() {}, fd_close() {}, proc_exit() {} },
+    env: { emscripten_notify_memory_growth() {} },
+  });
+  wasm = inst.exports;
+  const pcmPtr = wasm.malloc(OPUS_FRAME * 2), outPtr = wasm.malloc(4000);
+  opusLib = { wasm, pcmPtr, outPtr };
+  return opusLib;
+}
+// PCM (Uint8Array, s16le mono 24 kHz) → { ogg: Uint8Array, seconds }
+function opusEncodeOgg(pcm, rate = OPUS_RATE) {
+  if (rate !== OPUS_RATE && ![8000, 12000, 16000, 48000].includes(rate)) throw new Error("opus_rate");
+  const { wasm, pcmPtr, outPtr } = opusInstance();
+  const frame = Math.round(rate / 50);
+  const enc = wasm.malloc(wasm.opus_encoder_get_size(1));
+  try {
+    if (wasm.opus_encoder_init(enc, rate, 1, 2048) < 0) throw new Error("opus_init");        // 2048 = OPUS_APPLICATION_VOIP
+    wasm.opus_encoder_ctl_set(enc, 4002, OPUS_BITRATE);                                     // OPUS_SET_BITRATE
+    wasm.opus_encoder_ctl_set(enc, 4024, 3001);                                             // OPUS_SET_SIGNAL = voice
+    wasm.opus_encoder_ctl_set(enc, 4010, 0);   // OPUS_SET_COMPLEXITY 0: ≈ 5 ms CPU per second of speech (10 = ≈ 35 ms), same size; the Worker's CPU budget is small
+    const look = Math.max(0, wasm.opus_encoder_ctl_get(enc, 4027) | 0);                     // OPUS_GET_LOOKAHEAD (input-rate samples)
+    const scale = 48000 / rate, preskip = Math.round(look * scale);
+    const n = pcm.length >> 1, src = new DataView(pcm.buffer, pcm.byteOffset, n * 2);
+    const total = n + look, packets = [];                                                  // feed the lookahead as trailing zeros
+    for (let o = 0; o < total; o += frame) {
+      const mem = new DataView(wasm.memory.buffer);
+      for (let i = 0; i < frame; i++) mem.setInt16(pcmPtr + i * 2, o + i < n ? src.getInt16((o + i) * 2, true) : 0, true);
+      const len = wasm.opus_encode(enc, pcmPtr, frame, outPtr, 4000);
+      if (len < 0) throw new Error("opus_encode");
+      packets.push(new Uint8Array(wasm.memory.buffer, outPtr, len).slice());
+    }
+    const ogg = oggOpus(packets, frame * scale, preskip, rate, preskip + Math.round(n * scale));
+    return { ogg, seconds: n / rate };
+  } finally {
+    wasm.free(enc);
+  }
+}
+// Ogg CRC-32 (poly 0x04C11DB7, no reflection)
+const OGG_CRC = (() => { const t = new Uint32Array(256); for (let i = 0; i < 256; i++) { let r = i << 24; for (let k = 0; k < 8; k++) r = r & 0x80000000 ? (r << 1) ^ 0x04c11db7 : r << 1; t[i] = r >>> 0; } return t; })();
+function oggCrc(b) { let c = 0; for (let i = 0; i < b.length; i++) c = ((c << 8) ^ OGG_CRC[((c >>> 24) ^ b[i]) & 0xff]) >>> 0; return c; }
+function oggPage(packets, granule, serial, seq, flags) {
+  const lace = [];
+  for (const p of packets) { let l = p.length; while (l >= 255) { lace.push(255); l -= 255; } lace.push(l); }
+  const body = packets.reduce((a, p) => a + p.length, 0), page = new Uint8Array(27 + lace.length + body), dv = new DataView(page.buffer);
+  page.set([0x4f, 0x67, 0x67, 0x53], 0); page[4] = 0; page[5] = flags;
+  dv.setUint32(6, granule % 0x100000000, true); dv.setUint32(10, Math.floor(granule / 0x100000000), true);
+  dv.setUint32(14, serial, true); dv.setUint32(18, seq, true); dv.setUint32(22, 0, true); page[26] = lace.length;
+  page.set(lace, 27); let o = 27 + lace.length; for (const p of packets) { page.set(p, o); o += p.length; }
+  dv.setUint32(22, oggCrc(page), true);
+  return page;
+}
+function oggOpus(packets, step48, preskip, rate, endGranule) {
+  const serial = 0x6b617370;                                            // fixed stream id: same input → same bytes
+  const head = new Uint8Array(19), hv = new DataView(head.buffer);
+  head.set([0x4f, 0x70, 0x75, 0x73, 0x48, 0x65, 0x61, 0x64], 0); head[8] = 1; head[9] = 1;   // "OpusHead", version 1, mono
+  hv.setUint16(10, preskip, true); hv.setUint32(12, rate, true); hv.setUint16(16, 0, true); head[18] = 0;
+  const vendor = new TextEncoder().encode("caspier"), tags = new Uint8Array(8 + 4 + vendor.length + 4), tv = new DataView(tags.buffer);
+  tags.set([0x4f, 0x70, 0x75, 0x73, 0x54, 0x61, 0x67, 0x73], 0); tv.setUint32(8, vendor.length, true); tags.set(vendor, 12); tv.setUint32(12 + vendor.length, 0, true);
+  const pages = [oggPage([head], 0, serial, 0, 2), oggPage([tags], 0, serial, 1, 0)];
+  let seq = 2, g = preskip;
+  for (let i = 0; i < packets.length; i += 50) {                      // ≈ 1 s of audio per page
+    const grp = packets.slice(i, i + 50), last = i + 50 >= packets.length;
+    g += grp.length * step48;
+    pages.push(oggPage(grp, last ? Math.min(g, endGranule) : g, serial, seq++, last ? 4 : 0));
+  }
+  const out = new Uint8Array(pages.reduce((a, p) => a + p.length, 0)); let o = 0;
+  for (const p of pages) { out.set(p, o); o += p.length; }
+  return out;
+}
+
 // ============================================================================
 // Spoken answers in Telegram chat («ویس بده», «با صدا بگو», «صوتی جواب بده», «همیشه صوتی جواب بده»)
 // ----------------------------------------------------------------------------
@@ -15894,8 +16024,9 @@ async function vfTurn({ call, env, system, history = [], audio = null, text = ''
 //    ask for them too, with the agent's rate limit and audit
 //  • the answer: the fastest model of the chain streams a SHORT spoken answer (parts/56-voice-fast.mjs, shared with the
 //    platform), cut into ≤ 3 chunks; speech for each chunk starts as soon as it is written (≤ 2 at once); the chunks are joined
-//    into one WAV (24 kHz mono) and sent with sendAudio + a short caption. Opus/OGG cannot be encoded inside a Worker (no
-//    encoder without WASM) and the speech model only returns PCM, so sendVoice is not possible; VOICE_SEND_AS=voice tries it first.
+//    (each clip cleaned: no click/tail noise), encoded to OGG/Opus inside the Worker (opus_voice.js, libopus WASM) and sent
+//    with sendVoice + a short caption: a real voice message (waveform bubble). If the voice cannot be made or sent → text.
+//    VOICE_SEND_AS=audio (explicit opt-out only) sends the old WAV music file instead.
 //  • «ویس بده» with no question speaks the last answer again (no model call, speech only)
 //  • quota: the platform's shared VOICE allowance (aiQuota kind "voice": free AI_VOICE_DAILY 15, premium 60), plus the burst limiter
 //  • length cap VF_MAX_SPEAK (≈ 40 s); any failure → the same answer as text (never a silent drop)
@@ -15964,32 +16095,37 @@ async function vrSpeakText(env, text) {
   return { text: chunks.join(" "), audio: out };
 }
 
-// one WAV → Telegram (sendAudio; sendVoice first only when VOICE_SEND_AS=voice). Multipart upload, same token as tgRaw.
-async function vrSendAudio(env, chatId, wav, caption, seconds, replyTo) {
-  const methods = String(env.VOICE_SEND_AS || "").toLowerCase() === "voice" ? ["sendVoice", "sendAudio"] : ["sendAudio"];
-  for (const method of methods) {
-    const fd = new FormData();
-    fd.append("chat_id", String(chatId));
-    fd.append("caption", caption);
-    if (seconds) fd.append("duration", String(Math.max(1, Math.round(seconds))));
-    if (method === "sendAudio") {
-      fd.append("title", VR_MSG.title);
-      fd.append("performer", "کاسپیر");
-    }
-    if (replyTo) fd.append("reply_parameters", JSON.stringify({ message_id: replyTo, allow_sending_without_reply: true }));
-    fd.append(method === "sendVoice" ? "voice" : "audio", new Blob([wav], { type: "audio/wav" }), "caspier.wav");
-    infraCount("bot.tg");
-    try {
-      const sig = fetchTimeoutSignal(20000);
-      const r = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/${method}`, { method: "POST", body: fd, ...(sig ? { signal: sig } : {}) });
-      const d = await r.json().catch(() => ({}));
-      if (d && d.ok) return d.result || { ok: true };
-      console.log(JSON.stringify({ evt: "voice_reply_send_failed", method, code: d?.error_code || r.status }));
-    } catch {
-      console.log(JSON.stringify({ evt: "voice_reply_send_failed", method, code: "network" }));
-    }
+// one Telegram upload (multipart, same token as tgRaw) → the sent message or null
+async function vrUpload(env, method, chatId, field, blob, filename, caption, seconds, replyTo, extra = {}) {
+  const fd = new FormData();
+  fd.append("chat_id", String(chatId));
+  fd.append("caption", caption);
+  if (seconds) fd.append("duration", String(Math.max(1, Math.round(seconds))));
+  for (const [k, v] of Object.entries(extra)) fd.append(k, v);
+  if (replyTo) fd.append("reply_parameters", JSON.stringify({ message_id: replyTo, allow_sending_without_reply: true }));
+  fd.append(field, blob, filename);
+  infraCount("bot.tg");
+  try {
+    const sig = fetchTimeoutSignal(20000);
+    const r = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/${method}`, { method: "POST", body: fd, ...(sig ? { signal: sig } : {}) });
+    const d = await r.json().catch(() => ({}));
+    if (d && d.ok) return d.result || { ok: true };
+    console.log(JSON.stringify({ evt: "voice_reply_send_failed", method, code: d?.error_code || r.status }));
+  } catch {
+    console.log(JSON.stringify({ evt: "voice_reply_send_failed", method, code: "network" }));
   }
   return null;
+}
+// the spoken answer → Telegram: a real VOICE message (OGG/Opus, sendVoice). Fallback is the caller's text answer, not a music file.
+async function vrSendSpeech(env, chatId, parts, rate, caption, replyTo) {
+  const wav = vfWav(parts, rate);                                     // cleaned clips joined with a short natural pause
+  const seconds = (wav.length - 44) / (rate * 2);
+  if (String(env.VOICE_SEND_AS || "").toLowerCase() === "audio") {
+    return vrUpload(env, "sendAudio", chatId, "audio", new Blob([wav], { type: "audio/wav" }), "caspier.wav", caption, seconds, replyTo, { title: VR_MSG.title, performer: "کاسپیر" });
+  }
+  let ogg = null;
+  try { ogg = opusEncodeOgg(wav.subarray(44), rate).ogg; } catch (e) { console.log(JSON.stringify({ evt: "voice_reply_opus_failed", error: String((e && e.message) || e).slice(0, 60) })); return null; }
+  return vrUpload(env, "sendVoice", chatId, "voice", new Blob([ogg], { type: "audio/ogg" }), "caspier.ogg", caption, seconds, replyTo);
 }
 
 // The spoken answer. opts.auto = «همیشه صوتی» mode: on any limit the caller answers as text instead (returns undefined).
@@ -16067,8 +16203,7 @@ async function vrReply(env, ctx, chatId, uid, row, question, opts = {}) {
   const parts = pcm.filter(Boolean);
   let sent = null;
   if (parts.length) {
-    const wav = vfWav(parts, rate);
-    sent = await vrSendAudio(env, chatId, wav, vrCaption(answer), (wav.length - 44) / (rate * 2), message?.message_id);
+    sent = await vrSendSpeech(env, chatId, parts, rate, vrCaption(answer), message?.message_id);
   }
   await done();
   if (!sent) sent = await sendMessage(env, chatId, `${answer || AI_MSG.ai_unavailable}\n\n${VR_MSG.text_fallback}`).catch(() => null);

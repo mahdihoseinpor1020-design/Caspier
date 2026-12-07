@@ -1,6 +1,6 @@
 name = "caspier"
 keep_vars = true
-main = "index.js"
+main = "entry.js"
 compatibility_date = "2026-01-01"
 
 [triggers]

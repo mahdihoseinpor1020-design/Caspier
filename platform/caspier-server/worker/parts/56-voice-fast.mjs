@@ -168,7 +168,7 @@ async function vfTts({ call, env, text, signal, waitUntil }) {
   if (!models.length) return { ok: false, error: 'tts_off' };
   const voice = String((env && env.AI_TTS_VOICE) || 'Sulafat');
   const key = text.length <= VF_CACHE_MAX_TEXT ? await vfHash(models[0] + '|' + voice + '|' + vfTtsPrompt(env, '') + '|' + text) : '';
-  if (key) { const hit = await vfCacheGet(key); if (hit) return { ok: true, pcm: hit.pcm, rate: hit.rate, cached: true }; }
+  if (key) { const hit = await vfCacheGet(key); if (hit) return { ok: true, pcm: vfCleanPcm(hit.pcm, hit.rate), rate: hit.rate, cached: true }; }
   const body = JSON.stringify({ contents: [{ parts: [{ text: vfTtsPrompt(env, text) }] }], generationConfig: { responseModalities: ['AUDIO'], speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: voice } } } } });
   let last = 'empty';
   for (const m of models) {
@@ -180,15 +180,61 @@ async function vfTts({ call, env, text, signal, waitUntil }) {
     const part = j && j.candidates && j.candidates[0] && j.candidates[0].content && (j.candidates[0].content.parts || []).find((x) => x && x.inlineData && x.inlineData.data);
     if (!part) { last = 'empty'; continue; }
     const rate = parseInt((/rate=(\d+)/.exec(part.inlineData.mimeType || '') || [])[1], 10) || 24000;
-    const v = { pcm: vfB64ToBytes(part.inlineData.data), rate };
+    const v = { pcm: vfCleanPcm(vfB64ToBytes(part.inlineData.data), rate), rate };
     if (key) await vfCachePut(key, v, waitUntil);
     return { ok: true, ...v, cached: false };
   }
   return { ok: false, error: last };
 }
 
+/* Clean-up of EVERY speech clip, old and new paths (Gemini TTS = raw 24 kHz 16-bit mono little-endian PCM). The model's clips
+   end hard: often on a non-zero sample, a DC offset and a short burst of low-level noise after the last word. Played back to
+   back (and at the very end of a reply) that is the crackle «خش». Here: a stray RIFF/WAV header is dropped (never played as
+   samples), an odd trailing byte is cut, the DC offset removed, the quiet/noisy tail and lead trimmed (≤ 0.8 s / 0.3 s), then a
+   raised-cosine fade-in (8 ms) and fade-out (20 ms) so every clip starts and ends on exact zero. Safe to run twice. */
+const VF_TRIM_RMS = 400;                                   /* ≈ −38 dBFS over 10 ms: below this a window is tail noise, not speech */
+function vfPcmBody(u8) {                                   /* a WAV file → its data chunk; raw PCM unchanged */
+  if (u8.length < 12 || u8[0] !== 0x52 || u8[1] !== 0x49 || u8[2] !== 0x46 || u8[3] !== 0x46 || u8[8] !== 0x57 || u8[9] !== 0x41) return { pcm: u8, rate: 0 };
+  const dv = new DataView(u8.buffer, u8.byteOffset, u8.length); let o = 12, rate = 0;
+  while (o + 8 <= u8.length) {
+    const id = String.fromCharCode(u8[o], u8[o + 1], u8[o + 2], u8[o + 3]), size = dv.getUint32(o + 4, true);
+    if (id === 'fmt ' && o + 16 <= u8.length) rate = dv.getUint32(o + 12, true);
+    if (id === 'data') return { pcm: u8.subarray(o + 8, Math.min(u8.length, o + 8 + size)), rate };
+    o += 8 + size + (size & 1);
+  }
+  return { pcm: u8.subarray(Math.min(44, u8.length)), rate };
+}
+function vfCleanPcm(input, rate = 24000) {
+  const body = vfPcmBody(input instanceof Uint8Array ? input : new Uint8Array(input || 0));
+  const u8 = body.pcm; rate = body.rate || rate || 24000;
+  const n = u8.length >> 1;
+  if (!n) return new Uint8Array(0);
+  const dv = new DataView(u8.buffer, u8.byteOffset, n * 2), s = new Float64Array(n);
+  let sum = 0; for (let i = 0; i < n; i++) { s[i] = dv.getInt16(i * 2, true); sum += s[i]; }
+  const dc = sum / n; if (Math.abs(dc) >= 1) for (let i = 0; i < n; i++) s[i] -= dc;
+  const win = Math.max(1, Math.round(rate * 0.01));
+  const rms = (a, b) => { let e = 0; for (let i = a; i < b; i++) e += s[i] * s[i]; return Math.sqrt(e / Math.max(1, b - a)); };
+  let end = n; const tailMax = Math.round(rate * 0.8);
+  while (end - win > 0 && n - end < tailMax && rms(end - win, end) < VF_TRIM_RMS) end -= win;
+  end = Math.min(n, end + win);                             /* keep 10 ms of the natural decay; the fade takes it to zero */
+  let start = 0; const leadMax = Math.round(rate * 0.3);
+  while (start + win < end && start < leadMax && rms(start, start + win) < VF_TRIM_RMS) start += win;
+  start = Math.max(0, start - win);
+  { let k = 0; for (let i = start; i < end; i++) k += s[i]; k /= Math.max(1, end - start); if (Math.abs(k) >= 1) for (let i = start; i < end; i++) s[i] -= k; }   /* DC of the kept speech */
+  const m = end - start, out = new Uint8Array(m * 2), ov = new DataView(out.buffer);
+  const fi = Math.min(Math.round(rate * 0.008), m >> 2), fo = Math.min(Math.round(rate * 0.02), m >> 2);
+  for (let k = 0; k < m; k++) {
+    let v = s[start + k];
+    if (k < fi) v *= 0.5 - 0.5 * Math.cos(Math.PI * k / fi);
+    const r = m - 1 - k; if (r < fo) v *= 0.5 - 0.5 * Math.cos(Math.PI * r / fo);
+    ov.setInt16(k * 2, Math.max(-32768, Math.min(32767, Math.round(v))), true);
+  }
+  return out;
+}
+
 /* PCM chunks (same rate) → one WAV file; `gapMs` of silence between chunks (a natural pause between sentences) */
 function vfWav(chunks, rate, gapMs = 140) {
+  chunks = chunks.filter(Boolean).map((c) => (c.length & 1 ? c.subarray(0, c.length - 1) : c));   /* an odd byte would shift every later sample */
   const gap = Math.round(rate * gapMs / 1000) * 2;
   const len = chunks.reduce((a, c) => a + c.length, 0) + gap * Math.max(0, chunks.length - 1);
   const out = new Uint8Array(44 + len), h = new DataView(out.buffer);

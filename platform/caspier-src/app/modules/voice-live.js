@@ -238,7 +238,7 @@
     var stale = function () { return S !== mine || (ac ? S.abort !== ac : S.turn !== id); };
     blob.arrayBuffer().then(function (ab) {
       if (stale()) return null;
-      var meta = new root.TextEncoder().encode(JSON.stringify({ mime: mime, history: S.hist.slice(-8), tts: S.tts })), audio = new Uint8Array(ab);
+      var meta = new root.TextEncoder().encode(JSON.stringify({ mime: mime, history: S.hist.slice(-8), tts: S.tts, prev: lastMs ? { client_first_audio: lastMs.client_first_audio, server_first_audio: lastMs.server && lastMs.server.first_audio } : undefined })), audio = new Uint8Array(ab);
       var body = new Uint8Array(4 + meta.length + audio.length); new DataView(body.buffer).setUint32(0, meta.length); body.set(meta, 4); body.set(audio, 4 + meta.length);
       return ACC().raw('/api/ai/voice-stream', body, 'application/octet-stream', ac && ac.signal).then(function (r) { return { r: r, ab: ab }; });
     }).then(function (x) {
@@ -246,7 +246,7 @@
       var r = x.r, ct = r ? String(r.headers.get('content-type') || '') : '';
       if (r && r.ok && /octet-stream/.test(ct) && r.body && r.body.getReader) return readStream(r.body.getReader(), mine, id, you, t0, stale, ac);
       if (!r || r.status === 404 || r.status === 405 || r.status === 415 || (r.status >= 500 && r.status !== 503)) {   // an older server or a hiccup: the classic path
-        S.fast = !!(r && r.status >= 500); return classic(blob, mime, id, you);
+        S.fast = !(r && (r.status === 404 || r.status === 405 || r.status === 415)); return classic(blob, mime, id, you);   // a hiccup keeps the fast path for the next turn
       }
       return r.json().catch(function () { return {}; }).then(function (j) {
         if (stale()) return; S.pending = 0; var res = { status: r.status, body: j || {} };
@@ -332,19 +332,32 @@
       var bin = root.atob(r.body.audio), u8 = new Uint8Array(bin.length); for (var i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
       S.ctx.decodeAudioData(u8.buffer, function (buf) {
         if (S !== mine || S.pending || S.hearing || S.manual || id !== S.turn) return;
-        enqueue(buf, id); closeQueue(id);
+        enqueue(fadeEdges(buf), id); closeQueue(id);
       }, function () { if (S === mine) { note(L.textOnly); setState('listening'); } });
     });
   }
   /* playback queue: sentences play back to back (gapless, scheduled on the AudioContext clock); barge-in stops all of them */
   function pcmBuffer(u8, rate) {                                 // 16-bit mono little-endian PCM → AudioBuffer (no decodeAudioData round trip)
     var n = u8.length >> 1, b = S.ctx.createBuffer(1, Math.max(1, n), rate || 24000), d = b.getChannelData(0), dv = new DataView(u8.buffer, u8.byteOffset, n * 2);
-    for (var i = 0; i < n; i++) d[i] = dv.getInt16(i * 2, true) / 32768;
+    for (var i = 0; i < n; i++) d[i] = dv.getInt16(i * 2, true) / 32768;   // an odd trailing byte is never read as a sample
+    return fadeEdges(b);
+  }
+  /* every clip starts and ends on exact zero (8 ms in, 20 ms out): no click between sentences or at the end of the reply */
+  function fadeEdges(b) {
+    var sr = b.sampleRate || 24000, fi = Math.min(Math.round(sr * 0.008), b.length >> 2), fo = Math.min(Math.round(sr * 0.02), b.length >> 2), c, d, k;
+    for (c = 0; c < b.numberOfChannels; c++) {
+      d = b.getChannelData(c);
+      for (k = 0; k < fi; k++) d[k] *= 0.5 - 0.5 * Math.cos(Math.PI * k / fi);
+      for (k = 0; k < fo; k++) d[d.length - 1 - k] *= 0.5 - 0.5 * Math.cos(Math.PI * k / fo);
+    }
     return b;
   }
   function enqueue(buf, id) {
-    if (!S.play || S.play.id !== id) { stopPlay(true); S.play = { id: id, srcs: [], end: 0, open: true }; }
-    var q = S.play, src = S.ctx.createBufferSource(); src.buffer = buf; src.connect(S.anOut);
+    if (!S.play || S.play.id !== id) {
+      stopPlay(true); S.play = { id: id, srcs: [], end: 0, open: true, g: null };
+      try { S.play.g = S.ctx.createGain(); S.play.g.connect(S.anOut); } catch (e) { S.play.g = null; }   // one gain per turn: barge-in fades it out
+    }
+    var q = S.play, src = S.ctx.createBufferSource(); src.buffer = buf; src.connect(q.g || S.anOut);
     var at = Math.max(S.ctx.currentTime + 0.02, q.end); q.end = at + buf.duration; q.srcs.push(src);
     src.onended = function () { var k = q.srcs.indexOf(src); if (k >= 0) q.srcs.splice(k, 1); if (!q.srcs.length && !q.open) endPlay(q); };
     src.start(at);
@@ -358,7 +371,11 @@
   function endPlay(q) { if (!S || S.play !== q) return; S.play = null; S.vad.setPlayback(false); if (S.state === 'speaking' || S.state === 'thinking') setState('listening'); }
   function stopPlay(keepStream) {
     if (!S) return;
-    if (S.play) { var q = S.play; S.play = null; q.srcs.forEach(function (x) { try { x.onended = null; x.stop(); } catch (e) {} }); q.srcs = []; S.vad.setPlayback(false); }
+    if (S.play) {
+      var q = S.play, t = S.ctx.currentTime; S.play = null;
+      if (q.g) { try { q.g.gain.cancelScheduledValues(t); q.g.gain.setValueAtTime(q.g.gain.value, t); q.g.gain.linearRampToValueAtTime(0, t + 0.025); } catch (e) {} }
+      q.srcs.forEach(function (x) { try { x.onended = null; x.stop(q.g ? t + 0.03 : 0); } catch (e) {} }); q.srcs = []; S.vad.setPlayback(false);   // a cut mid-sample pops: ramp to zero first
+    }
     if (!keepStream) abortStream();
   }
 

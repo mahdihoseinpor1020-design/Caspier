@@ -1288,12 +1288,14 @@ function createApp(deps = {}) {
       const mime = String(body.mime || ''), b64 = typeof body.audio === 'string' ? body.audio : '';
       const maxB64 = /^audio\/(x-)?wav$/i.test(mime) ? VOICE_MAX_B64_WAV : VOICE_MAX_B64, live = body.live === true, history = live ? voiceHistory(body.history) : [];
       if (!VOICE_MIME.test(mime) || b64.length < 200 || b64.length > maxB64 || !/^[A-Za-z0-9+/]+={0,2}$/.test(b64)) throw new HttpError(400, 'bad_audio', { message: AI_MSG.bad_audio });
-      const ov = await adminOv(env, db), c = cfg(ovEnv(env, ov)), st = await settings(env, db), pick = pickAi(env, aiProviders);
+      /* latency: the gate reads and the two quota writes run side by side (each is a database round trip) */
+      const [ov, st] = await Promise.all([adminOv(env, db), settings(env, db)]);
+      const c = cfg(ovEnv(env, ov)), pick = pickAi(env, aiProviders);
       if (!st.ai || !pick || pick.name !== 'gemini' || pick.missing.length) throw new HttpError(503, 'ai_disabled', { message: AI_MSG.ai_disabled });
       const vOv = ovUserLimit(ov, s.tg_id, 'voice');
-      try { await limit(db, 'ai:v:' + s.user_id, 86400, vOv !== null ? vOv : s.premium_active ? c.voicePremium : c.voiceUser); }
-      catch (e) { if (e instanceof HttpError && e.status === 429) throw new HttpError(429, 'rate_limited', { ...e.extra, message: AI_MSG.rate_limited }); throw e; }
-      await limit(db, 'ai:all', 86400, c.aiGlobal);
+      const quota = await Promise.allSettled([limit(db, 'ai:v:' + s.user_id, 86400, vOv !== null ? vOv : s.premium_active ? c.voicePremium : c.voiceUser), limit(db, 'ai:all', 86400, c.aiGlobal)]);
+      if (quota[0].status === 'rejected') { const e = quota[0].reason; if (e instanceof HttpError && e.status === 429) throw new HttpError(429, 'rate_limited', { ...e.extra, message: AI_MSG.rate_limited }); throw e; }
+      if (quota[1].status === 'rejected') throw quota[1].reason;
       const rel = await aiSched.acquire(s.user_id);
       const t = timeout(25000); let out;
       try { out = await geminiVoice({ env, fetchImpl, system: PERSONA.LLM_SYS + '\n\n' + AI_IDENTITY + '\n\n' + AI_GUARD_SYS, mime, b64, signal: t.signal, history, live }); }
@@ -1318,6 +1320,7 @@ function createApp(deps = {}) {
       return json(200, { ok: true, vad: { hangoverMs: vfVadHangover(env) }, tts: vfTtsModels(env).length > 0 });
     }
     if (method === 'POST' && path === '/api/ai/voice-stream') {
+      const tIn = Date.now();
       const s = await requireAuth(request, env, db, url, true); await requireApproved(env, db, s);
       if (!/^application\/octet-stream\b/i.test(request.headers.get('content-type') || '')) throw new HttpError(415, 'unsupported_media_type');
       const maxBytes = Math.ceil(VOICE_MAX_B64_WAV * 3 / 4) + 16384;
@@ -1331,12 +1334,16 @@ function createApp(deps = {}) {
       const mime = String(meta.mime || ''), audio = raw.subarray(4 + metaLen);
       const maxAudio = /^audio\/(x-)?wav$/i.test(mime) ? Math.ceil(VOICE_MAX_B64_WAV * 3 / 4) : Math.ceil(VOICE_MAX_B64 * 3 / 4);
       if (!VOICE_MIME.test(mime) || audio.length < 150 || audio.length > maxAudio) throw new HttpError(400, 'bad_audio', { message: AI_MSG.bad_audio });
-      const ov = await adminOv(env, db), c = cfg(ovEnv(env, ov)), st = await settings(env, db), pick = pickAi(env, aiProviders);
+      /* latency: the gate reads and the two quota writes run side by side (each is a database round trip) */
+      const [ov, st] = await Promise.all([adminOv(env, db), settings(env, db)]);
+      const c = cfg(ovEnv(env, ov)), pick = pickAi(env, aiProviders);
       if (!st.ai || !pick || pick.name !== 'gemini' || pick.missing.length) throw new HttpError(503, 'ai_disabled', { message: AI_MSG.ai_disabled });
       const vOv = ovUserLimit(ov, s.tg_id, 'voice');
-      try { await limit(db, 'ai:v:' + s.user_id, 86400, vOv !== null ? vOv : s.premium_active ? c.voicePremium : c.voiceUser); }
-      catch (e) { if (e instanceof HttpError && e.status === 429) throw new HttpError(429, 'rate_limited', { ...e.extra, message: AI_MSG.rate_limited }); throw e; }
-      await limit(db, 'ai:all', 86400, c.aiGlobal);
+      const quota = await Promise.allSettled([limit(db, 'ai:v:' + s.user_id, 86400, vOv !== null ? vOv : s.premium_active ? c.voicePremium : c.voiceUser), limit(db, 'ai:all', 86400, c.aiGlobal)]);
+      if (quota[0].status === 'rejected') { const e = quota[0].reason; if (e instanceof HttpError && e.status === 429) throw new HttpError(429, 'rate_limited', { ...e.extra, message: AI_MSG.rate_limited }); throw e; }
+      if (quota[1].status === 'rejected') throw quota[1].reason;
+      const tGate = Date.now() - tIn;
+      if (meta.prev && typeof meta.prev === 'object') log('voice_fast_client', { first_audio: Math.max(0, Math.min(60000, parseInt(meta.prev.client_first_audio, 10) || 0)), server_first_audio: Math.max(0, Math.min(60000, parseInt(meta.prev.server_first_audio, 10) || 0)) });
       const rel = await aiSched.acquire(s.user_id);
       const t = timeout(30000);
       const { readable, writable } = new TransformStream();
@@ -1358,9 +1365,9 @@ function createApp(deps = {}) {
         throw aiFail(early.res ? await geminiError(early.res) : early.error);
       }
       const finish = turn.then((out) => {
-        if (out.ok) put(vfJsonFrame({ t: 'done', transcript: out.transcript, chunks: out.chunks, ms: out.ms }));
+        if (out.ok) put(vfJsonFrame({ t: 'done', transcript: out.transcript, chunks: out.chunks, ms: { ...out.ms, gate: tGate } }));
         else put(vfJsonFrame({ t: 'error', message: AI_MSG.ai_unavailable }));
-        log('voice_fast', { ok: !!out.ok, first_text: out.ms ? out.ms.first_text : 0, first_audio: out.ms ? out.ms.first_audio : 0, total: out.ms ? out.ms.total : 0, chunks: out.chunks || 0, cached: out.cached || 0 });
+        log('voice_fast', { ok: !!out.ok, gate: tGate, first_text: out.ms ? out.ms.first_text : 0, first_audio: out.ms ? out.ms.first_audio : 0, total: out.ms ? out.ms.total : 0, chunks: out.chunks || 0, cached: out.cached || 0 });
       }).finally(() => { t.done(); rel(); wr.close().catch(() => {}); });
       if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(finish);
       return new Response(readable, { status: 200, headers: { 'content-type': 'application/octet-stream', 'cache-control': 'no-store, no-transform', 'x-caspier-voice': 'stream', ...SEC } });
@@ -1443,7 +1450,7 @@ export { AGR_ACTIONS, AGR_SCREENS, AGR_PARAMS, AGR_GROUPS, agrResolve, agrToolDe
 export { createAiSched, guardRequestLimited };
 export { RK_DATA, RK_MIN_MOCKS, RK_MIN_Q, rkReport, rkText, rkEstimate, rkMockRows, rkMoves, rkRankAt, rkInterp, rkRound, rkGpa };
 export { ttsStyle, ttsPrompt, TTS_STYLE_DEFAULT };
-export { vfSplitter, vfSseText, vfTurn, vfTts, vfTtsModels, vfModel, vfVadHangover, vfWav, vfFrame, vfJsonFrame, vfAudioFrame, vfSpeakable, VF_SEP, VF_SPOKEN_SYS, VF_MODEL_DEFAULT, VF_TTS_DEFAULT };
+export { vfCleanPcm, vfSplitter, vfSseText, vfTurn, vfTts, vfTtsModels, vfModel, vfVadHangover, vfWav, vfFrame, vfJsonFrame, vfAudioFrame, vfSpeakable, VF_SEP, VF_SPOKEN_SYS, VF_MODEL_DEFAULT, VF_TTS_DEFAULT };
 export { BANK_SKILLS, BANK_GEN_PROPS, BANK_REVIEW_SCHEMA, bankFixFa, bankLint, bankKeyCheck, bankOptionNamed, bankSim, bankNearDup, bankPro, bankCompose, bankReview, bankPrepare, bankSolution, bankTutorFocus, bankAdaptTarget, bankChapterRef };
 export { curNorm, curCite, curTargetCite, curGroundingText, curGenerateBatch, curContext, createCurriculum, CUR_SUBJECT_FA, CUR_REPORT_REASONS, CUR_VERIFY_SCHEMA };
 export { LM_GRADES, LM_STREAMS, LM_TARGETS, LM_CUR_SUBJECTS, lmProfile, lmProfilePatch, lmApplyPatch, lmOnboarded, lmNeedsOnboarding, lmDefaultExamDate, lmGrades, lmScopeTopics, lmScopeSubjects, lmScopeBooks, lmLabel, lmSubjectLabel, lmMemText, lmMemItem, lmMemAdd, lmChatFacts, lmRows, lmAbility, lmForgetting, lmRetune, lmHabits, lmRankTopics, lmWeekPlan, lmNightly, lmAiEligible, lmValidConsolidation, lmConsolidatePrompt, lmConsolidateLine, lmParseConsolidation, lmPromptSummary, lmFileView, lmNightWindow, lmJalaliToGregorian, createProfile };
