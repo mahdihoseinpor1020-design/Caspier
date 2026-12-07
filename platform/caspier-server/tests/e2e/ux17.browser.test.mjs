@@ -4,6 +4,7 @@
 //   U3 chats kept on the server (a fresh device gets them; delete reaches the server)
 //   U4 two accounts on one phone never see each other's chats (local copy wiped on switch, each gets their own back)
 //   U5 before the chats SQL is run the app keeps working with chats on the device
+//   U6 the Caspier logo is on the home screen: visible, non-zero size, inside the screen, no layout shift, still under reduced motion
 // Imported by platform-ui.browser.test.mjs so the CI e2e job runs it; also runs alone: node --test tests/e2e/ux17.browser.test.mjs
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -57,7 +58,7 @@ test('U1 minimal screens: one primary action per screen, the rest behind «بی�
   /* home: the composer leads; shortcuts and today's numbers wait behind «ابزارهای بیشتر» */
   assert.equal(await shown(page, '#homeComposerInput'), true);
   assert.equal(await shown(page, '.starter-grid'), false, 'shortcuts tucked');
-  assert.equal(await shown(page, '.home-orb'), false, 'no decorative orb');
+  assert.equal(await shown(page, '.home-orb'), true, 'the Caspier mark stays on home (U6 checks it in detail)');
   const btn = page.locator('.mx-more-btn[data-mx="home"]');
   assert.equal(await btn.getAttribute('aria-expanded'), 'false');
   assert.ok((await btn.boundingBox()).height >= 44);
@@ -198,4 +199,44 @@ test('U5 before the chats SQL is run: chatting works, chats stay on the device, 
   assert.match(await page.locator('#histBody .hist-foot').innerText(), /همین دستگاه/);
   assert.deepEqual(errors.filter((e) => !/503/.test(e)), []);
   await ctx.close(); await p.close();
+});
+
+/* regression (fix/home-logo): #31's minimal home hid .home-orb, which on a phone is the ONLY Caspier mark (the rail brand is desktop-only) */
+async function homeMark(page) {
+  return page.evaluate(() => {
+    const o = document.querySelector('#view-home .home-orb') || document.querySelector('.home-orb');
+    if (!o) return null;
+    const b = o.getBoundingClientRect(), cs = getComputedStyle(o), c = o.querySelector('.cs-host[data-mounted]');   /* the mark engine paints the mounted host from its shared stage */
+    const cb = c ? c.getBoundingClientRect() : { width: 0, height: 0 };
+    return { w: b.width, h: b.height, left: b.left, right: b.right, top: b.top, display: cs.display, vis: cs.visibility, op: +cs.opacity,
+      mounted: !!c, cw: cb.width, ch: cb.height, vw: document.documentElement.clientWidth };
+  });
+}
+test('U6 home logo: the Caspier mark renders on the first/home screen (visible, non-zero, inside 390 px, no layout shift; still under reduced motion)', { skip, timeout: 40000 }, async () => {
+  const p = await startFakePlatform({ user: 'approved' });
+  for (const reducedMotion of ['no-preference', 'reduce']) {
+    const { ctx, page, errors } = await open(p, { ctxOpts: { reducedMotion } });
+    await until(page, () => !!document.querySelector('.home-orb .cs-host[data-mounted]') && !!window.CaspierMark, 8000);
+    const greetTop0 = await page.evaluate(() => { let e = document.querySelector('#homeGreeting'), y = 0; while (e) { y += e.offsetTop; e = e.offsetParent; } return y; })   /* layout position (transforms of the entrance excluded) */;
+    await page.waitForTimeout(900);   /* entrance done */
+    const m = await homeMark(page);
+    assert.ok(m, 'home has the mark container');
+    assert.notEqual(m.display, 'none', reducedMotion + ': not display:none');
+    assert.notEqual(m.vis, 'hidden');
+    assert.ok(m.op > 0.9, reducedMotion + ': fully opaque after entrance, got ' + m.op);
+    assert.ok(m.w >= 40 && m.h >= 40, reducedMotion + ': non-zero size ' + m.w + 'x' + m.h);
+    assert.ok(Math.abs(m.w - m.h) < 1, 'the box is square and reserved before the mark paints (aspect-ratio)');
+    assert.ok(m.mounted && m.cw > 0 && m.ch > 0, reducedMotion + ': the logo host is mounted with size ' + m.cw + 'x' + m.ch);
+    assert.ok(m.left >= 0 && m.right <= m.vw + 0.5, 'inside the screen');
+    assert.ok(await noHScroll(page) <= 1, 'no horizontal scroll');
+    const greetTop1 = await page.evaluate(() => { let e = document.querySelector('#homeGreeting'), y = 0; while (e) { y += e.offsetTop; e = e.offsetParent; } return y; })   /* layout position (transforms of the entrance excluded) */;
+    assert.ok(Math.abs(greetTop1 - greetTop0) < 1, 'no layout shift under the mark: ' + greetTop0 + ' → ' + greetTop1);
+    if (reducedMotion === 'reduce') {
+      const anim = await page.evaluate(() => { const l = document.querySelector('.home-orb > .cs-loader'); return l ? getComputedStyle(l).animationName : 'none'; });
+      assert.equal(anim, 'none', 'no entrance animation under reduced motion');
+    }
+    assert.deepEqual(errors, []);
+    await ctx.close();
+  }
+  await p.close();
 });
