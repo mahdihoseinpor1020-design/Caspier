@@ -64,7 +64,7 @@ test('U1 minimal screens: one primary action per screen, the rest behind «بی�
   await btn.click();
   assert.equal(await btn.getAttribute('aria-expanded'), 'true');
   assert.equal(await shown(page, '.starter-grid'), true, 'nothing removed: one tap away');
-  assert.equal(await page.locator('.starter-grid > .starter-card:not(.tt-card)').count(), 5, 'the five shortcuts (the tutor card is added on its own)');
+  assert.equal(await page.locator('.starter-grid > .starter-card:not(.tt-card):not(.kp-card)').count(), 5, 'the five shortcuts (the tutor and planner cards are added on their own)');
   assert.ok(await noHScroll(page) <= 1);
   /* practice: smart practice + the timed exam stay; the other modes are one tap away */
   await page.evaluate(() => window.goto('practice'));
