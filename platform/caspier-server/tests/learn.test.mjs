@@ -130,12 +130,12 @@ test('LR5 an empty chapter is filled on demand by Gemini (JSON mode, validated, 
   assert.equal(q.status, 200, q.text);
   assert.equal(q.body.question.topic, 'دینامیک'); assert.equal(q.body.question.subject, 'فیزیک');
   const calls = google.slice(before);
-  assert.equal(calls.length, 2, 'one write call + one check call');
+  assert.equal(calls.length, 3, 'one write call + one check call + one Bank Pro review call');
   assert.equal(calls[0].body.generationConfig.responseMimeType, 'application/json'); assert.ok(calls[0].body.generationConfig.responseSchema);
   assert.match(calls[1].url, /checker-model/);
   assert.equal(Number(await psql(`select count(*) from public.learn_questions where topic_id = 'p12-2' and source = 'gemini' and validated`)), 3, '4 written, 1 broken dropped, 1 failed the check');
   const again = await post(a, '/api/learn/question', { topic: 'دینامیک' });
-  assert.equal(again.status, 200); assert.equal(google.length, before + 2, 'the next one comes from the database');
+  assert.equal(again.status, 200); assert.equal(google.length, before + 3, 'the next one comes from the database');
 });
 
 test('LR6 bank empty and Gemini out of quota → 503 with a clear Persian message (no fake question)', async () => {
@@ -246,7 +246,7 @@ test('LR13 two learners asking for the same empty chapter at once share ONE gene
   const before = google.length;
   const [q1, q2] = await Promise.all([post(a, '/api/learn/question', { topic: t.title }), post(e, '/api/learn/question', { topic: t.title })]);
   assert.equal(q1.status, 200, q1.text); assert.equal(q2.status, 200, q2.text);
-  assert.equal(google.length - before, 2, 'one write call + one check call for both learners');
+  assert.equal(google.length - before, 3, 'one write + one check + one review call for both learners');
   const hl = await h.call('GET', '/api/health', { headers: { 'x-caspier-engineer': 'e'.repeat(32) } });
   const bank = hl.body.config.learn.bank;
   assert.ok(bank && typeof bank.total === 'number' && bank.total >= 33);
