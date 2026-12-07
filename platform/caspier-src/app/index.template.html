@@ -329,6 +329,9 @@ svg.cs-logo{display:block; width:100%; height:100%; color:var(--cs-logo-ink); ov
 svg.cs-logo .cs-logo-eye{fill:var(--cs-logo-paper);}
 .brand-mark{line-height:0; display:inline-grid; place-items:center; width:34px; height:34px; flex:none;}
 .brand-mark svg.cs-logo{width:30px; height:30px;}
+/* the live variant: the living mark (caspier-mark.js) blinking and breathing in the rail */
+.brand-mark.lg-live{width:34px; height:34px;}
+.lg-live-box{width:34px; height:34px; display:block;}
 @media (min-width:1040px){ .brand-mark svg.cs-logo{width:32px; height:32px;} }
 .sidenav .nav-item{flex:0 0 auto; width:100%;}
 
@@ -1073,9 +1076,6 @@ svg.cs-logo .cs-logo-eye{fill:var(--cs-logo-paper);}
   letter-spacing:.01em; text-align:center; animation:bootCapIn .9s var(--ease) both .5s;}
 @keyframes bootCapIn{from{opacity:0; transform:translateY(6px);} to{opacity:1; transform:none;}}
 .boot-splash-inner{display:flex; flex-direction:column; align-items:center; justify-content:center;}
-.boot-mark{width:88px; height:88px; margin-bottom:var(--sp-3, 12px);}
-@keyframes cs-logo-breathe{0%,100%{transform:scale(1)} 50%{transform:scale(1.04)}}
-@media (prefers-reduced-motion: no-preference){ .boot-mark svg.cs-logo{animation:cs-logo-breathe 2.4s ease-in-out infinite;} }
 .boot-splash{position:fixed; inset:0; z-index:300; display:grid; place-items:center;
   background:var(--bg); transition:opacity .55s var(--ease), visibility .55s var(--ease);}
 .boot-splash.done{opacity:0; visibility:hidden;}
@@ -1967,8 +1967,8 @@ details.q-why > summary:focus-visible{outline:2px solid var(--accent); outline-o
 <!-- BOOT SPLASH — signature Mark thinking loop -->
 <div class="boot-splash" id="bootSplash">
   <div class="boot-splash-inner">
-    <div class="boot-mark" role="img" aria-label="کاسپیر در حال آماده‌سازی است">
-      <svg class="cs-logo" viewBox="215 243 482 467" aria-hidden="true" focusable="false"><rect class="cs-logo-tile" x="215" y="243" width="482" height="467" rx="92" fill="currentColor"/><path class="cs-logo-eye" fill="#f6f6f6" d="M277 482H380C392 455 410 430 440 430H603C560 380 510 353 462 353C400 353 330 400 277 482Z"/><path class="cs-logo-eye" fill="#f6f6f6" d="M285 502H635C590 560 530 602 462 602C390 602 330 560 285 502Z"/></svg>
+    <div class="cs-stage" role="img" aria-label="کاسپیر در حال آماده‌سازی است">
+      <div class="cs-host" id="bootFrame" data-beat="hero" aria-hidden="true"></div>
     </div>
     <div class="boot-caption" id="bootCaption">در حال آماده‌سازی کاسپیر…</div>
     <noscript><div class="boot-caption" style="color:#B3261E;max-width:320px;text-align:center;line-height:1.8">جاوااسکریپت اجرا نمی‌شود. اگر فایل را از برنامه‌ی Files یا پیش‌نمایش باز کرده‌ای، آن پیش‌نمایش اسکریپت اجرا نمی‌کند. لینک آنلاین کاسپیر را در Safari یا Chrome باز کن.</div></noscript>
