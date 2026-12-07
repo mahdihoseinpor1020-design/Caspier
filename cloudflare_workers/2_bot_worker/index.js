@@ -7517,6 +7517,11 @@ function coachTutorPlan(profile, S, cards, now) {
   return { blocks, main, due: due.length, total: blocks.reduce((s, b) => s + b.min, 0), tutor: true };
 }
 function coachPlan(profile, S, cards, now) {
+  // the Konkur study planner (planner_core.js, saved as profile.kp by /api/planner + the bot's «برنامه» actions) wins when it is on
+  if (coachObj(profile) && coachObj(profile.kp) && typeof kpCoachPlan === "function") {
+    const kp = kpCoachPlan(profile.kp, S, now, LEARN_TOPICS);
+    if (kp) return kp;
+  }
   const fromTutor = coachTutorPlan(profile, S, cards, now);
   if (fromTutor) return fromTutor;
   const P = coachProfile(profile);
@@ -7546,6 +7551,7 @@ function coachPlan(profile, S, cards, now) {
   return { blocks, main: main ? main.t : null, due: due.length, total: blocks.reduce((s, b) => s + b.min, 0) };
 }
 function coachPlanLines(plan) {
+  if (plan && plan.kp && typeof plan.lines === "string") return plan.lines;
   return plan.blocks
     .map((b) => {
       if (b.kind === "study") return `• ${fa(b.min)} دقیقه — «${b.topic.title}» ${b.m === null ? "(هنوز تمرینی ثبت نشده؛ شروع تازه)" : `(تسلط فعلی ${fa(b.m)}٪)`}`;
@@ -11954,6 +11960,710 @@ function rxSetReaction(env, chatId, messageId, emoji) {
 }
 
 // ============================================================================
+// Caspier · Konkur study planner core («برنامه‌ریز کنکور کاسپیر») — PURE, shared verbatim by the platform Worker
+// (worker.src.mjs includes it) and the bot Worker (build.py appends it). No I/O, no globals of either worker:
+// every input comes in as an argument (learner state S, the student's plan settings, exam results, placement).
+// ----------------------------------------------------------------------------
+//  • Target: Konkur Tajrobi — biology 45, chemistry 35, physics 30, math 30 questions (geology 15 is left out, like the
+//    mock exams), negative marking (a wrong answer costs a third of a right one).
+//  • Back-planned phases from the exam date: foundation → core → comprehensive review → final wrap-up.
+//  • Topic priority = Konkur weight of the chapter × the student's MEASURED weakness (mastery, ability, open mistakes,
+//    due reviews, subject accuracy, exam scores, placement). A chapter with no data is marked «not measured», never guessed.
+//  • Each day: Pomodoro blocks (25/5 or 50/10), Leitner review, per-subject test targets, mock exams by phase,
+//    and a catch-up block when earlier days were missed (≤ +20% a day, spread over the next days).
+//  • Every block carries a short Persian «why» built only from real numbers.
+// ============================================================================
+
+const KP_TZ_MIN = 210; // Asia/Tehran, UTC+03:30
+const KP_SUBJ = Object.freeze({
+  biology: Object.freeze({ q: 45, fa: "زیست‌شناسی", icon: "🧬", secPerQ: 90 }),
+  chemistry: Object.freeze({ q: 35, fa: "شیمی", icon: "⚗️", secPerQ: 120 }),
+  physics: Object.freeze({ q: 30, fa: "فیزیک", icon: "🧲", secPerQ: 150 }),
+  math: Object.freeze({ q: 30, fa: "ریاضی", icon: "📐", secPerQ: 150 }),
+});
+const KP_SUBJ_KEYS = Object.freeze(Object.keys(KP_SUBJ));
+const KP_TOTAL_Q = KP_SUBJ_KEYS.reduce((s, k) => s + KP_SUBJ[k].q, 0); // 140
+const KP_GRADE_W = Object.freeze({ 10: 0.95, 11: 1, 12: 1.08 });
+// the next Tajrobi Konkur has no official date yet (Sanjesh); a planning estimate the student / owner can override
+const KP_DEFAULT_EXAM = "2027-07-01"; // ≈ ۱۰ تیر ۱۴۰۶
+const KP_POMO = Object.freeze({ 25: Object.freeze({ work: 25, rest: 5 }), 50: Object.freeze({ work: 50, rest: 10 }) });
+const KP_WEEK_FA = Object.freeze(["شنبه", "یکشنبه", "دوشنبه", "سه‌شنبه", "چهارشنبه", "پنجشنبه", "جمعه"]);
+const KP_MONTH_FA = Object.freeze(["فروردین", "اردیبهشت", "خرداد", "تیر", "مرداد", "شهریور", "مهر", "آبان", "آذر", "دی", "بهمن", "اسفند"]);
+const KP_PHASES = Object.freeze({
+  foundation: Object.freeze({ fa: "پایه‌سازی", mix: { learn: 0.55, test: 0.3, review: 0.15 }, mocks: 0.5, why: "زمان زیاد است: فصل‌های پایه و پرسؤال را عمیق یاد بگیر تا بعداً فقط مرور لازم باشد." }),
+  core: Object.freeze({ fa: "یادگیری و تثبیت", mix: { learn: 0.45, test: 0.35, review: 0.2 }, mocks: 1, why: "فصل‌های ضعیف و پرسؤال اول؛ هر چیزی که یاد گرفتی همان هفته با تست تثبیت می‌شود." }),
+  review: Object.freeze({ fa: "مرور جامع و تست زمان‌دار", mix: { learn: 0.15, test: 0.55, review: 0.3 }, mocks: 2, why: "یادگیری تازه کم می‌شود؛ تست زمان‌دار و مرور فاصله‌دار، سرعت و دقت کنکوری را بالا می‌برد." }),
+  final: Object.freeze({ fa: "جمع‌بندی نهایی", mix: { learn: 0, test: 0.5, review: 0.5 }, mocks: 3.5, why: "روزهای آخر: آزمون شبیه‌ساز یک روز در میان، تحلیل اشتباه‌ها و مرور سبک؛ هیچ مبحث کاملاً تازه‌ای شروع نکن." }),
+});
+
+// ---------------------------------------------------------------------------- small helpers
+const kpObj = (v) => !!v && typeof v === "object" && !Array.isArray(v);
+const kpClamp = (x, lo, hi) => Math.max(lo, Math.min(hi, x));
+const kpInt = (v, lo, hi, d) => {
+  const n = Math.round(Number(String(v ?? "").replace(/[۰-۹]/g, (c) => String(c.charCodeAt(0) - 0x6f0))));
+  return Number.isFinite(n) && String(v ?? "") !== "" ? kpClamp(n, lo, hi) : d;
+};
+const kpFa = (v) => String(v == null ? "" : v).replace(/[0-9]/g, (d) => "۰۱۲۳۴۵۶۷۸۹"[d]);
+const kpDayIso = (ms) => new Date(ms + KP_TZ_MIN * 60000).toISOString().slice(0, 10);
+const kpAddDays = (iso, n) => new Date(Date.parse(iso + "T00:00:00Z") + n * 864e5).toISOString().slice(0, 10);
+const kpDiff = (a, b) => Math.round((Date.parse(a + "T00:00:00Z") - Date.parse(b + "T00:00:00Z")) / 864e5);
+const kpWeekday = (iso) => (new Date(iso + "T00:00:00Z").getUTCDay() + 1) % 7; // Saturday = 0 (Persian week)
+const kpIsIso = (s) => typeof s === "string" && /^\d{4}-\d{2}-\d{2}$/.test(s) && !isNaN(Date.parse(s + "T00:00:00Z"));
+const kpRound5 = (x) => Math.max(5, Math.round(x / 5) * 5);
+
+// Jalali ⇄ Gregorian (arithmetic, valid for 1300–1500)
+function kpJ2G(jy, jm, jd) {
+  jy += 1595;
+  let days = -355668 + 365 * jy + Math.floor(jy / 33) * 8 + Math.floor(((jy % 33) + 3) / 4) + jd + (jm < 7 ? (jm - 1) * 31 : (jm - 7) * 30 + 186);
+  let gy = 400 * Math.floor(days / 146097);
+  days %= 146097;
+  if (days > 36524) {
+    gy += 100 * Math.floor(--days / 36524);
+    days %= 36524;
+    if (days >= 365) days++;
+  }
+  gy += 4 * Math.floor(days / 1461);
+  days %= 1461;
+  if (days > 365) {
+    gy += Math.floor((days - 1) / 365);
+    days = (days - 1) % 365;
+  }
+  let gd = days + 1;
+  const ml = [0, 31, (gy % 4 === 0 && gy % 100 !== 0) || gy % 400 === 0 ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+  let gm = 0;
+  for (gm = 0; gm < 13 && gd > ml[gm]; gm++) gd -= ml[gm];
+  return [gy, gm, gd];
+}
+function kpG2J(gy, gm, gd) {
+  const gdm = [0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334];
+  const gy2 = gm > 2 ? gy + 1 : gy;
+  let days = 355666 + 365 * gy + Math.floor((gy2 + 3) / 4) - Math.floor((gy2 + 99) / 100) + Math.floor((gy2 + 399) / 400) + gd + gdm[gm - 1];
+  let jy = -1595 + 33 * Math.floor(days / 12053);
+  days %= 12053;
+  jy += 4 * Math.floor(days / 1461);
+  days %= 1461;
+  if (days > 365) {
+    jy += Math.floor((days - 1) / 365);
+    days = (days - 1) % 365;
+  }
+  return days < 186 ? [jy, 1 + Math.floor(days / 31), 1 + (days % 31)] : [jy, 7 + Math.floor((days - 186) / 30), 1 + ((days - 186) % 30)];
+}
+const kpP = (n) => String(n).padStart(2, "0");
+// "1406-04-10" | "۱۴۰۶/۰۴/۱۰" | "2027-07-01" → Gregorian ISO day, or null
+function kpParseDate(v) {
+  const t = String(v ?? "").replace(/[۰-۹]/g, (c) => String(c.charCodeAt(0) - 0x6f0)).replace(/[/.]/g, "-").trim();
+  const m = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(t);
+  if (!m) return null;
+  const y = +m[1], mo = +m[2], d = +m[3];
+  if (mo < 1 || mo > 12 || d < 1 || d > 31) return null;
+  if (y >= 1390 && y <= 1420) {
+    if (mo > 6 && d > 30) return null;
+    const g = kpJ2G(y, mo, d);
+    return `${g[0]}-${kpP(g[1])}-${kpP(g[2])}`;
+  }
+  if (y >= 2020 && y <= 2045) {
+    const iso = `${y}-${kpP(mo)}-${kpP(d)}`;
+    return kpIsIso(iso) && new Date(iso + "T00:00:00Z").getUTCDate() === d ? iso : null;
+  }
+  return null;
+}
+function kpJalali(iso) {
+  if (!kpIsIso(iso)) return "";
+  const [y, m, d] = iso.split("-").map(Number);
+  const j = kpG2J(y, m, d);
+  return `${kpFa(j[2])} ${KP_MONTH_FA[j[1] - 1]} ${kpFa(j[0])}`;
+}
+
+// ---------------------------------------------------------------------------- settings (stored per student)
+// {on, exam (Gregorian ISO | null), mins (daily study minutes), off ([0..6], Saturday = 0), pomo (25 | 50), start (ISO), skips ([ISO]), done ({ISO: [block ids]})}
+function kpSettings(raw, fallbackMins) {
+  const r = kpObj(raw) ? raw : {};
+  const exam = kpParseDate(r.exam);
+  const off = (Array.isArray(r.off) ? r.off : []).map(Number).filter((d, i, a) => Number.isInteger(d) && d >= 0 && d <= 6 && a.indexOf(d) === i).slice(0, 3);
+  const done = {};
+  if (kpObj(r.done))
+    Object.keys(r.done)
+      .filter(kpIsIso)
+      .sort()
+      .slice(-21)
+      .forEach((k) => {
+        const ids = (Array.isArray(r.done[k]) ? r.done[k] : []).filter((x) => typeof x === "string" && /^[a-z0-9-]{1,40}$/.test(x)).slice(0, 20);
+        if (ids.length) done[k] = ids;
+      });
+  return {
+    on: r.on !== false,
+    exam,
+    mins: kpInt(r.mins, 30, 720, kpInt(fallbackMins, 30, 720, 180)),
+    off,
+    pomo: Number(r.pomo) === 25 ? 25 : 50,
+    start: kpIsIso(r.start) ? r.start : null,
+    skips: (Array.isArray(r.skips) ? r.skips : []).filter(kpIsIso).sort().slice(-14),
+    done,
+  };
+}
+// apply a change from the student (UI / bot) → new settings, or {error}
+function kpPatch(cur, patch, now) {
+  const S = kpSettings(cur);
+  const p = kpObj(patch) ? patch : {};
+  const today = kpDayIso(now || Date.now());
+  if (p.exam !== undefined && p.exam !== null && p.exam !== "") {
+    const e = kpParseDate(p.exam);
+    if (!e || kpDiff(e, today) < 7 || kpDiff(e, today) > 800) return { error: "bad_exam" };
+    S.exam = e;
+  }
+  if (p.exam === null || p.exam === "") S.exam = null;
+  if (p.mins !== undefined) S.mins = kpInt(p.mins, 30, 720, S.mins);
+  if (p.hours !== undefined) S.mins = kpInt(Number(p.hours) * 60, 30, 720, S.mins);
+  if (Array.isArray(p.off)) S.off = kpSettings({ off: p.off }).off;
+  if (p.pomo !== undefined) S.pomo = Number(p.pomo) === 25 ? 25 : 50;
+  if (p.on !== undefined) S.on = !!p.on;
+  if (p.skip === true && !S.skips.includes(today)) S.skips = S.skips.concat([today]).slice(-14);
+  if (p.done && kpObj(p.done) && kpIsIso(p.done.day) && typeof p.done.id === "string" && /^[a-z0-9-]{1,40}$/.test(p.done.id)) {
+    const l = S.done[p.done.day] || [];
+    S.done[p.done.day] = p.done.undo ? l.filter((x) => x !== p.done.id) : l.includes(p.done.id) ? l : l.concat([p.done.id]).slice(0, 20);
+  }
+  if (!S.start || p.restart) S.start = today;
+  return { settings: S };
+}
+// the compact copy the study coach keeps in its profile (the 15-minute cron builds today's message from it, no extra read)
+const kpCoachCopy = (S) => ({ on: S.on, exam: S.exam, mins: S.mins, off: S.off.slice(), pomo: S.pomo, start: S.start, skips: S.skips.slice(-7) });
+
+// the exam day: the student's plan > the student's file («پروندهٔ من») > the app's exam date > the default (owner can override)
+function kpExam(settings, S, today, defaultExam) {
+  const pick = (iso, source) => (iso && kpDiff(iso, today) >= 1 ? { iso, source } : null);
+  const pers = kpObj(S && S.personal) ? S.personal.examDateISO : null;
+  const fromState = (v) => (typeof v === "string" ? kpParseDate(v.slice(0, 10)) : null);
+  let x = pick(settings.exam, "plan") || pick(fromState(pers), "profile") || pick(fromState(S && S.examDateISO), "app");
+  if (!x) {
+    let d = kpParseDate(defaultExam) || KP_DEFAULT_EXAM;
+    while (kpDiff(d, today) < 1) d = kpAddDays(d, 365);
+    x = { iso: d, source: "estimate" };
+  }
+  return { ...x, days: kpDiff(x.iso, today), jalali: kpJalali(x.iso) };
+}
+
+// ---------------------------------------------------------------------------- phases (back-planned from the exam)
+function kpPhases(startIso, examIso) {
+  const D = Math.max(1, kpDiff(examIso, startIso));
+  const finalDays = Math.min(D, 14);
+  const rest = D - finalDays;
+  const reviewDays = Math.min(rest, kpClamp(Math.round(rest * 0.3), rest < 20 ? rest : 14, 75));
+  const coreAll = rest - reviewDays;
+  const foundDays = coreAll > 150 ? Math.round(coreAll * 0.4) : 0;
+  const coreDays = coreAll - foundDays;
+  const out = [];
+  let at = startIso;
+  for (const [key, n] of [["foundation", foundDays], ["core", coreDays], ["review", reviewDays], ["final", finalDays]]) {
+    if (n <= 0) continue;
+    out.push({ key, fa: KP_PHASES[key].fa, from: at, to: kpAddDays(at, n - 1), days: n, mix: KP_PHASES[key].mix, mocksPerWeek: KP_PHASES[key].mocks, why: KP_PHASES[key].why });
+    at = kpAddDays(at, n);
+  }
+  return out;
+}
+const kpPhaseOf = (phases, iso) => phases.find((p) => iso >= p.from && iso <= p.to) || phases[phases.length - 1];
+
+// ---------------------------------------------------------------------------- weakness × Konkur weight
+// topics: [{id, subject, grade, title}] (LEARN_TOPICS); exams: [{subject, score_pct}] newest first; placement: {bySubject: {k: {score}}}
+function kpTopicWeights(topics) {
+  const per = {};
+  for (const t of topics) per[t.subject] = (per[t.subject] | 0) + 1;
+  const w = {};
+  for (const t of topics) if (KP_SUBJ[t.subject]) w[t.id] = (KP_SUBJ[t.subject].q / KP_TOTAL_Q) * (topics.length / per[t.subject]) * (KP_GRADE_W[t.grade] || 1);
+  return w;
+}
+function kpSubjectSignals(S, exams, placement) {
+  const out = {};
+  const st = kpObj(S && S.stats) && kpObj(S.stats.s) ? S.stats.s : {};
+  for (const k of KP_SUBJ_KEYS) {
+    const row = Array.isArray(st[k]) ? st[k] : null;
+    const acc = row && row[0] >= 10 ? Math.round((row[1] / row[0]) * 100) : null;
+    const ex = (Array.isArray(exams) ? exams : []).filter((e) => e && e.subject === k && Number.isFinite(Number(e.score_pct))).slice(0, 3);
+    const exPct = ex.length ? Math.round(ex.reduce((s, e) => s + Number(e.score_pct), 0) / ex.length) : null;
+    const pl = kpObj(placement) && kpObj(placement.bySubject) && kpObj(placement.bySubject[k]) && Number.isFinite(placement.bySubject[k].score) ? Math.round(placement.bySubject[k].score) : null;
+    const parts = [acc, exPct, pl].filter((x) => x !== null);
+    out[k] = { acc, n: row ? row[0] | 0 : 0, exam: exPct, placement: pl, level: parts.length ? Math.round(parts.reduce((s, x) => s + x, 0) / parts.length) : null };
+  }
+  return out;
+}
+function kpRank(S, topics, now, subj) {
+  const W = kpTopicWeights(topics);
+  const mastery = kpObj(S && S.mastery) ? S.mastery : {};
+  const ability = kpObj(S && S.ability) && kpObj(S.ability.t) ? S.ability.t : {};
+  const per = {};
+  for (const t of topics) per[t.title] = { open: 0, due: 0, n: 0, lastAt: 0 };
+  for (const m of Object.values(kpObj(S && S.misses) ? S.misses : {})) if (m && !m.resolved && per[m.topic]) per[m.topic].open += m.miss | 0;
+  for (const h of Object.values(kpObj(S && S.history) ? S.history : {})) {
+    if (!h || !per[h.topic]) continue;
+    per[h.topic].n += h.attempts | 0;
+    per[h.topic].lastAt = Math.max(per[h.topic].lastAt, Number(h.lastAt) || 0);
+    if (Number(h.dueAt) && h.dueAt <= now) per[h.topic].due++;
+  }
+  return topics
+    .filter((t) => KP_SUBJ[t.subject])
+    .map((t) => {
+      const x = per[t.title];
+      const measured = x.n > 0 && typeof mastery[t.title] === "number";
+      const m = measured ? Math.round(mastery[t.title]) : null;
+      const ab = Array.isArray(ability[t.title]) && ability[t.title][1] >= 3 ? 1 / (1 + Math.pow(10, (1500 - ability[t.title][0]) / 400)) : null;
+      const sl = subj[t.subject].level;
+      let weak;
+      if (m !== null) weak = ab !== null ? 0.6 * (1 - m / 100) + 0.4 * (1 - ab) : 1 - m / 100;
+      else weak = sl !== null ? kpClamp(1 - sl / 100, 0.3, 0.8) : 0.5; // not measured: the subject's level, else neutral
+      if (sl !== null && m !== null) weak = 0.8 * weak + 0.2 * (1 - sl / 100);
+      if (m !== null && m < 60) weak += 0.1; // measured weakness outranks a guess
+      weak += Math.min(x.open, 6) * 0.05 + (x.due ? 0.06 : 0);
+      weak = kpClamp(weak, 0.08, 1);
+      const days = x.lastAt ? Math.floor((now - x.lastAt) / 864e5) : null;
+      const stale = days === null ? 0 : Math.min(0.15, days * 0.01);
+      return { id: t.id, title: t.title, subject: t.subject, grade: t.grade, w: W[t.id], weak: Math.round(weak * 100) / 100, m, measured, open: x.open, due: x.due, days, pri: W[t.id] * (weak + stale) };
+    })
+    .sort((a, b) => b.pri - a.pri || (a.id < b.id ? -1 : 1));
+}
+// Leitner reviews due today (concepts whose box interval has passed) + repeated open mistakes
+function kpDue(S, now) {
+  let due = 0;
+  const boxes = [0, 0, 0, 0, 0, 0];
+  for (const h of Object.values(kpObj(S && S.history) ? S.history : {})) {
+    if (!h) continue;
+    const b = kpClamp(h.box | 0, 0, 5);
+    boxes[b]++;
+    if (Number(h.dueAt) && h.dueAt <= now) due++;
+  }
+  return { due, boxes };
+}
+
+// ---------------------------------------------------------------------------- one day
+const kpMockDay = (phase, iso, examIso) => {
+  const wd = kpWeekday(iso);
+  const left = kpDiff(examIso, iso);
+  if (left <= 1) return false; // the day before: light review only
+  if (phase.key === "final") return left % 2 === 0;
+  if (phase.mocksPerWeek >= 2) return wd === 3 || wd === 6; // Tuesday + Friday
+  if (phase.mocksPerWeek >= 1) return wd === 6; // Friday
+  return wd === 6 && Math.floor(kpDiff(iso, "2026-01-02") / 7) % 2 === 0; // every other Friday
+};
+function kpTargets(phase, mins) {
+  const testMin = mins * phase.mix.test;
+  const out = {};
+  let tot = 0;
+  for (const k of KP_SUBJ_KEYS) {
+    const share = KP_SUBJ[k].q / KP_TOTAL_Q;
+    out[k] = Math.max(0, Math.round((testMin * share * 60) / KP_SUBJ[k].secPerQ));
+    tot += out[k];
+  }
+  return { bySubject: out, total: tot };
+}
+// ctx = {S, st (settings), rank, subj, due, phases, exam, now, catchup}
+function kpBuildDay(ctx, iso) {
+  const { st, phases, exam } = ctx;
+  const phase = kpPhaseOf(phases, iso);
+  const wd = kpWeekday(iso);
+  const left = kpDiff(exam.iso, iso);
+  const base = { iso, weekday: KP_WEEK_FA[wd], jalali: kpJalali(iso), phase: phase.key, phaseFa: phase.fa };
+  if (left <= 0) return { ...base, off: true, blocks: [], total: 0, q: 0, why: "روز کنکور 🍀 فقط استراحت، خواب کافی و آرامش." };
+  if (st.off.includes(wd) && left > 3) return { ...base, off: true, blocks: [], total: 0, q: 0, why: "روز استراحتِ انتخابی خودت؛ استراحت منظم جلوی فرسودگی را می‌گیرد و حافظه را تثبیت می‌کند." };
+  const P = KP_POMO[st.pomo];
+  const extra = ctx.catchup && ctx.catchup.days && ctx.catchup.days[iso] ? ctx.catchup.days[iso] : null;
+  const mins = st.mins + (extra ? extra.min : 0);
+  const slot = P.work + P.rest;
+  let pomos = Math.max(1, Math.floor(mins / slot) + (mins % slot >= P.work ? 1 : 0));
+  const blocks = [];
+  const push = (b) => {
+    b.id = `${iso.replace(/-/g, "").slice(2)}-${blocks.length}`;
+    b.pomos = Math.max(1, Math.round(b.min / P.work));
+    blocks.push(b);
+  };
+  const tg = kpTargets(phase, st.mins);
+  // the day before Konkur: a light review only
+  if (left === 1) {
+    push({ kind: "review", min: Math.min(90, st.mins), q: 0, why: "فردا کنکور است: فقط مرور سبک خلاصه‌ها و اشتباه‌های پرتکرار؛ زود بخواب." });
+    return { ...base, off: false, blocks, total: blocks.reduce((s, b) => s + b.min, 0), q: 0, targets: { bySubject: {}, total: 0 } };
+  }
+  // a mock exam day: a full simulated Konkur (140 questions without geology) or a short sectioned one, then the analysis
+  if (kpMockDay(phase, iso, exam.iso)) {
+    const full = st.mins >= 200;
+    const mm = full ? 160 : Math.max(P.work, Math.round(st.mins * 0.6 / P.work) * P.work);
+    const mq = full ? KP_TOTAL_Q : Math.max(20, Math.round((mm * 60) / 110));
+    push({ kind: "mock", min: mm, q: mq, why: `فاز «${phase.fa}»: ${kpFa(phase.mocksPerWeek >= 3 ? "یک روز در میان" : phase.mocksPerWeek + " بار در هفته")} آزمون شبیه‌ساز. ${full ? `${kpFa(KP_TOTAL_Q)} سؤال مثل کنکور (بدون زمین‌شناسی)` : `آزمون کوتاه ${kpFa(mq)} سؤالی (وقت روزانه‌ات برای آزمون کامل کافی نیست)`}؛ با نمرهٔ منفی: هر غلط یک‌سوم یک درست را کم می‌کند.` });
+    const rest = mins - mm;
+    if (rest >= 20) push({ kind: "analysis", min: Math.min(rest, 60), q: 0, why: "تحلیل آزمون همان روز: هر غلط را دسته‌بندی کن (مفهومی، بی‌دقتی، زمان) تا فردا همان‌ها در مرور بیایند." });
+    if (rest - 60 >= 20 && ctx.due.due) push({ kind: "review", min: rest - 60, q: 0, n: ctx.due.due, why: `${kpFa(ctx.due.due)} مفهوم در جعبه‌های مرور (لایتنر) سررسید شده؛ مرور به‌موقع جلوی فراموشی را می‌گیرد.` });
+    pomos = 0;
+  }
+  if (pomos > 0) {
+    // review first (spaced repetition), then learning by priority, then tests per subject
+    const revShare = ctx.due.due ? phase.mix.review : Math.min(phase.mix.review, 0.1);
+    let revP = Math.round(pomos * revShare);
+    if (ctx.due.due && !revP) revP = 1;
+    let learnP = Math.round(pomos * phase.mix.learn);
+    let testP = Math.max(0, pomos - revP - learnP);
+    if (!testP && pomos >= 2) {
+      testP = 1;
+      if (learnP > revP) learnP--;
+      else revP--;
+    }
+    if (revP > 0) {
+      const n = ctx.due.due;
+      push({ kind: "review", min: revP * P.work, q: 0, n, why: n ? `${kpFa(n)} مفهوم در جعبه‌های مرور (لایتنر) امروز سررسید شده؛ مرور به‌موقع جلوی فراموشی را می‌گیرد.` : "مرور فاصله‌دار خلاصه‌ها و یادداشت‌های فصل‌های اخیر؛ هنوز موردی از جعبه‌های مرور سررسید نشده." });
+    }
+    // subjects share the day by Konkur weight × measured weakness, balanced over the week (largest deficit first)
+    const used = ctx.used || { t: {}, ls: {}, ts: {} };
+    const lv = (k) => (ctx.subj[k].level === null ? 50 : ctx.subj[k].level);
+    const topW = (k) => {
+      const l = ctx.rank.filter((r) => r.subject === k).slice(0, 3);
+      return l.length ? l.reduce((x, r) => x + r.weak, 0) / l.length : 0;
+    };
+    const share = (k, learn) => (KP_SUBJ[k].q / KP_TOTAL_Q) * (learn ? 0.4 + topW(k) : 1 + (50 - lv(k)) / 200);
+    const pickSubject = (bag, learn, taken) => {
+      const tot = KP_SUBJ_KEYS.reduce((x, k) => x + (bag[k] | 0), 0) + 1;
+      const sw = KP_SUBJ_KEYS.reduce((x, k) => x + share(k, learn), 0);
+      return KP_SUBJ_KEYS.filter((k) => !taken || (taken[k] | 0) < 2)
+        .map((k) => ({ k, d: (share(k, learn) / sw) * tot - (bag[k] | 0) }))
+        .sort((x, y) => y.d - x.d || KP_SUBJ[y.k].q - KP_SUBJ[x.k].q)[0].k;
+    };
+    // learning: in the chosen subject, the highest priority chapter; chapters already planned this week step back
+    if (learnP > 0) {
+      const chunk = st.pomo === 25 ? 2 : 1;
+      const taken = {};
+      let need = learnP;
+      while (need > 0) {
+        const k = pickSubject(used.ls, true, taken);
+        const r = ctx.rank.filter((x) => x.subject === k).map((x) => ({ x, s: x.pri * Math.pow(0.5, used.t[x.id] | 0) })).sort((p1, p2) => p2.s - p1.s)[0];
+        const p = Math.min(chunk, need);
+        need -= p;
+        taken[k] = (taken[k] | 0) + 1;
+        used.ls[k] = (used.ls[k] | 0) + p;
+        if (!r) continue;
+        used.t[r.x.id] = (used.t[r.x.id] | 0) + 1;
+        const t = r.x;
+        const rankNo = ctx.rank.indexOf(t) + 1;
+        const why =
+          `${KP_SUBJ[t.subject].fa}: ${kpFa(KP_SUBJ[t.subject].q)} سؤال در کنکور؛ ` +
+          (t.measured ? `تسلطت در این فصل ${kpFa(t.m)}٪` : "این فصل هنوز با تمرین سنجیده نشده") +
+          (t.open ? `، ${kpFa(t.open)} اشتباه باز` : "") +
+          (t.days !== null && t.days >= 7 ? `، ${kpFa(t.days)} روز است سراغش نرفته‌ای` : "") +
+          `؛ اولویت ${kpFa(rankNo)} از ${kpFa(ctx.rank.length)} (وزن کنکور × ضعف). بعدش چند تست کوتاه از همین فصل.`;
+        push({ kind: "learn", subject: t.subject, topic: { id: t.id, title: t.title }, min: p * P.work, q: Math.round((p * P.work * 60) / KP_SUBJ[t.subject].secPerQ / 4), why });
+      }
+    }
+    // tests: subjects by Konkur share, weaker subjects a little more, balanced over the week
+    if (testP > 0) {
+      const alloc = {};
+      for (let i = 0; i < testP; i++) {
+        const k = pickSubject(used.ts, false, null);
+        used.ts[k] = (used.ts[k] | 0) + 1;
+        alloc[k] = (alloc[k] | 0) + 1;
+      }
+      const calib = kpObj(ctx.S && ctx.S.calib) && kpObj(ctx.S.calib.guess) ? ctx.S.calib.guess : null;
+      const guessAcc = calib && calib.total >= 5 ? Math.round((calib.correct / calib.total) * 100) : null;
+      for (const k of KP_SUBJ_KEYS) {
+        if (!alloc[k]) continue;
+        const q = Math.round((alloc[k] * P.work * 60) / KP_SUBJ[k].secPerQ);
+        const top = ctx.rank.find((r) => r.subject === k);
+        const sg = ctx.subj[k];
+        let why = `هدف تست ${KP_SUBJ[k].fa}: ${kpFa(q)} سؤال زمان‌دار (فاز «${phase.fa}»: ${kpFa(Math.round(phase.mix.test * 100))}٪ وقت به تست)`;
+        if (sg.acc !== null) why += `؛ دقتت در این درس ${kpFa(sg.acc)}٪ از ${kpFa(sg.n)} پاسخ`;
+        if (sg.exam !== null) why += `؛ میانگین آزمون‌هایت ${kpFa(sg.exam)}٪`;
+        if (top) why += `؛ بیشتر از «${top.title}»`;
+        if (guessAcc !== null && guessAcc < 34) why += `. حدس‌هایت فقط ${kpFa(guessAcc)}٪ درست بوده‌اند؛ با نمرهٔ منفی، سؤال نامطمئن را خالی بگذار`;
+        push({ kind: "test", subject: k, topic: top ? { id: top.id, title: top.title } : null, min: alloc[k] * P.work, q, why: why + "." });
+      }
+    }
+  }
+  if (extra) push({ kind: "catchup", subject: extra.subject || null, min: extra.min, q: extra.q, why: `جبران ${kpFa(ctx.catchup.missedDays)} روز عقب‌افتاده: ${kpFa(extra.q)} سؤال اضافه امروز (حداکثر ۲۰٪ بیشتر از روز عادی، پخش‌شده در چند روز آینده تا فشار یک‌جا نیاید).` });
+  const done = st.done[iso] || [];
+  for (const b of blocks) b.done = done.includes(b.id);
+  return { ...base, off: false, blocks, total: blocks.reduce((s, b) => s + b.min, 0), q: blocks.reduce((s, b) => s + (b.q | 0), 0), targets: tg, pomo: st.pomo };
+}
+
+// ---------------------------------------------------------------------------- catch-up (missed days → spread over the next days)
+// a planned day counts as missed when the student told us («نتونستم»), or answered < 30% of its question target
+function kpAnswered(S, iso) {
+  const d = kpObj(S && S.stats) && kpObj(S.stats.d) && Array.isArray(S.stats.d[iso]) ? S.stats.d[iso][0] | 0 : null;
+  if (d !== null) return d;
+  const [y, m, dd] = iso.split("-").map(Number);
+  const a = kpObj(S && S.activity) ? S.activity[`${y}-${m}-${dd}`] : 0;
+  return Number(a) | 0;
+}
+function kpCatchup(ctx, today) {
+  const { st } = ctx;
+  const from = st.start && kpDiff(today, st.start) < 7 ? st.start : kpAddDays(today, -7);
+  const missed = [];
+  let backlog = 0;
+  for (let iso = from; iso < today; iso = kpAddDays(iso, 1)) {
+    const d = kpBuildDay({ ...ctx, catchup: null }, iso);
+    if (d.off || !d.q) continue;
+    const got = kpAnswered(ctx.S, iso);
+    const skipped = st.skips.includes(iso);
+    if (skipped || got < d.q * 0.3) {
+      missed.push(iso);
+      backlog += Math.max(0, d.q - got);
+    }
+  }
+  if (st.skips.includes(today)) missed.push(today);
+  if (!missed.length) return { missedDays: 0, missed: [], backlog: 0, days: {}, note: null };
+  const daily = kpTargets(kpPhaseOf(ctx.phases, today), st.mins).total || 20;
+  backlog = Math.min(backlog || daily, daily * 2);
+  const days = {};
+  const cap = Math.max(5, Math.round(st.mins * 0.2));
+  const capQ = Math.max(5, Math.round(daily * 0.2));
+  let left = backlog;
+  let spread = 0;
+  for (let i = st.skips.includes(today) ? 1 : 0; i < 14 && left > 0 && spread < 5; i++) {
+    const iso = kpAddDays(today, i);
+    const d = kpBuildDay({ ...ctx, catchup: null }, iso);
+    if (d.off || kpDiff(ctx.exam.iso, iso) <= 2) continue;
+    const q = Math.min(capQ, left);
+    days[iso] = { q, min: Math.min(cap, kpRound5(q * 1.5)) };
+    left -= q;
+    spread++;
+  }
+  const n = missed.length;
+  return {
+    missedDays: n,
+    missed,
+    backlog,
+    days,
+    note: `${kpFa(n)} روز از برنامه عقب افتاده‌ای (${kpFa(backlog)} سؤال). برنامه خودش را تنظیم کرد: ${kpFa(Object.keys(days).length)} روز آینده هر روز کمی بیشتر، بدون اینکه فشار یک‌جا بیاید.`,
+  };
+}
+
+// ---------------------------------------------------------------------------- the whole plan
+// in = {S, settings (raw), topics, exams, placement, now, defaultExam, fallbackMins, days (week length, default 7)}
+function kpBuild(input) {
+  const now = input.now || Date.now();
+  const today = kpDayIso(now);
+  const S = input.S || {};
+  const st = kpSettings(input.settings, input.fallbackMins);
+  if (!st.start) st.start = today;
+  const exam = kpExam(st, S, today, input.defaultExam);
+  const topics = (Array.isArray(input.topics) ? input.topics : []).filter((t) => t && KP_SUBJ[t.subject]);
+  const phases = kpPhases(today, exam.iso);
+  const subj = kpSubjectSignals(S, input.exams, input.placement);
+  const rank = kpRank(S, topics, now, subj);
+  const due = kpDue(S, now);
+  const ctx = { S, st, rank, subj, due, phases, exam, now, catchup: null, used: null };
+  ctx.catchup = kpCatchup(ctx, today);
+  ctx.used = { t: {}, ls: {}, ts: {} };
+  const week = [];
+  for (let i = 0; i < kpClamp(input.days | 0 || 7, 1, 14); i++) week.push(kpBuildDay(ctx, kpAddDays(today, i)));
+  const phase = kpPhaseOf(phases, today);
+  // per-subject test volume for the week (tests + mocks + catch-up, by subject share for mixed blocks)
+  const weekQ = {};
+  for (const k of KP_SUBJ_KEYS) weekQ[k] = 0;
+  for (const d of week)
+    for (const b of d.blocks) {
+      if (b.kind === "test" && b.subject) weekQ[b.subject] += b.q;
+      else if (b.kind === "mock" || b.kind === "catchup") for (const k of KP_SUBJ_KEYS) weekQ[k] += Math.round((b.q * KP_SUBJ[k].q) / KP_TOTAL_Q);
+    }
+  // pace: can the weak chapters be learned before the review phase starts?
+  const learnEnd = (phases.find((p) => p.key === "review") || phases.find((p) => p.key === "final") || { from: exam.iso }).from;
+  const learnDays = Math.max(0, kpDiff(learnEnd, today));
+  const workDays = Math.round(learnDays * ((7 - st.off.length) / 7));
+  const needMin = rank.reduce((s, r) => s + (r.measured ? (r.m < 50 ? 240 : r.m < 75 ? 120 : 0) : 180), 0);
+  const haveMin = workDays * st.mins * (phase.key === "foundation" ? 0.55 : 0.45);
+  const pace = {
+    needMin,
+    haveMin: Math.round(haveMin),
+    ok: haveMin >= needMin,
+    extraPerDay: haveMin >= needMin || !workDays ? 0 : kpRound5((needMin - haveMin) / workDays / (phase.key === "foundation" ? 0.55 : 0.45)),
+  };
+  pace.note = !learnDays
+    ? "دیگر وقت یادگیری تازه نیست؛ تمرکز روی مرور و تست است."
+    : pace.ok
+      ? `با ${kpFa(st.mins)} دقیقه در روز، فصل‌های ضعیف و سنجیده‌نشده تا شروع مرور جامع (${kpJalali(learnEnd)}) پوشش داده می‌شوند.`
+      : `برای پوشش همهٔ فصل‌های ضعیف تا ${kpJalali(learnEnd)}، روزی حدود ${kpFa(pace.extraPerDay)} دقیقه بیشتر لازم است؛ یا فصل‌های کم‌سؤال را به فاز مرور بسپار.`;
+  const measured = rank.filter((r) => r.measured).length;
+  return {
+    v: 1,
+    today,
+    settings: st,
+    exam: { ...exam, official: false },
+    phase: { key: phase.key, fa: phase.fa, why: phase.why, from: phase.from, to: phase.to, daysLeft: kpDiff(phase.to, today) + 1 },
+    phases: phases.map((p) => ({ key: p.key, fa: p.fa, from: p.from, to: p.to, days: p.days, fromFa: kpJalali(p.from), toFa: kpJalali(p.to), mocksPerWeek: p.mocksPerWeek, mix: p.mix, why: p.why })),
+    todayPlan: week[0],
+    week,
+    weekQ,
+    subjects: KP_SUBJ_KEYS.map((k) => ({ key: k, fa: KP_SUBJ[k].fa, q: KP_SUBJ[k].q, ...subj[k] })),
+    priorities: rank.slice(0, 10).map((r, i) => ({ n: i + 1, id: r.id, title: r.title, subject: r.subject, m: r.m, measured: r.measured, open: r.open, due: r.due, weak: r.weak })),
+    review: due,
+    catchup: { missedDays: ctx.catchup.missedDays, backlog: ctx.catchup.backlog, note: ctx.catchup.note },
+    pace,
+    data: { measured, topics: rank.length, attempts: (S.attempts | 0) || 0, exams: Array.isArray(input.exams) ? input.exams.length : 0 },
+    notes: ["زمین‌شناسی (۱۵ سؤال) در این برنامه نیست؛ مثل آزمون‌های شبیه‌ساز کاسپیر.", exam.source === "estimate" ? "تاریخ کنکور بعدی هنوز رسمی اعلام نشده؛ این تاریخ تخمینی است و هر وقت خواستی عوضش کن." : null].filter(Boolean),
+  };
+}
+
+// ---------------------------------------------------------------------------- text for Telegram (bot + coach)
+const KP_KIND = Object.freeze({ learn: "📖", test: "✏️", review: "🔁", mock: "🧪", analysis: "🔍", catchup: "⏩" });
+const KP_KIND_FA = Object.freeze({ learn: "یادگیری", test: "تست", review: "مرور", mock: "آزمون شبیه‌ساز", analysis: "تحلیل آزمون", catchup: "جبران" });
+function kpBlockLine(b, withWhy) {
+  const what =
+    b.kind === "learn"
+      ? `${KP_KIND_FA.learn} «${b.topic.title}»`
+      : b.kind === "test"
+        ? `${KP_KIND_FA.test} ${KP_SUBJ[b.subject].fa}${b.q ? ` (${kpFa(b.q)} سؤال)` : ""}`
+        : b.kind === "mock" || b.kind === "catchup"
+          ? `${KP_KIND_FA[b.kind]} (${kpFa(b.q)} سؤال)`
+          : KP_KIND_FA[b.kind];
+  const line = `${b.done ? "✅" : KP_KIND[b.kind] || "•"} ${kpFa(b.min)} دقیقه — ${what}`;
+  return withWhy && b.why ? `${line}\n   ↳ ${b.why}` : line;
+}
+function kpDayText(day, withWhy) {
+  if (day.off) return `🌿 ${day.why}`;
+  const P = KP_POMO[day.pomo] || KP_POMO[50];
+  return `${day.blocks.map((b) => kpBlockLine(b, withWhy)).join("\n")}\n\n⏱ جمع ${kpFa(day.total)} دقیقه · پومودورو ${kpFa(P.work)}+${kpFa(P.rest)}${day.q ? ` · هدف تست امروز ${kpFa(day.q)} سؤال` : ""}`;
+}
+// the coach's morning message uses this when the student has a Konkur plan (profile.kp): same block shape as coachPlan
+function kpCoachPlan(kp, S, now, topics, defaultExam) {
+  if (!kpObj(kp) || kp.on === false) return null;
+  const v = kpBuild({ S, settings: kp, topics, now, defaultExam, days: 1 });
+  const d = v.todayPlan;
+  const main = d.blocks.find((b) => b.topic) || null;
+  return {
+    kp: true,
+    off: d.off,
+    blocks: d.off ? [{ kind: "off", min: 0 }] : d.blocks,
+    main: main && main.topic ? main.topic : null,
+    due: v.review.due,
+    total: d.total,
+    lines: `🎯 ${kpFa(v.exam.days)} روز تا کنکور · فاز «${v.phase.fa}»\n${kpDayText(d, false)}${v.catchup.note ? `\n\n⏩ ${v.catchup.note}` : ""}`,
+  };
+}
+
+// ============================================================================
+// Konkur study planner in the bot («برنامه‌ریز کنکور کاسپیر»): the agent's `plan` actions (today, week, make, adjust,
+// catch-up, stop). The engine is the shared planner core (planner_core.js, the platform's very same file), so the bot,
+// the coach's morning message and the Mini App show one plan. The student is ALWAYS the caller's own account
+// (platformUser of the verified Telegram id); no action takes an account id.
+// Storage: student_study_plans (RUN_THIS_PLANNER_IN_SUPABASE.sql). Before it is run, the plan still works from the
+// coach's copy (profile.kp) or the defaults; a write then lands in the coach's copy only.
+// ============================================================================
+
+const PLANNER_BOT_WD = Object.freeze({ sat: 0, sun: 1, mon: 2, tue: 3, wed: 4, thu: 5, fri: 6 });
+const PLANNER_BOT_MSG = {
+  bad_exam: "تاریخ کنکور باید بین یک هفته تا دو سال دیگر باشد (مثل ۱۴۰۶/۰۴/۱۰).",
+  busy: "الان ذخیره نشد؛ چند لحظه بعد دوباره امتحان کن.",
+  off: "🗓 برنامهٔ کنکور خاموش است. هر وقت خواستی بگو «برنامهٔ کنکور بساز».",
+  stopped: "🔕 برنامهٔ کنکور خاموش شد. مربی دوباره برنامهٔ ساده از نقاط ضعفت می‌فرستد.",
+};
+const plannerQuiet = (p) => Promise.resolve(p).catch(() => null);
+
+// exam results by subject: mock Konkur (per subject %) + single-subject practice exams — the same rows the platform reads
+function plannerBotExamRows(mocks, exams) {
+  const out = [];
+  for (const m of Array.isArray(mocks) ? mocks : [])
+    if (m && m.subjects && typeof m.subjects === "object")
+      for (const [k, v] of Object.entries(m.subjects)) if (Number.isFinite(Number(v))) out.push({ subject: k, score_pct: Number(v) });
+  for (const e of Array.isArray(exams) ? exams : [])
+    if (e && e.submitted_at && LEARN_SUBJECTS[e.subject] && Number.isFinite(Number(e.score_pct))) out.push({ subject: e.subject, score_pct: Number(e.score_pct) });
+  return out;
+}
+
+async function plannerBotLoad(env, uid, userId) {
+  let st = { ok: false, version: 0, data: null };
+  try {
+    const r = await lrpc(env, "student_plan_get", { user_id: userId });
+    st = { ok: true, version: (r && r.version) | 0, data: r && r.data && typeof r.data === "object" ? r.data : {} };
+  } catch {}
+  const [{ S }, g, mocks, exams, tutor] = await Promise.all([
+    learnLoad(env, userId),
+    plannerQuiet(coachGet(env, uid)),
+    plannerQuiet(lrpc(env, "exam_mock_list", { user_id: userId, limit: 6 })),
+    plannerQuiet(lrpc(env, "learn_exam_list", { user_id: userId, limit: 12 })),
+    plannerQuiet(lrpc(env, "tutor_profile_get", { user_id: userId })),
+  ]);
+  const coach = g && g.row ? g.row : null;
+  const kp = coach && coach.profile && typeof coach.profile.kp === "object" ? coach.profile.kp : null;
+  const saved = !!(st.ok && st.data && Object.keys(st.data).length);
+  const raw = saved ? st.data : kp || {};
+  const inputs = {
+    S,
+    topics: LEARN_TOPICS,
+    exams: plannerBotExamRows(mocks, exams),
+    placement: tutor && tutor.data && tutor.data.placement ? tutor.data.placement : null,
+    defaultExam: env.KONKUR_DATE || "",
+    fallbackMins: coach && coach.profile ? coach.profile.mins : null,
+  };
+  return { st, coach, raw, saved, inputs };
+}
+
+async function plannerBotSave(env, uid, userId, cur, next) {
+  let persisted = false;
+  if (cur.st.ok) {
+    const r = await plannerQuiet(lrpc(env, "student_plan_put", { user_id: userId, data: next, expected_version: cur.st.version }));
+    persisted = !!(r && r.ok);
+    if (r && r.ok === false && r.reason === "conflict") return { conflict: true };
+  }
+  const prof = cur.coach && cur.coach.profile && typeof cur.coach.profile === "object" ? cur.coach.profile : {};
+  const row = await plannerQuiet(coachSave(env, uid, { profile: { ...prof, kp: kpCoachCopy(next) } }));
+  return { persisted, coachSynced: !!row };
+}
+
+function plannerBotText(v, mode) {
+  const head = `🎯 ${kpFa(v.exam.days)} روز تا کنکور (${v.exam.jalali}${v.exam.source === "estimate" ? "، تخمینی" : ""}) · فاز «${v.phase.fa}»`;
+  if (mode === "week") {
+    const days = v.week.map((d) => `• ${d.weekday}: ${d.off ? "استراحت" : `${kpFa(d.total)} دقیقه${d.q ? ` · ${kpFa(d.q)} تست` : ""}`}`).join("\n");
+    const top = v.priorities.slice(0, 3).map((p) => `«${p.title}»`).join("، ");
+    return `🗓 برنامهٔ کنکور این هفته\n${head}\n\n${days}${top ? `\n\nاولویت‌ها: ${top}` : ""}\n\n${v.pace.note}${v.notes.length ? `\n\nℹ️ ${v.notes.join("\n")}` : ""}`;
+  }
+  return `🗓 برنامهٔ کنکور امروز\n${head}\n\n${kpDayText(v.todayPlan, true)}${v.catchup.note ? `\n\n⏩ ${v.catchup.note}` : ""}`;
+}
+
+async function plannerBotRows(env, uid, on) {
+  return kb(env, uid, on
+    ? [[agbBtn("🗓 این هفته", "plan.week"), agbBtn("📅 امروز", "plan.today")], [agbBtn("😕 امروز نشد", "plan.catchup"), agbBtn("⚙️ تغییر برنامه", "plan.adjust")]]
+    : [[agbBtn("🗓 ساختن برنامهٔ کنکور", "plan.make")]]);
+}
+
+// show today / the week (read only)
+async function plannerBotShow(env, chatId, uid, mode) {
+  const pu = await platformUser(env, uid);
+  if (!pu.ok) return sendMessage(env, chatId, pu.reason === "not_installed" ? PRO_MSG.bank_off : PRO_MSG.platform_off);
+  let cur;
+  try {
+    cur = await plannerBotLoad(env, uid, pu.user_id);
+  } catch (e) {
+    return sendMessage(env, chatId, rpcMissing(e) ? PRO_MSG.bank_off : PLANNER_BOT_MSG.busy);
+  }
+  const v = kpBuild({ ...cur.inputs, settings: cur.raw, now: Date.now() });
+  if (!v.settings.on) return sendMessage(env, chatId, PLANNER_BOT_MSG.off, { reply_markup: await plannerBotRows(env, uid, false) });
+  return sendMessage(env, chatId, plannerBotText(v, mode), { reply_markup: await plannerBotRows(env, uid, true) });
+}
+
+// agent params {hours, exam_date, weekday} → a planner patch (only what the student gave)
+function plannerBotPatch(p, extra) {
+  const patch = { ...(extra || {}) };
+  if (p && p.hours) patch.hours = p.hours;
+  if (p && p.exam_date) patch.exam = p.exam_date;
+  if (p && p.weekday) patch.off = p.weekday === "none" ? [] : [PLANNER_BOT_WD[p.weekday]];
+  return patch;
+}
+
+// make / adjust / catch-up / stop: one optimistic write (re-read once on a version conflict)
+async function plannerBotApply(env, chatId, uid, patch, lead) {
+  const pu = await platformUser(env, uid);
+  if (!pu.ok) return sendMessage(env, chatId, pu.reason === "not_installed" ? PRO_MSG.bank_off : PRO_MSG.platform_off);
+  for (let i = 0; i < 2; i++) {
+    let cur;
+    try {
+      cur = await plannerBotLoad(env, uid, pu.user_id);
+    } catch (e) {
+      return sendMessage(env, chatId, rpcMissing(e) ? PRO_MSG.bank_off : PLANNER_BOT_MSG.busy);
+    }
+    const r = kpPatch(cur.raw, patch, Date.now());
+    if (r.error) return sendMessage(env, chatId, PLANNER_BOT_MSG[r.error] || PLANNER_BOT_MSG.busy);
+    const sv = await plannerBotSave(env, uid, pu.user_id, cur, r.settings);
+    if (sv.conflict) continue;
+    if (!sv.persisted && !sv.coachSynced) return sendMessage(env, chatId, PLANNER_BOT_MSG.busy);
+    if (r.settings.on === false) return sendMessage(env, chatId, PLANNER_BOT_MSG.stopped, { reply_markup: await plannerBotRows(env, uid, false) });
+    const v = kpBuild({ ...cur.inputs, settings: r.settings, now: Date.now() });
+    return sendMessage(env, chatId, `${lead}\n\n${plannerBotText(v, "today")}`, { reply_markup: await plannerBotRows(env, uid, true) });
+  }
+  return sendMessage(env, chatId, PLANNER_BOT_MSG.busy);
+}
+
+// ============================================================================
 // Security guard (generated into 2_bot_worker/index.js by build.py)
 // ----------------------------------------------------------------------------
 //  • sgIpLimited: per-IP, per-isolate sliding window for every public HTTP
@@ -13233,11 +13943,12 @@ const AGR_SCREENS = Object.freeze({
   premium: { fa: 'پرمیوم', alias: ['پرمیوم', 'پریمیوم', 'اشتراک'] },
   onboarding: { fa: 'پایه و رشته', alias: ['پایه و رشته', 'رشته'] },
   tour: { fa: 'راهنما', alias: ['راهنما', 'تور'] },
+  plan: { fa: 'برنامه‌ریز کنکور', alias: ['برنامه‌ریز', 'برنامه ریز', 'برنامه کنکور'] },
   rank: { fa: 'تحلیل و تخمین رتبه', alias: ['تخمین رتبه', 'تخمین تراز', 'رتبه', 'تراز'] },
 });
 const AGR_SCREEN_KEYS = Object.freeze(Object.keys(AGR_SCREENS));
 
-/* strict parameter schemas: t = enum | int | text | topic | charge */
+/* strict parameter schemas: t = enum | int | text | topic | charge | date */
 const AGR_PARAMS = Object.freeze({
   subject: { t: 'enum', v: ['biology', 'chemistry', 'physics', 'math', 'auto'], d: 'درس' },
   count: { t: 'int', min: 3, max: 20, d: 'تعداد سؤال' },
@@ -13254,6 +13965,9 @@ const AGR_PARAMS = Object.freeze({
   screen: { t: 'enum', v: AGR_SCREEN_KEYS, d: 'صفحهٔ مینی‌اپ' },
   text: { t: 'text', max: 600, d: 'متن' },
   charge_id: { t: 'charge', d: 'شناسهٔ پرداخت' },
+  hours: { t: 'int', min: 1, max: 12, d: 'ساعت مطالعه در روز' },
+  exam_date: { t: 'date', d: 'تاریخ کنکور شمسی (سال-ماه-روز)' },
+  weekday: { t: 'enum', v: ['sat', 'sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'none'], d: 'روز استراحت هفته' },
 });
 
 const AGR_GROUPS = Object.freeze({
@@ -13263,6 +13977,7 @@ const AGR_GROUPS = Object.freeze({
   chat: { fa: 'گفتگو', en: 'Switch chat mode: private tutor, counselor, normal assistant.' },
   premium: { fa: 'پرمیوم', en: 'Premium status, Stars purchase (only when the student asks), one-time trial.' },
   help: { fa: 'راهنما و پشتیبانی', en: 'Guide, tour, support message, payment support, refund request, terms, privacy, feedback, rules.' },
+  plan: { fa: 'برنامه‌ریز کنکور', en: 'Konkur study plan of THIS student: today, week, make, adjust hours/exam date/day off, catch up a missed day, stop.' },
   app: { fa: 'مینی‌اپ', en: 'Open the Mini App at a screen, home menu, live voice session.' },
   admin: { fa: 'مدیریت (فقط مالک)', en: 'OWNER ONLY: stats, maintenance, broadcast draft, refunds, admin tools.' },
 });
@@ -13283,6 +13998,13 @@ const AGR_ACTIONS = Object.freeze([
   agrA('learn.week_plan', 'برنامهٔ مطالعهٔ این هفته', { cmd: ['plan'] }),
   agrA('learn.today_plan', 'برنامهٔ امروز از نقاط ضعف'),
   agrA('learn.medals', 'نشان‌ها (مدال‌ها)', { cmd: ['medals'] }),
+  /* ---- Konkur study planner (planner_core.js) ---- */
+  agrA('plan.today', 'برنامهٔ کنکور امروز', { screen: 'plan' }),
+  agrA('plan.week', 'برنامهٔ کنکور این هفته و فازها'),
+  agrA('plan.make', 'ساختن برنامهٔ کنکور (ساعت، تاریخ، روز استراحت)', { params: ['hours', 'exam_date', 'weekday'], confirm: true, kind: 'settings', covers: ['plan.setup'] }),
+  agrA('plan.adjust', 'تغییر ساعت، تاریخ کنکور یا روز استراحت', { params: ['hours', 'exam_date', 'weekday'], confirm: true, kind: 'settings', covers: ['plan.hours', 'plan.exam', 'plan.off'] }),
+  agrA('plan.catchup', 'امروز نشد؛ برنامه را جبرانی بچین', { confirm: true, kind: 'write' }),
+  agrA('plan.stop', 'خاموش کردن برنامهٔ کنکور', { confirm: true, kind: 'settings', covers: ['plan.stop'] }),
   /* ---- profile ---- */
   agrA('profile.show', 'پروندهٔ من: پایه، رشته، هدف و حافظه', { screen: 'profile' }),
   agrA('profile.onboarding', 'تنظیم پایه، رشته و هدف (قدم‌به‌قدم)', { screen: 'onboarding', kind: 'settings' }),
@@ -13366,6 +14088,7 @@ function agrValidate(action, raw) {
     if (s.t === 'enum') { if (s.v.includes(String(v))) out[name] = String(v); }
     else if (s.t === 'int') { const n = Math.round(Number(String(v).replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 0x6f0)))); if (Number.isFinite(n)) out[name] = Math.max(s.min, Math.min(s.max, n)); }
     else if (s.t === 'topic') { if (/^[a-z]{1,3}\d{2}-\d{1,2}$/.test(String(v))) out[name] = String(v); }
+    else if (s.t === 'date') { const t = String(v).replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 0x6f0)).replace(/[/.]/g, '-').trim(); const m = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(t); if (m && ((+m[1] >= 1400 && +m[1] <= 1420) || (+m[1] >= 2024 && +m[1] <= 2045)) && +m[2] >= 1 && +m[2] <= 12 && +m[3] >= 1 && +m[3] <= 31) out[name] = m[1] + '-' + m[2].padStart(2, '0') + '-' + m[3].padStart(2, '0'); }
     else if (s.t === 'charge') { if (/^[A-Za-z0-9_.:-]{6,200}$/.test(String(v))) out[name] = String(v); }
     else if (s.t === 'text') { const t = String(v).replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, '').replace(/[<>]/g, '').trim().slice(0, s.max); if (t) out[name] = t; }
   }
@@ -13429,13 +14152,13 @@ function agrNeedsMap(text) {
 
 /* local, model-free navigation intent: "<screen alias> … باز کن / برو / نشون بده" → the action that opens it */
 const AGR_NAV_CUE = /(باز کن|بازش کن|برو به|برو تو|ببرم|منو ببر|نشونم بده|نشانم بده|نشون بده|کجاست|بیار بالا)/;
-const AGR_SCREEN_ACTION = Object.freeze({ rank: 'learn.rank', settings: 'settings.show', tutor: 'chat.tutor', counselor: 'chat.counselor', voice: 'app.voice_start', premium: 'premium.status', onboarding: 'profile.onboarding', tour: 'help.tour', profile: 'profile.show' });
+const AGR_SCREEN_ACTION = Object.freeze({ rank: 'learn.rank', settings: 'settings.show', tutor: 'chat.tutor', counselor: 'chat.counselor', voice: 'app.voice_start', premium: 'premium.status', onboarding: 'profile.onboarding', tour: 'help.tour', profile: 'profile.show', plan: 'plan.week' });
 const AGR_RANK_CUE = /((رتبه|تراز)\s*(ام|م|کنکورم|کنکور من|من)?\s*(چند|چقدر|چی|چه)|(تخمین|پیش ?بینی|برآورد)\s*(رتبه|تراز)|(رتبه|تراز)(م|ام)?\s*(رو|را)?\s*(تخمین|پیش ?بینی|حدس))/;
 function agrNavIntent(raw) {
   const t = String(raw || '').replace(/\u200c/g, ' ').replace(/ي/g, 'ی').replace(/ك/g, 'ک').trim();
   if (t && t.length <= 120 && AGR_RANK_CUE.test(t)) return { screen: 'rank', action: 'learn.rank' };
   if (!t || t.length > 120 || /[؟?]\s*$/.test(t) || !AGR_NAV_CUE.test(t)) return null;
-  for (const k of ['onboarding', 'counselor', 'tutor', 'voice', 'settings', 'premium', 'tour', 'profile', 'rank', 'mistakeLab', 'progress', 'exam', 'practice', 'coach', 'home']) {
+  for (const k of ['onboarding', 'plan', 'counselor', 'tutor', 'voice', 'settings', 'premium', 'tour', 'profile', 'rank', 'mistakeLab', 'progress', 'exam', 'practice', 'coach', 'home']) {
     if (AGR_SCREENS[k].alias.some((al) => t.includes(al.replace(/\u200c/g, ' ')))) return { screen: k, action: AGR_SCREEN_ACTION[k] || 'app.open' };
   }
   return null;
@@ -13853,6 +14576,8 @@ function agbParamsFa(action, p) {
     let v = p[k];
     if (k === "subject") v = v === "auto" ? "خودکار" : LEARN_SUBJECTS[v] || v;
     else if (k === "screen") v = AGR_SCREENS[v]?.fa || v;
+    else if (k === "hours") v = `${fa(v)} ساعت`;
+    else if (k === "weekday") v = v === "none" ? "بدون روز استراحت" : KP_WEEK_FA[PLANNER_BOT_WD[v]];
     else if (k === "grade") v = LM_GRADES[v] || v;
     else if (k === "stream") v = LM_STREAMS[v] || v;
     else if (k === "goal") v = LM_TARGETS[v] || v;
@@ -14078,6 +14803,16 @@ const AGB_H = {
   "learn.week_plan": (c) => tutorBotPlan(c.env, c.chatId, null, c.uid),
   "learn.today_plan": (c) => coachTodayPlan(c.env, c.ctx, c.chatId, null, c.uid),
   "learn.medals": (c) => agbCmd(c, "/medals"),
+  // Konkur study planner (planner_bot.js + the shared planner_core.js)
+  "plan.today": (c) => plannerBotShow(c.env, c.chatId, c.uid, "today"),
+  "plan.week": (c) => plannerBotShow(c.env, c.chatId, c.uid, "week"),
+  "plan.make": (c, p) => plannerBotApply(c.env, c.chatId, c.uid, plannerBotPatch(p, { on: true, restart: true }), "✅ برنامهٔ کنکورت ساخته شد."),
+  "plan.adjust": async (c, p) =>
+    p.hours || p.exam_date || p.weekday
+      ? plannerBotApply(c.env, c.chatId, c.uid, plannerBotPatch(p), "✅ برنامه به‌روز شد.")
+      : sendMessage(c.env, c.chatId, "⚙️ بگو چه چیزی عوض شود؛ مثلاً «روزی ۵ ساعت»، «کنکور ۱۴۰۶/۰۴/۱۰» یا «جمعه‌ها استراحت».", { reply_markup: await kb(c.env, c.uid, [[agbBtn("📱 برنامه‌ریز در مینی‌اپ", "plan.today")]]) }),
+  "plan.catchup": (c) => plannerBotApply(c.env, c.chatId, c.uid, { skip: true }, "😌 اشکالی ندارد؛ امروز را جبرانی چیدم و باقی برنامه آرام تنظیم شد."),
+  "plan.stop": (c) => plannerBotApply(c.env, c.chatId, c.uid, { on: false }, ""),
   // profile («پروندهٔ من»)
   "profile.show": async (c) => {
     const pu = await agbPu(c);
