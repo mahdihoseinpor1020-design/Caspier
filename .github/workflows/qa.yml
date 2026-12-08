@@ -53,6 +53,10 @@ jobs:
           node --test cloudflare_workers/_work/voice_reply.test.mjs
           node --test cloudflare_workers/_work/reactions.test.mjs
           node --test cloudflare_workers/_work/memory.test.mjs
+          node --test cloudflare_workers/_work/live_relay.test.mjs
+
+      - name: Stability suite (chaos — AI 503/timeout/hang, Durable Object down, database down, throwing handler, re-delivery; load smoke)
+        run: node --test cloudflare_workers/_work/stability.test.mjs
 
       - name: Memory + server chats unit tests (long-term facts, dedupe/replace, chats without SQL, per-account isolation)
         run: (cd platform/caspier-server && node --test tests/memory-unit.test.mjs tests/chats-unit.test.mjs tests/profile-unit.test.mjs)
@@ -62,8 +66,8 @@ jobs:
           cd platform/caspier-server
           node tools/build-worker.mjs >/dev/null
           node --test tests/learn-unit.test.mjs tests/curriculum-unit.test.mjs tests/bank-pro.test.mjs
-      - name: Fast voice tests (streamed sentences, chunked speech, cache, voice intent; live voice server side; speech clean-up, no header/odd-byte/click/tail crackle)
-        run: (cd platform/caspier-server && node tools/build-worker.mjs >/dev/null && node --test tests/voice-fast.test.mjs tests/voice-live.test.mjs tests/voice-audio.test.mjs)
+      - name: Fast voice tests (streamed sentences, chunked speech, cache, voice intent; live voice server side; speech clean-up, no header/odd-byte/click/tail crackle; realtime tickets + relay config)
+        run: (cd platform/caspier-server && node tools/build-worker.mjs >/dev/null && node --test tests/voice-fast.test.mjs tests/voice-live.test.mjs tests/voice-audio.test.mjs tests/voice-realtime.test.mjs)
 
       - name: Konkur analytics + rank range unit tests (data file, min-data gate, ordered ranges, GPA, top moves)
         run: (cd platform/caspier-server && node --test tests/rank-unit.test.mjs)
@@ -122,7 +126,7 @@ jobs:
           # a missing browser or dist/ makes the suite skip: that is a failure here
           grep -qE '^# skipped 0$' /tmp/e2e.log || { echo "::error::e2e suite was skipped"; exit 1; }
 
-      - name: Live voice in Chromium with a fake mic (VAD turns, fast streamed path, classic fallback, barge-in)
+      - name: Live voice in Chromium with a fake mic (VAD turns, realtime streamed path + automatic fallback, fast streamed path, classic fallback, barge-in)
         env:
           PLAYWRIGHT_DIR: /tmp/pwq
         run: |

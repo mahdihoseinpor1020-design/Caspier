@@ -67,15 +67,13 @@ test('VL6 brand: the live style line names no model/provider; caps are sane (WAV
   assert.ok(VOICE_MAX_B64_WAV >= Math.ceil(60 * 32000 * 4 / 3) + 100 && VOICE_MAX_B64_WAV > VOICE_MAX_B64);
 });
 
-test('VL7 the spoken voice: a calm, slightly slower delivery note before the text; AI_TTS_STYLE overrides, "off" sends the bare text; no brand', async () => {
-  const { ttsStyle, ttsPrompt, TTS_STYLE_DEFAULT } = await import('../worker/worker.mjs');
-  assert.match(TTS_STYLE_DEFAULT, /slightly slower/); assert.ok(!/gemini|google/i.test(TTS_STYLE_DEFAULT));
-  assert.equal(ttsPrompt({}, 'سلام'), TTS_STYLE_DEFAULT + '\n\nسلام');
+test('VL7 the spoken voice: bare text by default (a delivery note would be READ ALOUD); AI_TTS_STYLE is an explicit owner opt-in; leaked notes are stripped; no brand', async () => {
+  const { ttsStyle, ttsPrompt, ttsClean, TTS_STYLE_DEFAULT } = await import('../worker/worker.mjs');
+  assert.equal(TTS_STYLE_DEFAULT, '', 'no in-band instruction by default: the speech model speaks everything it is given');
+  assert.equal(ttsPrompt({}, 'سلام'), 'سلام');
   assert.equal(ttsPrompt({ AI_TTS_STYLE: 'Say cheerfully:' }, 'سلام'), 'Say cheerfully:\n\nسلام');
   for (const off of ['off', 'none', '0']) { assert.equal(ttsStyle({ AI_TTS_STYLE: off }), ''); assert.equal(ttsPrompt({ AI_TTS_STYLE: off }, 'سلام'), 'سلام'); }
-  const pcm = Buffer.alloc(320).toString('base64');
-  const f = fakeUpstream(() => ({ candidates: [{ content: { parts: [{ inlineData: { mimeType: 'audio/L16;rate=24000', data: pcm } }] } }] }));
-  await geminiTts({ env: ENV, fetchImpl: f, text: 'سلام' });
-  assert.ok(f.calls[0].body.contents[0].parts[0].text.endsWith('\n\nسلام'));
-  assert.match(VOICE_LIVE_STYLE, /دو جملهٔ کوتاه/);
+  assert.equal(ttsClean('Read the following Persian text aloud in a warm voice:\nسلام دنیا'), 'سلام دنیا');
+  assert.equal(ttsPrompt({}, 'Say it in a calm tone:\nسلام'), 'سلام');
+  assert.equal(ttsClean('تلفظ «say» در انگلیسی یعنی گفتن'), 'تلفظ «say» در انگلیسی یعنی گفتن', 'normal Persian text is untouched');
 });

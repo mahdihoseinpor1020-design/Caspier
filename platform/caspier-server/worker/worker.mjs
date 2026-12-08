@@ -1769,11 +1769,14 @@ function voiceHistory(raw) {                              /* [{role:'user'|'mode
     .filter((m) => m && m.parts[0].text);
 }
 /* text → speech is on by default; AI_TTS_MODEL picks another model, or 'off' switches it off */
-/* the spoken voice of «کاسپیر»: warm, calm, a touch slower than conversational speed (the reply is study material). A delivery
-   note goes before the text, the way the speech model expects it; AI_TTS_STYLE replaces it, 'off' sends the bare text. */
-const TTS_STYLE_DEFAULT = 'Read the following Persian text aloud in a warm, calm, friendly teacher\'s voice, at a slightly slower than conversational pace, with natural pauses:';
+/* the spoken voice of «کاسپیر». The speech model has NO separate instruction channel: whatever is in the text is SPOKEN. An in-band note
+   («Read the following … :») was read aloud to students, so the default is now the BARE text (tone comes from the voice itself).
+   AI_TTS_STYLE (owner opt-in) still prepends a note; ttsClean() removes any leaked note-like line from the text that is about to be spoken. */
+const TTS_STYLE_DEFAULT = '';
 const ttsStyle = (env) => { const v = String(env.AI_TTS_STYLE || '').trim(); return /^(off|none|0|false)$/i.test(v) ? '' : (v || TTS_STYLE_DEFAULT).slice(0, 240); };
-const ttsPrompt = (env, text) => { const st = ttsStyle(env); return st ? st + '\n\n' + text : text; };
+const TTS_LEAK_RE = /^\s*(?:read|say|speak|narrate|pronounce|voice)\b[^\n]{0,200}(?:aloud|following|text|voice|pace|tone|pauses?)[^\n]*:?\s*$/i;
+const ttsClean = (text) => String(text == null ? '' : text).split('\n').filter((l) => !TTS_LEAK_RE.test(l)).join('\n').trim();
+const ttsPrompt = (env, text) => { const st = ttsStyle(env); const t = ttsClean(text); return st ? st + '\n\n' + t : t; };
 const ttsModel = (env) => { const m = String(env.AI_TTS_MODEL || '').trim(); return /^(off|none|0|false)$/i.test(m) ? '' : m || 'gemini-2.5-flash-preview-tts'; };
 
 /* audio question → {transcript, answer}. The audio goes to Gemini once; the answer is plain text (no actions are possible from voice). */
@@ -1938,28 +1941,80 @@ async function geminiFetch(env, fetchImpl, url, init = {}) {
   return res;
 }
 
-/* drop-in for fetchImpl(url, init) at every Gemini call site; `init` keeps its key header for the direct fallback only.
-   A 404 for the model (alias retired / renamed) retries gemini-2.5-flash, then gemini-2.0-flash (not for TTS models). */
+/* Circuit breaker (per isolate): a model that failed or hung EGRESS_BREAK_FAILS times within a minute is moved to the end of the
+   chain (still a last resort) for a minute, so a sick model costs nobody 7 s. Every hop has a deadline; the chain always ends in a
+   Response (a synthetic 504 when every model hung), so the caller shows its gentle Persian message instead of hanging. */
+const EGRESS_HOP_MS = 7000, EGRESS_HOP_SLOW_MS = 15000, EGRESS_LAST_HOP_MS = 25000;
+const EGRESS_BREAK_FAILS = 2, EGRESS_BREAK_WINDOW_MS = 60000, EGRESS_BREAK_OPEN_MS = 60000;
+const egressBreaker = new Map();
+function egressBreakerOpen(model, now = Date.now()) { const b = egressBreaker.get(model); return !!b && b.until > now; }
+function egressBreakerNote(model, ok, now = Date.now()) {
+  if (ok) { egressBreaker.delete(model); return; }
+  const b = egressBreaker.get(model) || { fails: 0, at: 0, until: 0 };
+  if (now - b.at > EGRESS_BREAK_WINDOW_MS) b.fails = 0;
+  b.fails++; b.at = now;
+  if (b.fails >= EGRESS_BREAK_FAILS) { b.until = now + EGRESS_BREAK_OPEN_MS; console.log(JSON.stringify({ evt: 'gemini_breaker_open', model: String(model).slice(0, 60) })); }
+  egressBreaker.set(model, b);
+}
+function egressBreakerOrder(chain, now = Date.now()) {
+  const ok = chain.filter((m) => !egressBreakerOpen(m, now));
+  return ok.length ? ok.concat(chain.filter((m) => egressBreakerOpen(m, now))) : chain.slice();
+}
+function egressTimeoutResponse(model) {
+  return new Response(JSON.stringify({ error: { code: 504, message: 'model_timeout', status: 'DEADLINE_EXCEEDED' } }),
+    { status: 504, headers: { 'content-type': 'application/json', 'x-caspier-ai-timeout': String(model || '').slice(0, 60) } });
+}
+/* one AbortController per hop, linked to the caller's signal: a hop that hit its deadline is cancelled all the way to the relay object. */
+function egressHopSignal(parent) {
+  if (typeof AbortController !== 'function') return null;
+  const ctrl = new AbortController();
+  const onParent = () => ctrl.abort(parent.reason);
+  if (parent) { if (parent.aborted) ctrl.abort(parent.reason); else parent.addEventListener('abort', onParent, { once: true }); }
+  return {
+    signal: ctrl.signal,
+    cancel: () => { try { ctrl.abort(new DOMException('hop deadline', 'TimeoutError')); } catch (e) { /* already aborted */ } },
+    done: () => { if (parent) parent.removeEventListener('abort', onParent); },
+  };
+}
+function egressHopRace(attempt, ms) { let t; return Promise.race([attempt.finally(() => clearTimeout(t)), new Promise((r) => { t = setTimeout(() => r(null), ms); })]); }
+
+/* drop-in for fetchImpl(url, init) at every Gemini call site; `init` keeps its key header for the direct fallback only. */
 async function geminiFetchChain(env, fetchImpl, url, init = {}) {
   const m = EGRESS_URL.exec(String(url));
   if (!m) return egressOnce(env, fetchImpl, url, init);
   const asked = decodeURIComponent(m[2]);
   const first = egressModelSwap.get(asked) || asked;
-  const chain = /tts/i.test(asked) ? [...new Set([first, EGRESS_TTS_FALLBACK])] : /image|embed|audio/i.test(asked) ? [asked] : [first].concat(EGRESS_FALLBACK_MODELS.filter((x) => x !== first));
+  const slow = /tts|audio/i.test(asked);
+  const base = /tts/i.test(asked) ? [...new Set([first, EGRESS_TTS_FALLBACK])] : /image|embed|audio/i.test(asked) ? [asked] : [first].concat(EGRESS_FALLBACK_MODELS.filter((x) => x !== first));
+  const chain = base.length > 1 ? egressBreakerOrder(base) : base;
   let res;
   let gone404 = false;
   for (let i = 0; i < chain.length; i++) {
-    const attempt = egressOnce(env, fetchImpl, m[1] + encodeURIComponent(chain[i]) + m[3], init);
-    /* the configured model (often an overloaded alias) may hang: after EGRESS_FIRST_TRY_MS move on to the next model */
-    res = i === 0 && chain.length > 1 ? await Promise.race([attempt, new Promise((r) => setTimeout(() => r(null), EGRESS_FIRST_TRY_MS))]) : await attempt;
-    if (res === null) { attempt.catch(() => {}); console.log(JSON.stringify({ evt: 'gemini_model_slow', model: chain[i].slice(0, 60), next: chain[i + 1] })); continue; }
+    if (init.signal && init.signal.aborted) break;
+    const last = i === chain.length - 1;
+    const hop = egressHopSignal(init.signal);
+    const attempt = egressOnce(env, fetchImpl, m[1] + encodeURIComponent(chain[i]) + m[3], hop ? { ...init, signal: hop.signal } : init);
+    const ms = last ? (chain.length > 1 ? EGRESS_LAST_HOP_MS : 0) : slow ? EGRESS_HOP_SLOW_MS : EGRESS_HOP_MS;
+    try { res = ms ? await egressHopRace(attempt, ms) : await attempt; } catch (e) {
+      if (hop) hop.done();
+      if (init.signal && init.signal.aborted) throw e;
+      egressBreakerNote(chain[i], false);
+      console.log(JSON.stringify({ evt: 'gemini_model_error', model: chain[i].slice(0, 60), next: chain[i + 1] || null }));
+      if (last) throw e;
+      continue;
+    }
+    if (res === null) { if (hop) hop.cancel(); attempt.catch(() => {}); egressBreakerNote(chain[i], false); console.log(JSON.stringify({ evt: 'gemini_model_slow', model: chain[i].slice(0, 60), next: chain[i + 1] || null })); res = egressTimeoutResponse(chain[i]); continue; }
+    if (hop) hop.done();
     try { egressUsedModel.set(res, chain[i]); } catch (e) { /* non-object mock */ }
-    if (!EGRESS_NEXT_MODEL_STATUS.has(res.status) || i === chain.length - 1) { if (res.ok && chain[i] !== asked && gone404) egressModelSwap.set(asked, chain[i]); return res; }
+    const retryable = EGRESS_NEXT_MODEL_STATUS.has(res.status);
+    if (res.status !== 404) egressBreakerNote(chain[i], !retryable);
+    if (!retryable || last) { if (res.ok && chain[i] !== asked && gone404) egressModelSwap.set(asked, chain[i]); return res; }
     if (res.status === 404) gone404 = true;
     console.log(JSON.stringify({ evt: res.status === 404 ? 'gemini_model_404' : 'gemini_model_busy', http: res.status, model: chain[i].slice(0, 60), next: chain[i + 1] }));
     if (chain[i] === first && first !== asked) egressModelSwap.delete(asked);
   }
-  return res;
+  if (!res && init.signal && init.signal.aborted) throw init.signal.reason || new DOMException('The operation was aborted.', 'AbortError');
+  return res || egressTimeoutResponse(chain[chain.length - 1]);
 }
 
 async function egressOnce(env, fetchImpl, url, init = {}) {
@@ -1977,7 +2032,7 @@ async function egressOnce(env, fetchImpl, url, init = {}) {
       const ns = env.GEMINI_EGRESS;
       const stub = ns.get(ns.idFromName(EGRESS_PREFIX + randomInt(EGRESS_POOL)), { locationHint: EGRESS_HINT });
       const headers = { 'content-type': 'application/json', ...(init.egressProbe ? { 'x-caspier-egress-probe': '1' } : {}) };
-      res = await egressRace(stub.fetch('https://gemini-egress' + path, { method: 'POST', headers, body }), init.signal);
+      res = await egressRace(stub.fetch('https://gemini-egress' + path, { method: 'POST', headers, body, ...(init.signal ? { signal: init.signal } : {}) }), init.signal);
     } else {
       const headers = { 'content-type': 'application/json', ...(init.egressProbe ? { 'x-caspier-egress-probe': '1' } : {}), ...(await egressSign(env, u.pathname, body)) };
       res = await fetchImpl(egressBase(env) + EGRESS_ROUTE + path, { method: 'POST', headers, body, signal: init.signal });
@@ -2053,7 +2108,8 @@ const VF_TTS_DEFAULT = 'gemini-3.8-flash-lite-tts';       /* the fast speech mod
 const VF_TTS_BACKUP = 'gemini-2.5-flash-preview-tts';
 const VF_MAX_SPEAK = 600;                                  /* spoken answers stay short: ≈ 40 s of speech at most */
 const VF_TTS_PARALLEL = 2;
-const VF_TTS_STYLE = 'Read the following Persian text aloud in a warm, calm, friendly teacher\'s voice, at a natural conversational pace:';
+/* no in-band delivery note by default: the speech model reads everything in the text aloud (it read the note to students) */
+const VF_TTS_STYLE = '';
 /* compact system prompt for a spoken turn (the long chat persona is not needed to talk; fewer tokens = faster first sentence) */
 const VF_SPOKEN_SYS = 'تو «کاسپیر» هستی، معلم و دستیار درسی مهربان دانش‌آموزان ایرانی. پاسخت با صدا پخش می‌شود: فارسی محاوره‌ای، گرم و طبیعی، ' +
   'معمولاً دو جملهٔ کوتاه و حداکثر سه جمله؛ جملهٔ اول خودش جواب اصلی باشد. بدون فهرست، مارک‌داون، ایموجی یا فرمول طولانی. ' +
@@ -2069,10 +2125,14 @@ function vfTtsModels(env) {
   const first = String((env && env.AI_VOICE_TTS_MODEL) || '').trim() || VF_TTS_DEFAULT;
   return [...new Set([first, String((env && env.AI_TTS_MODEL) || '').trim() || VF_TTS_BACKUP])];
 }
+/* any leaked delivery note («Read the following … aloud:», «Say cheerfully:») must never reach the speech model: it would be spoken */
+const VF_TTS_LEAK_RE = /^\s*(?:read|say|speak|narrate|pronounce|voice)\b[^\n]{0,200}(?:aloud|following|text|voice|pace|tone|pauses?)[^\n]*:?\s*$/i;
+function vfTtsClean(text) { return String(text == null ? '' : text).split('\n').filter((l) => !VF_TTS_LEAK_RE.test(l)).join('\n').trim(); }
 function vfTtsPrompt(env, text) {
   const v = String((env && env.AI_TTS_STYLE) || '').trim();
   const st = vfOff(v) ? '' : (v || VF_TTS_STYLE).slice(0, 240);
-  return st ? st + '\n\n' + text : text;
+  const t = vfTtsClean(text);
+  return st ? st + '\n\n' + t : t;
 }
 /* end-of-speech silence for the live mode (ms): VOICE_VAD_HANGOVER_MS, 400…1400, default 700 (was a fixed 1000) */
 function vfVadHangover(env) {
@@ -2374,6 +2434,64 @@ async function vfTurn({ call, env, system, history = [], audio = null, text = ''
   ms.total = now() - t0;
   if (!idx) return { ok: false, error: 'empty' };
   return { ok: true, transcript, answer, chunks: idx, cached, ms };
+}
+
+/* ---------------------------------------------------------------- parts/56-voice-live.mjs */
+/* ============================================================================
+   Caspier realtime live voice (the biggest latency lever): the student's audio streams up WHILE they speak and the answer
+   streams back as audio as it is spoken — one realtime audio model, no upload after the speech, no separate speech step.
+     1. POST /api/ai/voice-live-ticket  (session + CSRF + approval + AI switch + ONE voice turn of quota, like /api/ai/voice-stream)
+        → {live:true, url:'/api/ai/voice-live?t=<single-use ticket, 45 s>'}  or {live:false} (switched off → the phone keeps the old path)
+     2. GET /api/ai/voice-live?t=…  (WebSocket; same-origin only) → handed through to the bot Worker's GeminiEgress object (wnam, US
+        West, the key lives there) which relays to the provider's realtime API (cloudflare_workers/_work/live_relay.js).
+   Every failure before the first audio sends the phone back to /api/ai/voice-stream with the same recorded turn (automatic fallback).
+   Switches: VOICE_LIVE_OFF=1 (off) · AI_LIVE_MODEL · VOICE_LIVE_SILENCE_MS (end-of-turn silence, 200…1500, default 450)
+             · VOICE_LIVE_MODE auto|manual (provider's end-of-speech detection, or only the phone's) · VOICE_LIVE_NOTHINK=1 (send a zero thinking budget; newer realtime models refuse it).
+   ============================================================================ */
+/* measured 2026-12-07 (tools/eval/voice-latency.mjs, US runner, end of speech → first audio, 400 ms silence): 3.1-flash-live 707/853 ms,
+   4-live 744/921 ms, 3.8-live ~1000 ms, 2.5-native-audio 1.7–5.5 s; the current turn path: 11.3 s (its first model was overloaded) */
+const VL_MODEL_DEFAULT = 'gemini-3.1-flash-live-preview';
+const VL_MODEL_BACKUP = 'gemini-4-live';
+const VL_TICKET_TTL_S = 45;
+const VL_KDF = 'caspier-voice-live-v1';
+const VL_POOL = 8;
+const vlSeen = new Map();                                   /* ticket nonce → expiry (single use, per isolate) */
+
+function vlOn(env) {
+  return !!(env && String(env.VOICE_LIVE_OFF || '') !== '1' && String(env.GEMINI_EGRESS_OFF || '') !== '1' && env.GEMINI_EGRESS && typeof env.GEMINI_EGRESS.get === 'function' && String(env.APP_SECRET || '').length >= 32);
+}
+const vlModel = (env) => { const m = String((env && env.AI_LIVE_MODEL) || '').trim(); return /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/.test(m) ? m : VL_MODEL_DEFAULT; };
+function vlSilence(env) { const n = parseInt(env && env.VOICE_LIVE_SILENCE_MS, 10); return Number.isFinite(n) ? Math.max(200, Math.min(1500, n)) : 450; }
+function vlB64url(s) { return btoa(unescape(encodeURIComponent(s))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''); }
+async function vlKey(env) { return hmacHex(String(env.APP_SECRET), VL_KDF); }
+
+/* ticket = <uid>.<exp s>.<nonce>.<hex hmac> — never carries anything the student said */
+async function vlTicket(env, uid, nowMs = Date.now()) {
+  const body = String(uid).replace(/[^A-Za-z0-9_-]/g, '').slice(0, 64) + '.' + (Math.floor(nowMs / 1000) + VL_TICKET_TTL_S) + '.' + randomToken(12);
+  return body + '.' + (await hmacHex(await vlKey(env), 'vl1\n' + body));
+}
+async function vlVerify(env, t, nowMs = Date.now()) {
+  const m = /^([A-Za-z0-9_-]{1,64})\.(\d{9,11})\.([A-Za-z0-9_-]{8,40})\.([0-9a-f]{64})$/.exec(String(t || ''));
+  if (!m) return { ok: false, code: 'bad_ticket' };
+  const body = m[1] + '.' + m[2] + '.' + m[3];
+  if (!safeEqual(await hmacHex(await vlKey(env), 'vl1\n' + body), m[4])) return { ok: false, code: 'bad_ticket' };
+  if (Number(m[2]) * 1000 < nowMs) return { ok: false, code: 'expired' };
+  for (const [k, exp] of vlSeen) if (exp < nowMs) vlSeen.delete(k);
+  if (vlSeen.has(m[3])) return { ok: false, code: 'used' };
+  vlSeen.set(m[3], Number(m[2]) * 1000);
+  return { ok: true, uid: m[1] };
+}
+/* what the relay object needs for one turn (header x-caspier-live, base64url JSON; no student data) */
+function vlConfig(env, system, tag = '') {
+  return vlB64url(JSON.stringify({
+    model: vlModel(env), models: [vlModel(env), VL_MODEL_DEFAULT, VL_MODEL_BACKUP], voice: String((env && env.AI_TTS_VOICE) || 'Sulafat'), system, silenceMs: vlSilence(env),
+    mode: String((env && env.VOICE_LIVE_MODE) || '') === 'manual' ? 'manual' : 'auto', nothink: String((env && env.VOICE_LIVE_NOTHINK) || '') === '1', tag,
+  }));
+}
+function vlStub(env, uid) {
+  let h = 0; for (const ch of String(uid)) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+  const ns = env.GEMINI_EGRESS;
+  return ns.get(ns.idFromName(EGRESS_PREFIX + 'live-' + (h % VL_POOL)), { locationHint: EGRESS_HINT });
 }
 
 /* ---------------------------------------------------------------- parts/57-bank-pro.mjs */
@@ -8904,7 +9022,39 @@ function createApp(deps = {}) {
         const w = Promise.all([0, 1, 2, 3].map((i) => ns.get(ns.idFromName(EGRESS_PREFIX + i), { locationHint: EGRESS_HINT }).fetch('https://gemini-egress/__egress/health').then((r) => r.body && r.body.cancel()).catch(() => null)));
         if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(w);
       }
-      return json(200, { ok: true, vad: { hangoverMs: vfVadHangover(env) }, tts: vfTtsModels(env).length > 0 });
+      return json(200, { ok: true, vad: { hangoverMs: vfVadHangover(env) }, tts: vfTtsModels(env).length > 0, live: { on: vlOn(env), hangoverMs: vlOn(env) ? vlSilence(env) + 100 : 0 } });
+    }
+    /* ---- realtime live voice (parts/56-voice-live.mjs): ticket (all gates + one voice turn), then the WebSocket handed to the relay ---- */
+    if (method === 'POST' && path === '/api/ai/voice-live-ticket') {
+      const s = await requireAuth(request, env, db, url, true); await requireApproved(env, db, s);
+      const body = await readJson(request, 2048).catch(() => ({}));
+      if (body && body.prev && typeof body.prev === 'object') {
+        const n = (v) => Math.max(0, Math.min(60000, parseInt(v, 10) || 0));
+        log('voice_live_client', { ok: body.prev.ok === true, first_audio: n(body.prev.first_audio), ready: n(body.prev.ready), path: body.prev.path === 'live' ? 'live' : 'stream' });
+      }
+      if (!vlOn(env)) return json(200, { ok: true, live: false });
+      const [ov, st] = await Promise.all([adminOv(env, db), settings(env, db)]);
+      const c = cfg(ovEnv(env, ov)), pick = pickAi(env, aiProviders);
+      if (!st.ai || !pick || pick.name !== 'gemini' || pick.missing.length) throw new HttpError(503, 'ai_disabled', { message: AI_MSG.ai_disabled });
+      const vOv = ovUserLimit(ov, s.tg_id, 'voice');
+      const quota = await Promise.allSettled([limit(db, 'ai:v:' + s.user_id, 86400, vOv !== null ? vOv : s.premium_active ? c.voicePremium : c.voiceUser), limit(db, 'ai:all', 86400, c.aiGlobal)]);
+      if (quota[0].status === 'rejected') { const e = quota[0].reason; if (e instanceof HttpError && e.status === 429) throw new HttpError(429, 'rate_limited', { ...e.extra, message: AI_MSG.rate_limited }); throw e; }
+      if (quota[1].status === 'rejected') throw quota[1].reason;
+      return json(200, { ok: true, live: true, url: '/api/ai/voice-live?t=' + encodeURIComponent(await vlTicket(env, s.user_id, nowMs())), hangoverMs: vfVadHangover(env) });
+    }
+    if (method === 'GET' && path === '/api/ai/voice-live') {
+      if ((request.headers.get('upgrade') || '').toLowerCase() !== 'websocket') throw new HttpError(426, 'upgrade_required');
+      const org = request.headers.get('origin') || '';
+      if (org && org !== url.origin) throw new HttpError(403, 'bad_origin');
+      if (!vlOn(env)) throw new HttpError(503, 'live_off');
+      const v = await vlVerify(env, url.searchParams.get('t'), nowMs());
+      if (!v.ok) throw new HttpError(401, v.code);
+      const system = VF_SPOKEN_SYS + '\n\n' + AI_GUARD_SYS;
+      let res;
+      try { res = await vlStub(env, v.uid).fetch('https://gemini-egress/__live', { headers: { upgrade: 'websocket', 'x-caspier-live': vlConfig(env, system, 'app') } }); }
+      catch (e) { log('voice_live_failed', { error: 'egress_unreachable' }); throw new HttpError(503, 'live_unreachable'); }
+      if (res.status !== 101 || !res.webSocket) { log('voice_live_failed', { error: res.headers.get('x-caspier-egress-error') || 'http_' + res.status }); throw new HttpError(503, 'live_unavailable'); }
+      return res;
     }
     if (method === 'POST' && path === '/api/ai/voice-stream') {
       const tIn = Date.now();
@@ -9036,7 +9186,8 @@ export { EX_KONKUR, EX_FINALS, exMockPlan, exSign, exVerify, exMockScore, exTara
 export { AGR_ACTIONS, AGR_SCREENS, AGR_PARAMS, AGR_GROUPS, agrResolve, agrToolDecls, agrProductMap, agrNavIntent, agrNeedsMap, agrValidate, agrAllowed, agrIsOwner, agrSolutionSteps };
 export { createAiSched, guardRequestLimited };
 export { RK_DATA, RK_MIN_MOCKS, RK_MIN_Q, rkReport, rkText, rkEstimate, rkMockRows, rkMoves, rkRankAt, rkInterp, rkRound, rkGpa };
-export { ttsStyle, ttsPrompt, TTS_STYLE_DEFAULT };
+export { ttsStyle, ttsPrompt, ttsClean, vfTtsClean, vfTtsPrompt, TTS_STYLE_DEFAULT };
+export { vlTicket, vlVerify, vlConfig, vlOn, vlModel, vlSilence, VL_MODEL_DEFAULT };
 export { vfCleanPcm, vfSplitter, vfSseText, vfTurn, vfTts, vfTtsModels, vfModel, vfVadHangover, vfWav, vfFrame, vfJsonFrame, vfAudioFrame, vfSpeakable, VF_SEP, VF_SPOKEN_SYS, VF_MODEL_DEFAULT, VF_TTS_DEFAULT };
 export { BANK_SKILLS, BANK_GEN_PROPS, BANK_REVIEW_SCHEMA, bankFixFa, bankLint, bankKeyCheck, bankOptionNamed, bankSim, bankNearDup, bankPro, bankCompose, bankReview, bankPrepare, bankSolution, bankTutorFocus, bankAdaptTarget, bankChapterRef };
 export { curNorm, curCite, curTargetCite, curGroundingText, curGenerateBatch, curContext, createCurriculum, CUR_SUBJECT_FA, CUR_REPORT_REASONS, CUR_VERIFY_SCHEMA };

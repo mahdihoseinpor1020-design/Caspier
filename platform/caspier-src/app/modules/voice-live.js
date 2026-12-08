@@ -5,6 +5,10 @@
    each sentence as soon as the model writes it, and raw PCM speech per sentence; the first sentence plays while the rest is still being
    made (gapless queue on the same AudioContext; output level drives the orb). CLASSIC PATH (older server / any failure of the fast one):
    /api/ai/voice with the last few turns as context → reply text → /api/ai/tts.
+   REALTIME PATH (first choice when the server offers it): from the moment speech is confirmed, 16 kHz PCM streams up over a
+   WebSocket (/api/ai/voice-live-ticket → /api/ai/voice-live) while the student is still talking; the end of the turn is whichever
+   detector concludes first (the server's or this VAD); the answer streams back as audio while it is spoken. The turn is still
+   recorded as before, so any failure before the first audio replays that same turn through the fast path (automatic fallback).
    Talking while Caspier talks stops the playback (barge-in) and starts the next turn. No third-party code, no innerHTML.
    The orb hears both voices for real: the mic AnalyserNode drives «listening», the reply's own AnalyserNode drives «speaking»,
    and the server's wait drives «thinking». The big button follows CaspierOrb.view(): talk (push-to-talk in a noisy room) →
@@ -51,12 +55,14 @@
 
   /* ------------------------------------------------------------------ session state */
   var S = null;                // one live session at a time
+  var rtPrev = null;           // the last realtime turn's own timing (sent with the next ticket, for the server's latency log)
   var lastMs = null;           // timings of the last streamed turn (ms): client time to first audio + the server's own
   function fresh() {
     return { state: 'boot', ui: null, ctx: null, stream: null, src: null, anIn: null, anOut: null, buf: null, vad: null, tick: 0, raf: 0, last: 0,
       rec: null, chunks: [], recMime: '', recDiscard: false, pcm: null, proc: null, ring: [], wav: false, turn: 0, pending: 0, play: null,
       hist: [], muted: false, tts: true, level: 0, outLevel: 0, t0: Date.now(), clock: 0, hearing: false, manual: false, thinkAt: 0,
-      heard: '', said: '', orb: null, focus: D.activeElement, fast: true, abort: null, hang: 0 };
+      heard: '', said: '', orb: null, focus: D.activeElement, fast: true, abort: null, hang: 0,
+      rt: !!root.WebSocket, live: null, ring16: [], ds: {}, rtFails: 0, liveHang: 0 };
   }
   function setState(st, text) {
     if (!S) return;
@@ -134,7 +140,7 @@
   /* the big button: one action per view (CaspierOrb.view) */
   function press() {
     if (!S) return; var act = viewOf(S.state).act; haptic('light');
-    if (act === 'talk') { if (S.play) stopPlay(); S.manual = true; S.vad.reset(); startTurn(); S.hearing = true; setState('listening'); }
+    if (act === 'talk') { if (S.play) stopPlay(); S.manual = true; S.vad.reset(); startTurn(); S.hearing = true; setState('listening'); rtStart(S.turn); }
     else if (act === 'finish') { S.manual = false; S.hearing = false; S.vad.reset(); if (S.rec || S.pcm) stopTurn(false); else setState('listening'); }
     else if (act === 'cancel') { S.turn++; S.pending = 0; abortStream(); stopTurn(true); setState('listening'); }
     else if (act === 'interrupt') { stopPlay(); if (S.orb) S.orb.flinch(); setState('listening'); }
@@ -176,7 +182,7 @@
     if (S.manual) { if (ev.type === 'end') { S.manual = false; S.hearing = false; stopTurn(false); } return; }   // push-to-talk: only the button (or a real end) closes it
     if (ev.type === 'onset') startTurn();
     else if (ev.type === 'cancel') stopTurn(true);
-    else if (ev.type === 'start') { if (S.play) { stopPlay(); haptic('light'); if (S.orb) S.orb.flinch(); } S.hearing = true; setState('listening'); }
+    else if (ev.type === 'start') { if (S.play) { stopPlay(); haptic('light'); if (S.orb) S.orb.flinch(); } S.hearing = true; setState('listening'); rtStart(S.turn); }
     else if (ev.type === 'end') { S.hearing = false; stopTurn(false); }
   }
 
@@ -201,6 +207,7 @@
   function stopTurn(discard) {
     if (!S) return; var had = !!(S.rec || S.pcm);
     if (!discard && had) setState('thinking');                   // from here until the reply, nothing heard opens a new turn
+    if (S.live) { if (discard) rtClose(S.live, true); else rtEnd(S.live); }
     if (S.rec) { var r = S.rec; S.rec = null; r.discard = !!discard; try { r.stop(); } catch (e) {} }
     if (S.pcm) { var p = S.pcm; S.pcm = null; if (!discard) upload(wavBlob(p, S.ctx.sampleRate), 'audio/wav', S.turn); }
     if (S.state === 'listening' && (S.hearing || S.manual) && discard) { S.hearing = false; S.manual = false; setState('listening'); }
@@ -217,6 +224,8 @@
   }
   function msgOf(r, f) { return (r && r.body && typeof r.body.message === 'string' && r.body.message) || f; }
   function upload(blob, mime, id) {
+    var lv = S && S.live;
+    if (lv && lv.id === id && !lv.done) { lv.blob = { blob: blob, mime: mime }; return; }   // the realtime turn answers; kept only as its fallback
     if (!S || blob.size < 600) { if (S) setState('listening'); return; }
     S.pending = id; setState('thinking'); haptic('light');
     var you = line('u', '…');
@@ -230,7 +239,7 @@
   }
 
   /* ------------------------------------------------------------------ fast path: one streamed turn */
-  function abortStream() { if (S && S.abort) { try { S.abort.abort(); } catch (e) {} S.abort = null; } }
+  function abortStream() { if (S && S.abort) { try { S.abort.abort(); } catch (e) {} S.abort = null; } if (S && S.live) rtClose(S.live, true); }
   function fastTurn(blob, mime, id, you) {
     var mine = S, ac = root.AbortController ? new root.AbortController() : null, t0 = now();
     abortStream(); S.abort = ac;
@@ -297,6 +306,106 @@
     return pump().catch(function () { if (!stale()) { S.pending = 0; if (ans) closeQueue(id); else setState('listening'); } });
   }
 
+  /* ------------------------------------------------------------------ realtime path: stream up while speaking, audio straight back */
+  var RT_FRAME = 1280;                                            // 40 ms of 16 kHz 16-bit audio per WebSocket frame
+  var RT_PREROLL = 16000;                                         // ≤ 1 s of 16 kHz samples kept from before speech was confirmed
+  function rtDown(f32, rate, st) {                                // Float32 @ the context rate → Int16 @ 16 kHz (box filter, fraction carried)
+    var step = (rate || 48000) / 16000, out = new Int16Array(Math.ceil(f32.length / step) + 1), n = 0, acc = st.acc || 0, cnt = st.cnt || 0, need = st.need || step;
+    for (var i = 0; i < f32.length; i++) {
+      acc += f32[i]; cnt++;
+      if (cnt >= need) { var v = Math.max(-1, Math.min(1, acc / cnt)); out[n++] = v < 0 ? v * 0x8000 : v * 0x7fff; acc = 0; need = need - cnt + step; cnt = 0; }
+    }
+    st.acc = acc; st.cnt = cnt; st.need = need;
+    return out.subarray(0, n);
+  }
+  function rtCapture(i16) {                                       // every mic block: the pre-roll ring + the open realtime turn
+    S.ring16.push(i16); var tot = 0, k;
+    for (k = S.ring16.length - 1; k >= 0; k--) { tot += S.ring16[k].length; if (tot > RT_PREROLL) { S.ring16 = S.ring16.slice(k + 1); break; } }
+    if (S.live && !S.live.ended && !S.live.done) rtPush(S.live, i16);
+  }
+  function rtPush(lv, i16) {
+    lv.q.push(i16); lv.qn += i16.length * 2;
+    if (lv.qn >= RT_FRAME) rtFlush(lv);
+  }
+  function rtFlush(lv) {
+    if (!lv.ws || lv.ws.readyState !== 1 || !lv.qn) return;
+    var buf = new Uint8Array(lv.qn), o = 0;
+    lv.q.forEach(function (c) { buf.set(new Uint8Array(c.buffer, c.byteOffset, c.length * 2), o); o += c.length * 2; });
+    lv.q = []; lv.qn = 0;
+    try { lv.ws.send(buf); } catch (e) {}
+  }
+  function rtStart(id) {
+    if (!S || !S.rt || S.live || S.muted || !S.proc || !root.WebSocket || !ACC() || typeof ACC().request !== 'function') return;
+    var mine = S, lv = { id: id, ws: null, q: [], qn: 0, ready: false, ended: false, done: false, got: 0, t0: now(), endAt: 0, blob: null, you: null, aLine: null, heard: '', ans: '', timer: 0 };
+    S.live = lv;
+    S.ring16.forEach(function (c) { rtPush(lv, c); });                 // the start of the sentence, from before speech was confirmed
+    lv.timer = root.setTimeout(function () { if (!lv.ready) rtFail(lv, 'slow'); }, 4500);
+    ACC().request('POST', '/api/ai/voice-live-ticket', { prev: rtPrev || undefined }, 8000).then(function (r) {
+      rtPrev = null;
+      if (S !== mine || lv.done) return;
+      if (!r.ok || !r.body.url) { if (r.ok && r.body.live === false) S.rt = false; return rtFail(lv, 'ticket'); }
+      var ws; try { ws = new root.WebSocket(root.location.origin.replace(/^http/, 'ws') + r.body.url); } catch (e) { return rtFail(lv, 'ws'); }
+      ws.binaryType = 'arraybuffer'; lv.ws = ws;
+      ws.onopen = function () { if (lv.done) return; try { ws.send(JSON.stringify({ t: 'hello', history: S.hist.slice(-8) })); } catch (e) {} rtFlush(lv); if (lv.ended) rtSendEnd(lv); };
+      ws.onmessage = function (ev) { if (S === mine && !lv.done) rtMsg(lv, ev.data); };
+      ws.onerror = ws.onclose = function () { if (!lv.done) rtFail(lv, 'closed'); };
+    }, function () { rtFail(lv, 'ticket'); });
+  }
+  function rtSendEnd(lv) { rtFlush(lv); if (lv.ws && lv.ws.readyState === 1 && !lv.endSent) { lv.endSent = true; try { lv.ws.send('{"t":"end"}'); } catch (e) {} } }
+  function rtEnd(lv) {                                            // this VAD (or the button) says the student finished
+    if (lv.ended || lv.done) return;
+    lv.ended = true; lv.endAt = now(); rtSendEnd(lv);
+    S.pending = lv.id; if (!lv.you) lv.you = line('u', lv.heard || '…');
+    root.clearTimeout(lv.timer); lv.timer = root.setTimeout(function () { if (!lv.got) rtFail(lv, lv.ready ? 'timeout' : 'slow'); }, lv.ready ? 9000 : 2500);
+  }
+  function rtMsg(lv, data) {
+    if (typeof data !== 'string') {                               // the answer's audio, raw 24 kHz 16-bit mono PCM
+      var u8 = new Uint8Array(data); if (u8.length < 2) return;
+      if (!lv.got) {
+        lv.got = now(); S.pending = 0; root.clearTimeout(lv.timer);
+        if (!lv.ended) { S.hearing = false; S.manual = false; if (S.vad) S.vad.reset(); stopTurn(false); }   // the server heard the end first
+      }
+      if (S.tts) enqueueStream(u8, lv.id);
+      return;
+    }
+    var ev = null; try { ev = JSON.parse(data); } catch (e) { return; }
+    if (!ev) return;
+    if (ev.t === 'ready') { lv.ready = true; if (!lv.ended) root.clearTimeout(lv.timer); }
+    else if (ev.t === 'heard') { lv.heard = String(ev.text || '').trim(); if (lv.you) lv.you.textContent = lv.heard || '—'; S.heard = lv.heard ? '«' + lv.heard + '»' : ''; if (S.state === 'thinking' && S.heard) swap(S.ui.status, S.heard); }
+    else if (ev.t === 'say') {
+      lv.ans += String(ev.text || ''); var a = lv.ans.replace(/\s+/g, ' ').trim();
+      if (!lv.you) lv.you = line('u', lv.heard || '…');
+      if (!lv.aLine) lv.aLine = line('a', a); else lv.aLine.textContent = a;
+      S.said = a; if (S.state === 'speaking') swap(S.ui.status, a);
+    }
+    else if (ev.t === 'done') rtDone(lv, true);
+    else if (ev.t === 'error') { if (lv.got) rtDone(lv, false); else rtFail(lv, ev.code || 'error'); }
+  }
+  function rtDone(lv, ok) {
+    lv.done = true; root.clearTimeout(lv.timer); if (S.live === lv) S.live = null; S.rtFails = 0;
+    try { lv.ws && lv.ws.close(1000); } catch (e) {}
+    var a = lv.ans.replace(/\s+/g, ' ').trim();
+    rtPrev = { ok: !!ok, path: 'live', first_audio: lv.got && lv.endAt ? Math.round(lv.got - lv.endAt) : 0, ready: 0 };
+    lastMs = { client_first_audio: rtPrev.first_audio, server: null, path: 'live' };
+    if (lv.heard || a) { S.hist.push({ role: 'user', text: lv.heard.slice(0, 400) }, { role: 'model', text: a.slice(0, 400) }); S.hist = S.hist.slice(-8); }
+    if (lv.you && !lv.heard) lv.you.textContent = '—';
+    S.pending = 0; closeQueue(lv.id);
+  }
+  function rtClose(lv, bye) {                                     // barge-in / cancel / close: this turn is over, no fallback
+    if (lv.done) return; lv.done = true; root.clearTimeout(lv.timer); if (S && S.live === lv) S.live = null;
+    try { if (bye && lv.ws && lv.ws.readyState === 1) lv.ws.send('{"t":"bye"}'); lv.ws && lv.ws.close(1000); } catch (e) {}
+  }
+  function rtFail(lv, why) {                                      // nothing played yet: the same recorded turn goes the fast path
+    if (lv.done) return;
+    rtClose(lv, true);
+    if (lv.got) { closeQueue(lv.id); return; }
+    S.rtFails++; if (S.rtFails >= 2) S.rt = false;               // twice in a row: this connection keeps the turn paths
+    rtPrev = { ok: false, path: 'stream', first_audio: 0, ready: 0 };
+    if (lv.you && lv.you.parentNode) lv.you.parentNode.removeChild(lv.you);
+    if (lv.aLine && lv.aLine.parentNode) lv.aLine.parentNode.removeChild(lv.aLine);
+    if (lv.blob) upload(lv.blob.blob, lv.blob.mime, lv.id);        // already recorded: send it now; otherwise the recorder's stop sends it
+  }
+
   /* ------------------------------------------------------------------ classic path: JSON turn, then speech of the whole answer */
   function classic(blob, mime, id, you) {
     var mine = S, fr = new root.FileReader();
@@ -352,19 +461,32 @@
     }
     return b;
   }
-  function enqueue(buf, id) {
+  function enqueue(buf, id, lead) {
     if (!S.play || S.play.id !== id) {
       stopPlay(true); S.play = { id: id, srcs: [], end: 0, open: true, g: null };
       try { S.play.g = S.ctx.createGain(); S.play.g.connect(S.anOut); } catch (e) { S.play.g = null; }   // one gain per turn: barge-in fades it out
     }
     var q = S.play, src = S.ctx.createBufferSource(); src.buffer = buf; src.connect(q.g || S.anOut);
-    var at = Math.max(S.ctx.currentTime + 0.02, q.end); q.end = at + buf.duration; q.srcs.push(src);
+    var at = Math.max(S.ctx.currentTime + (lead || 0.02), q.end); q.end = at + buf.duration; q.srcs.push(src);
     src.onended = function () { var k = q.srcs.indexOf(src); if (k >= 0) q.srcs.splice(k, 1); if (!q.srcs.length && !q.open) endPlay(q); };
     src.start(at);
     if (S.state !== 'speaking') { S.vad.setPlayback(true); setState('speaking'); haptic('soft'); }
   }
+  /* realtime audio arrives in small pieces: they are played back to back with NO per-piece fades (that would flutter); the turn
+     fades in once at its first sample and out once at its last (closeQueue), and starts 60 ms late so a late piece never leaves a gap */
+  function enqueueStream(u8, id) {
+    var n = u8.length >> 1; if (!n) return;
+    var b = S.ctx.createBuffer(1, n, 24000), d = b.getChannelData(0), dv = new DataView(u8.buffer, u8.byteOffset, n * 2);
+    for (var i = 0; i < n; i++) d[i] = dv.getInt16(i * 2, true) / 32768;
+    var first = !S.play || S.play.id !== id;
+    if (first) { var fi = Math.min(Math.round(24000 * 0.008), n >> 1); for (var k = 0; k < fi; k++) d[k] *= 0.5 - 0.5 * Math.cos(Math.PI * k / fi); }
+    enqueue(b, id, first ? 0.06 : 0);
+  }
   function closeQueue(id) {                                      // nothing more comes for this turn
     var q = S && S.play;
+    if (q && q.id === id && q.g && q.end > S.ctx.currentTime + 0.03) {   // one soft fade-out at the very end (streamed audio has no per-piece fades)
+      try { q.g.gain.setValueAtTime(1, q.end - 0.025); q.g.gain.linearRampToValueAtTime(0, q.end); } catch (e) {}
+    }
     if (q && q.id === id) { q.open = false; if (!q.srcs.length) endPlay(q); }
     else if (S && (S.state === 'thinking' || S.state === 'speaking')) setState('listening');
   }
@@ -407,7 +529,7 @@
   }
   /* end-of-speech silence: the server's VOICE_VAD_HANGOVER_MS (via /api/ai/voice-warm), else 700 ms (was a fixed 1000) */
   function vadTune(s) {
-    var h = Math.max(400, Math.min(1400, s.hang || 700));
+    var h = Math.max(400, Math.min(1400, (s.rt && s.liveHang) || s.hang || 700));
     return { hangoverMs: h, maxHangoverMs: Math.min(1400, h + 400) };
   }
   function micHelp() { var ua = root.navigator.userAgent || ''; return /iPhone|iPad|iPod/.test(ua) ? L.helpIos : ACC() && ACC().inMiniApp ? L.helpAndroid : L.helpWeb; }
@@ -426,9 +548,14 @@
       s.anIn = s.ctx.createAnalyser(); s.anIn.fftSize = 1024; s.src.connect(s.anIn);
       if (!s.anOut) { s.anOut = s.ctx.createAnalyser(); s.anOut.fftSize = 1024; s.anOut.connect(s.ctx.destination); }
       s.recMime = pickMime(); s.wav = !root.MediaRecorder;
-      if (s.wav && s.ctx.createScriptProcessor) {                // WAV fallback: raw PCM with a short pre-roll ring
-        s.proc = s.ctx.createScriptProcessor(4096, 1, 1); var keep = Math.ceil(0.4 * s.ctx.sampleRate / 4096);
-        s.proc.onaudioprocess = function (e) { var d = new Float32Array(e.inputBuffer.getChannelData(0)); s.ring.push(d); if (s.ring.length > keep) s.ring.shift(); if (s.pcm) s.pcm.push(d); };
+      if ((s.wav || s.rt) && s.ctx.createScriptProcessor) {     // raw PCM: the WAV fallback's pre-roll ring + the realtime stream (16 kHz)
+        s.proc = s.ctx.createScriptProcessor(s.rt ? 2048 : 4096, 1, 1); var keep = Math.ceil(0.4 * s.ctx.sampleRate / (s.rt ? 2048 : 4096));
+        s.proc.onaudioprocess = function (e) {
+          if (S !== s) return;
+          var d = new Float32Array(e.inputBuffer.getChannelData(0));
+          if (s.wav) { s.ring.push(d); if (s.ring.length > keep) s.ring.shift(); if (s.pcm) s.pcm.push(d); }
+          if (s.rt && !s.muted) rtCapture(rtDown(d, s.ctx.sampleRate, s.ds));
+        };
         var sink = s.ctx.createGain(); sink.gain.value = 0; s.src.connect(s.proc); s.proc.connect(sink); sink.connect(s.ctx.destination);
       }
       s.vad = VADm.create(vadTune(s)); s.last = now(); s.tick = root.setInterval(tick, 20);
@@ -451,7 +578,15 @@
     if (S) return true;
     S = fresh(); S.ui = build(); D.documentElement.classList.add('cvl-open');
     var mine = S;                                                // warm the server, its gates and the egress while the mic opens
-    try { acc.request('POST', '/api/ai/voice-warm', {}, 8000).then(function (r) { if (S === mine && r && r.ok && r.body.vad && r.body.vad.hangoverMs) { S.hang = +r.body.vad.hangoverMs; if (S.vad) S.vad = VADm.create(vadTune(S)); } }); } catch (e) {}
+    try {
+      acc.request('POST', '/api/ai/voice-warm', {}, 8000).then(function (r) {
+        if (S !== mine || !r || !r.ok) return;
+        if (r.body.live && r.body.live.on === false) S.rt = false;
+        if (r.body.live && r.body.live.hangoverMs) S.liveHang = +r.body.live.hangoverMs;
+        if (r.body.vad && r.body.vad.hangoverMs) S.hang = +r.body.vad.hangoverMs;
+        if (S.vad) S.vad = VADm.create(vadTune(S));
+      });
+    } catch (e) {}
     try { if (ORB()) S.orb = ORB().mount(S.ui.stage, { mode: 'off', layers: 4, aria: true }); } catch (e) { S.orb = null; }
     try { S.ui.big.focus(); } catch (e) {}
     startMic();

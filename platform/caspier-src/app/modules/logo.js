@@ -5,12 +5,13 @@
    caspier-mark.js (favicons, the living loaders) carries the same numbers and app/tests/logo.test.cjs keeps every copy equal.
    The tile is currentColor (token --cs-logo-ink) and the eye is the page behind it (token --cs-logo-paper), so the mark is
    black-tile/white-eye on light and white-tile/dark-eye on dark, exactly as the brand sheet. Built with the DOM API only
-   (no innerHTML → Trusted Types). The settings «logo» variants (live / mono / duo) are kept for old saved settings; every
-   one of them is the official mark, still — it never animates and never redraws itself.
+   (no innerHTML → Trusted Types). Variants: live (default) = the living mark (caspier-mark.js: the same tile + eye, blinking and
+   breathing); mono / duo (old saved settings) and reduced motion = the official mark, still.
    ===================================================================== */
 (function () {
   'use strict';
   var NS = 'http://www.w3.org/2000/svg';
+  var liveInst = null;
   var GEOMETRY = {
     viewBox: '215 243 482 467', x: 215, y: 243, w: 482, h: 467, r: 92,
     upper: 'M277 482H380C392 455 410 430 440 430H603C560 380 510 353 462 353C400 353 330 400 277 482Z',
@@ -42,6 +43,10 @@
     });
     return s;
   }
+  function destroyLive() {
+    if (liveInst && liveInst.destroy) { try { liveInst.destroy(); } catch (e) {} }
+    liveInst = null;
+  }
   function link(rel, href, extra) {
     var el = document.querySelector('link[rel="' + rel + '"]:not([media])');
     if (!el) { el = document.createElement('link'); el.setAttribute('rel', rel); document.head.appendChild(el); }
@@ -62,15 +67,28 @@
     if (!hosts.length) return null;
     var S = window.CASPIER_SETTINGS || {};
     var variant = VARIANTS.indexOf(S.logo) >= 0 ? S.logo : 'live';
+    var reduced = (S.motion === 'still') || (S.motion !== 'full' && window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+    destroyLive();
+    var mode = 'still';
     for (var i = 0; i < hosts.length; i++) {
       var host = hosts[i];
       host.classList.remove('lg-mono', 'lg-duo', 'lg-live');
       host.classList.add('lg-' + variant);
       host.setAttribute('role', 'img');
       host.setAttribute('aria-label', 'کاسپیر');
-      if (!host.querySelector('svg.cs-logo')) { while (host.firstChild) host.removeChild(host.firstChild); host.appendChild(node()); }
+      while (host.firstChild) host.removeChild(host.firstChild);
+      /* the first rail mark is alive (one instance, like before); every other copy and every still case is the official SVG */
+      if (i === 0 && variant === 'live' && !reduced && window.CaspierMark) {
+        var box = document.createElement('span');
+        box.className = 'lg-live-box';
+        host.appendChild(box);
+        try { liveInst = window.CaspierMark.create(box, window.CaspierMark.beat('mark')); } catch (e) { liveInst = null; }
+        if (liveInst) { mode = 'live'; continue; }
+        host.removeChild(box);
+      }
+      host.appendChild(node());
     }
-    return 'still';
+    return mode;
   }
   function apply() { icons(); return render(); }
 
@@ -80,11 +98,11 @@
     node: node,
     apply: apply, render: render, icons: icons,
     faviconURI: function () { return window.CaspierMark ? safeUri(window.CaspierMark.toDataURL(64, null, .02)) : ''; },
-    live: function () { return false; },
-    instance: function () { return null; }
+    live: function () { return !!liveInst; },
+    instance: function () { return liveInst; }
   };
   if (window.Settings && window.Settings.onChange) {
-    window.Settings.onChange(function (key) { if (key === 'logo') render(); });
+    window.Settings.onChange(function (key) { if (key === 'logo' || key === 'motion') render(); });
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', apply);
   else apply();

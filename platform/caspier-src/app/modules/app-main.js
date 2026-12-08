@@ -152,19 +152,16 @@ function csLoaderHTML(size, caption){
     + csHost(beat) + '</div>'
     + (caption ? '<div class="cs-caption">' + KSafe.esc(caption) + '</div>' : '') + '</div>';
 }
-/* the home mark is the OFFICIAL logo, still (logo.js builds it from the one geometry); the box keeps its #46 size and the
-   .cs-loader wrapper keeps the entrance (transform/opacity only, none under reduced motion) */
+/* the home mark is the living Caspier mark (caspier-mark.js): the official logo — tile + eye — as a character that breathes, blinks,
+   looks around and follows the pointer; the orb around it keeps its glow and breathing. Reduced motion → one still frame. */
 function paintBrandArt(){
   const orb = document.querySelector('.home-orb');
-  if(orb && !orb.dataset.branded && window.CaspierLogo){
+  if(orb && !orb.dataset.branded){
     orb.dataset.branded = '1';
-    orb.classList.add('has-logo');
-    const wrap = document.createElement('div');
-    wrap.className = 'cs-loader is-orb';
-    wrap.appendChild(CaspierLogo.node({ label: 'نشان کاسپیر', className: 'home-logo' }));
-    orb.replaceChildren(wrap);
+    orb.innerHTML = '<div class="cs-loader is-orb">' + csHost('orb', 'نشان کاسپیر') + '</div>';
+    mountCsHosts();
   }
-  /* the rail mark is the same logo (logo.js) */
+  /* the rail mark is the live logo (logo.js) */
 }
 /* --- mounting ------------------------------------------------------------- */
 let CS_MOUNTS = 0;

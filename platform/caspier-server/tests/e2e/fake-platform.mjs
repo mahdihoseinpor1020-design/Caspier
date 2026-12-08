@@ -299,6 +299,8 @@ export async function startFakePlatform(opts = {}) {
     req.on('data', (d) => { parts.push(d); size += d.length; if (size > 2e6) req.destroy(); });
     req.on('end', () => {
       const buf = Buffer.concat(parts), raw = buf.toString();
+      /* the realtime socket is not faked: the ticket says «live: false» (exactly what the Worker answers when VOICE_LIVE_OFF is set) → the phone keeps the streamed turn path */
+      if (p === '/api/ai/voice-live-ticket') { res.writeHead(200, { 'content-type': 'application/json' }); return res.end(JSON.stringify({ ok: true, live: false })); }
       /* the fast live voice path: binary in ([meta length][meta JSON][audio]), binary frames out (the Worker's own vfJsonFrame / vfAudioFrame) */
       if (p === '/api/ai/voice-stream') {
         const ml = buf.length >= 4 ? buf.readUInt32BE(0) : 0;

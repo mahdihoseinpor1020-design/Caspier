@@ -289,3 +289,10 @@ test("admin: the stats card carries the infra numbers (client errors, database s
   assert.equal(r.json.infra.client_errors_today, 4);
   assert.ok(r.json.by_status, "the original stats are still there");
 });
+
+test("watchdog alerts go to the owner only when ADMIN_OWNER_ID is set; otherwise to the admin list; junk ids are dropped", () => {
+  assert.deepEqual(I.infraAdminIds({ ADMIN_OWNER_ID: "8468501108", ADMIN_TELEGRAM_IDS: "111,222" }), ["8468501108"]);
+  assert.deepEqual(I.infraAdminIds({ ADMIN_TELEGRAM_IDS: "111, 222,abc,111" }), ["111", "222"]);
+  assert.deepEqual(I.infraAdminIds({ ADMIN_OWNER_ID: "not-a-number", ADMIN_TELEGRAM_IDS: "333" }), ["333"]);
+  assert.deepEqual(I.infraAdminIds({}), []);
+});

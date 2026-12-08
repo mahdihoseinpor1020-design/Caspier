@@ -65,9 +65,3 @@ html.ux17 body .ctour-replay-btn{min-height:48px;}
 @media (max-height:560px) and (orientation:landscape){
   html.ux17 body .home-orb, html.ux17[data-ui="13"] body .home-orb{--hm:56px; margin:0 0 4px;}
 }
-
-/* official logo on home (feat/official-logo): the box keeps the #46 size and entrance; the mark itself is the flat logo — no
-   orb disc, glow or breathing around it, so idle IS the logo */
-html body .home-orb.has-logo, html[data-glass="liquid"] body .home-orb.has-logo{background:none; box-shadow:none; border-radius:0; animation:none; border:0;}
-html.ux17 body .home-orb.has-logo > .cs-loader{display:grid; place-items:center; background:none; box-shadow:none;}
-html body .home-orb.has-logo svg.cs-logo{width:86%; height:86%;}
