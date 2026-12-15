@@ -67,6 +67,7 @@ const AGR_GROUPS = Object.freeze({
   premium: { fa: 'پرمیوم', en: 'Premium status, Stars purchase (only when the student asks), one-time trial.' },
   help: { fa: 'راهنما و پشتیبانی', en: 'Guide, tour, support message, payment support, refund request, terms, privacy, feedback, rules.' },
   plan: { fa: 'برنامه‌ریز کنکور', en: 'Konkur study plan of THIS student: today, week, make, adjust hours/exam date/day off, catch up a missed day, stop.' },
+  calm: { fa: 'آرامش و حال خوب', en: 'Wellbeing of THIS student: today\'s mood/energy pulse (two taps), guided breathing, exam-night routines, worry time, the weekly report, the week as a calendar file, the rank goal.' },
   app: { fa: 'مینی‌اپ', en: 'Open the Mini App at a screen, home menu, live voice session.' },
   reactions: { fa: 'واکنش', en: 'Put a Telegram reaction on the student\'s message (or the message they replied to) when they ASK for one, e.g. «ری‌اکشن بزن», «یه قلب بزن», «لایک کن». emoji = the one they named, else a fitting one.' },
   admin: { fa: 'مدیریت (فقط مالک)', en: 'OWNER ONLY: stats, maintenance, broadcast draft, refunds, admin tools.' },
@@ -95,6 +96,12 @@ const AGR_ACTIONS = Object.freeze([
   agrA('plan.adjust', 'تغییر ساعت، تاریخ کنکور یا روز استراحت', { params: ['hours', 'exam_date', 'weekday'], confirm: true, kind: 'settings', covers: ['plan.hours', 'plan.exam', 'plan.off'] }),
   agrA('plan.catchup', 'امروز نشد؛ برنامه را جبرانی بچین', { confirm: true, kind: 'write' }),
   agrA('plan.stop', 'خاموش کردن برنامهٔ کنکور', { confirm: true, kind: 'settings', covers: ['plan.stop'] }),
+  /* ---- wellbeing, report, calendar, goal (wellbeing_core.js / planner_plus.js) ---- */
+  agrA('calm.mood', 'ثبت حال و انرژی امروز', { cmd: ['mood'] }),
+  agrA('calm.breathe', 'تنفس و آرامش (استرس، شب قبل کنکور)', { cmd: ['breathe', 'calm'] }),
+  agrA('calm.report', 'گزارش هفتگی من', { cmd: ['report'] }),
+  agrA('calm.calendar', 'فایل تقویم برنامه', { cmd: ['calendar'] }),
+  agrA('calm.goal', 'هدف رتبه و درصد لازم', { cmd: ['goal'] }),
   /* ---- profile ---- */
   agrA('profile.show', 'پروندهٔ من: پایه، رشته، هدف و حافظه', { screen: 'profile' }),
   agrA('profile.onboarding', 'تنظیم پایه، رشته و هدف (قدم‌به‌قدم)', { screen: 'onboarding', kind: 'settings' }),

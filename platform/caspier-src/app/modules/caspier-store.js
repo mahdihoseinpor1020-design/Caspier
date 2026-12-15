@@ -116,6 +116,31 @@
       if (!plain(d) || !Array.isArray(d.done)) return null;
       return { done: d.done.filter(function (x, i, a) { return /^(home|practice|coach|progress|profile)$/.test(x) && a.indexOf(x) === i; }), at: fnum(d.at) };
     },
+    /* Offline answer queue: only the single answer endpoint and a bounded, typed payload; wiped on account change/sign-out. */
+    'sync-queue': function (d) {
+      if (!Array.isArray(d)) return null;
+      var out = [];
+      d.slice(-60).forEach(function (x) {
+        if (!plain(x) || !K.isUuid(x.id) || x.path !== '/api/session/answer' || !plain(x.payload)) return;
+        var p = x.payload, allowed = ['questionId', 'pickedLetter', 'confidence', 'elapsedMs', 'hintsUsed', 'sessionId'];
+        if (Object.keys(p).some(function (k) { return allowed.indexOf(k) < 0; })) return;
+        if (typeof p.questionId !== 'string' || typeof p.pickedLetter !== 'string' || (p.confidence != null && typeof p.confidence !== 'string') || (p.sessionId != null && typeof p.sessionId !== 'string')) return;
+        var questionId = K.text(p.questionId, 80), pickedLetter = K.text(p.pickedLetter, 12);
+        if (!/^[A-Za-z0-9_-]{1,80}$/.test(questionId) || !/^[A-Za-z0-9\u0600-\u06ff]{1,12}$/.test(pickedLetter)) return;
+        var confidence = p.confidence == null ? null : K.text(p.confidence, 40);
+        if (confidence && confidence.length > 40) return;
+        var elapsed = p.elapsedMs == null ? null : p.elapsedMs;
+        if (elapsed !== null && (typeof elapsed !== 'number' || !isFinite(elapsed) || elapsed < 0 || elapsed > 3600000)) return;
+        var sessionId = p.sessionId == null ? null : p.sessionId;
+        if (sessionId !== null && !/^[A-Za-z0-9_-]{1,80}$/.test(sessionId)) return;
+        var at = fnum(x.at);
+        if (!at || at < Date.now() - 7 * 86400000 || at > Date.now() + 60000) return;
+        out.push({ id: x.id, path: '/api/session/answer', payload: { questionId: questionId, pickedLetter: pickedLetter,
+          confidence: confidence || null, elapsedMs: elapsed, hintsUsed: p.hintsUsed === true, sessionId: sessionId },
+          retries: Math.max(0, Math.min(8, x.retries | 0)), at: at, nextAt: Math.min(Date.now() + 3600000, Math.max(0, fnum(x.nextAt))) });
+      });
+      return out;
+    },
     settings: function (d) {
       if (!plain(d)) return null; var o = {}, n = 0;
       Object.keys(d).forEach(function (k) { var v = d[k]; if (n < 60 && /^[A-Za-z][A-Za-z0-9]{0,31}$/.test(k) && (typeof v === 'boolean' || (typeof v === 'number' && isFinite(v)) || (typeof v === 'string' && v.length <= 24))) { o[k] = v; n++; } });
@@ -132,7 +157,7 @@
   var frozen = false;
   /* Another account signed in on this device: everything that belonged to the previous account is removed and nothing more is written
      until the page reloads (a module flushing its in-memory copy on the way out must not bring the old account's data back). */
-  var ACCOUNT_KEYS = ['learner-state', 'tasks', 'island-timer', 'profile', 'quick-notes', 'chat', 'memory', 'panel-meta', 'tour',
+  var ACCOUNT_KEYS = ['learner-state', 'tasks', 'island-timer', 'profile', 'quick-notes', 'chat', 'memory', 'panel-meta', 'tour', 'sync-queue', 'kv:caspier_sync_queue_v1',
     'kv:coach_user_name', 'kv:coach_goal_minutes', 'kv:coach_onboarded', 'kv:rank_gpa'];
   function switchOwner(tag) {
     if (typeof tag !== 'string' || !/^[0-9a-f]{12}$/.test(tag)) return false;
@@ -227,4 +252,3 @@
     }
   };
 })(typeof window !== 'undefined' ? window : this);
-

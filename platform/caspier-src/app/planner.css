@@ -42,3 +42,20 @@
 .kp-in{width:100%; max-width:100%; min-height:44px; border-radius:12px; border:1px solid var(--border); background:var(--surface); color:var(--text); padding:0 12px; font-size:16px;}
 .kp-icon{font-size:22px; line-height:1; display:flex; align-items:center; justify-content:center;}
 @media (prefers-reduced-motion: reduce){ .kp-sheet *, .kp-card{transition:none !important; animation:none !important;} }
+
+/* «نبض روحی» + «آرامش» + the rank goal */
+.kp-pulse{display:flex; flex-direction:column; gap:8px; padding:12px; border-radius:16px; border:1px solid var(--border); background:var(--surface);}
+.kp-pulse-q{font-size:var(--t-small, 14px); color:var(--text);}
+.kp-pulse-done{display:flex; flex-wrap:wrap; align-items:center; gap:6px; font-size:var(--t-small, 14px); color:var(--text);}
+.kp-scale{display:flex; gap:6px; max-width:100%;}
+.kp-sc{flex:1 1 0; min-height:46px; border-radius:14px; border:1px solid var(--border); background:var(--surface); color:var(--text); font-size:20px; cursor:pointer;}
+.kp-sc.on{background:var(--accent); border-color:var(--accent); color:#fff;}
+.kp-sc:focus-visible, .kp-ics:focus-visible{outline:2px solid var(--accent); outline-offset:2px;}
+.kp-goal{display:flex; flex-direction:column; gap:6px; padding:12px; border-radius:16px; border:1px solid var(--border); background:var(--surface); color:var(--text);}
+.kp-share{margin:0; padding:12px; border-radius:14px; border:1px solid var(--border); background:var(--surface); color:var(--text); font:inherit; font-size:var(--t-small, 14px); line-height:2; white-space:pre-wrap; overflow-wrap:anywhere; max-width:100%;}
+.kp-ics{display:flex; align-items:center; justify-content:center; text-decoration:none; min-height:44px;}
+.kp-breath{display:flex; flex-direction:column; align-items:center; gap:10px; text-align:center;}
+.kp-orb-wrap{position:relative; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:14px; min-height:220px; width:100%;}
+.kp-orb{width:96px; height:96px; border-radius:50%; background:var(--accent); opacity:.85; transform:scale(1); box-shadow:0 0 0 10px var(--accent-dim, rgba(22,87,245,.08));}
+.kp-orb-label{font-size:var(--t-body, 15px); font-weight:700; color:var(--text);}
+.kp-orb-left{color:var(--text-dim); font-size:var(--t-small, 14px);}

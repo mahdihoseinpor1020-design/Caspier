@@ -78,21 +78,43 @@ async function tutorBotChat(env, ctx, message, text, mode, reveal0) {
   const msg = inGuard.text;
   const reveal = mode === "socratic" && (reveal0 || tcJustTell(msg));
   let brief = "";
+  let loadedS = null;
   if (platformUid) {
     try {
-      brief = learnBrief((await learnLoad(env, platformUid)).S, []);
+      loadedS = (await learnLoad(env, platformUid)).S;
+      brief = learnBrief(loadedS, []);
+      const mine = await personalSummary(env, platformUid, loadedS).catch(() => "");
+      if (mine) brief += `\n${mine}`;
+      if (mode === "socratic" && typeof acaDiagnosePrerequisites === "function") {
+        const wk = learnWeak(loadedS);
+        if (wk.length) {
+          const pre = acaDiagnosePrerequisites(loadedS, wk[0][0]);
+          if (pre.recommendation) brief += `\nپیش‌نیاز پیشنهادی: ${pre.recommendation}`;
+        }
+      } else if (mode === "counsel" && typeof wbCalibrateConfidence === "function") {
+        const cal = wbCalibrateConfidence(loadedS);
+        if (cal.ready && cal.note) brief += `\nکالیبراسیون اعتمادبه‌نفس: ${cal.note}`;
+      }
     } catch {}
+  } else {
+    brief = await mbOwnSummary(env, uid).catch(() => "");
   }
   const history = ((await store.get("tchat").catch(() => null)) || []).slice(-6);
   const sysText =
     (mode === "counsel" ? TC_COUNSEL_SYS : TC_SOCRATIC_SYS + (reveal ? TC_REVEAL_SYS : "")) +
     "\n\n" + TUTOR_BOT_ID + "\n\n" + AI_GUARD_SYS + (brief ? `\n\nخلاصه‌ی داده‌ی واقعی دانش‌آموز:\n${brief}` : "");
+  const t0 = Date.now();
   const out = await geminiChat(env, { system: sysText, history, message: reveal0 && !tcJustTell(msg) ? `${msg}\n(فقط جواب رو بگو)` : msg, tools: false });
   await typing.stop();
+  if (typeof pqObserve === "function") pqObserve((k, v) => console.log(JSON.stringify({ evt: k, ...v })), { route: "/bot/tutor/chat", tier: "P1_INTERACTIVE", status: out.ok ? 200 : 502, ms: Date.now() - t0, tokensEst: Math.ceil((msg.length + (out.text || "").length) / 3) });
   if (!out.ok) return sendMessage(env, chatId, `⚠️ ${aiErrorText(out.error)}`);
   const answer = cleanAiText(brandSafe(aiGuardOutput(out.text || "", sysText)));
   await store.put("tchat", [...history, { role: "user", content: msg }, { role: "assistant", content: answer.slice(0, 900) }].slice(-6)).catch(() => {});
   if (!reveal0) await store.put("tlast", { q: msg.slice(0, 600), at: Date.now() }).catch(() => {});
+  if (typeof mbLearn === "function") mbLearn(env, uid, platformUid, msg).catch(() => 0);
+  if (tcDistress(msg) && typeof wbGentleFollowupMark === "function" && typeof coachSave === "function") {
+    coachSave(env, uid, { ustate_patch: { gentleFollowup: wbGentleFollowupMark() } }).catch(() => null);
+  }
   const rows =
     mode === "counsel"
       ? [[{ t: "🗓 برنامه‌ی این هفته", a: "tp" }, { t: "🚪 خروج از حالت مشاور", a: "tm", g: "o" }]]
@@ -100,7 +122,7 @@ async function tutorBotChat(env, ctx, message, text, mode, reveal0) {
           reveal ? [{ t: "📒 به دفتر اشتباه‌ها", a: "tn" }] : [{ t: "🙋 فقط جواب رو بگو", a: "tj" }, { t: "📒 به دفتر اشتباه‌ها", a: "tn" }],
           [{ t: "🚪 خروج از حالت معلم", a: "tm", g: "o" }],
         ];
-  const extra = mode === "socratic" && tcDistress(msg) ? "\n\n💬 اگه دلت خواست، حالت مشاور هم هست: /tutor" : "";
+  const extra = mode === "socratic" && tcDistress(msg) ? "\n\n💬 اگه دلت خواست، حالت مشاور هم هست: /tutor · یا برای تنفس و آرامش: /calm" : "";
   return sendMessage(env, chatId, (answer || AI_MSG.ai_unavailable) + extra, { reply_markup: await kb(env, uid, rows) });
 }
 
@@ -133,10 +155,12 @@ async function tutorBotMistakes(env, chatId, messageId, uid) {
   if (!queue.length && !notes.length) return showView(env, chatId, messageId, TUTOR_BOT_MSG.no_mistakes, await kb(env, uid, [[{ t: "🎯 تمرین", a: "ps", g: "auto" }, { t: "🏠 منو", a: "h" }]]));
   const lines = queue.map((q) => `• «${q.concept}» — ${q.topic}${q.miss >= 2 ? ` (${tcFa(q.miss)} بار)` : ""}`);
   const noteLines = notes.map((n) => `• ${String(n.note).slice(0, 120)}`);
+  const pre = queue.length && typeof acaDiagnosePrerequisites === "function" ? acaDiagnosePrerequisites(S, queue[0].topic) : null;
   const text =
     "📒 مرور اشتباه‌ها\n\n" +
     (queue.length ? `این‌ها دوباره سررسید شده‌اند (چیدمان درهم، که مغزت بین مبحث‌ها جابه‌جا شه):\n${lines.join("\n")}` : "هیچ اشتباهی از تمرین‌ها سررسید نشده.") +
-    (noteLines.length ? `\n\nیادداشت‌های دفترت:\n${noteLines.join("\n")}` : "");
+    (noteLines.length ? `\n\nیادداشت‌های دفترت:\n${noteLines.join("\n")}` : "") +
+    (pre && pre.recommendation ? `\n\n🧩 ${pre.recommendation}` : "");
   const first = queue.length ? LEARN_TOPIC_BY_TITLE.get(queue[0].topic) : null;
   const rows = [];
   if (queue.length) rows.push([{ t: `🔁 شروع مرور (${tcFa(queue.length)})`, a: "tv", g: first ? first.id : "auto" }]);

@@ -16,7 +16,7 @@
 
   var KINDS = ['application', 'user', 'session', 'page', 'section', 'component',
     'task', 'learning', 'exam', 'content', 'permission', 'localization',
-    'device', 'capability', 'network', 'ai', 'question', 'lastAnswer'];
+    'device', 'capability', 'network', 'ai', 'question', 'lastAnswer', 'vault'];
 
   /* default freshness per kind, ms. null = valid until replaced */
   var TTL = {
@@ -131,6 +131,7 @@
     var n = get('network'); if (n) out.online = n.online;
     var d = get('device'); if (d) out.device = { size: d.widthBucket, touch: d.touch, reducedMotion: d.reducedMotion, lowEnd: d.lowEnd };
     var ex = get('exam'); if (ex) out.exam = ex;
+    var vl = get('vault'); if (vl) out.vault = vl;
     return out;
   }
 

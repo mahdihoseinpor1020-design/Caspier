@@ -1958,6 +1958,7 @@ details.q-why > summary:focus-visible{outline:2px solid var(--accent); outline-o
 <style id="v16-exams">/*@inline-css exams.css*/</style>
 <style id="v16-tutor">/*@inline-css tutor.css*/</style>
 <style id="v19-planner">/*@inline-css planner.css*/</style>
+<style id="caspier-chat">/*@inline-css caspier-chat.css*/</style>
 <style id="v17-ux">/*@inline-css ux17.css*/</style>
 <style id="v18-unify">/*@inline-css unify18.css*/</style>
 <style id="v19-step-reveal">/*@inline-css step-reveal.css*/</style>
@@ -2604,6 +2605,7 @@ details.q-why > summary:focus-visible{outline:2px solid var(--accent); outline-o
 
 <script data-inlined-from="security.js">/*@inline security.js*/</script>
 <script data-inlined-from="caspier-store.js">/*@inline caspier-store.js*/</script>
+<script data-inlined-from="sync-queue.js">/*@inline sync-queue.js*/</script>
 <script>
 /* Phase 1: demoStore delegates to CaspierStore, which persists to localStorage
    when the browser really allows it and otherwise falls back to memory (and
@@ -2619,6 +2621,7 @@ var demoStore = window.CaspierStore ? window.CaspierStore.kv : (function(){
 })();
 </script>
 <script data-inlined-from="caspier-mark.js">/*@inline caspier-mark.js*/</script>
+<script data-inlined-from="caspier-char.js">/*@inline caspier-char.js*/</script>
 <script data-inlined-from="ambient-engine.js">/*@inline ambient-engine.js*/</script>
 <script data-inlined-from="settings.js">/*@inline settings.js*/</script>
 <script data-inlined-from="context-fabric.js">/*@inline context-fabric.js*/</script>
@@ -2764,6 +2767,7 @@ var demoStore = window.CaspierStore ? window.CaspierStore.kv : (function(){
 <script data-inlined-from="exam-hub.js">/*@inline exam-hub.js*/</script>
 <script data-inlined-from="tutor.js">/*@inline tutor.js*/</script>
 <script data-inlined-from="planner.js">/*@inline planner.js*/</script>
+<script data-inlined-from="chat-char.js">/*@inline chat-char.js*/</script>
 <script data-inlined-from="voice-orb.js">/*@inline voice-orb.js*/</script>
 <script data-inlined-from="vad.js">/*@inline vad.js*/</script>
 <script data-inlined-from="voice-live.js">/*@inline voice-live.js*/</script>

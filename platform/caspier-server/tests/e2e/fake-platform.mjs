@@ -84,6 +84,28 @@ export async function startFakePlatform(opts = {}) {
     try { return { status: 200, obj: await W.chatsRoute({ method: req.method, path: p, url, request, db: chatDb, s: { user_id: state.account }, readJson: async (r) => JSON.parse(await r.text()), limit: async () => {} }) }; }
     catch (e) { return { status: e.status || 500, obj: { ok: false, error: e.code || 'error' } }; }
   }
+  /* /api/planner*: the Worker's OWN route (parts/66-planner.mjs, with the shared planner / wellbeing engines) over an in-memory plan table */
+  const planStore = { version: 0, data: {} };
+  const planDb = { async rpc(fn, p) {
+    if (fn === 'rate_hit') return { allowed: true };
+    if (fn === 'student_plan_get') return { found: planStore.version > 0, version: planStore.version, data: planStore.data };
+    if (fn === 'student_plan_put') { if (p.expected_version !== planStore.version) return { ok: false, reason: 'conflict' }; planStore.version++; planStore.data = p.data; return { ok: true, version: planStore.version }; }
+    if (fn === 'learn_state_get') return { version: state.version, data: state.S };
+    return null;
+  } };
+  const planner = W.createPlanner({ log: () => {}, limit: async () => {} });
+  async function plannerApi(req, p, raw, cookie) {
+    if (!(state.signedIn && cookie.includes(SESSION))) return { status: 401, obj: { ok: false, error: 'unauthenticated' } };
+    if (req.method !== 'GET' && req.headers['x-csrf-token'] !== 'csrf-e2e') return { status: 403, obj: { ok: false, error: 'bad_csrf' } };
+    const url = new URL('http://x' + req.url);
+    const request = new Request(url, { method: req.method, headers: { 'content-type': 'application/json' }, body: raw && req.method !== 'GET' ? raw : undefined });
+    try {
+      const out = await planner.route({ method: req.method, path: p, request, env: {}, db: planDb, s: { user_id: 'aaaaaaaaaaaa', tg_id: null }, readJson: async (r) => JSON.parse(await r.text()) });
+      if (out === undefined) return { status: 404, obj: { ok: false, error: 'not_found' } };
+      if (out instanceof Response) return { status: out.status, raw: await out.text(), type: out.headers.get('content-type') };
+      return { status: 200, obj: out };
+    } catch (e) { return { status: e.status || 500, obj: { ok: false, error: e.code || 'error', message: e.extra && e.extra.message } }; }
+  }
   const calls = [];
   const appHtml = () => fs.readFileSync(path.join(DIST, '_private/app.dat'));
   const gateHtml = () => fs.readFileSync(path.join(DIST, '_private/gate.dat'));
@@ -312,6 +334,14 @@ export async function startFakePlatform(opts = {}) {
         const frames = [W.vfJsonFrame({ t: 'heard', text: 'جمله‌ی شماره‌ی ' + faNum(n) }), W.vfJsonFrame({ t: 'say', i: 0, text: 'پاسخ کاسپیر به پرسش ' + faNum(n) }),
           W.vfAudioFrame(0, wav.readUInt32LE(24), new Uint8Array(wav.subarray(44))), W.vfJsonFrame({ t: 'done', transcript: '', chunks: 1, ms: { first_text: 80, first_audio: 160, total: 200 } })];
         frames.forEach((f, i) => setTimeout(() => { res.write(Buffer.from(f)); if (i === frames.length - 1) res.end(); }, 60 * (i + 1)));
+        return;
+      }
+      if (p === '/api/planner' || p.startsWith('/api/planner/')) {
+        plannerApi(req, p, raw, cookie).then((r) => {
+          calls.push({ method: req.method, path: p + u.search, status: r.status });
+          if (r.raw !== undefined) return res.writeHead(r.status, { 'content-type': r.type || 'text/plain', 'cache-control': 'no-store' }).end(r.raw);
+          res.writeHead(r.status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }).end(JSON.stringify(r.obj));
+        });
         return;
       }
       if (p === '/api/chats' || p.startsWith('/api/chats/')) {

@@ -31,7 +31,7 @@
   function emit(type, id) { hooks.forEach(function (f) { try { f(type, id); } catch (e) {} }); }
 
   function blank() {
-    return { v: 1, first: 0, last: 0, sessions: 0, turns: 0, pref: {}, topics: {}, struggles: {}, mood: [], goals: [] };
+    return { v: 1, first: 0, last: 0, sessions: 0, turns: 0, pref: {}, topics: {}, struggles: {}, mood: [], goals: [], sessionsLog: [] };
   }
   function now() { return Date.now(); }
   function S() { return root.CaspierData && root.CaspierData.state ? root.CaspierData.state : null; }
@@ -81,6 +81,7 @@
     if (m.struggles && typeof m.struggles === 'object') Object.keys(m.struggles).slice(0, LIM.topics).forEach(function (x) { var v = m.struggles[x]; if (v && typeof v.n === 'number') base.struggles[x] = { n: v.n, at: +v.at || 0 }; });
     if (Array.isArray(m.mood)) base.mood = m.mood.filter(function (x) { return x && typeof x.k === 'string' && typeof x.at === 'number'; }).slice(-LIM.mood);
     if (Array.isArray(m.goals)) base.goals = m.goals.filter(function (x) { return x && typeof x.v === 'string'; }).slice(-4);
+    if (Array.isArray(m.sessionsLog)) base.sessionsLog = m.sessionsLog.filter(function (x) { return x && typeof x.summary === 'string'; }).slice(-8);
     return base;
   }
   function schedule() { if (saveT) return; saveT = setTimeout(function () { saveT = 0; flush(); }, 450); }
@@ -357,6 +358,10 @@
     if (st.length) L.push('خودش گفته در «' + st.join('» و «') + '» مشکل دارد.');
     var tp = Object.keys(mem.topics).sort(function (x, y) { return mem.topics[y] - mem.topics[x]; }).slice(0, 3);
     if (tp.length) L.push('موضوع‌های پرسیده‌شده: ' + tp.join('، ') + '.');
+    if (Array.isArray(mem.sessionsLog) && mem.sessionsLog.length) {
+      var lastS = mem.sessionsLog[mem.sessionsLog.length - 1];
+      if (lastS && lastS.summary) L.push('آخرین جلسه: ' + deid(lastS.summary).slice(0, 120));
+    }
     return L.join('\n').slice(0, 1000);
   }
   function describe() { return brief(); }
@@ -409,6 +414,34 @@
     return parts.length ? { text: parts.join('\n'), chips: chips.slice(0, 3), prevId: prevId } : null;
   }
 
+  function recordSessionSummary(info) {
+    if (!info || typeof info !== 'object') return null;
+    var kind = String(info.kind || 'practice').slice(0, 16);
+    var topic = deid(String(info.topic || '').slice(0, 40));
+    var parts = [];
+    if (typeof info.attempts === 'number' && info.attempts > 0) {
+      var ok = typeof info.correct === 'number' ? Math.max(0, Math.min(info.attempts, info.correct)) : null;
+      parts.push(fa(info.attempts) + ' سؤال' + (ok !== null ? ' (دقت ' + pct(ok / info.attempts) + ')' : ''));
+    }
+    if (typeof info.durationMin === 'number' && info.durationMin > 0) parts.push(fa(Math.round(info.durationMin)) + ' دقیقه');
+    if (info.mistakeTop && CAT_FA[info.mistakeTop]) parts.push('خطای غالب: ' + CAT_FA[info.mistakeTop]);
+    var summary = (topic ? topic + ': ' : '') + (parts.join(' • ') || 'انجام شد');
+    if (!Array.isArray(mem.sessionsLog)) mem.sessionsLog = [];
+    mem.sessionsLog.push({ kind: kind, summary: summary.slice(0, 140), at: now() });
+    if (mem.sessionsLog.length > 8) mem.sessionsLog = mem.sessionsLog.slice(-8);
+    schedule();
+    return mem.sessionsLog[mem.sessionsLog.length - 1];
+  }
+  function vaultSummary() {
+    return {
+      analysis: analyze(),
+      preference: preference(),
+      recentMood: recentMood(),
+      goals: (mem.goals || []).slice(),
+      sessionsLog: (mem.sessionsLog || []).slice(),
+      brief: brief()
+    };
+  }
   function snapshot() {
     return { threads: threads.length, current: cur, turns: mem.turns, sessions: mem.sessions, topics: Object.keys(mem.topics).length, moods: mem.mood.length,
       prefs: Object.keys(mem.pref).length, goals: mem.goals.length };
@@ -423,7 +456,7 @@
   root.CaspierMemory = {
     add: add, list: list, open: open, newThread: newThread, remove: remove, currentMessages: currentMessages, context: context,
     analyze: analyze, brief: brief, describe: describe, forModel: forModel, report: report, isSelfAnalysisQ: isSelfAnalysisQ, greeting: greeting,
-    preference: preference, forgetAll: forgetAll, reinstate: reinstate, flush: flush, snapshot: snapshot,
+    preference: preference, forgetAll: forgetAll, reinstate: reinstate, flush: flush, snapshot: snapshot, recordSessionSummary: recordSessionSummary, vaultSummary: vaultSummary,
     get: get, importThreads: importThreads, onChange: function (fn) { if (typeof fn === 'function') hooks.push(fn); },
     get ready() { return ready; }, get currentId() { return cur; },
     _test: { reload: function () { threads = []; cur = null; mem = blank(); load(); }, mem: function () { return mem; } }

@@ -46,7 +46,20 @@ test.before(async () => {
   const wav = path.join(os.tmpdir(), 'caspier-e2e-mic.wav'); micWav(wav);
   browser = await chromium.launch({ args: ['--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', '--use-file-for-fake-audio-capture=' + wav + '%noloop', '--autoplay-policy=no-user-gesture-required'] });
 });
-test.after(async () => { if (browser) await browser.close(); });
+test.after(async () => {
+  if (!browser) return;
+  let timer;
+  try {
+    await Promise.race([
+      browser.close(),
+      new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('Chromium did not close within 10 seconds')), 10000); }),
+    ]);
+  } catch (e) {
+    console.error('[e2e teardown] Chromium shutdown did not complete:', e.message);
+  } finally {
+    clearTimeout(timer);
+  }
+});
 
 /* ------------------------------------------------------------------ helpers */
 async function open(p, { signedIn = true, onboarded = true, hash = '', tg = false } = {}) {
@@ -143,9 +156,13 @@ test('E3 gate states: waiting list (Persian position), not a member yet, rejecte
 });
 
 /* ------------------------------------------------------------------ onboarding */
-test('E4 onboarding: four steps, RTL progress dots, the name typed is saved on the server and greets on home', { skip, timeout: 30000 }, async () => {
+test('E4 onboarding: four steps, RTL progress dots, the name typed is saved on the server and greets on home', { skip, timeout: 45000 }, async () => {
   const p = await startFakePlatform({ user: 'approved' });
-  const { ctx, page, errors } = await open(p, { onboarded: false });
+  let ctx;
+  try {
+  const opened = await open(p, { onboarded: false });
+  ({ ctx } = opened);
+  const { page, errors } = opened;
   await page.waitForSelector('#onboarding.open');
   await screenChecks(page, 'onboarding');
   await shot(page, '05-onboarding');
@@ -154,12 +171,20 @@ test('E4 onboarding: four steps, RTL progress dots, the name typed is saved on t
   const active = dots.find((d) => d.on), maxX = Math.max(...dots.map((d) => d.x));
   assert.equal(active.x, maxX, 'first step = right-most dot (RTL)');
   await page.fill('#onboardingNameInput', 'سارا');
-  for (let i = 0; i < 6 && await page.locator('#onboarding.open').count(); i++) await page.locator('#onboardingCard .btn-primary').click();
+  for (let i = 0; i < 6 && await page.locator('#onboarding.open').count(); i++) {
+    const next = page.locator('#onboardingCard .btn-primary');
+    await next.click();
+    // The final step runs a motion-aware farewell and temporarily disables pointer events.
+    await until(page, () => !document.querySelector('#onboarding.open') || document.querySelector('#onboardingCard .btn-primary')?.getAttribute('aria-busy') !== 'true', 10000);
+  }
   await until(page, () => !document.querySelector('#onboarding.open'), 5000);
   await until(page, () => /سارا/.test(document.getElementById('homeGreeting').textContent), 8000);
   assert.ok(p.calls.some((c) => c.path === '/api/learn/profile/name' && c.body && c.body.name === 'سارا'));
   assert.deepEqual(errors, []);
-  await ctx.close(); await p.close();
+  } finally {
+    try { await ctx?.close(); } catch {}
+    try { await p.close(); } catch {}
+  }
 });
 
 /* ------------------------------------------------------------------ home + every tab */
@@ -433,7 +458,11 @@ test('E13 «پروندهٔ من»: profile card shows grade/stream, stats, prefe
 /* ------------------------------------------------------------------ simple settings + graphics memory */
 test('E12 settings: ONE simple card (exam goal, theme, text size, graphics خودکار/سبک, notifications), big tap targets, no nested menus; «سبک» is saved on the server', { skip, timeout: 40000 }, async () => {
   const p = await startFakePlatform({ user: 'approved' });
-  const { ctx, page, errors } = await open(p);
+  let ctx;
+  try {
+  const opened = await open(p);
+  ({ ctx } = opened);
+  const { page, errors } = opened;
   await until(page, () => window.CaspierData && window.CaspierData.allTopics.length > 0, 10000);
   await page.evaluate(() => window.goto('profile'));
   await page.waitForSelector('#ph-settings');
@@ -459,7 +488,10 @@ test('E12 settings: ONE simple card (exam goal, theme, text size, graphics خو�
   await page.evaluate(() => { window.goto('home'); window.Tools.open('set'); });
   await until(page, () => document.body.dataset.view === 'profile' && !document.querySelector('#toolsScreen.open'), 5000);
   assert.deepEqual(errors, []);
-  await ctx.close(); await p.close();
+  } finally {
+    try { await ctx?.close(); } catch {}
+    try { await p.close(); } catch {}
+  }
 });
 
 test('E13 graphics memory: the tier saved for this device opens before the first paint after a reload, and a fresh device gets it from the account', { skip, timeout: 60000 }, async () => {
@@ -684,6 +716,160 @@ test('E18 rank estimate: progress widget (minimum-data note → a rank RANGE aft
   await until(page, () => /معدل کتبی نهایی‌ای که دادی/.test(document.querySelector('#exh').innerText), 10000);
   assert.ok(p.calls.some((c) => c.path === '/api/learn/rank'));
   await screenChecks(page, 'rank sheet (gpa)');
+  assert.deepEqual(errors, []);
+  await ctx.close(); await p.close();
+});
+
+/* ------------------------------------------------------------------ the planner: «نبض روحی», the 10-minute day, «آرامش» (guided breathing), the rank goal, the calendar */
+async function openPlanner(p, tab) {
+  const o = await open(p);
+  await o.page.evaluate((t) => window.CaspierPlanner.open(t), tab || 'today');
+  await until(o.page, () => !!document.querySelector('#plannerModal.open .kp-body') && !/در حال ساختن/.test(document.querySelector('#plannerModal .kp-body').innerText), 10000);
+  return o;
+}
+
+test('E11 planner: «نبض روحی» two taps → only the two numbers are saved, today gets lighter, the card shows what was chosen', { skip, timeout: 40000 }, async () => {
+  const p = await startFakePlatform({ user: 'approved' });
+  const { ctx, page, errors } = await openPlanner(p, 'today');
+  assert.match(await page.locator('.kp-pulse').innerText(), /حالت چطوره/);
+  const before = await page.evaluate(() => [...document.querySelectorAll('.kp-block b')].reduce((s, b) => s + (parseInt(b.textContent.replace(/[۰-۹]/g, (d) => d.charCodeAt(0) - 0x6f0), 10) || 0), 0));
+  await page.locator('.kp-scale').nth(0).locator('.kp-sc').nth(1).click();   // mood 2
+  await page.locator('.kp-scale').nth(1).locator('.kp-sc').nth(1).click();   // energy 2
+  await until(page, () => /حال امروزت: بد/.test(document.querySelector('#plannerModal .kp-body').innerText), 15000);
+  assert.match(await page.locator('.kp-body').innerText(), /سبک‌تر/);
+  const after = await page.evaluate(() => [...document.querySelectorAll('.kp-block b')].reduce((s, b) => s + (parseInt(b.textContent.replace(/[۰-۹]/g, (d) => d.charCodeAt(0) - 0x6f0), 10) || 0), 0));
+  assert.ok(after < before, `today was ${before} min, now ${after}`);
+  const posted = p.calls.filter((c) => c.method === 'POST' && c.path === '/api/planner/pulse');
+  assert.equal(posted.length, 1);
+  await screenChecks(page, 'planner pulse');
+  await shot(page, '11-planner-pulse');
+  assert.deepEqual(errors, []);
+  await ctx.close(); await p.close();
+});
+
+test('E12 planner: the 10-minute day (the student chooses it) and back to the normal day', { skip, timeout: 40000 }, async () => {
+  const p = await startFakePlatform({ user: 'approved' });
+  const { ctx, page, errors } = await openPlanner(p, 'today');
+  await page.getByRole('button', { name: /امروز فقط ۱۰ دقیقه/ }).click();
+  await until(page, () => /روز سبک|۱۰ دقیقه/.test(document.querySelector('#plannerModal .kp-body').innerText) && document.querySelectorAll('.kp-block').length === 2, 15000);
+  assert.match(await page.locator('.kp-body').innerText(), /جمع ۱۰ دقیقه/);
+  await page.getByRole('button', { name: /برگردم به برنامهٔ عادی/ }).click();
+  await until(page, () => document.querySelectorAll('.kp-block').length > 2, 15000);
+  await screenChecks(page, 'planner micro');
+  assert.deepEqual(errors, []);
+  await ctx.close(); await p.close();
+});
+
+test('E13 planner «آرامش»: guided breathing really runs (label changes, the circle grows, the countdown falls) and ends back on the tab', { skip, timeout: 60000 }, async () => {
+  const p = await startFakePlatform({ user: 'approved' });
+  let ctx;
+  try {
+    const opened = await openPlanner(p, 'calm');
+    ({ ctx } = opened);
+    const { page, errors } = opened;
+    assert.match(await page.locator('.kp-body').innerText(), /تنفس هدایت‌شده/);
+    await screenChecks(page, 'planner calm');
+    await shot(page, '12-planner-calm');
+    await page.getByRole('button', { name: 'آه عمیق' }).click();           // 2 s in, 1 s in, 6 s out per cycle: the shortest protocol
+    // Toolkit loading is asynchronous; the label does not exist until the breathing screen is mounted.
+    await until(page, () => /دم عمیق/.test(document.querySelector('.kp-orb-label')?.textContent || ''), 12000);
+    const t0 = await page.evaluate(() => document.querySelector('.kp-orb')?.style.transform);
+    assert.equal(t0, 'scale(1.55)', 'the circle grows while breathing in');
+    await until(page, () => /بازدم/.test(document.querySelector('.kp-orb-label')?.textContent || ''), 15000);
+    assert.equal(await page.evaluate(() => document.querySelector('.kp-orb')?.style.transform), 'scale(1)', 'and shrinks on the way out');
+    const l1 = await page.locator('.kp-orb-left').innerText();
+    await page.waitForTimeout(2200);
+    const l2 = await page.locator('.kp-orb-left').innerText();
+    assert.notEqual(l1, l2, 'the countdown moves');
+    await screenChecks(page, 'planner breathing');
+    await shot(page, '13-planner-breathing');
+    await page.getByRole('button', { name: 'پایان' }).click();
+    await until(page, () => /تنفس هدایت‌شده/.test(document.querySelector('#plannerModal .kp-body')?.innerText || '') && !document.querySelector('.kp-orb'), 5000);
+    assert.deepEqual(errors, []);
+  } finally {
+    // A failed assertion must not leave Chromium contexts or fake servers alive until the CI job timeout.
+    try { await ctx?.close(); } catch {}
+    try { await p.close(); } catch {}
+  }
+});
+
+test('E14 planner «آرامش»: exam routines, worry time, the weekly report and the card for a parent (nothing is sent anywhere)', { skip, timeout: 50000 }, async () => {
+  const p = await startFakePlatform({ user: 'approved' });
+  const { ctx, page, errors } = await openPlanner(p, 'calm');
+  await page.getByRole('button', { name: /شب قبل/ }).click();
+  await until(page, () => /شب قبل|کارت ورود/.test(document.querySelector('.kp-share') ? document.querySelector('.kp-share').innerText : ''), 12000);
+  assert.match(await page.locator('.kp-share').innerText(), /کارت ورود/);
+  await page.getByRole('button', { name: 'برگشت' }).click();
+  await page.getByRole('button', { name: /وقت نگرانی/ }).click();
+  await until(page, () => /دست خودمه/.test(document.querySelector('.kp-share') ? document.querySelector('.kp-share').innerText : ''), 12000);
+  await page.getByRole('button', { name: 'برگشت' }).click();
+  await page.getByRole('button', { name: 'گزارش هفته' }).click();
+  await until(page, () => /گزارش هفتهٔ تو/.test(document.body.innerText), 12000);
+  await page.getByRole('button', { name: 'برگشت' }).click();
+  await page.getByRole('button', { name: /کارت برای والد/ }).click();
+  await until(page, () => /تشخیص پزشکی یا روان‌شناسی نیست/.test(document.querySelector('.kp-share') ? document.querySelector('.kp-share').innerText : ''), 12000);
+  assert.match(await page.locator('.kp-share').innerText(), /به هیچ‌کس فرستاده نمی‌شه/);
+  const sent = p.calls.filter((c) => c.method !== 'GET' && /planner/.test(c.path));
+  assert.deepEqual(sent, [], 'viewing a card or a routine never writes anything');
+  await screenChecks(page, 'planner share');
+  assert.deepEqual(errors, []);
+  await ctx.close(); await p.close();
+});
+
+test('E15 planner: the rank goal → percent range, per-subject numbers, caveats; a bad rank is refused with a Persian message; the week has the calendar link', { skip, timeout: 50000 }, async () => {
+  const p = await startFakePlatform({ user: 'approved' });
+  const { ctx, page, errors } = await openPlanner(p, 'road');
+  await page.locator('#kpRank').fill('۵۰۰۰');
+  await page.locator('#kpGpa').fill('۱۸٫۵');
+  await page.getByRole('button', { name: 'تعیین هدف' }).click();
+  await until(page, () => /درصد لازم/.test(document.querySelector('#plannerModal .kp-body').innerText), 15000);
+  const t = await page.locator('.kp-body').innerText();
+  assert.match(t, /زیست‌شناسی: حدود .* درست از ۴۵/);
+  assert.match(t, /دقت لازم/);
+  assert.match(t, /برآورده، نه پیش‌بینی/);
+  await screenChecks(page, 'planner goal');
+  await shot(page, '14-planner-goal');
+  await page.locator('#kpRank').fill('0');
+  await page.getByRole('button', { name: 'تعیین هدف' }).click();
+  await page.waitForTimeout(500);
+  assert.equal(p.calls.filter((c) => c.path === '/api/planner/goal' && c.status === 200).length >= 1, true);
+  await page.getByRole('tab', { name: 'هفته' }).click();
+  assert.equal(await page.locator('a.kp-ics').getAttribute('href'), '/api/planner/ics?hour=17');
+  const ics = await page.evaluate(async () => { const r = await fetch('/api/planner/ics?hour=17', { credentials: 'same-origin' }); return { type: r.headers.get('content-type'), text: await r.text() }; });
+  assert.match(ics.type, /text\/calendar/);
+  assert.ok(ics.text.startsWith('BEGIN:VCALENDAR'));
+  assert.deepEqual(errors.filter((e) => !/status of 400|Failed to load resource/.test(e)), []);
+  await ctx.close(); await p.close();
+});
+
+/* ------------------------------------------------------------------ the Caspier character in the chat (chat-char.js, engine caspier-char.js) */
+test('E16 chat character: the stage mounts, the newest answer has a live avatar and older ones a still frame, typing/thinking/speaking/error change its state, a crisis answer never smiles', { skip, timeout: 60000 }, async () => {
+  const p = await startFakePlatform({ user: 'approved' });
+  const { ctx, page, errors } = await open(p);
+  await page.evaluate(() => window.goto('coach'));
+  await until(page, () => !!document.querySelector('#kcStage canvas') && !!document.querySelector('#coachMessages .msg-ai .kc-av canvas'), 15000);
+  assert.equal(await page.locator('#kcStage').getAttribute('aria-hidden'), 'true', 'decorative: screen readers read the messages, not the face');
+  const st = () => page.evaluate(() => document.querySelector('#kcStage .kc-cap').textContent);
+  assert.ok((await st()).length > 0, 'the caption names the state');
+  // typing → listening
+  await page.locator('#coachTextInput').fill('سلام');
+  await page.locator('#coachTextInput').dispatchEvent('input');
+  await until(page, () => /گوش/.test(document.querySelector('#kcStage .kc-cap').textContent), 4000);
+  // a new answer: the character speaks, the new answer gets the avatar, the OLD avatar becomes a still frame (one live avatar at most)
+  await page.evaluate(() => { window.appendCoachMessage('<div class="msg msg-ai">جواب اول با چند کلمه برای تست حرکت دهان کاسپیر</div>'); window.appendCoachMessage('<div class="msg msg-ai">جواب دوم هم همین‌طور</div>'); });
+  await until(page, () => /جواب|پاسخ|می‌دهد/.test(document.querySelector('#kcStage .kc-cap').textContent), 4000);
+  assert.equal(await page.locator('#coachMessages .msg-ai .kc-av canvas').count() >= 2, true);
+  // error → the error face; the next answer does not override it with a smile
+  await page.evaluate(() => { window.CaspierChat.error(); window.appendCoachMessage('<div class="msg msg-ai">الان نمی‌تونم جواب بدم</div>'); });
+  await until(page, () => /خطا/.test(document.querySelector('#kcStage .kc-cap').textContent), 4000);
+  // a crisis answer (with the help lines): listening, calm — never speaking/happy
+  await page.evaluate(() => window.appendCoachMessage('<div class="msg msg-ai">تو تنها نیستی. اورژانس اجتماعی ۱۲۳ و صدای مشاور ۱۴۸۰ رایگانه.</div>'));
+  await until(page, () => /گوش/.test(document.querySelector('#kcStage .kc-cap').textContent), 4000);
+  await page.waitForTimeout(3500);
+  assert.match(await st(), /گوش/, 'it is still just listening after the speaking time would have passed');
+  // the thread still works: no horizontal scroll, the stage + avatars fit the phone
+  await screenChecks(page, 'chat character');
+  await shot(page, '15-chat-character');
   assert.deepEqual(errors, []);
   await ctx.close(); await p.close();
 });

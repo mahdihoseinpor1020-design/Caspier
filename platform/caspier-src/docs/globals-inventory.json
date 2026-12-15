@@ -66,11 +66,17 @@
   "app/modules/caspier-brain.js": [
    "CaspierBrain"
   ],
+  "app/modules/caspier-char.js": [
+   "CaspierChar"
+  ],
   "app/modules/caspier-mark.js": [
    "CaspierMark"
   ],
   "app/modules/caspier-store.js": [
    "CaspierStore"
+  ],
+  "app/modules/chat-char.js": [
+   "CaspierChat"
   ],
   "app/modules/chat-sync.js": [
    "ChatSync"
@@ -126,6 +132,9 @@
   "app/modules/panel-sync.js": [
    "CaspierPanelSync"
   ],
+  "app/modules/planner.js": [
+   "CaspierPlanner"
+  ],
   "app/modules/premium.js": [
    "CaspierPremium",
    "CaspierVoice",
@@ -158,9 +167,6 @@
   "app/modules/student-profile.js": [
    "CaspierProfile",
    "openStudentOnboarding"
-  ],
-  "app/modules/planner.js": [
-   "CaspierPlanner"
   ],
   "app/modules/timer-alarm.js": [
    "CaspierAlarm"

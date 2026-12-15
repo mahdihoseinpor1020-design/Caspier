@@ -93,6 +93,57 @@ test('T6 parent handler rejects clear, unknown op, oversize, unknown key, bad ty
   assert.deepEqual([...w.KSafe.LEGACY], [...H.LEGACY]);
 });
 
+test('T7 offline answer queue is allowlisted, validated, persisted, and removed on account switch', async () => {
+  const w = load(['security.js', 'caspier-store.js', 'sync-queue.js']);
+  assert.equal(w.KSafe.isAllowedKey('caspier:sync-queue'), true);
+  const queue = w.CaspierStore.syncQueue;
+  const payload = { questionId: 'q-123', pickedLetter: 'A', confidence: 'think', elapsedMs: 500, hintsUsed: false, sessionId: 'session_1' };
+  assert.equal(queue.enqueue('/api/auth/logout', payload).ok, false, 'arbitrary endpoints cannot be replayed');
+  assert.equal(queue.enqueue('/api/session/answer', Object.assign({}, payload, { extra: 'not allowed' })).ok, false, 'extra fields are rejected');
+  w.CaspierStore.save('owner', 'aaaaaaaaaaaa');
+  const enq = queue.enqueue('/api/session/answer', payload);
+  assert.equal(enq.ok, true); assert.equal(queue.size(), 1);
+  const sent = [];
+  const result = await queue.flush((path, body) => { sent.push({ path, body }); return Promise.resolve(true); });
+  assert.equal(result.sent, 1); assert.equal(result.remaining, 0);
+  assert.equal(sent[0].path, '/api/session/answer'); assert.equal(sent[0].body.questionId, 'q-123');
+  queue.enqueue('/api/session/answer', payload);
+  assert.equal(w.CaspierStore.switchOwner('bbbbbbbbbbbb'), true);
+  assert.equal(queue.size(), 0, 'a different account cannot inherit the prior account\'s queued answers');
+  const wRace = load(['security.js', 'caspier-store.js', 'sync-queue.js']);
+  wRace.CaspierStore.save('owner', 'bbbbbbbbbbbb');
+  const raceQueue = wRace.CaspierStore.syncQueue;
+  const racePayload = Object.assign({}, payload, { questionId: 'q-race-1' });
+  assert.equal(raceQueue.enqueue('/api/session/answer', racePayload).ok, true);
+  let release, started = false;
+  const inFlight = raceQueue.flush(() => { started = true; return new Promise(resolve => { release = resolve; }); });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(started, true);
+  assert.equal(raceQueue.enqueue('/api/session/answer', Object.assign({}, payload, { questionId: 'q-race-2' })).ok, true);
+  release(true);
+  await inFlight;
+  assert.deepEqual(Array.from(raceQueue.read(), x => x.payload.questionId), ['q-race-2'], 'new answers added during a send must survive its completion');
+  await raceQueue.flush(() => true);
+
+  assert.equal(raceQueue.enqueue('/api/session/answer', Object.assign({}, payload, { questionId: 'q-clear-race' })).ok, true);
+  let releaseClear;
+  const clearing = raceQueue.flush(() => new Promise(resolve => { releaseClear = resolve; }));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(raceQueue.clear(), true);
+  releaseClear(false);
+  await clearing;
+  assert.equal(raceQueue.size(), 0, 'an explicit clear during a send must not be undone');
+
+  assert.equal(raceQueue.enqueue('/api/session/answer', Object.assign({}, payload, { questionId: 'q-account-race' })).ok, true);
+  let releaseAccount;
+  const switching = raceQueue.flush(() => new Promise(resolve => { releaseAccount = resolve; }));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(wRace.CaspierStore.switchOwner('cccccccccccc'), true);
+  releaseAccount(false);
+  await switching;
+  assert.equal(raceQueue.size(), 0, 'an account switch during a send must never restore the prior account queue');
+});
+
 
 /* ---------------------------------------------------------------- part 2 (V5/V6/V7) */
 function csFns() {

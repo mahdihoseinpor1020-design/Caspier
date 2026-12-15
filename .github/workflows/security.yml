@@ -80,6 +80,10 @@ jobs:
         run: |
           (cd platform/caspier-server && node --test tests/security-unit.test.mjs)
           node platform/caspier-server/tools/brand-scan.mjs
+      - name: Platform SQL migrations + database-backed tests (disposable local PostgreSQL)
+        run: |
+          bash platform/caspier-server/tests/check-all-sql.sh
+          bash platform/caspier-server/tests/run.sh
       - name: RLS lock-down SQL (local throw-away PostgreSQL, applied twice)
         run: bash cloudflare_workers/_work/security_sql_check.sh
       - name: RLS lock-down round 2 (RUN_THIS_SECURITY2_IN_SUPABASE.sql)

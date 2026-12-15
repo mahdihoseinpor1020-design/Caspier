@@ -65,7 +65,7 @@ function world({ tutorSql = true, tgId = '42424', status = 'approved', premium =
       const b = JSON.parse(init.body); W.gem.push(b);
       const props = b.generationConfig.responseSchema && b.generationConfig.responseSchema.properties;
       const data = !props ? 'سؤال: شتاب جسم. قدم اول: کدوم قانون نیوتن؟ (Gemini)' : props.points ? { points: ['نکته‌ی یک', 'نکته‌ی دو', 'نکته‌ی سه', ''] }
-        : props.cards ? { cards: Array.from({ length: 5 }, (_, i) => ({ q: 'سؤال ' + i, a: 'جواب ' + i })) } : props.lesson ? { lesson: 'سلول واحد زندگی است.', question: 'سلول چیست؟' }
+        : props.cards ? { cards: Array.from({ length: 5 }, (_, i) => ({ q: 'سؤال ' + i, a: 'جواب ' + i })) } : props.steps ? { problem: 'جسمی ۲ کیلوگرمی با نیروی ۶ نیوتون کشیده می‌شود؛ شتاب چقدر است؟', steps: ['قانون دوم نیوتون را بنویس: F = ma', 'مقادیر را جایگذاری کن', 'a = F / m = ۶ / ۲', 'a = ۳ متر بر مجذور ثانیه'], takeaway: 'نیروی خالص را بر جرم تقسیم کن.' } : props.lesson ? { lesson: 'سلول واحد زندگی است.', question: 'سلول چیست؟' }
           : { transcript: 'واحد زندگی', verdict: 'correct', feedback: 'آفرین، درست گفتی.' };
       return J({ candidates: [{ content: { parts: [{ text: typeof data === 'string' ? data : JSON.stringify(data) }] } }] });
     }
@@ -296,4 +296,25 @@ test('TU13 lesson notes: summary/cards in own words, cleaned, cited from the map
   assert.equal(r.body.verdict, 'correct'); assert.equal(W.gem.at(-1).contents[0].parts[1].inlineData.mimeType, 'audio/webm');
   assert.ok([...W.rate.keys()].some((k) => k.startsWith('ai:v:' + UID)), 'voice allowance');
   assert.equal((await call('POST', '/api/tutor/voice-class', { body: { step: 'grade', question: 'x', mime: 'text/plain', audio: 'AAAA' } })).status, 400);
+});
+
+test('TU13b lesson variants: «ساده‌تر» / «عمیق‌تر» change the prompt and are NOT cached; the worked example has problem + steps + takeaway and is not cached either', async () => {
+  const { W, call } = world();
+  let r = await call('POST', '/api/tutor/lesson', { body: { topicId: 'b10-2', kind: 'summary', level: 'simple' } });
+  assert.equal(r.status, 200); assert.equal(r.body.level, 'simple'); assert.equal(r.body.cached, false);
+  assert.match(W.gem.at(-1).contents[0].parts[0].text, /پایهٔ نهم/);
+  r = await call('POST', '/api/tutor/lesson', { body: { topicId: 'b10-2', kind: 'summary', level: 'deep' } });
+  assert.match(W.gem.at(-1).contents[0].parts[0].text, /استثناها/);
+  assert.equal(W.lessons.size, 0, 'variants never touch the lesson table (it only knows summary + cards)');
+  const n = W.gem.length;
+  await call('POST', '/api/tutor/lesson', { body: { topicId: 'b10-2', kind: 'summary', level: 'simple' } });
+  assert.equal(W.gem.length, n + 1, 'asked again → one more counted AI call');
+  r = await call('POST', '/api/tutor/lesson', { body: { topicId: 'p10-1', kind: 'example' } });
+  assert.equal(r.status, 200);
+  assert.ok(r.body.body.problem && r.body.body.steps.length >= 3 && r.body.body.takeaway);
+  assert.match(W.gem.at(-1).contents[0].parts[0].text, /مثال حل‌شده/);
+  assert.equal(W.lessons.size, 0);
+  r = await call('POST', '/api/tutor/lesson', { body: { topicId: 'b10-2', kind: 'summary', level: 'weird' } });
+  assert.equal(r.body.level, null, 'an unknown level is ignored');
+  assert.equal(W.lessons.size, 1, 'a plain summary is cached as before');
 });

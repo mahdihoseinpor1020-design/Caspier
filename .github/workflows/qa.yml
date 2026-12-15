@@ -54,6 +54,7 @@ jobs:
           node --test cloudflare_workers/_work/reactions.test.mjs
           node --test cloudflare_workers/_work/memory.test.mjs
           node --test cloudflare_workers/_work/live_relay.test.mjs
+          node --test cloudflare_workers/_work/release_quality.test.mjs
 
       - name: Stability suite (chaos — AI 503/timeout/hang, Durable Object down, database down, throwing handler, re-delivery; load smoke)
         run: node --test cloudflare_workers/_work/stability.test.mjs
@@ -66,6 +67,7 @@ jobs:
           cd platform/caspier-server
           node tools/build-worker.mjs >/dev/null
           node --test tests/learn-unit.test.mjs tests/curriculum-unit.test.mjs tests/bank-pro.test.mjs
+          node --test tests/blueprint-import.test.mjs tests/priority-features.test.mjs
       - name: Fast voice tests (streamed sentences, chunked speech, cache, voice intent; live voice server side; speech clean-up, no header/odd-byte/click/tail crackle; realtime tickets + relay config)
         run: (cd platform/caspier-server && node tools/build-worker.mjs >/dev/null && node --test tests/voice-fast.test.mjs tests/voice-live.test.mjs tests/voice-audio.test.mjs tests/voice-realtime.test.mjs)
 

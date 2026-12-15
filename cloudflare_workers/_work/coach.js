@@ -306,9 +306,12 @@ function coachDecide(row, now) {
   // "done for today" (or a used streak freeze) means no more messages today, whatever the kind
   if (us.doneDay === clk.day) return out(null, coachNextSlot(now, P, coachAt(coachAddDays(clk.day, 1), 0)));
   const day = clk.h >= P.morning && clk.h <= P.evening + 1;
+  const gentle = typeof wbGentleFollowupDue === "function" && us.gentleFollowup ? wbGentleFollowupDue(us.gentleFollowup, now) : { due: false, message: null };
+  const tilt = typeof wbDetectTilt === "function" ? wbDetectTilt(recent) : { tilted: false };
   let kind = null;
   let milestone = null;
-  if (day && facts.inactive !== null && facts.inactive >= 3 && now - coachTs(st.k.comeback) >= 7 * 864e5) kind = "comeback";
+  if (day && gentle.due && st.gentleAt !== us.gentleFollowup.at && st.k.gentle !== clk.day) kind = "gentle";
+  else if (day && facts.inactive !== null && facts.inactive >= 3 && now - coachTs(st.k.comeback) >= 7 * 864e5) kind = "comeback";
   else if (clk.dow === 5 && clk.h >= Math.max(P.morning + 1, P.evening - 2) && st.k.weekly !== coachWeekKey(now) && S.attempts > 0) kind = "weekly";
   else if (clk.h >= P.evening && st.k.evening !== clk.day && !facts.studiedToday) kind = "evening";
   else if (clk.h >= P.morning && clk.h < P.morning + 4 && st.k.morning !== clk.day) kind = "morning";
@@ -317,6 +320,7 @@ function coachDecide(row, now) {
 
   st.sent = (st.sent | 0) + 1;
   st.k[kind] = kind === "comeback" ? now : kind === "weekly" ? coachWeekKey(now) : clk.day;
+  if (kind === "gentle" && us.gentleFollowup && us.gentleFollowup.at) st.gentleAt = us.gentleFollowup.at;
   if (kind === "comeback") st.k.morning = clk.day; // the comeback replaces today's morning plan
   if (milestone) {
     st.ms = coachObj(st.ms) ? st.ms : {};
@@ -328,7 +332,7 @@ function coachDecide(row, now) {
   st.lastKind = kind;
   st.ackd = false;
   const plan = kind === "morning" || kind === "comeback" ? coachPlan(row.profile, S, st.cards, now) : null;
-  return out(kind, coachNextSlot(now, P, now + COACH_GAP_MS - 60e3), { milestone, plan, prevWeek: row.state?.wk || null });
+  return out(kind, coachNextSlot(now, P, now + COACH_GAP_MS - 60e3), { milestone, plan, prevWeek: row.state?.wk || null, gentleMsg: gentle.due ? gentle.message : null, tilt });
 }
 
 // ---------------------------------------------------------------------------- Persian messages
@@ -344,6 +348,7 @@ const COACH_OPENERS = {
   comeback: ["👋 {name}، دلم برای تمرین‌هات تنگ شده!", "🌿 {name}، برگشتن از هر جا ممکنه؛ از همین امروز.", "🤝 {name}، چند روزی نبودی؛ بیا آروم برگردیم."],
   weekly: ["📊 {name}، گزارش این هفته‌ات آماده است:", "🗓 جمعه است {name}؛ مرور هفته:"],
   milestone: ["🏅 {name}، یک نقطهٔ عطف واقعی!", "🎉 آفرین {name}!"],
+  gentle: ["🌿 {name}، فقط یه احوالپرسی کوتاه."],
   invite: ["🧭 {name}، می‌خوای مربی کاسپیر کنارت باشه؟"],
 };
 function coachOpener(kind, name, seed) {
@@ -357,7 +362,10 @@ function coachCompose(d, name, seed, opener = null) {
   const lines = [head, ""];
   const rows = [];
   const quiz = (t) => (t ? { t: `🎯 شروع: ${t.title.slice(0, 26)}`, a: "cq", g: t.id } : { t: "🎯 یک سؤال تمرینی", a: "cq", g: "auto" });
-  if (d.kind === "morning" || d.kind === "comeback") {
+  if (d.kind === "gentle") {
+    lines.push(d.gentleMsg || "امروز حالت چطوره؟ اگه حوصله نداری اصلاً اشکالی نداره، می‌تونی فقط ۵ دقیقه مرور سبک کنی یا استراحت کنی.");
+    rows.push([{ t: "🫧 تنفس ۶۰ ثانیه", a: "wb", g: "box" }, { t: "🎯 فقط ۱ سؤال سبک", a: "cq", g: "auto" }], [{ t: "💬 گفت‌وگو با مشاور", a: "tm", g: "c" }]);
+  } else if (d.kind === "morning" || d.kind === "comeback") {
     const plan = d.plan || { blocks: [], due: 0, main: null, total: 0 };
     if (d.kind === "comeback") {
       lines.push(f.inactive !== null ? `آخرین تمرینت ${fa(f.inactive)} روز پیش بود. لازم نیست جبران کنی؛ فقط امروز را شروع کن.` : "لازم نیست جبران کنی؛ فقط امروز را شروع کن.");
@@ -366,6 +374,7 @@ function coachCompose(d, name, seed, opener = null) {
     } else {
       lines.push(plan.blocks.length ? `🗓 برنامهٔ امروز (${fa(plan.total)} دقیقه):\n${coachPlanLines(plan)}` : "🗓 امروز با چند سؤال تمرینی شروع کن تا برنامه از جواب‌های خودت ساخته شود.");
       if (f.streak > 0) lines.push(`\n🔥 پیوستگی فعلی: ${fa(f.streak)} روز`);
+      if (d.tilt && d.tilt.tilted && d.tilt.message) { lines.push(`\n🌿 ${d.tilt.message}`); rows.push([{ t: "🫧 تنفس ۶۰ ثانیه", a: "wb", g: "box" }]); }
       rows.push([quiz(plan.main)]);
       if (plan.due) rows.push([{ t: `🔁 مرور اشتباه‌ها (${fa(plan.due)})`, a: "cr" }]);
       rows.push([{ t: "😴 دو ساعت بعد", a: "cz", g: "2" }, { t: "✅ امروز خوندم", a: "cn" }]);
@@ -373,6 +382,7 @@ function coachCompose(d, name, seed, opener = null) {
   } else if (d.kind === "evening") {
     if (f.streak > 0) lines.push(`🔥 پیوستگی ${fa(f.streak)} روزه‌ات امشب تمام می‌شود، مگر اینکه امروز حتی یک تمرین ثبت کنی. ده دقیقه کافی است.`);
     else lines.push("یک تمرین کوتاه ده‌دقیقه‌ای امروز را هم جزو روزهای خوانده‌شده می‌کند.");
+    if (d.tilt && d.tilt.tilted && d.tilt.message) { lines.push(`\n🌿 ${d.tilt.message}`); rows.push([{ t: "🫧 تنفس ۶۰ ثانیه", a: "wb", g: "box" }]); }
     rows.push([quiz(d.mainTopic)]);
     const fr = [];
     if (f.streak > 0 && f.studiedYesterday && d.freezeOk) fr.push({ t: "🧊 فریز پیوستگی (هفته‌ای یک بار)", a: "cf" });
@@ -390,7 +400,17 @@ function coachCompose(d, name, seed, opener = null) {
     if (f.acc !== null) lines.push(`• دقت کلی: ${fa(f.acc)}٪ از ${fa(S.attempts)} پاسخ`);
     if (f.streak > 0) lines.push(`• پیوستگی: ${fa(f.streak)} روز (بهترین: ${fa(f.best)})`);
     const wk = learnWeak(S);
-    if (wk.length) lines.push(`\n🔻 تمرکز هفتهٔ بعد: «${wk[0][0]}» (${fa(Math.round(wk[0][1]))}٪)`);
+    if (wk.length) {
+      lines.push(`\n🔻 تمرکز هفتهٔ بعد: «${wk[0][0]}» (${fa(Math.round(wk[0][1]))}٪)`);
+      if (typeof acaDiagnosePrerequisites === "function") {
+        const pre = acaDiagnosePrerequisites(S, wk[0][0]);
+        if (pre.recommendation) lines.push(`🧩 ${pre.recommendation}`);
+      }
+    }
+    if (typeof wbCalibrateConfidence === "function") {
+      const cal = wbCalibrateConfidence(S);
+      if (cal.ready && cal.note) lines.push(`🎯 ${cal.note}`);
+    }
     const t = wk.length ? LEARN_TOPIC_BY_TITLE.get(wk[0][0]) : null;
     rows.push([quiz(t)], [{ t: "⚙️ تنظیمات مربی", a: "cs" }]);
   } else if (d.kind === "milestone") {
@@ -705,7 +725,9 @@ async function coachTodayPlan(env, ctx, chatId, messageId, uid) {
   const text =
     `📋 برنامهٔ امروز${S.attempts ? "" : " (شروع)"}\n\n` +
     (plan.blocks.length ? `${coachPlanLines(plan)}\n\nجمع: ${fa(plan.total)} دقیقه` : "با چند سؤال تمرینی شروع کن تا برنامه از جواب‌های خودت ساخته شود.") +
-    (facts.studiedToday ? "\n\n✅ امروز تمرین ثبت کرده‌ای." : facts.streak > 0 ? `\n\n🔥 پیوستگی ${fa(facts.streak)} روزه؛ امروز هم یک تمرین ثبت کن.` : "");
+    (facts.studiedToday ? "\n\n✅ امروز تمرین ثبت کرده‌ای." : facts.streak > 0 ? `\n\n🔥 پیوستگی ${fa(facts.streak)} روزه؛ امروز هم یک تمرین ثبت کن.` : "") +
+    (plan.main && typeof acaDiagnosePrerequisites === "function" ? (() => { const pre = acaDiagnosePrerequisites(S, plan.main.title); return pre.recommendation ? `\n\n🧩 ${pre.recommendation}` : ""; })() : "") +
+    (typeof wbCalibrateConfidence === "function" ? (() => { const cal = wbCalibrateConfidence(S); return cal.ready && cal.status !== "balanced" && cal.note ? `\n\n🎯 ${cal.note}` : ""; })() : "");
   const rows = [[plan.main ? { t: `🎯 شروع: ${plan.main.title.slice(0, 26)}`, a: "cq", g: plan.main.id } : { t: "🎯 یک سؤال تمرینی", a: "cq", g: "auto" }]];
   if (plan.due) rows.push([{ t: `🔁 مرور اشتباه‌ها (${fa(plan.due)})`, a: "cr" }]);
   if (coachAllowed(env, uid) && !(row && row.onboarded)) rows.push([{ t: "🧭 تنظیم مربی", a: "co" }]);

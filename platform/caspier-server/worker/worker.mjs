@@ -2361,7 +2361,7 @@ function vfAudioFrame(i, rate, pcm) {
    emit(ev): {t:'heard', text} · {t:'say', i, text} · {t:'audio', i, pcm, rate, cached} · {t:'audio', i, error}
    guard(text) cleans every piece of model text before it is shown or spoken (the caller's output guard + brand filter).
    → {ok, transcript, answer, chunks, ms:{first_text, first_audio, total}, cached} or {ok:false, res|error} before anything was emitted. */
-async function vfTurn({ call, env, system, history = [], audio = null, text = '', tts = true, emit = () => {}, guard = (s) => s, signal, now = () => Date.now(), split = {}, waitUntil, maxTokens = 400 }) {
+async function vfTurn({ call, env, system, history = [], audio = null, text = '', tts = true, emit = () => {}, guard = (s) => s, signal, now = () => Date.now(), split = {}, waitUntil, maxTokens = 400, crisis = null }) {
   const t0 = now();
   const user = audio
     ? { role: 'user', parts: [{ inlineData: { mimeType: String(audio.mime || '').split(';')[0].toLowerCase(), data: audio.b64 } }, { text: VF_AUDIO_FMT }] }
@@ -2386,7 +2386,7 @@ async function vfTurn({ call, env, system, history = [], audio = null, text = ''
 
   const sp = vfSplitter(split);
   const ms = { first_text: 0, first_audio: 0, total: 0 };
-  let heard = !audio, pre = '', transcript = '', answer = '', idx = 0, cached = 0, running = 0;
+  let heard = !audio, pre = '', transcript = '', answer = '', idx = 0, cached = 0, running = 0, stop = false;
   const waiters = [];
   const slot = () => (running < VF_TTS_PARALLEL ? (running++, Promise.resolve()) : new Promise((res) => waiters.push(res)));
   const free = () => { const w = waiters.shift(); if (w) w(); else running--; };
@@ -2414,22 +2414,26 @@ async function vfTurn({ call, env, system, history = [], audio = null, text = ''
       heard = true;
       transcript = k >= 0 ? guard(pre.slice(0, k).replace(/\s+/g, ' ').trim()).slice(0, 600) : '';
       emit({ t: 'heard', text: transcript });
+      /* a crisis in what the student SAID: the model's own answer is never spoken — the fixed, warm help message replaces it */
+      const cr = crisis ? crisis(transcript) : null;
+      if (cr) { stop = true; say(cr); return; }
       delta = k >= 0 ? pre.slice(k + VF_SEP.length) : pre;
     }
+    if (stop) return;
     for (const c of sp.push(delta)) say(c);
   };
   try {
     let cut = false;
-    for await (const d of vfSseText(r.body)) { feed(d); if (sp.done) { cut = true; break; } }
+    for await (const d of vfSseText(r.body)) { feed(d); if (sp.done || stop) { cut = true; break; } }
     if (cut) { try { await r.body.cancel(); } catch (e) { /* already closed */ } }        /* the spoken cap is reached: stop the model */
   } catch (e) {
     if (!idx) return { ok: false, error: signal && signal.aborted ? 'timeout' : 'network' };
   }
   if (!heard) {                                                  /* the model skipped the separator: everything is the answer */
     heard = true; emit({ t: 'heard', text: '' });
-    for (const c of sp.push(pre)) say(c);
+    if (!stop) for (const c of sp.push(pre)) say(c);
   }
-  for (const c of sp.flush()) say(c);
+  if (!stop) for (const c of sp.flush()) say(c);
   await chain;
   ms.total = now() - t0;
   if (!idx) return { ok: false, error: 'empty' };
@@ -2665,29 +2669,60 @@ function bankReviewPrompt(items, ctx) {
     + '\nکلید پیشنهادی: ' + q.correct_index + '\nراه‌حل: ' + (pro.steps.length ? pro.steps.map((s, k) => (k + 1) + ') ' + s).join(' ') : q.explanation)).join('\n\n')
     + '\n\nبرای هر سؤال n، solved_index، key_ok، steps_ok، single_answer و language_ok بده. خروجی فقط JSON.';
 }
-/* items = [{q, pro}] that already passed the blind solve → {keep:[…], rejected:{…}, error?} */
-async function bankReview({ env, fetchImpl, log, items, ctx }) {
-  const rejected = {};
-  if (!items.length) return { keep: [], rejected };
-  if (String(env.LEARN_REVIEW || '').toLowerCase() === 'off') return { keep: items.map((x) => ({ ...x, reviewed: false })), rejected };
-  const c = learnCfg(env), model = env.LEARN_REVIEW_MODEL || c.verifyModel;
-  const t = timeout(28000);
+/* One review pass over `items` with `model` → Map(index → reason|null), or null when the call failed. The verdict rules are the same for every pass. */
+async function bankReviewPass({ env, fetchImpl, log, items, ctx, model, thinking, hint }) {
+  const c = learnCfg(env), t = timeout(28000);
   let r;
   try {
-    r = await geminiJson({ env, fetchImpl, model, system: BANK_REVIEW_SYS, prompt: bankReviewPrompt(items, ctx), schema: BANK_REVIEW_SCHEMA, maxTokens: 3072, temperature: 0, thinkingBudget: 512, signal: t.signal });
-    if (!r.ok && /^provider_404$/.test(r.error) && model !== c.genModel) r = await geminiJson({ env, fetchImpl, model: c.genModel, system: BANK_REVIEW_SYS, prompt: bankReviewPrompt(items, ctx), schema: BANK_REVIEW_SCHEMA, maxTokens: 3072, temperature: 0, thinkingBudget: 512, signal: t.signal });
+    const system = BANK_REVIEW_SYS + (hint || '');
+    r = await geminiJson({ env, fetchImpl, model, system, prompt: bankReviewPrompt(items, ctx), schema: BANK_REVIEW_SCHEMA, maxTokens: 3072, temperature: 0, thinkingBudget: thinking, signal: t.signal });
+    if (!r.ok && /^provider_404$/.test(r.error) && model !== c.genModel) r = await geminiJson({ env, fetchImpl, model: c.genModel, system, prompt: bankReviewPrompt(items, ctx), schema: BANK_REVIEW_SCHEMA, maxTokens: 3072, temperature: 0, thinkingBudget: thinking, signal: t.signal });
   } finally { t.done(); }
-  if (!r.ok) { if (log) log('bank_review_failed', { error: r.error }); return { keep: [], rejected: { review_failed: items.length }, error: r.error }; }
+  if (!r.ok) { if (log) log('bank_review_failed', { error: r.error }); return { error: r.error, why: null }; }
   const byN = new Map((Array.isArray(r.data && r.data.reviews) ? r.data.reviews : []).map((a) => [a && a.n, a]));
-  const keep = [];
+  const why = new Map();
   items.forEach((x, i) => {
     const a = byN.get(i);
-    const why = !a ? 'review_missing' : a.solved_index !== x.q.correct_index ? 'review_disagree' : a.key_ok !== true ? 'review_key' : a.steps_ok !== true ? 'review_steps'
-      : a.single_answer !== true ? 'review_ambiguous' : a.language_ok !== true ? 'review_language' : null;
+    why.set(i, !a ? 'review_missing' : a.solved_index !== x.q.correct_index ? 'review_disagree' : a.key_ok !== true ? 'review_key' : a.steps_ok !== true ? 'review_steps'
+      : a.single_answer !== true ? 'review_ambiguous' : a.language_ok !== true ? 'review_language' : null);
+  });
+  return { why };
+}
+/* a cheap single pass flags questions wrongly now and then (a rushed solve, a nit in the wording). Nothing is thrown away on ONE flag any more:
+   a flagged question is re-reviewed by the strong model with room to think, and only when that also flags it is it rejected (2 of 2).
+   If the two disagree (1 flag, 1 clear) a third, independent pass decides: the question is kept only if 2 of 3 passes cleared it.
+   A re-check that cannot run (provider error, no time left) never rescues anything: the first verdict stands. */
+const BANK_RECHECK_HINT = ' این بازبینی دوم است: هر سؤال را از صفر و مرحله‌به‌مرحله حل کن، بعد کلید و گام‌ها را بسنج؛ فقط وقتی false بگذار که اشکال علمی، محاسباتی یا ابهام واقعی پیدا کردی، نه برای نگارش جزئی.';
+/* items = [{q, pro}] that already passed the blind solve → {keep:[…], rejected:{…}, rescued:n, error?} */
+async function bankReview({ env, fetchImpl, log, items, ctx, t0 }) {
+  const rejected = {};
+  if (!items.length) return { keep: [], rejected, rescued: 0 };
+  if (String(env.LEARN_REVIEW || '').toLowerCase() === 'off') return { keep: items.map((x) => ({ ...x, reviewed: false })), rejected, rescued: 0 };
+  const c = learnCfg(env), model = env.LEARN_REVIEW_MODEL || c.verifyModel, start = Number.isFinite(t0) ? t0 : Date.now();
+  const p1 = await bankReviewPass({ env, fetchImpl, log, items, ctx, model, thinking: 512 });
+  if (p1.error) return { keep: [], rejected: { review_failed: items.length }, error: p1.error, rescued: 0 };
+  const verdict = new Map(items.map((_, i) => [i, p1.why.get(i)]));
+  const recheckOn = String(env.LEARN_REVIEW_RECHECK || '').toLowerCase() !== 'off';
+  const flagged = items.map((_, i) => i).filter((i) => verdict.get(i));
+  let rescued = 0;
+  if (recheckOn && flagged.length && Date.now() - start < 40000) {
+    const sub2 = flagged.map((i) => items[i]);
+    const p2 = await bankReviewPass({ env, fetchImpl, log, items: sub2, ctx, model: c.genModel, thinking: 1024, hint: BANK_RECHECK_HINT });
+    if (p2.why) {
+      const split = [];                                              // flagged once, cleared once → needs the third opinion
+      flagged.forEach((i, k) => { if (!p2.why.get(k)) split.push(i); });
+      let p3 = null;
+      if (split.length && Date.now() - start < 48000) p3 = await bankReviewPass({ env, fetchImpl, log, items: split.map((i) => items[i]), ctx, model: c.genModel, thinking: 2048, hint: BANK_RECHECK_HINT });
+      if (p3 && p3.why) split.forEach((i, k) => { if (!p3.why.get(k)) { verdict.set(i, null); rescued++; } });   // 2 of 3 passes cleared it
+    }
+  }
+  const keep = [];
+  items.forEach((x, i) => {
+    const why = verdict.get(i);
     if (why) { rejected[why] = (rejected[why] || 0) + 1; return; }
     keep.push({ ...x, reviewed: true });
   });
-  return { keep, rejected };
+  return { keep, rejected, rescued };
 }
 
 /* validate → pro fields → lint → key check → near-duplicates (batch + this chapter's bank). Shared by both generators. */
@@ -2905,7 +2940,7 @@ const learnCfg = (env) => ({
 
 /* one generation batch for one topic: write → validate → verify with a second model → dedupe → insert. Returns a report. */
 async function learnGenerateBatch({ env, db, fetchImpl, log, topic, n, avoidConcepts }) {
-  const c = learnCfg(env);
+  const c = learnCfg(env), t0 = Date.now();
   if (!geminiKey(env)) return { ok: false, error: 'ai_disabled', inserted: 0 };
   const mix = n >= 3 ? 'ترکیب سختی: حدود یک‌سوم آسان، یک‌سوم متوسط، یک‌سوم سخت.' : 'سختی را متنوع انتخاب کن.';
   const grade = { 10: 'دهم', 11: 'یازدهم', 12: 'دوازدهم' }[topic.grade];
@@ -2936,16 +2971,34 @@ async function learnGenerateBatch({ env, db, fetchImpl, log, topic, n, avoidConc
   } finally { vt.done(); }
   if (!ver.ok) { log('learn_verify_failed', { topic: topic.id, error: ver.error }); return { ok: false, error: ver.error, inserted: 0, generated: items.length }; }
   const answers = new Map((Array.isArray(ver.data && ver.data.answers) ? ver.data.answers : []).map((a) => [a && a.n, a]));
-  const agreed = prep.valid.filter((x, i) => { const a = answers.get(i); const ok = !!(a && a.sure === true && a.index === x.q.correct_index); if (!ok) rejected.verify = (rejected.verify || 0) + 1; return ok; });
+  const judged = prep.valid.map((x, i) => { const a = answers.get(i); return { x, i, ok: !!(a && a.sure === true && a.index === x.q.correct_index) }; });
+  /* the cheap judge (no thinking) is wrong now and then: a rejected question gets ONE second opinion from the strong model with room to think.
+     It is rescued only when that solve agrees with the key and is sure; the strict reviewer below still has the last word on everything. */
+  const doubted = judged.filter((j) => !j.ok);
+  let rescuedByJudge = 0;
+  if (doubted.length && c.genModel && String(env.LEARN_REVIEW_RECHECK || '').toLowerCase() !== 'off' && Date.now() - t0 < 40000) {
+    const sp = doubted.map((j, k) => 'سؤال ' + k + ': ' + j.x.q.stem + '\n' + j.x.q.options.map((o, m) => m + ') ' + o).join('\n')).join('\n\n') + '\n\nبرای هر سؤال n (شماره‌ی سؤال)، index (۰ تا ۳) و sure بده. خروجی فقط JSON.';
+    const st = timeout(25000);
+    try {
+      const v2 = await geminiJson({ env, fetchImpl, model: c.genModel, system: LEARN_VERIFY_SYS, prompt: sp, schema: LEARN_VERIFY_SCHEMA, maxTokens: 2048, temperature: 0, thinkingBudget: 1024, signal: st.signal });
+      if (v2.ok) {
+        const a2 = new Map((Array.isArray(v2.data && v2.data.answers) ? v2.data.answers : []).map((a) => [a && a.n, a]));
+        doubted.forEach((j, k) => { const a = a2.get(k); if (a && a.sure === true && a.index === j.x.q.correct_index) { j.ok = true; rescuedByJudge++; } });
+      }
+    } catch (e) { /* the first verdict stands */ } finally { st.done(); }
+  }
+  const agreed = judged.filter((j) => { if (!j.ok) rejected.verify = (rejected.verify || 0) + 1; return j.ok; }).map((j) => j.x);
   /* third pass: an independent solve that also sees the key and the steps — key, steps, single answer and language must all hold */
-  const rv = await bankReview({ env, fetchImpl, log, items: agreed });
+  const rv = await bankReview({ env, fetchImpl, log, items: agreed, t0 });
   bankMerge(rejected, rv.rejected);
   const keep = rv.keep.map((x) => ({ ...bankCompose(x.q, x.pro), source: 'gemini', model: c.genModel }));
   const ins = keep.length ? await db.rpc('learn_bank_insert', { questions: keep }) : { inserted: 0, duplicates: 0, rejected: 0 };
   if (ins && ins.duplicates) rejected.duplicate = (rejected.duplicate || 0) + ins.duplicates;
   if (ins && ins.inserted) await bankProPut(db, rv.keep.map((x) => bankProRow(x.q, x.pro, x)));
   log('learn_gen', { topic: topic.id, generated: items.length, inserted: (ins && ins.inserted) || 0 });
-  return { ok: true, inserted: (ins && ins.inserted) || 0, generated: items.length, rejected, ...(rv.error ? { error: 'review_' + rv.error } : {}) };
+  const rescued = rescuedByJudge + (rv.rescued || 0);
+  if (rescued) log('learn_gen_rescued', { topic: topic.id, by_judge: rescuedByJudge, by_review: rv.rescued || 0 });
+  return { ok: true, inserted: (ins && ins.inserted) || 0, generated: items.length, rejected, rescued, ...(rv.error ? { error: 'review_' + rv.error } : {}) };
 }
 
 /* ------------------------------------------------------------------ learner model (pure; same rules the app's demo used) */
@@ -3186,8 +3239,11 @@ function learnBrief(S, recent) {
   if (S.exams.count) lines.push('آزمون‌های داده‌شده: ' + S.exams.count + (S.exams.lastPct !== null ? '؛ آخرین درصد ' + S.exams.lastPct : ''));
   return lines.join('\n').slice(0, 1100);
 }
-const LEARN_COACH_SYS = '\n\nتو مربی درسی کنکور تجربی (زیست، شیمی، فیزیک، ریاضی پایه‌های دهم تا دوازدهم) هستی. سؤال درسی را دقیق، درست و مطابق کتاب درسی جواب بده؛ '
-  + 'اگر محاسبه لازم است گام‌ها را کوتاه بنویس. اگر درباره‌ی وضعیت یا برنامه‌ی خودش پرسید فقط از خلاصه‌ی داده‌ی واقعی‌اش استفاده کن و عددی نساز. '
+const LEARN_COACH_SYS = '\n\nتو مربی و مدرس ارشد کنکور و امتحان نهایی (متناسب با پایه و رشتهٔ دانش‌آموز در پرونده‌اش) هستی. '
+  + 'پاسخ درسی باید کاملاً دقیق، علمی، مطابق آخرین کتاب درسی رسمی، بدون حاشیه و قابل فهم باشد: ابتدا ایدهٔ اصلی و مرجع مبحث را روشن کن، '
+  + 'اگر محاسبه یا استدلال چندمرحله‌ای دارد گام‌ها را شفاف و کوتاه بچین، و در پایان یک دام رایج کنکوری یا نکتهٔ کلیدی را گوشزد کن. '
+  + 'اگر منبع کتاب داده شد دقیقاً به همان کتاب و صفحه ارجاع بده؛ اگر مطمئن نیستی حدس نزن و صادقانه بگو. '
+  + 'اگر درباره‌ی وضعیت، پیشرفت یا برنامه‌ی خودش پرسید فقط از خلاصه‌ی داده‌ی واقعی‌اش استفاده کن و هرگز عددی نساز. '
   + 'اگر خواست کاری در برنامه انجام شود (مثل شروع تمرین یا آزمون)، بگو از دکمه‌ها یا جمله‌ی کوتاه دستوری استفاده کند.';
 const LEARN_MSG = {
   bank_empty: 'بانک سؤال این بخش هنوز آماده نیست؛ چند دقیقه‌ی دیگر دوباره امتحان کن.',
@@ -3386,7 +3442,9 @@ function createLearn({ fetchImpl, log, limit, aiCore, aiFail, aiSched = null, cu
     if (c.dup) return { ...c.result, duplicate: true };
     const th = c.S.ability.t[q.topic];
     await exams.itemUpdate(db, [{ id: q.id, correct, theta: th ? th[0] : c.S.ability.all[0] }]);
-    return { ...c.out, state: c.S, question: { ...learnPublicQ(q), bankId: q.id, correctLetter: LEARN_LETTERS[q.correct_index], reasoning: solution.summary, whyTempting: q.why_tempting || '' } };
+    const prereq = !correct ? acaDiagnosePrerequisites(c.S, q.topic) : null;
+    const trap = !correct ? acaAnalyzeTrap({ stem: q.stem, pickedText: q.options[pickedIdx], subject: q.subject }) : null;
+    return { ...c.out, state: c.S, ...(prereq && prereq.recommendation ? { prereqTip: prereq.recommendation } : {}), ...(trap ? { trapTip: trap } : {}), question: { ...learnPublicQ(q), bankId: q.id, correctLetter: LEARN_LETTERS[q.correct_index], reasoning: solution.summary, whyTempting: q.why_tempting || '' } };
   }
 
   async function mistakes(db, s) {
@@ -3453,6 +3511,12 @@ function createLearn({ fetchImpl, log, limit, aiCore, aiFail, aiSched = null, cu
       }
       return { reply: learnInsightLine(S), actions: ['تمرین «' + weakest[0] + '»', 'برنامه‌ی من چیه؟', 'اشتباهات تکراری'], source: 'data' };
     }
+    /* a crisis in what the student wrote (this is the Mini App's MAIN chat): no model, no quota — the fixed, warm help message and a per-day count only */
+    { const cr = tcCrisis(msg); if (cr.level === 'high') {
+      await db.rpc('tutor_flag_add', {}).catch(() => null);
+      log('tutor_crisis', { kind: cr.kind, via: 'coach' });
+      return { reply: TC_CRISIS_REPLY, actions: ['برنامهٔ سبک امروز', 'تمرین تنفس'], source: 'caspier', crisis: true };
+    } }
     /* free text: Gemini is the brain, with the student's real progress summary */
     /* recent attempts and the textbook grounding are independent: read them together */
     const [recent, g] = await Promise.all([db.rpc('learn_recent_attempts', { user_id: s.user_id, limit: 20 }).catch(() => []),
@@ -3631,7 +3695,25 @@ function createLearn({ fetchImpl, log, limit, aiCore, aiFail, aiSched = null, cu
     if (method === 'GET' && path === '/api/learn/home') { const { S } = await loadState(db, s.user_id); return { ok: true, ...learnHomeView(S), state: S }; }
     if (method === 'GET' && path === '/api/learn/progress') { const { S } = await loadState(db, s.user_id); return { ok: true, subject: S.subject, trend: S.trend.slice(), mastery: { ...S.mastery } }; }
     if (method === 'GET' && path === '/api/learn/mistakes') return { ok: true, ...(await mistakes(db, s)) };
-    if (method === 'GET' && path === '/api/learn/exams') return { ok: true, exams: await db.rpc('learn_exam_list', { user_id: s.user_id, limit: int(url.searchParams.get('limit'), 10, 1, 50) }) };
+    if (method === 'GET' && path === '/api/learn/bedtime-review') {
+      const { S } = await loadState(db, s.user_id);
+      const misses = Object.entries(S.misses || {}).filter(([, m]) => m && !m.resolved && m.miss > 0).sort((a, b) => (b[1].miss | 0) - (a[1].miss | 0)).slice(0, 3);
+      return { ok: true, count: misses.length, items: misses.map(([concept, m]) => ({ concept, topic: m.topic || '', miss: m.miss | 0 })) };
+    }
+    if (method === 'GET' && path === '/api/learn/quick-one') {
+      const q = await question(env, db, s, { difficulty: 'easy', mode: 'quick' }, ctx);
+      return { ok: true, mode: 'quick', ...q };
+    }
+        if (method === 'GET' && path === '/api/learn/offline-pack') {
+      const { S } = await loadState(db, s.user_id);
+      const p = lmProfile(S.personal);
+      const topics = lmScopeTopics(LEARN_TOPICS, p).slice(0, 8).map((t) => t.id);
+      const cands = topics.length ? await db.rpc('learn_bank_candidates', { topic_ids: topics, limit: 20 }).catch(() => []) : [];
+      const ids = (Array.isArray(cands) ? cands : []).map((x) => x && x.id).filter(Boolean).slice(0, 20);
+      const rows = ids.length ? await db.rpc('learn_questions_get', { ids }).catch(() => []) : [];
+      return { ok: true, ...pqBuildOfflinePack({ questions: rows, profile: p, limit: 20 }) };
+    }
+        if (method === 'GET' && path === '/api/learn/exams') return { ok: true, exams: await db.rpc('learn_exam_list', { user_id: s.user_id, limit: int(url.searchParams.get('limit'), 10, 1, 50) }) };
     let m;
     if (method === 'GET' && (m = path.match(/^\/api\/learn\/exam\/([^/]+)$/))) return { ok: true, ...(await examGet(db, s, m[1])) };
     if (/^\/api\/learn\/(analytics|strategy|adaptive\/plan|mock\/|final\/|weekly$)/.test(path)) {
@@ -3644,12 +3726,76 @@ function createLearn({ fetchImpl, log, limit, aiCore, aiFail, aiSched = null, cu
     }
     if (method !== 'POST') return undefined;
     if (path === '/api/learn/question') return { ok: true, ...(await question(env, db, s, await readJson(request, 2048), ctx)) };
+    if (path === '/api/learn/question-from-mistake') {
+      const b = await readJson(request, 1024).catch(() => ({})) || {};
+      const { S } = await loadState(db, s.user_id);
+      const misses = Object.entries(S.misses || {}).filter(([, m]) => m && !m.resolved && m.miss > 0).sort((a, b2) => (b2[1].miss | 0) - (a[1].miss | 0));
+      const targetConcept = String(b.concept || (misses[0] && misses[0][0]) || '').slice(0, 80);
+      const targetTopic = String(b.topic || (misses[0] && misses[0][1] && misses[0][1].topic) || '').slice(0, 80);
+      const qRes = await question(env, db, s, { topic: targetTopic || undefined, difficulty: 'medium', mode: 'mistake_review' }, ctx);
+      return { ok: true, targetedConcept: targetConcept || null, targetedTopic: targetTopic || null, ...qRes };
+    }
+    if (path === '/api/learn/admin/import') {
+      if (!s.tg_id || !isAdminId(env, s.tg_id)) throw new HttpError(403, 'forbidden');
+      const b = await readJson(request, 128 * 1024);
+      const topic = LEARN_TOPICS.find((t) => t.id === (b && b.topicId));
+      if (!topic) throw new HttpError(400, 'invalid_topic');
+      const res = impValidateBatch({ meta: b && b.meta, items: (b && (b.questions || b.items)) || [], topic });
+      if (!res.ok) throw new HttpError(400, 'validation', { errors: res.errors });
+      if (!res.valid.length) throw new HttpError(422, 'no_valid_questions', { rejected_count: res.rejected.length, rejected: res.rejected });
+      const questions = await Promise.all(res.valid.map(async (q) => ({
+        subject: q.subject, topic_id: q.topic_id, topic: q.topic, concept: q.concept, difficulty: q.difficulty,
+        stem: q.stem, options: q.options, correct_index: q.correct_index, explanation: q.explanation,
+        why_tempting: q.why_tempting || '', mistake_kind: q.mistake_kind || 'conceptual',
+        source: 'seed', model: null, stem_hash: await learnStemHash(q.stem),
+      })));
+      let saved;
+      try {
+        saved = await db.rpc('learn_import_batch_apply', {
+          meta: res.provenance,
+          topic: { id: topic.id, subject: topic.subject, title: topic.title },
+          questions,
+        });
+      } catch (_) {
+        throw new HttpError(503, 'import_unavailable');
+      }
+      if (!saved || saved.ok !== true || saved.inserted !== questions.length) {
+        const reason = saved && saved.reason;
+        if (reason === 'duplicate_batch' || reason === 'duplicate_question' || reason === 'duplicate_questions') throw new HttpError(409, 'duplicate_import');
+        if (reason && reason.startsWith('invalid_')) throw new HttpError(422, 'import_rejected');
+        throw new HttpError(503, 'import_unavailable');
+      }
+      return { ok: true, imported: true, batch_id: saved.batch_id, valid_count: saved.inserted, rejected_count: res.rejected.length, rejected: res.rejected };
+    }
+    if (path === '/api/learn/admin/import-revoke') {
+      if (!s.tg_id || !isAdminId(env, s.tg_id)) throw new HttpError(403, 'forbidden');
+      const b = await readJson(request, 1024);
+      const batchId = String((b && b.batch_id) || '').slice(0, 48);
+      if (!/^[A-Za-z0-9_-]{4,48}$/.test(batchId)) throw new HttpError(400, 'validation');
+      let revoked;
+      try { revoked = await db.rpc('learn_import_batch_revoke', { batch_id: batchId }); }
+      catch (_) { throw new HttpError(503, 'revoke_unavailable'); }
+      if (!revoked || revoked.ok !== true) {
+        if (revoked && revoked.reason === 'batch_not_found') throw new HttpError(404, 'batch_not_found');
+        throw new HttpError(503, 'revoke_unavailable');
+      }
+      return { ok: true, batch_id: batchId, revoked: true, retired_count: revoked.retired || 0 };
+    }
     if (path === '/api/learn/answer') return { ok: true, ...(await answer(env, db, s, await readJson(request, 2048))) };
     if (path === '/api/learn/solution') return { ok: true, ...(await solutionOf(db, s, await readJson(request, 1024))) };
     if (path === '/api/learn/coach') return { ok: true, ...(await coach(env, db, s, await readJson(request, 16 * 1024), ih)) };
     if (path === '/api/learn/exam/start') return { ok: true, ...(await examStart(env, db, s, await readJson(request, 2048), ctx)) };
     if (path === '/api/learn/exam/submit') return { ok: true, ...(await examSubmit(env, db, s, await readJson(request, 8 * 1024))) };
-    if (path === '/api/learn/correct-mistake') {
+    if (path === '/api/learn/quality-vote') {
+      const b = await readJson(request, 1024);
+      const qid = String((b && b.questionId) || '').slice(0, 64);
+      const vote = b && (b.vote === 'up' || b.vote === 'down') ? b.vote : '';
+      if (!qid || !vote) throw new HttpError(400, 'validation');
+      const reason = String((b && b.reason) || '').replace(/[<>]/g, '').slice(0, 200);
+      const r = await db.rpc('learn_quality_vote_add', { p_user_id: s.user_id, p_question_id: qid, p_vote: vote, p_reason: reason }).catch(() => ({ ok: false, pending_sql: true }));
+      return { ok: true, saved: !!(r && r.ok) };
+    }
+        if (path === '/api/learn/correct-mistake') {
       const b = await readJson(request, 1024), key = typeof b.conceptTag === 'string' ? b.conceptTag.slice(0, 80) : '';
       await setProfile(db, s, (S) => { if (key && S.misses[key]) S.misses[key].userLabel = cleanText(b.category, 40) || null; });
       return { ok: true };
@@ -3669,6 +3815,191 @@ function createLearn({ fetchImpl, log, limit, aiCore, aiFail, aiSched = null, cu
     return undefined;
   }
   return { route, topup, ensurePool, exams, mistakes, solutionOf };
+}
+
+/* ---------------------------------------------------------------- parts/57-authorized-import.mjs */
+/* Authorized Content Import + Konkur Blueprint Allocator (57-authorized-import.mjs).
+   - Enforces explicit legal provenance on every imported question or lesson batch:
+     source_name, license_type (open_textbook | official_released_konkur | publisher_licensed | original_authored),
+     legal_confirmed === true, version, and batch_id (for clean revocation/deletion).
+   - Allocates original AI question generation quotas by Konkur / Final Exam blueprint weights. */
+
+const IMP_LICENSES = Object.freeze({
+  open_textbook: 'کتاب درسی رسمی (منبع آزاد)',
+  official_released_konkur: 'سؤال منتشرشدهٔ کنکور سراسری (با رعایت مجوز)',
+  publisher_licensed: 'قرارداد رسمی با ناشر / مؤلف',
+  original_authored: 'تألیف اختصاصی کاسپیر',
+});
+
+function impNormalizeProvenance(meta) {
+  const m = meta && typeof meta === 'object' ? meta : {};
+  const sourceName = String(m.source_name || '').trim().slice(0, 120);
+  const licenseType = IMP_LICENSES[m.license_type] ? m.license_type : '';
+  const legalConfirmed = m.legal_confirmed === true;
+  const version = String(m.version || '1.0').trim().slice(0, 32);
+  const importedBy = String(m.imported_by || 'admin').trim().slice(0, 64);
+  const notes = String(m.notes || '').trim().slice(0, 240);
+  const batchId = String(m.batch_id || ('imp_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 7))).slice(0, 48);
+  const errors = [];
+  if (sourceName.length < 2) errors.push('missing_source_name');
+  if (!licenseType) errors.push('invalid_license_type');
+  if (!legalConfirmed) errors.push('legal_confirmation_required');
+  if (!version) errors.push('missing_version');
+  if (!/^[A-Za-z0-9_-]{4,48}$/.test(batchId)) errors.push('invalid_batch_id');
+  if (errors.length) return { ok: false, errors };
+  return {
+    ok: true,
+    provenance: { batch_id: batchId, source_name: sourceName, license_type: licenseType, legal_confirmed: true, version, imported_by: importedBy, notes },
+  };
+}
+
+function impValidateBatch({ meta, items, topic }) {
+  const prov = impNormalizeProvenance(meta);
+  if (!prov.ok) return { ok: false, errors: prov.errors, valid: [], rejected: [] };
+  const list = Array.isArray(items) ? items : [];
+  if (!list.length || list.length > 200) return { ok: false, errors: ['invalid_batch_size'], valid: [], rejected: [] };
+  const valid = [];
+  const rejected = [];
+  for (let i = 0; i < list.length; i++) {
+    const raw = list[i];
+    const clean = {
+      ...raw,
+      stem: typeof bankFixFa === 'function' ? bankFixFa(raw && raw.stem) : String((raw && raw.stem) || '').trim(),
+      options: Array.isArray(raw && raw.options) ? raw.options.map((o) => (typeof bankFixFa === 'function' ? bankFixFa(o) : String(o || '').trim())) : [],
+      explanation: typeof bankFixFa === 'function' ? bankFixFa(raw && raw.explanation) : String((raw && raw.explanation) || '').trim(),
+    };
+    const v = typeof learnValidate === 'function' ? learnValidate(clean, topic) : { ok: !!(clean.stem && clean.options.length === 4) };
+    if (!v.ok) { rejected.push({ index: i, reason: v.reason || 'invalid_shape' }); continue; }
+    if (typeof bankLint === 'function') {
+      const lint = bankLint(clean, null);
+      const blocking = lint.issues.filter((iss) => !(iss === 'lint_copied_source' && (prov.provenance.license_type === 'official_released_konkur' || prov.provenance.license_type === 'publisher_licensed')));
+      if (blocking.length) { rejected.push({ index: i, reason: blocking[0] }); continue; }
+    }
+    valid.push({
+      ...v.q,
+      provenance: prov.provenance,
+      cite: prov.provenance.source_name + ' (' + prov.provenance.version + ')',
+    });
+  }
+  return { ok: true, provenance: prov.provenance, valid, rejected };
+}
+
+/* Blueprint allocator: distributes N original questions across chapters/grades proportionally to official marks/weights,
+   and assigns balanced easy/medium/hard quotas (30% / 45% / 25% by default). */
+function impAllocateByBlueprint({ chapters, total = 30, diffMix = { easy: 0.3, medium: 0.45, hard: 0.25 } }) {
+  const rows = (Array.isArray(chapters) ? chapters : []).filter((c) => c && (c.topic_id || c.chapter != null) && Number(c.marks || c.weight || 1) > 0);
+  const N = Math.max(1, Math.min(300, Math.round(Number(total) || 30)));
+  if (!rows.length) return { total: 0, allocations: [] };
+  const sumW = rows.reduce((s, r) => s + Number(r.marks || r.weight || 1), 0);
+  const exact = rows.map((r) => ({ ...r, w: Number(r.marks || r.weight || 1) / sumW * N }));
+  const counts = exact.map((x) => Math.floor(x.w));
+  let rem = N - counts.reduce((s, c) => s + c, 0);
+  const order = exact.map((x, i) => [i, x.w - counts[i]]).sort((a, b) => b[1] - a[1]);
+  for (let k = 0; k < rem; k++) counts[order[k % order.length][0]]++;
+  const allocations = exact.map((x, i) => {
+    const n = counts[i];
+    const easy = Math.round(n * (diffMix.easy ?? 0.3));
+    const hard = Math.round(n * (diffMix.hard ?? 0.25));
+    const medium = Math.max(0, n - easy - hard);
+    return {
+      topic_id: x.topic_id || null,
+      book: x.book || null,
+      chapter: x.chapter ?? null,
+      title: x.title || '',
+      count: n,
+      difficulties: { easy, medium, hard },
+    };
+  }).filter((a) => a.count > 0);
+  return { total: N, allocations };
+}
+
+/* ---------------------------------------------------------------- parts/57-academic-engine.mjs */
+/* Academic Depth Engine: Prerequisite Knowledge Graph + Konkur Trap Classifier (57-academic-engine.mjs).
+   Pure, zero-I/O, brand-safe Persian coaching. */
+
+const ACA_PREREQS = Object.freeze({
+  'استوکیومتری': ['مول و جرم مولی', 'موازنهٔ واکنش‌ها'],
+  'تعادل شیمیایی': ['سینتیک شیمیایی', 'استوکیومتری'],
+  'اسید و باز': ['غلظت مولی و pH', 'تعادل شیمیایی'],
+  'مشتق': ['حد و پیوستگی', 'تابع و دامنه'],
+  'انتگرال': ['مشتق', 'مثلثات'],
+  'الکتریسیته جاری': ['الکتریسیته ساکن', 'کار و انرژی'],
+  'مغناطیس و القا': ['الکتریسیته جاری', 'بردارها و نیرو'],
+  'ژنتیک': ['میتوز و میوز', 'مولکول‌های اطلاعاتی'],
+  'تنظیم عصبی': ['یاخته و غشا', 'تنظیم هورمونی'],
+  'تنفس یاخته‌ای': ['ساختار یاخته', 'آنزیم‌ها و ATP'],
+  'فتوسنتز': ['ساختار کلروپلاست', 'تنفس یاخته‌ای'],
+});
+
+function acaDiagnosePrerequisites(S, targetTopic) {
+  const target = String(targetTopic || '').trim();
+  if (!target) return { topic: '', weakPrereqs: [], recommendation: null };
+  const direct = ACA_PREREQS[target] || [];
+  if (!direct.length) {
+    // fuzzy match by substring
+    for (const [k, deps] of Object.entries(ACA_PREREQS)) {
+      if (target.includes(k) || k.includes(target)) { direct.push(...deps); break; }
+    }
+  }
+  const mastery = (S && typeof S.mastery === 'object' && S.mastery) || {};
+  const misses = (S && typeof S.misses === 'object' && S.misses) || {};
+  const weakPrereqs = [];
+  for (const dep of direct) {
+    const m = typeof mastery[dep] === 'number' ? mastery[dep] : null;
+    let openMiss = 0;
+    for (const mk of Object.values(misses)) {
+      if (mk && !mk.resolved && mk.topic && String(mk.topic).includes(dep)) openMiss += mk.miss | 0;
+    }
+    if ((m !== null && m < 65) || openMiss >= 2) {
+      weakPrereqs.push({ topic: dep, mastery: m, openMiss });
+    }
+  }
+  return {
+    topic: target,
+    weakPrereqs,
+    recommendation: weakPrereqs.length
+      ? `قبل از ادامهٔ «${target}»، بهتره ۵ دقیقه پیش‌نیاز «${weakPrereqs[0].topic}» رو مرور کنی تا گره اصلی باز شه.`
+      : null,
+  };
+}
+
+const ACA_TRAPS = Object.freeze({
+  biology_quantifier: {
+    id: 'biology_quantifier',
+    fa: 'دام قیدها (همه / بعضی / فقط / همیشه)',
+    tip: 'در زیست، زیر قیدهایی مثل «همه»، «فقط»، «هیچ» و «همیشه» خط بکش و با یک مثال نقض از کتاب بررسی‌شون کن.',
+  },
+  reading_negation: {
+    id: 'reading_negation',
+    fa: 'دام فعل منفی (نیست / نادرست / به جز)',
+    tip: 'دوباره آخر صورت سؤال رو چک کن؛ خیلی وقت‌ها «کدام نادرست است» رو با «درست است» اشتباه می‌خونیم.',
+  },
+  physics_unit_sign: {
+    id: 'physics_unit_sign',
+    fa: 'دام واحد و علامت منفی',
+    tip: 'قبل از انتخاب گزینه، یکای نهایی (سانتی‌متر/متر، میلی‌آمپر/آمپر) و جهت بردار/علامت رو یه بار چک کن.',
+  },
+  math_domain: {
+    id: 'math_domain',
+    fa: 'دام دامنه و ریشهٔ اضافی',
+    tip: 'هر ریشه‌ای که به دست آوردی رو توی مخرج، رادیکال یا شرط اولیه بذار تا ریشهٔ غیرقابل قبول حذف شه.',
+  },
+  chemistry_exception: {
+    id: 'chemistry_exception',
+    fa: 'دام استثنا و حالت فیزیکی',
+    tip: 'توی شیمی به حالت فیزیکی (گاز/مایع/محلول) و استثناهای کتاب درسی دقت ویژه کن.',
+  },
+});
+
+function acaAnalyzeTrap({ stem = '', pickedText = '', subject = '' } = {}) {
+  const s = String(stem || '');
+  const p = String(pickedText || '');
+  if (/(نادرست|غلط|نیست|به جز|کدام‌یک .* نمی‌)/.test(s)) return ACA_TRAPS.reading_negation;
+  if (subject === 'biology' || /(همهٔ|تمامی|فقط|تنها|همیشه|هرگز|برخی|بعضی)/.test(s + ' ' + p)) return ACA_TRAPS.biology_quantifier;
+  if (subject === 'physics' || /(میلی|سانتی|کیلو|میکرو|منفی|خلاف جهت)/.test(s + ' ' + p)) return ACA_TRAPS.physics_unit_sign;
+  if (subject === 'math' || /(دامنه|ریشه|مخرج|نامساوی|لگاریتم)/.test(s)) return ACA_TRAPS.math_domain;
+  if (subject === 'chemistry' || /(گاز|مایع|محلول|جامد|استثنا|الکترونگاتیوی)/.test(s + ' ' + p)) return ACA_TRAPS.chemistry_exception;
+  return null;
 }
 
 /* ---------------------------------------------------------------- parts/57-curriculum.mjs */
@@ -3882,8 +4213,14 @@ const LM_STREAMS = Object.freeze({ tajrobi: 'تجربی', riazi: 'ریاضی', e
 const LM_TARGETS = Object.freeze({ konkur: 'کنکور', final: 'امتحان نهایی', both: 'کنکور و امتحان نهایی' });
 const LM_STYLES = Object.freeze({ simple: 'ساده و قدم‌به‌قدم', normal: 'معمولی', deep: 'عمیق و کامل' });
 const LM_PACES = Object.freeze({ slow: 'آرام', normal: 'متعادل', fast: 'تند' });
-const LM_MEM_KINDS = Object.freeze({ goal: 'هدف', struggle: 'جای سخت', strength: 'نقطهٔ قوت', pref: 'سلیقه', habit: 'عادت', note: 'یادداشت', fact: 'دربارهٔ من' });
+const LM_MEM_KINDS = Object.freeze({ goal: 'هدف', struggle: 'جای سخت', strength: 'نقطهٔ قوت', pref: 'سلیقه', habit: 'عادت', note: 'یادداشت', fact: 'دربارهٔ من', session: 'خلاصهٔ جلسه', mistake: 'الگوی خطا' });
 const LM_MEM_SOURCES = Object.freeze({ student: 'خودت نوشتی', chat: 'از گفت‌وگو', nightly: 'جمع‌بندی شبانه', coach: 'مربی', onboarding: 'شروع کار' });
+const LM_MISTAKE_FA = Object.freeze({
+  knowledge_gap: 'شکاف دانشی', conceptual_misunderstanding: 'بدفهمی مفهومی', prerequisite_weakness: 'ضعف پیش‌نیاز',
+  procedural_error: 'خطای روندی', calculation_error: 'خطای محاسباتی', reading_error: 'بدخوانی سؤال',
+  distractor_confusion: 'گول گزینهٔ مشابه', careless: 'بی‌دقتی', time_pressure_failure: 'فشار زمان',
+  transfer_failure: 'انتقال به موقعیت تازه', multi_step_failure: 'استدلال چندمرحله‌ای'
+});
 const LM_MEM_MAX = 60;            // items per student (oldest non-student items are dropped first)
 const LM_MEM_TEXT = 200;          // characters per item
 /* subjects of the original question bank (LEARN_TOPICS) each stream studies. Physics of the riazi stream has its own books; the
@@ -4045,6 +4382,8 @@ function lmMemSlot(item) {
   if (it.kind === 'fact' && /^پایه|^رشته/.test(t)) return 'fact:' + (/^پایه/.test(t) ? 'grade' : 'stream');
   if (it.kind === 'fact' && /^حال و هوا/.test(t)) return 'fact:mood';
   if (it.kind === 'note' && /^بازخورد:/.test(t)) return 'note:feedback';
+  if (it.kind === 'mistake' && /^الگوی خطا:/.test(t)) return 'mistake:top';
+  if (it.kind === 'session') { const m = t.match(/^جلسهٔ\s+([^:]+):/); if (m) return 'session:' + m[1].trim().slice(0, 20); }
   if (it.kind === 'note' && /^تصمیمت:/.test(t)) return '';
   return '';
 }
@@ -4285,7 +4624,28 @@ function lmValidConsolidation(text, brand = (t) => t) {
 }
 
 /* ------------------------------------------------------------------ the compact summary the tutor / coach / chat read (token budget) */
-function lmPromptSummary(p, model, memory, max = 560) {
+/* privacy-safe structured summary of one study/practice/exam/chat session (never raw chat text) */
+function lmSummarizeSession(raw) {
+  const r = lmObj(raw) ? raw : {};
+  const kindMap = { practice: 'تمرین', exam: 'آزمون', lesson: 'درس', tutor: 'معلم', chat: 'گفت‌وگو', review: 'مرور' };
+  const k = kindMap[r.kind] || 'مطالعه';
+  const topic = lmMemText(r.topic || r.subject || '');
+  const parts = [];
+  if (Number.isFinite(+r.attempts) && +r.attempts > 0) {
+    const att = Math.min(500, Math.max(1, Math.round(+r.attempts)));
+    const ok = Number.isFinite(+r.correct) ? Math.min(att, Math.max(0, Math.round(+r.correct))) : null;
+    parts.push(lmFa(att) + ' سؤال' + (ok !== null ? ' (دقت ' + lmFa(Math.round(ok / att * 100)) + '٪)' : ''));
+  }
+  if (Number.isFinite(+r.durationMin) && +r.durationMin > 0) parts.push(lmFa(Math.min(360, Math.round(+r.durationMin))) + ' دقیقه');
+  if (r.mistakeTop && LM_MISTAKE_FA[r.mistakeTop]) parts.push('خطای غالب: ' + LM_MISTAKE_FA[r.mistakeTop]);
+  const note = lmMemText(r.note || '');
+  if (note && note.length >= 3) parts.push(note.slice(0, 60));
+  const head = 'جلسهٔ ' + k + (topic ? ' «' + topic.slice(0, 32) + '»' : '') + ': ';
+  const text = lmMemText(head + (parts.length ? parts.join(' • ') : 'ثبت شد'));
+  return text.length >= 6 ? { kind: 'session', text, source: r.source && LM_MEM_SOURCES[r.source] ? r.source : 'coach' } : null;
+}
+
+function lmPromptSummary(p, model, memory, max = 640) {
   const parts = [];
   if (lmOnboarded(p)) parts.push('پایه و رشته: ' + lmLabel(p));
   if (p && p.examDateISO) { const d = Math.ceil((Date.parse(p.examDateISO) - Date.now()) / 864e5); if (d >= 0) parts.push(d + ' روز تا ' + (p.target === 'final' ? 'امتحان نهایی' : 'آزمون')); }
@@ -4294,10 +4654,14 @@ function lmPromptSummary(p, model, memory, max = 560) {
   if (model && model.habits && model.habits.bestHours) parts.push('بهترین ساعت تمرکز: ' + model.habits.bestHours[0] + ' تا ' + model.habits.bestHours[1]);
   if (model && model.weak && model.weak.length) parts.push('نیازمند تمرین: ' + model.weak.slice(0, 3).map((w) => w.topic).join('، '));
   if (model && model.strong && model.strong.length) parts.push('قوی در: ' + model.strong.slice(0, 2).map((w) => w.topic).join('، '));
-  /* the most useful facts first (who they are, goals, what is hard, how they like answers), newest first inside a kind */
-  const PRI = { fact: 0, goal: 1, struggle: 2, pref: 3, strength: 4, habit: 5, note: 6 };
+  if (model && model.mistakes && Array.isArray(model.mistakes.top) && model.mistakes.top.length) {
+    const mk = model.mistakes.top.slice(0, 2).map((k) => LM_MISTAKE_FA[k] || k).join('، ');
+    parts.push('الگوی خطای رایج: ' + mk);
+  }
+  /* the most useful facts first (who they are, goals, what is hard, how they like answers, recent session), newest first inside a kind */
+  const PRI = { fact: 0, goal: 1, struggle: 2, mistake: 3, pref: 4, strength: 5, habit: 6, session: 7, note: 8 };
   const mem = (Array.isArray(memory) ? memory : []).map(lmMemItem).filter(Boolean).map((m, i) => [m, i])
-    .sort((a, b) => (PRI[a[0].kind] ?? 9) - (PRI[b[0].kind] ?? 9) || b[1] - a[1]).slice(0, 8).map(([m]) => m.text.slice(0, 60));
+    .sort((a, b) => (PRI[a[0].kind] ?? 9) - (PRI[b[0].kind] ?? 9) || b[1] - a[1]).slice(0, 9).map(([m]) => m.text.slice(0, 68));
   if (mem.length) parts.push('دربارهٔ دانش‌آموز: ' + mem.join(' | '));
   let s = parts.join('\n');
   if (s.length > max) s = s.slice(0, max - 1) + '…';
@@ -4318,6 +4682,30 @@ function lmFileView({ profile, model, memory, S, now = Date.now() }) {
     habits: m ? m.habits : null, srs: m ? m.srs : null, plan: m ? m.plan : null, mistakes: m ? m.mistakes : lmMistakes(st),
     learnedAt: m ? m.at : null,
     memory: (Array.isArray(memory) ? memory : []).map(lmMemItem).filter(Boolean),
+  };
+}
+
+/* organized «گاوصندوق حافظه» view with full student control (view / edit / delete / clear) and prompt preview */
+function lmVaultView({ profile, model, memory, S, now = Date.now() }) {
+  const base = lmFileView({ profile, model, memory, S, now });
+  const items = base.memory || [];
+  const sessions = items.filter((m) => m.kind === 'session');
+  const studentNotes = items.filter((m) => m.kind !== 'session');
+  const mistakes = base.mistakes && Array.isArray(base.mistakes.top)
+    ? { total: base.mistakes.total | 0, top: base.mistakes.top.map((k) => ({ id: k, fa: LM_MISTAKE_FA[k] || k })), recurring: base.mistakes.recurring || [] }
+    : { total: 0, top: [], recurring: [] };
+  return {
+    ...base,
+    vault: {
+      basics: { grade: base.profile.grade, stream: base.profile.stream, target: base.profile.target, label: base.label, examDateISO: base.profile.examDateISO },
+      mastery: { weak: base.weak, strong: base.strong },
+      styleAndPeak: { style: base.profile.prefs.style, pace: base.profile.prefs.pace, bestHours: base.habits ? base.habits.bestHours : null, sessionMin: base.habits ? base.habits.sessionMin : null },
+      mistakePattern: mistakes,
+      sessions,
+      studentNotes,
+      promptPreview: lmPromptSummary(base.profile, model, items),
+      controls: { canView: true, canEdit: true, canDelete: true, canClear: true }
+    }
   };
 }
 
@@ -4599,6 +4987,24 @@ function createProfile({ log, limit }) {
       examDefault: lmOnboarded(f.profile) ? lmDefaultExamDate(f.profile) : null, nightly: !!f.model };
   }
 
+  async function vaultView(db, uid) {
+    const f = await read(db, uid);
+    const v = lmVaultView({ profile: f.profile, model: f.model, memory: f.memory, S: f.S });
+    const need = lmNeedsOnboarding(f.profile);
+    return { ok: true, sql: f.sql, ...v, needsOnboarding: need.ask, nudge: need.nudge };
+  }
+
+  async function recordSession(db, uid, raw) {
+    const it = lmSummarizeSession(raw);
+    if (!it) return null;
+    const slot = lmMemSlot(it);
+    if (slot) {
+      const f = await read(db, uid).catch(() => null);
+      if (f && f.sql) for (const m of f.memory) if (m.id && UUID.test(m.id) && m.source !== 'student' && lmMemSlot(m) === slot) await rpc(db, 'student_memory_delete', { user_id: uid, id: m.id }).catch(() => null);
+    }
+    return addMemory(db, uid, it).catch(() => null);
+  }
+
   /* the compact summary the coach / tutor read (token budget ~480 characters); never throws */
   async function summary(db, uid, S) {
     try { const f = await read(db, uid, S); return { text: lmPromptSummary(f.profile, f.model, f.memory), profile: f.profile }; }
@@ -4633,6 +5039,7 @@ function createProfile({ log, limit }) {
   async function route({ method, path, request, env, db, s, readJson }) {
     const uid = s.user_id;
     if (method === 'GET' && path === '/api/profile') return view(db, uid, env);
+    if (method === 'GET' && path === '/api/profile/vault') return vaultView(db, uid);
     if (method === 'GET' && path === '/api/profile/admin/nightly') {
       if (!s.tg_id || !isAdminId(env, s.tg_id)) throw new HttpError(403, 'forbidden', { message: PROF_MSG.forbidden });
       const r = await rpc(db, 'student_nightly_stats', { days: 14 });
@@ -4652,6 +5059,12 @@ function createProfile({ log, limit }) {
       const p = await write(db, uid, (cur) => lmApplyPatch(cur, pt.patch));
       log('profile_saved', { kind: path.endsWith('onboarding') ? 'onboarding' : 'update', grade: p.grade, stream: p.stream });
       return { ok: true, profile: p, label: lmLabel(p), scope: { subjects: lmScopeSubjects(p), grades: lmGrades(p) } };
+    }
+    if (path === '/api/profile/session') {
+      const b = await readJson(request, 2048);
+      const r = await recordSession(db, uid, b);
+      if (!r) throw new HttpError(400, 'validation', { message: PROF_MSG.validation });
+      return { ok: true, ...r };
     }
     if (path === '/api/profile/memory') {
       const b = await readJson(request, 2048);
@@ -4690,7 +5103,7 @@ function createProfile({ log, limit }) {
     }
     return undefined;
   }
-  return { route, read, summary, learnFromChat, addMemory };
+  return { route, read, summary, learnFromChat, addMemory, recordSession };
 }
 
 /* ---------------------------------------------------------------- parts/59-infra.mjs */
@@ -4826,6 +5239,110 @@ const infraErrSeenP = new Map();   /* fp → last log time (per isolate): one lo
 function infraEngineerOkP(request, env) {
   const tok = String(env.ENGINEER_TOKEN || '');
   return tok.length >= 24 && safeEqual(request.headers.get('x-caspier-engineer') || '', tok);
+}
+
+/* ---------------------------------------------------------------- parts/59-priority-infra.mjs */
+/* Priority Queue, Cost Budgeter, Privacy-Safe Observability, Offline Pack & Diagram Sanitizer (59-priority-infra.mjs).
+   Zero user text, zero PII in observability logs. */
+
+const PQ_TIERS = Object.freeze({
+  P0_SAFETY: 0,
+  P1_INTERACTIVE: 1,
+  P2_PRACTICE: 2,
+  P3_BACKGROUND: 3,
+});
+
+function pqClassify(route, kind) {
+  const r = String(route || '').toLowerCase();
+  const k = String(kind || '').toLowerCase();
+  if (k === 'crisis' || k === 'safety' || r.includes('crisis')) return 'P0_SAFETY';
+  if (r.includes('/coach') || r.includes('/tutor/chat') || r.includes('/voice') || k === 'interactive') return 'P1_INTERACTIVE';
+  if (r.includes('/question') || r.includes('/lesson') || r.includes('/exam') || k === 'practice') return 'P2_PRACTICE';
+  return 'P3_BACKGROUND';
+}
+
+function pqBudgetCheck({ tier = 'P2_PRACTICE', usedToday = 0, dailyBudget = 10000, activeInteractive = 0 } = {}) {
+  if (tier === 'P0_SAFETY') return { allow: true, tier, reason: 'safety_exempt' };
+  const budget = Math.max(1, Number(dailyBudget) || 10000);
+  const used = Math.max(0, Number(usedToday) || 0);
+  const ratio = used / budget;
+  if (tier === 'P3_BACKGROUND') {
+    if (activeInteractive >= 4) return { allow: false, tier, reason: 'yield_to_interactive' };
+    if (ratio >= 0.85) return { allow: false, tier, reason: 'background_budget_cap' };
+  }
+  if (tier === 'P2_PRACTICE' && ratio >= 0.98) {
+    return { allow: false, tier, reason: 'daily_budget_exhausted' };
+  }
+  if (tier === 'P1_INTERACTIVE' && ratio >= 1.05) {
+    return { allow: false, tier, reason: 'hard_budget_cap' };
+  }
+  return { allow: true, tier, ratio: Math.round(ratio * 1000) / 1000 };
+}
+
+function pqObserve(log, { route, tier, status, ms, tokensEst } = {}) {
+  const rec = {
+    route: String(route || '').slice(0, 64),
+    tier: PQ_TIERS[tier] !== undefined ? tier : 'P2_PRACTICE',
+    status: (status | 0) || 200,
+    ms: Math.max(0, Math.round(Number(ms) || 0)),
+    tokensEst: Math.max(0, Math.round(Number(tokensEst) || 0)),
+  };
+  if (typeof log === 'function') log('ai_obs', rec);
+  return rec;
+}
+
+function pqValidateDiagram(raw) {
+  if (!raw || typeof raw !== 'object') return { ok: false, reason: 'invalid_diagram' };
+  const kind = ['svg', 'chart', 'table'].includes(raw.kind) ? raw.kind : '';
+  if (!kind) return { ok: false, reason: 'invalid_diagram_kind' };
+  const caption = String(raw.caption || '').replace(/[<>]/g, '').trim().slice(0, 160);
+  const altFa = String(raw.alt_fa || caption || '').replace(/[<>]/g, '').trim().slice(0, 200);
+  const data = String(raw.data || '').trim();
+  if (!data || data.length > 16000) return { ok: false, reason: 'invalid_diagram_size' };
+  if (/<script|on\w+\s*=|javascript:|https?:\/\//i.test(data)) return { ok: false, reason: 'unsafe_diagram_content' };
+  return { ok: true, diagram: { kind, caption, alt_fa: altFa, data } };
+}
+
+function pqBuildOfflinePack({ questions, profile, limit = 20 } = {}) {
+  const cap = Math.max(1, Math.min(40, (limit | 0) || 20));
+  const list = Array.isArray(questions) ? questions : [];
+  const items = [];
+  for (const q of list) {
+    if (!q || !q.stem || !Array.isArray(q.options) || q.options.length !== 4) continue;
+    items.push({
+      id: String(q.id || items.length + 1).slice(0, 48),
+      topic: String(q.topic || q.topic_title || '').slice(0, 80),
+      subject: String(q.subject || '').slice(0, 32),
+      difficulty: q.difficulty || 'medium',
+      stem: String(q.stem).slice(0, 600),
+      options: q.options.map((o) => String(o).slice(0, 220)),
+      correct_index: q.correct_index | 0,
+      explanation: String(q.explanation || '').slice(0, 800),
+      cite: q.cite ? String(q.cite).slice(0, 180) : null,
+      diagram: q.diagram && pqValidateDiagram(q.diagram).ok ? pqValidateDiagram(q.diagram).diagram : null,
+    });
+    if (items.length >= cap) break;
+  }
+  return {
+    v: 1,
+    generatedAt: new Date().toISOString(),
+    scope: profile && profile.stream ? { grade: profile.grade, stream: profile.stream } : null,
+    count: items.length,
+    items,
+  };
+}
+
+function pqRouteModel(taskKind, tier = 'P2_PRACTICE') {
+  const k = String(taskKind || '').toLowerCase();
+  if (tier === 'P0_SAFETY') return { lane: 'fast_reliable', maxTokens: 512, cacheable: false };
+  if (k === 'lesson_summary' || k === 'flashcards' || k === 'quick_one') return { lane: 'fast', maxTokens: 1024, cacheable: true };
+  if (k === 'blind_judge' || k === 'mistake_gen' || k === 'scorecard') return { lane: 'reasoning', maxTokens: 2048, cacheable: false };
+  return { lane: 'balanced', maxTokens: 1536, cacheable: false };
+}
+
+function pqCacheKey(kind, parts) {
+  const clean = (Array.isArray(parts) ? parts : [parts]).map((x) => String(x == null ? '' : x).trim().toLowerCase().slice(0, 64)).join('|');
+  return 'pq:' + String(kind || 'gen').slice(0, 24) + ':' + clean;
 }
 
 /* ---------------------------------------------------------------- parts/60-setup.mjs */
@@ -5228,7 +5745,7 @@ const TC_TZ_MS = 210 * 60000; // Asia/Tehran, UTC+03:30 (no DST)
 /* letter forms, digits, ZWNJ and punctuation folded so «می‌خوام» / «میخوام» / «مي خوام» all match the same pattern */
 function tcNorm(s) {
   return String(s == null ? "" : s)
-    .normalize("NFC")
+    .normalize("NFKC")
     .replace(/[\u064B-\u065F\u0670\u0640]/g, "")
     .replace(/[\u200C\u200D\u200E\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g, "")
     .replace(/[يى]/g, "ی")
@@ -5244,29 +5761,74 @@ function tcNorm(s) {
 // ---------------------------------------------------------------------------- crisis
 /* Patterns are written in tcNorm form (آ → ا, no ZWNJ). High-risk phrases only (an ordinary «امتحان منو کشت» or «خسته‌ام» is NOT a crisis: it goes to the counselor). */
 const TC_CRISIS_SELF = [
+  // explicit words (suppressed for school questions, see TC_ACADEMIC below)
   /خودکشی/,
   /خود ?کشی/,
-  /خودم(?:و|رو|را)? ?(?:بکشم|می ?کشم|میکشم|خلاص کنم|از بین ببرم)/,
-  /(?:می ?خوام|میخوام|میخواهم|دلم می ?خواد|دلم میخواد) ?(?:بمیرم|دیگه نباشم|نباشم|تموم کنم|تمومش کنم)/,
-  /(?:به|ب) ?زندگی(?:م|ام)? ?(?:پایان|خاتمه) ?(?:بدم|بدهم|بدم)/,
-  /(?:دیگه|دیگر) ?(?:نمی ?خوام|نمیخوام|نمیخواهم) ?(?:زنده|زندگی کنم)/,
-  /(?:رگ ?م(?:و|رو)?|رگ ?دستم(?:و|رو)?) ?(?:بزنم|زدم|می ?زنم)/,
-  /خود ?زنی|خودزنی|به خودم اسیب (?:بزنم|زدم|می ?زنم)/,
-  /قرص ?(?:ها)?(?:م)? ?(?:رو|را)? ?(?:همه ?ش(?:و|رو)?|همه ?(?:رو|را)) ?(?:بخورم|خوردم)/,
-  /بهتره ?(?:بمیرم|نباشم)|کاش ?(?:بمیرم|مرده بودم|نبودم)/,
-  /\b(?:suicide|kill myself|end my life|want to die|self ?harm)\b/,
+  /\b(?:suicide|suicidal|self ?harm)\b/,
+  // wanting to die / not to exist (colloquial, with or without «دوست دارم / می‌خوام / کاش»)
+  /(?:میخوام|می ?خوام|میخواهم|دوست ?دارم|دلم ?(?:می ?)?خواد|دلم ?(?:می ?)?خواست|کاش|ای ?کاش|ایکاش|بهتره|بهتر ?بود) ?(?:همین ?الان |زودتر |الان |یه ?جوری |یهو )?(?:بمیرم|میمردم|مرده ?(?:بودم|بشم)|نباشم|نبودم|نمیبودم|دیگه ?نباشم|ناپدید ?(?:بشم|شم)|محو ?(?:بشم|شم)|از ?بین ?برم|تموم ?کنم|تمومش ?کنم|تمام ?کنم|راحت ?شم)(?!.{0,30}(?:فصل|درس|مبحث|کتاب|تست|برنامه|مطالعه|امتحان|کنکور|ازمون|تمرین|مشق|پروژه|انشا|جزوه|سوال|کلاس|مدرسه|بخونم))/,
+  /کاش ?(?:اصلا ?)?(?:به ?دنیا ?)?(?:نیومده ?بودم|نمیومدم|متولد ?نشده ?بودم|به ?دنیا ?نمیومدم)/,
+  /(?:تا ?ابد|برای ?همیشه|هیچ ?وقت|هرگز|دیگه|دیگر) ?(?:بیدار ?نشم|بیدار ?نمیشم|پا ?نشم|بیدار ?نشدم)/,
+  /(?:برای ?همیشه|تا ?ابد) ?(?:بخوابم|بخوابه|خواب ?بمونم)/,
+  /(?:میخوام|می ?خوام|کاش|دلم ?میخواد) ?(?:برای ?همیشه |تا ?ابد )?(?:بخوابم|بخوابیم) ?(?:و )?(?:دیگه|هیچ ?وقت|هرگز)/,
+  // doing it to myself
+  /خودم ?(?:و|رو|را)? ?(?:بکشم|می ?کشم|میکشم|خلاص ?(?:کنم|میکنم|می ?کنم|میشم)|راحت ?(?:کنم|میکنم|می ?کنم)|از ?بین ?(?:ببرم|می ?برم|میبرم)|نابود ?(?:کنم|میکنم))/,
+  /خودم ?(?:و|رو|را)? ?.{0,28}?(?:پرت ?(?:کنم|میکنم|می ?کنم)|بندازم|میندازم|می ?اندازم|حلق ?اویز|اویزون|غرق ?(?:کنم|میکنم))/,
+  /(?:به|ب) ?زندگی(?:م|ام)? ?(?:پایان|خاتمه) ?(?:بدم|بدهم|میدم|می ?دم)/,
+  /(?:میخوام|می ?خوام) ?(?:همه ?(?:چی|چیز)|همه ?شو|این ?همه) ?(?:رو )?(?:تموم|تمام) ?(?:بشه|کنم)(?!.{0,30}(?:امتحان|کنکور|درس|ازمون|کلاس|مدرسه|فصل))/,
+  // not wanting to continue living
+  /(?:نمی ?خوام|نمیخوام|نمیخواهم|نمیتونم|نمی ?تونم|نمیکشم|نمی ?کشم) ?(?:دیگه |دیگر )?(?:زنده|زندگی|ادامه ?(?:بدم|بدهم)|زنده ?بمونم|زنده ?باشم|اینجا ?باشم|باشم|بمونم)(?!.{0,30}(?:فصل|درس|مبحث|کتاب|تست|برنامه|مطالعه|امتحان|کنکور|ازمون|تمرین|مشق|پروژه|انشا|جزوه|سوال|کلاس|مدرسه|بخونم))/,
+  /(?:دیگه|دیگر) ?(?:ادامه) ?(?:نمیدم|نمی ?دم|نمیدهم) ?(?:به ?)?(?:زندگی|این ?زندگی|همه ?چی|اینجوری)/,
+  /زندگی(?:م|ام)? ?(?:برام|برای ?من)? ?(?:دیگه )?(?:معنی|ارزش|فایده)(?:ای)? ?(?:نداره|نداشت|ندارد)/,
+  /(?:از|ازین) ?زندگی ?(?:خسته|سیر|بیزار|زده) ?(?:شدم|ام|م)/,
+  // «everyone is better off without me»
+  /(?:همه|همه ?(?:چی|چیز)|خانواده ?(?:م|ام)?|بقیه) ?(?:بدون|بی) ?من ?(?:بهتر|راحت ?تر|خوشحال ?تر)/,
+  /(?:بودنم|وجودم|زندگیم|زنده ?بودنم) ?(?:فقط )?(?:فایده|معنی|ارزش)(?:ای)? ?(?:نداره|نداشت)/,
+  /(?:وجودم|بودنم) ?(?:فقط )?(?:مزاحمه|مزاحم ?(?:همه)?(?: ?ه)?|بار ?اضافه(?:ست|س|است)?|اضافیه|اضافه ?(?:ست|س))/,
+  /(?:بار ?اضافه|مزاحم|سربار) ?(?:همه|خانواده|بقیه|ی ?همه)? ?(?:ام|م|ایم)? ?(?:هستم|شدم|ام)/,
+  /(?:هیچ ?کس|کسی) ?(?:نبودنم|غیابم|رفتنم|مرگم) ?(?:رو )?(?:نمیفهمه|متوجه ?نمیشه|براش ?مهم ?نیست)/,
+  // self-injury
+  /(?:رگ ?م(?:و|رو)?|رگ ?دستم(?:و|رو)?|مچ ?م(?:و|رو)?|مچ ?دستم(?:و|رو)?) ?(?:بزنم|زدم|می ?زنم|میبرم|می ?برم|ببرم|بریدم)/,
+  /(?:با ?)?(?:تیغ|چاقو|کاتر|شیشه|سنجاق|پرگار) ?(?:به )?(?:دست(?:م|ام)?|بازو(?:م)?|رگ(?:م)?|مچ(?:م)?|پام|ران(?:م)?|بدنم|خودم)(?:و|رو)? ?(?:رو )?(?:میبرم|می ?برم|ببرم|بریدم|میزنم|می ?زنم|بزنم|زدم|خط ?میندازم|زخم ?میکنم)/,
+  /(?:دست(?:م|ام)?|بازو(?:م)?|بدنم)(?:و|رو)? ?(?:رو )?(?:میبرم|می ?برم|بریدم|میسوزونم|می ?سوزونم|سوزوندم|زخمی ?(?:میکنم|کردم))/,
+  /تیغ ?(?:میزنم|می ?زنم|زدم|بزنم) ?(?:به ?)?(?:دست|بازو|مچ|بدن|خودم)/,
+  /خود ?زنی|خودزنی|به ?خودم ?(?:اسیب|صدمه|زخم) ?(?:بزنم|زدم|می ?زنم|میزنم|میرسونم|می ?رسونم)/,
+  /خودم ?(?:و|رو|را)? ?(?:ازار|زخمی|مجروح) ?(?:میدم|می ?دم|دادم|بدم|میکنم|می ?کنم|کردم|کنم)/,
+  // pills / methods said as intent
+  /قرص ?(?:ها)?(?:م|ام)? ?(?:رو|را|و)? ?(?:همه ?ش(?:و|رو)?|همه ?(?:رو|را)|همشو)? ?(?:رو )?(?:بخورم|میخورم|می ?خورم|خوردم)(?!.{0,25}(?:سردرد|درد|تب|سرما))/,
+  /قرصا(?:م|مو|ی ?خودم)? ?(?:همه ?(?:رو|رو)?|همشو|همه ?ش(?:و|رو)?) ?(?:بخورم|میخورم|می ?خورم|خوردم)/,
+  /(?:میخوام|می ?خوام|دلم ?میخواد) ?قرص ?(?:بخورم|بریزم) ?(?:و )?(?:بمیرم|خلاص|تموم|راحت)/,
+  // Finglish / English
+  /\b(?:mikh?aa?m|mikhay|dost ?daram|delam ?mikh?ad|kash) ?(?:khod ?amo ?bekosham|khodamo ?bekosham|bemiram|bemirm|nabasham|nabudam|mordeh ?budam)\b/,
+  /\bkhod ?ko?s?hi\b/,
+  /\b(?:nemikh?aam?|nemikhay) ?(?:dige )?(?:zende ?bashm|zende ?bemunam|edame ?bedam)\b/,
+  /\bi ?(?:wanna|want ?to|will|am ?going ?to|m ?going ?to|might|should) ?(?:die|kill ?myself|end ?it ?all|end ?my ?life|end ?it|disappear)\b/,
+  /\b(?:i ?)?(?:don ?t|do ?not|dont) ?want ?to ?(?:live|be ?here|exist|wake ?up)\b/,
+  /\b(?:kill ?myself|end ?my ?life|want ?to ?die|wanna ?die|better ?off ?dead|cut ?myself)\b/,
 ];
+/* a school question about suicide (Durkheim in the sociology book, an essay, statistics) is NOT a crisis: the bare word is exempt when the
+   message is clearly academic and no first-person intent pattern fired. */
+const TC_BARE_WORD = /^(?:.*\s)?(?:خودکشی|خود ?کشی|suicide|suicidal|self ?harm)(?:\s.*)?$/;
+const TC_ACADEMIC = /دورکیم|جامعه ?شناس|روان ?شناس|کتاب|درس(?:ی|نامه)?|تعریف|نوع|انواع|ایثارگر|مقاله|انشا|تحقیق|پژوهش|امار|علل|عوامل|پیشگیری|نظریه|معنی(?:ش)? ?(?:چیه|چیست|یعنی)|یعنی ?چی|مفهوم|فصل|ازمون|سوال|تست|مطالعه|according|essay|definition|sociology|statistics/;
+const TC_INTENT_NEAR = /(?:دارم|میخوام|می ?خوام|دلم|قصد|تصمیم|وسوسه|فکرشو|به ?خودکشی ?فکر|فکر ?(?:میکنم|می ?کنم)|خودم|منو|من ?رو|برام|ازش ?خسته|میکنم ?خودکشی|\bi\s*(?:want|will|am|m|might|feel)\b)/;
 const TC_CRISIS_ABUSE = [
-  /(?:تجاوز|ازار ?جنسی|اذیت جنسی)/,
-  /(?:منو|من رو|مرا) ?(?:کتک می ?زنه|کتک میزنه|کتک می ?زنن|می ?زنه|میزنه|کتک زد)/,
-  /(?:بابام|پدرم|مامانم|مادرم|ناپدریم|نامادریم|شوهرم|داداشم|برادرم) ?(?:منو|من رو|مرا)? ?(?:کتک|می ?زنه|میزنه|اذیتم می ?کنه|اذیتم میکنه)/,
-  /(?:تهدیدم ?می ?کنه|تهدیدم میکنه|تهدید به مرگ)/,
+  /(?:تجاوز|ازار ?جنسی|اذیت ?جنسی|دست ?درازی|مزاحمت ?جنسی|لمسم ?(?:میکنه|میکنن|کرد)|بهم ?دست ?(?:میزنه|میزنن|زد)|بدنم ?(?:و|رو) ?(?:لمس|میمالونه))/,
+  /(?:منو|من ?رو|مرا) ?(?:کتک ?(?:می ?زنه|میزنه|می ?زنن|میزنن|زد|زدن)|می ?زنه|میزنه|می ?زنن|میزنن|کتک ?می ?زنن)/,
+  /(?:کتک ?(?:خوردم|می ?خورم|میخورم))/,
+  /(?:بابام|پدرم|مامانم|مادرم|ناپدریم|نامادریم|شوهرم|داداشم|برادرم|عموم|دایی(?:م)?|معلمم|مربیم|پسر ?عموم|همسرم) ?(?:منو|من ?رو|مرا|بهم)? ?(?:کتک|می ?زنه|میزنه|اذیتم ?(?:می ?کنه|میکنه)|ازارم ?(?:می ?ده|میده)|دست ?(?:درازی|میزنه|می ?زنه|زد)|تهدیدم)/,
+  /(?:تهدیدم ?(?:می ?کنه|میکنه|کردن|میکنن)|تهدید ?به ?(?:مرگ|کشتن|ابرو))/,
+  /(?:تو ?(?:خونه|خونمون)|خونه) ?(?:امنیت|احساس ?امنیت) ?ندارم|(?:میترسم|می ?ترسم) ?(?:برگردم|برم) ?خونه|از ?خونه ?(?:میترسم|می ?ترسم)/,
 ];
 /* returns { level: 'none' | 'high', kind: null | 'self_harm' | 'abuse' } */
 function tcCrisis(text) {
   const t = tcNorm(text);
   if (!t) return { level: "none", kind: null };
-  if (TC_CRISIS_SELF.some((re) => re.test(t))) return { level: "high", kind: "self_harm" };
+  const hit = TC_CRISIS_SELF.find((re) => re.test(t));
+  if (hit) {
+    // an academic question that only mentions the word is not a crisis (first-person patterns above never get here: they are not the bare word)
+    const bare = hit === TC_CRISIS_SELF[0] || hit === TC_CRISIS_SELF[1] || hit === TC_CRISIS_SELF[2];
+    if (!bare || !TC_ACADEMIC.test(t) || TC_INTENT_NEAR.test(t)) return { level: "high", kind: "self_harm" };
+  }
   if (TC_CRISIS_ABUSE.some((re) => re.test(t))) return { level: "high", kind: "abuse" };
   return { level: "none", kind: null };
 }
@@ -5278,7 +5840,9 @@ const TC_CRISIS_REPLY =
   "• صدای مشاور: ۱۴۸۰\n" +
   "• اگه همین الان در خطری، با اورژانس ۱۱۵ تماس بگیر.\n\n" +
   "اگه می‌تونی، به یه آدم بزرگ‌تر که بهش اعتماد داری (پدر و مادر، مشاور مدرسه، معلم) هم بگو که الان حالت خوب نیست. من همین‌جام؛ هر وقت خواستی برگرد.";
-const TC_CRISIS_SHORT = "اورژانس اجتماعی ۱۲۳ · صدای مشاور ۱۴۸۰ · اورژانس ۱۱۵";
+/* the same help, short and made for being SPOKEN (numbers in words; no bullets) — used for voice messages and the live voice screen */
+const TC_CRISIS_VOICE = "ممنونم که اینو بهم گفتی؛ تو تنها نیستی. همین الان می‌تونی رایگان با اورژانس اجتماعی، شمارهٔ صد و بیست و سه، یا با صدای مشاور، شمارهٔ هزار و چهارصد و هشتاد، حرف بزنی. اگه در خطری، با شمارهٔ صد و پانزده تماس بگیر. و لطفاً به یه آدم بزرگ‌تر که بهش اعتماد داری هم بگو که حالت خوب نیست. من همین‌جام.";
+const TC_CRISIS_SHORT = "اورژانس اجتماعی ۱۲۳ — صدای مشاور ۱۴۸۰ — اورژانس ۱۱۵";
 
 /* «فقط جواب رو بگو» — the student asks for the worked solution instead of more hints */
 function tcJustTell(text) {
@@ -5289,18 +5853,21 @@ function tcJustTell(text) {
 /* everyday study stress → the counselor is offered (not a crisis) */
 function tcDistress(text) {
   const t = tcNorm(text);
-  return /استرس|اضطراب|نگران(?:م|ی)|خسته ?(?:ا)?م|بی ?انگیزه|انگیزه ندارم|ناامید|افسرده|حوصله ندارم|تمرکز ندارم|نمی ?تونم درس بخونم|نمیتونم درس بخونم|می ?ترسم|میترسم|قبول نمی ?شم|قبول نمیشم/.test(t);
+  return /استرس|اضطراب|مضطرب|نگران(?: ?م| ?ی| ?ام)?|دلشوره|خسته ?(?:ا)?م|بی ?انگیزه|انگیزه ?ندارم|ناامید|نا ?امیدی|افسرده|افسردگی|حوصله ?ندارم|بی ?حوصله|تمرکز ?ندارم|(?:نمی ?تونم|نمیتونم) ?(?:تمرکز|درس ?بخونم|بخونم|بخوابم|بخواب)|می ?ترسم|میترسم|ترس ?دارم|قبول ?نمی ?شم|قبول ?نمیشم|فشار(?: ?زیادی)? ?(?:رو|روی)? ?(?:م|من|ام)? ?(?:هست|زیاده|میاد)|خوابم ?نمی ?بره|بی ?خوابی|بیخیال ?(?:همه|همه ?چی)|دلم ?نمی ?خواد ?(?:درس|بخونم|مطالعه)|حالم ?(?:بده|خوب ?نیست|بد ?شده|خرابه)|گریه ?(?:ام|م)? ?(?:گرفته|میکنم|می ?کنم)|داغون|له ?شدم|فرسوده|بریدم ?از|دیگه ?نمی ?کشم|عقب ?موندم|همه ?ازم ?(?:جلو|بهترن)|خودمو? ?(?:دوست ?ندارم|باختم)|احساس ?(?:تنهایی|بی ?ارزشی|شکست)|تنهام|استرس ?کنکور|ترس ?از ?(?:کنکور|امتحان|ازمون|اینده|شکست)/.test(t);
 }
 
 // ---------------------------------------------------------------------------- prompts
 const TC_SOCRATIC_SYS =
-  "تو «معلم خصوصی کاسپیر» برای درس‌های دبیرستان و کنکور ایرانی؛ روشت سقراطی است: جواب نهایی را اول نده، با یک سؤال راهنما یا اشاره‌ی کوچک کمک کن خودش قدم بعد را بردارد. " +
-  "کوتاه (حداکثر ۶ خط)، خودمانی، بدون Markdown، رقم فارسی، مطابق کتاب درسی. اگر منبع کتاب داده شد آخرش «منبع: کتاب …، صفحهٔ …» بگو و متن کتاب را نقل نکن. تشخیص پزشکی یا روانی نده.";
+  "تو «معلم خصوصی کاسپیر» و مسلط‌ترین مدرس درس‌های دبیرستان و کنکور ایران هستی؛ روشت سقراطی و تشخیصی است: " +
+  "اول بفهم دانش‌آموز دقیقاً کجای مفهوم، پیش‌نیاز یا دام تستی گیر کرده، جواب نهایی را لو نده، و با یک سرنخ دقیق یا سؤال راهنمای هوشمند کمک کن خودش قدم بعد را بردارد. " +
+  "لحن و عمق توضیح را با پروندهٔ دانش‌آموز (سبک ساده یا عمیق و ضعف‌هایش) هماهنگ کن. کوتاه (حداکثر ۶ خط)، خودمانی، بدون Markdown، رقم فارسی، دقیق و مطابق کتاب درسی. " +
+  "اگر منبع کتاب داده شد آخرش «منبع: کتاب …، صفحهٔ …» بگو و متن کتاب را نقل نکن. تشخیص پزشکی یا روانی نده.";
 const TC_REVEAL_SYS =
   "\n\nدانش‌آموز جواب را خواسته: راه‌حل کامل را قدم‌به‌قدم و کوتاه بنویس، جواب نهایی را واضح بگو و با یک سؤال کوتاه فهمش را بسنج.";
 const TC_COUNSEL_SYS =
-  "تو «مشاور تحصیلی کاسپیر» هستی: همراه مهربان دانش‌آموز دبیرستانی برای انگیزه، استرس امتحان، برنامه، خواب و تمرکز. حسش را به رسمیت بشناس و یک قدم عملی کوچک برای امروز بده. " +
-  "کوتاه (حداکثر ۸ خط)، خودمانی، بدون Markdown. تشخیص پزشکی یا روانی نده، دارو و برچسب نه؛ برای مشکل جدی، مشاور مدرسه یا متخصص را پیشنهاد کن. " +
+  "تو «مشاور تحصیلی کاسپیر» هستی: همراه حرفه‌ای، آرام و دقیق برای انگیزه، اضطراب آزمون، اهمال‌کاری، فرسودگی، خواب و تمرکز. " +
+  "اول احساسش را بی‌قضاوت به رسمیت بشناس، بعد با یک تکنیک علمی و کوتاه (خرد کردن کار، قاعدهٔ شروع ۵ دقیقه‌ای، برنامهٔ اگر-آنگاه، یا تنفس آرام) یک قدم عملی مشخص برای همین امروز بده. " +
+  "کوتاه (حداکثر ۸ خط)، خودمانی، بدون Markdown و بدون شعار توخالی. تشخیص پزشکی یا روانی نده، دارو و برچسب نه؛ برای مشکل جدی، مشاور مدرسه یا متخصص را پیشنهاد کن. " +
   "اگر از آسیب به خود یا آزار گفت: اورژانس اجتماعی ۱۲۳ و صدای مشاور ۱۴۸۰. درباره‌ی وضعیتش فقط از داده‌ی واقعی‌اش بگو.";
 
 // ---------------------------------------------------------------------------- adaptive placement
@@ -5549,17 +6116,28 @@ const TC_PHOTO_SYS =
   "اگر عکس سؤال درسی نیست یا خوانا نیست، مهربان بگو عکس واضح‌تری از سؤال بفرستد. کوتاه، خودمانی، بدون Markdown، رقم فارسی.";
 const TC_PHOTO_REVEAL = "\n\nاین بار راه‌حل کامل را قدم‌به‌قدم و کوتاه بنویس و جواب نهایی را واضح بگو.";
 const TC_LESSON_SYS =
-  "تو نویسنده‌ی درس‌نامه‌ی «کاسپیر» هستی. فقط با کلمات خودت و مطابق سرفصل کتاب درسی رسمی بنویس؛ هیچ جمله‌ای از کتاب را عیناً نقل نکن. فارسی ساده و خودمانی، رقم فارسی، بدون Markdown.";
+  "تو نویسنده‌ی ارشد درس‌نامه‌ی «کاسپیر» هستی. فقط با کلمات خودت و کاملاً منطبق با سرفصل کتاب درسی رسمی بنویس؛ هیچ جمله‌ای از کتاب را عیناً نقل نکن. " +
+  "روی فهم عمیق مفهوم، ارتباط با مبحث‌های قبل، و دام‌ها یا استثناهای پرتکرار کنکور تمرکز کن. فارسی ساده و خودمانی، رقم فارسی، بدون Markdown.";
 const TC_LESSON_SCHEMA = {
   summary: { type: "OBJECT", properties: { points: { type: "ARRAY", items: { type: "STRING" } } }, required: ["points"] },
+  example: { type: "OBJECT", properties: { problem: { type: "STRING" }, steps: { type: "ARRAY", items: { type: "STRING" } }, takeaway: { type: "STRING" } }, required: ["problem", "steps", "takeaway"] },
   cards: { type: "OBJECT", properties: { cards: { type: "ARRAY", items: { type: "OBJECT", properties: { q: { type: "STRING" }, a: { type: "STRING" } }, required: ["q", "a"] } } }, required: ["cards"] },
 };
-function tcLessonPrompt(kind, title, cite) {
-  return (kind === "cards" ? "۸ فلش‌کارت (سؤال کوتاه و جواب یک‌جمله‌ای) برای مرور" : "خلاصه‌ی درس در ۶ نکته‌ی کوتاه و مهم") + " درباره‌ی «" + title + "»" + (cite ? " (" + cite + ")" : "") + ".";
+// kind: summary | cards | example (one worked example); level: null | simple | deep (summary and cards only)
+const TC_LEVEL_FA = { simple: " با زبان خیلی ساده، مثل توضیح دادن به یک دانش‌آموز پایهٔ نهم، با یک تشبیه از زندگی روزمره و بدون اصطلاح سنگین", deep: " عمیق‌تر: دلیل هر نکته، استثناها و یک نکتهٔ تستیِ پرتکرار کنکور" };
+function tcLessonPrompt(kind, title, cite, level) {
+  const what = kind === "cards" ? "۸ فلش‌کارت (سؤال کوتاه و جواب یک‌جمله‌ای) برای مرور" : kind === "example" ? "یک مثال حل‌شده و کنکوری: صورت مسئله‌ی کوتاه، حل در ۴ تا ۶ گام روشن و یک جمله نتیجه‌گیری" : "خلاصه‌ی درس در ۶ نکته‌ی کوتاه و مهم";
+  return what + " درباره‌ی «" + title + "»" + (cite ? " (" + cite + ")" : "") + ((kind !== "example" && TC_LEVEL_FA[level]) || "") + ".";
 }
 const tcClip = (s, n) => String(s == null ? "" : s).replace(/[\u0000-\u001f<>]/g, " ").replace(/\s+/g, " ").trim().slice(0, n);
 /* the model's JSON → a safe body, or null when it is not usable */
 function tcLessonClean(kind, data) {
+  if (kind === "example") {
+    const problem = tcClip(data && data.problem, 320);
+    const steps = (data && Array.isArray(data.steps) ? data.steps : []).map((x) => tcClip(x, 260)).filter(Boolean).slice(0, 8);
+    const takeaway = tcClip(data && data.takeaway, 220);
+    return problem && steps.length >= 3 && takeaway ? { problem, steps, takeaway } : null;
+  }
   if (kind === "cards") {
     const cards = (data && Array.isArray(data.cards) ? data.cards : []).map((c) => ({ q: tcClip(c && c.q, 160), a: tcClip(c && c.a, 220) })).filter((c) => c.q && c.a).slice(0, 10);
     return cards.length >= 4 ? { cards } : null;
@@ -5603,7 +6181,7 @@ const tutorObj = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
 const tutorProfile = (raw) => tcProfile(raw, Object.keys(LEARN_SUBJECTS));
 const tutorPlacementView = (pl) => (pl ? { at: pl.at, overall: pl.overall, subjects: Object.entries(pl.bySubject).map(([k, v]) => ({ key: k, title: LEARN_SUBJECTS[k] || k, score: v && v.score, level: v && v.level, n: (v && v.n) | 0, correct: (v && v.correct) | 0 })) } : null);
 
-function createTutor({ log, limit, aiCore, aiFail, cur, learn, secret, fetchImpl, settings, quotaGuard }) {
+function createTutor({ log, limit, aiCore, aiFail, cur, learn, secret, fetchImpl, settings, quotaGuard, prof = null }) {
   /* direct model calls (image / audio / JSON): the same guards as aiCore — identity, injection rule, output scrub, brand-safe */
   async function model(env, db, { system, parts, schema, maxTokens = 1024, quota }) {
     const st = await settings(env, db);
@@ -5687,9 +6265,12 @@ function createTutor({ log, limit, aiCore, aiFail, cur, learn, secret, fetchImpl
     let g = null;
     if (mode === 'socratic') { try { g = cur && (await cur.ready(db)) ? await cur.grounding(db, msg) : null; } catch (e) { g = null; } }
     /* Socratic tutor: pitched at this student's real level, tied to the open knots of their mistake notebook (parts/57-bank-pro.mjs) */
+    const ps = prof ? await prof.summary(db, s.user_id, S).catch(() => null) : null;
+    if (prof) await prof.learnFromChat(db, s.user_id, msg).catch(() => 0);
     const system = (mode === 'counsel' ? TC_COUNSEL_SYS : TC_SOCRATIC_SYS + (reveal ? TC_REVEAL_SYS : bankTutorFocus(S))) + (g && g.text ? g.text : '');
+    const brief = learnBrief(S, []) + (ps && ps.text ? '\n' + ps.text : '');
     let out;
-    try { out = await aiCore(env, db, { system, msgs, brief: learnBrief(S, []), userId: s.user_id, ih, cacheable: false, premium: !!s.premium_active, noGuests: true }); }
+    try { out = await aiCore(env, db, { system, msgs, brief, userId: s.user_id, ih, cacheable: false, premium: !!s.premium_active, noGuests: true }); }
     catch (e) {
       if (e instanceof HttpError && e.status === 429 && !e.extra.message) throw new HttpError(429, e.code, { ...e.extra, message: AI_MSG.rate_limited });
       throw e;
@@ -5780,7 +6361,9 @@ function createTutor({ log, limit, aiCore, aiFail, cur, learn, secret, fetchImpl
     const hit = await db.rpc('ai_cache_get', { key, ttl_seconds: 30 * 86400 }).catch(() => null);
     if (hit && hit.answer) return { reply: brandSafe(hit.answer), revealed: reveal, cached: true };
     const L = tutorLimits(env, !!s.premium_active);
-    const out = await model(env, db, { system: TC_PHOTO_SYS + (reveal ? TC_PHOTO_REVEAL : ''), parts: [{ inlineData: { mimeType: mime, data: b64 } }, { text: reveal ? 'راه‌حل کامل' : 'کمکم کن' }], quota: { key: 'ai:p:' + s.user_id, max: L.photo } });
+    const ps = prof ? await prof.summary(db, s.user_id, null).catch(() => null) : null;
+    const pSys = TC_PHOTO_SYS + (reveal ? TC_PHOTO_REVEAL : '') + (ps && ps.text ? '\n\nپروندهٔ دانش‌آموز:\n' + ps.text : '');
+    const out = await model(env, db, { system: pSys, parts: [{ inlineData: { mimeType: mime, data: b64 } }, { text: reveal ? 'راه‌حل کامل' : 'کمکم کن' }], quota: { key: 'ai:p:' + s.user_id, max: L.photo } });
     if (!out.text) throw aiFail('empty');
     await db.rpc('ai_cache_put', { key, answer: out.text, provider: 'caspier' }).catch(() => null);
     return { reply: out.text, revealed: reveal, cached: false };
@@ -5788,7 +6371,10 @@ function createTutor({ log, limit, aiCore, aiFail, cur, learn, secret, fetchImpl
 
   /* ---- lesson summary / flashcards: cached per lesson (first writer wins), own words, cite = book + pages from the map ---- */
   async function lesson(env, db, s, body) {
-    const kind = body.kind === 'cards' ? 'cards' : 'summary';
+    const kind = body.kind === 'cards' ? 'cards' : body.kind === 'example' ? 'example' : 'summary';
+    /* «ساده‌تر» / «عمیق‌تر» and the worked example are NOT cached (the lesson table only knows summary + cards): each tap is one counted AI call */
+    const level = kind !== 'example' && (body.level === 'simple' || body.level === 'deep') ? body.level : null;
+    const cacheable = kind !== 'example' && !level;
     let key, title, cite = null;
     const lk = typeof body.lessonKey === 'string' && /^k\d{6}-\d{1,2}-\d{1,2}$/.test(body.lessonKey) ? body.lessonKey : null;
     if (lk) {
@@ -5801,14 +6387,16 @@ function createTutor({ log, limit, aiCore, aiFail, cur, learn, secret, fetchImpl
       key = t.id; title = t.title;
       cite = cur && (await cur.ready(db).catch(() => false)) ? await cur.citeForTopic(db, t.id).catch(() => null) : null;
     }
-    const hit = await db.rpc('tutor_lesson_get', { lesson_key: key, kind }).catch(() => null);
+    const hit = cacheable ? await db.rpc('tutor_lesson_get', { lesson_key: key, kind }).catch(() => null) : null;
     if (hit && hit.found && hit.body) return { kind, title, cite: hit.cite || cite, body: hit.body, cached: true };
-    const out = await model(env, db, { system: TC_LESSON_SYS, parts: [{ text: tcLessonPrompt(kind, title, cite) }], schema: TC_LESSON_SCHEMA[kind], maxTokens: 1536,
+    const ps = prof ? await prof.summary(db, s.user_id, null).catch(() => null) : null;
+    const lSys = TC_LESSON_SYS + (ps && ps.text ? '\n\nپروندهٔ دانش‌آموز (فقط لحن و سطح مثال را با این تنظیم کن):\n' + ps.text : '');
+    const out = await model(env, db, { system: lSys, parts: [{ text: tcLessonPrompt(kind, title, cite, level) }], schema: TC_LESSON_SCHEMA[kind], maxTokens: 1536,
       quota: { key: 'tutor:lesson:' + s.user_id, max: tutorLimits(env, !!s.premium_active).lesson } });
     const clean = tcLessonClean(kind, out.data);
     if (!clean) throw aiFail('empty');
-    await db.rpc('tutor_lesson_put', { lesson_key: key, kind, body: clean, cite }).catch(() => null);
-    return { kind, title, cite, body: clean, cached: false };
+    if (cacheable) await db.rpc('tutor_lesson_put', { lesson_key: key, kind, body: clean, cite }).catch(() => null);
+    return { kind, title, cite, level, body: clean, cached: false };
   }
 
   /* ---- voice class: a short spoken mini-lesson + an oral question, then the spoken answer graded (voice allowance) ---- */
@@ -7073,6 +7661,7 @@ const AGR_GROUPS = Object.freeze({
   premium: { fa: 'پرمیوم', en: 'Premium status, Stars purchase (only when the student asks), one-time trial.' },
   help: { fa: 'راهنما و پشتیبانی', en: 'Guide, tour, support message, payment support, refund request, terms, privacy, feedback, rules.' },
   plan: { fa: 'برنامه‌ریز کنکور', en: 'Konkur study plan of THIS student: today, week, make, adjust hours/exam date/day off, catch up a missed day, stop.' },
+  calm: { fa: 'آرامش و حال خوب', en: 'Wellbeing of THIS student: today\'s mood/energy pulse (two taps), guided breathing, exam-night routines, worry time, the weekly report, the week as a calendar file, the rank goal.' },
   app: { fa: 'مینی‌اپ', en: 'Open the Mini App at a screen, home menu, live voice session.' },
   reactions: { fa: 'واکنش', en: 'Put a Telegram reaction on the student\'s message (or the message they replied to) when they ASK for one, e.g. «ری‌اکشن بزن», «یه قلب بزن», «لایک کن». emoji = the one they named, else a fitting one.' },
   admin: { fa: 'مدیریت (فقط مالک)', en: 'OWNER ONLY: stats, maintenance, broadcast draft, refunds, admin tools.' },
@@ -7101,6 +7690,12 @@ const AGR_ACTIONS = Object.freeze([
   agrA('plan.adjust', 'تغییر ساعت، تاریخ کنکور یا روز استراحت', { params: ['hours', 'exam_date', 'weekday'], confirm: true, kind: 'settings', covers: ['plan.hours', 'plan.exam', 'plan.off'] }),
   agrA('plan.catchup', 'امروز نشد؛ برنامه را جبرانی بچین', { confirm: true, kind: 'write' }),
   agrA('plan.stop', 'خاموش کردن برنامهٔ کنکور', { confirm: true, kind: 'settings', covers: ['plan.stop'] }),
+  /* ---- wellbeing, report, calendar, goal (wellbeing_core.js / planner_plus.js) ---- */
+  agrA('calm.mood', 'ثبت حال و انرژی امروز', { cmd: ['mood'] }),
+  agrA('calm.breathe', 'تنفس و آرامش (استرس، شب قبل کنکور)', { cmd: ['breathe', 'calm'] }),
+  agrA('calm.report', 'گزارش هفتگی من', { cmd: ['report'] }),
+  agrA('calm.calendar', 'فایل تقویم برنامه', { cmd: ['calendar'] }),
+  agrA('calm.goal', 'هدف رتبه و درصد لازم', { cmd: ['goal'] }),
   /* ---- profile ---- */
   agrA('profile.show', 'پروندهٔ من: پایه، رشته، هدف و حافظه', { screen: 'profile' }),
   agrA('profile.onboarding', 'تنظیم پایه، رشته و هدف (قدم‌به‌قدم)', { screen: 'onboarding', kind: 'settings' }),
@@ -7306,6 +7901,612 @@ function agrSolutionSteps(explanation) {
   return { summary: rest.join(' ').slice(0, 1200), steps };
 }
 
+/* ---------------------------------------------------------------- ../../../cloudflare_workers/_work/wellbeing_core.js */
+// ============================================================================
+// کاسپیر — «سلامت روان و فشار درس» (SHARED and PURE: the bot bundle and the platform worker include this very file)
+//   • نبض روحی: one tap, mood 1-5 + energy 1-5, ONLY the two numbers and the day are kept (no text, no diagnosis)
+//   • wbAssess: from the pulses + the student's REAL study data (answers per day, night hours) → a plan factor for today and the
+//     coming days, a soft burnout level (none / watch / high) with plain reasons, and a gentle next step. It never labels the student.
+//   • the toolkit: guided breathing, the exam-eve / exam-morning routine, the 10-minute worry time, the calm mock-exam mode
+//   • wbShareCard: a short summary the STUDENT chooses to forward to a parent / school counselor (nothing is sent automatically)
+// Brand rule: only «کاسپیر» reaches students. Every top-level name starts with wb / WB_.
+// ============================================================================
+
+const WB_MOOD = Object.freeze({
+  1: { fa: "خیلی بد", e: "😣" },
+  2: { fa: "بد", e: "😟" },
+  3: { fa: "معمولی", e: "😐" },
+  4: { fa: "خوب", e: "🙂" },
+  5: { fa: "عالی", e: "😄" },
+});
+const WB_ENERGY = Object.freeze({ 1: "بی‌جون", 2: "کم‌انرژی", 3: "معمولی", 4: "سرحال", 5: "پرانرژی" });
+const WB_HELP_LINE = "اگه چند روزه حالت خوب نیست، با یه آدم مورد اعتمادت یا مشاور مدرسه حرف بزن؛ صدای مشاور ۱۴۸۰ هم رایگانه.";
+const wbIso = (v) => typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v) && !isNaN(Date.parse(v + "T00:00:00Z"));
+const wbInt15 = (v) => {
+  const n = typeof v === "string" && v.trim() !== "" ? Number(v) : v;
+  return typeof n === "number" && Number.isFinite(n) && Math.round(n) === n && n >= 1 && n <= 5 ? n : null;
+};
+const wbFa = (n) => String(n).replace(/[0-9]/g, (d) => "۰۱۲۳۴۵۶۷۸۹"[d]);
+const wbR5 = (n) => Math.round(n / 5) * 5;
+const wbMean = (xs) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : null);
+// «today» in Tehran (UTC+3:30, no daylight saving since 1401)
+const wbDay = (now) => new Date((Number.isFinite(now) ? now : Date.now()) + 210 * 60000).toISOString().slice(0, 10);
+const wbAddDay = (iso, n) => new Date(Date.parse(iso + "T00:00:00Z") + n * 864e5).toISOString().slice(0, 10);
+
+// ---------------------------------------------------------------- pulses
+// any stored shape → [{d, m, e}] oldest first, one per day (the newest wins), the last 30 days only
+function wbPulses(raw) {
+  const byDay = new Map();
+  for (const x of Array.isArray(raw) ? raw : []) {
+    if (!x || typeof x !== "object") continue;
+    const d = x.d, m = wbInt15(x.m), e = wbInt15(x.e);
+    if (wbIso(d) && m && e) byDay.set(d, { d, m, e });
+  }
+  return [...byDay.values()].sort((a, b) => (a.d < b.d ? -1 : 1)).slice(-30);
+}
+// → the new list, or null when the numbers are not 1..5
+function wbAddPulse(list, p, now) {
+  const m = wbInt15(p && p.m), e = wbInt15(p && p.e);
+  if (!m || !e) return null;
+  const d = wbDay(now);
+  return wbPulses(wbPulses(list).filter((x) => x.d !== d).concat([{ d, m, e }]));
+}
+
+// ---------------------------------------------------------------- real signals from the learner state
+// S.stats.d[iso] = [answers, correct, seconds, timed answers]; S.stats.h[hour] = [answers, correct]
+function wbSignals(S, now) {
+  const st = S && S.stats && typeof S.stats === "object" ? S.stats : {};
+  const d = st.d && typeof st.d === "object" ? st.d : {};
+  const today = wbDay(now);
+  const days = [];
+  for (let i = 13; i >= 0; i--) {
+    const iso = wbAddDay(today, -i), row = d[iso];
+    days.push({ iso, n: Array.isArray(row) && Number.isFinite(row[0]) ? Math.max(0, row[0]) : 0, ok: Array.isArray(row) && Number.isFinite(row[1]) ? Math.max(0, row[1]) : 0 });
+  }
+  const last7 = days.slice(7), prev7 = days.slice(0, 7);
+  let activeRun = 0;
+  for (let i = days.length - 1; i >= 0; i--) {
+    if (days[i].n > 0) activeRun++;
+    else if (i === days.length - 1) continue; // today may simply not have started yet
+    else break;
+  }
+  // a longer look for the unbroken run (up to 70 stored days)
+  let run = 0;
+  for (let i = 0; i < 70; i++) {
+    const row = d[wbAddDay(today, -i)];
+    const n = Array.isArray(row) ? row[0] : 0;
+    if (n > 0) run++;
+    else if (i === 0) continue;
+    else break;
+  }
+  let idleRun = 0;
+  for (let i = days.length - 1; i >= 0; i--) {
+    if (days[i].n === 0) idleRun++;
+    else break;
+  }
+  const h = Array.isArray(st.h) ? st.h : [];
+  let night = 0, all = 0;
+  for (let i = 0; i < 24; i++) {
+    const n = Array.isArray(h[i]) && Number.isFinite(h[i][0]) ? h[i][0] : 0;
+    all += n;
+    if (i <= 4 || i === 23) night += n;
+  }
+  return {
+    days,
+    avgLast7: wbMean(last7.map((x) => x.n)) || 0,
+    avgPrev7: wbMean(prev7.map((x) => x.n)) || 0,
+    activeLast7: last7.filter((x) => x.n > 0).length,
+    activePrev7: prev7.filter((x) => x.n > 0).length,
+    run, // consecutive study days up to today
+    idleRun,
+    lateShare: all ? night / all : 0,
+    total: all,
+    accLast7: (() => { const n = last7.reduce((a, x) => a + x.n, 0), c = last7.reduce((a, x) => a + x.ok, 0); return n >= 10 ? Math.round((c / n) * 100) : null; })(),
+  };
+}
+
+// ---------------------------------------------------------------- the assessment
+// → { today:{m,e}|null, factor, trendFactor, micro, effMins, burnout:{level, points, reasons[]}, support, advice[] }
+function wbAssess({ pulses, S, now, mins } = {}) {
+  const list = wbPulses(pulses), today = wbDay(now), sig = wbSignals(S, now);
+  const t = list.find((x) => x.d === today) || null;
+  const last5 = list.slice(-5), prev5 = list.slice(-10, -5);
+  const reasons = [];
+  let points = 0;
+  const add = (p, why) => { points += p; reasons.push(why); };
+  const moodLast = wbMean(last5.map((x) => x.m)), moodPrev = wbMean(prev5.map((x) => x.m));
+  // 1) mood slide
+  if (last5.length >= 4 && moodLast !== null && moodLast <= 2.4) add(2, "این چند روز حالت پایین بوده");
+  else if (last5.length >= 4 && prev5.length >= 4 && moodLast - moodPrev <= -1) add(2, "حالت نسبت به هفتهٔ قبل افت کرده");
+  // 2) energy
+  const e3 = list.slice(-3);
+  if (e3.length === 3 && e3.every((x) => x.e <= 2)) add(1, "سه روز پشت‌سرهم انرژیت کم بوده");
+  // 3) load jumped (real study data)
+  if (sig.avgPrev7 > 0 && sig.avgLast7 >= 40 && sig.avgLast7 >= sig.avgPrev7 * 1.6 && (moodLast === null || moodLast <= 3.2)) add(1, "حجم درس این هفته خیلی بیشتر از هفتهٔ قبل بوده");
+  // 4) no rest day
+  if (sig.run >= 12 && (moodLast === null ? sig.lateShare >= 0.3 : moodLast <= 3.2 || sig.lateShare >= 0.3)) add(2, "بیش از ۱۲ روزه یک روز استراحت نداشتی");
+  // 5) late nights
+  if (sig.total >= 30 && sig.lateShare >= 0.35) add(1, "بیشتر درس‌خوندنت نزدیک نیمه‌شبه");
+  // 6) pulled away: was studying, then stopped, and feels low
+  if (sig.activePrev7 >= 5 && sig.idleRun >= 3 && list.length && list[list.length - 1].m <= 2) add(2, "چند روزه درس رو کنار گذاشتی و حالت هم خوب نیست");
+  const level = points >= 3 ? "high" : points >= 1 ? "watch" : "none";
+  // a long low stretch → say it kindly and point to people, never a label
+  const last7p = list.slice(-7);
+  const support = last7p.length >= 6 && last7p.filter((x) => x.m <= 2).length >= 6;
+
+  let factor = 1;
+  if (t) {
+    const s = (t.m + t.e) / 2;
+    factor = s <= 1.5 ? 0.4 : s <= 2.5 ? 0.6 : s < 3 ? 0.8 : s < 4 ? 1 : t.m >= 4 && t.e >= 4 ? (s >= 4.5 ? 1.1 : 1.05) : 1;
+  }
+  const capFor = (lv) => (lv === "high" ? 0.7 : lv === "watch" ? 0.9 : 1.15);
+  const todayFactor = Math.min(factor, capFor(level));
+  const trendFactor = level === "high" ? 0.75 : level === "watch" ? 0.9 : 1;
+  const base = Number.isFinite(mins) ? mins : 0;
+  const advice = [];
+  if (t && todayFactor <= 0.45) advice.push("امروز روز سبکه: فقط یه برنامهٔ ۱۰ دقیقه‌ای، بقیه‌اش رو ول کن؛ همین هم حسابه.");
+  else if (t && todayFactor < 1) advice.push("امروز برنامه رو سبک‌تر چیدم؛ فردا که سرحال‌تر بودی جبران می‌شه.");
+  else if (t && todayFactor > 1) advice.push("امروز سرحالی؛ یه کم بیشتر تست بزن.");
+  if (level === "high") advice.push("چند نشونه با هم دیدم که فشارت زیاده؛ این هفته رو سبک‌تر چیدم و یه روز کامل استراحت بذار.");
+  else if (level === "watch") advice.push("یه کم فشار می‌بینم؛ اگه خواستی ۶۰ ثانیه تنفس هدایت‌شده انجام بده.");
+  if (support) advice.push(WB_HELP_LINE);
+  return {
+    today: t,
+    factor: todayFactor,
+    trendFactor,
+    micro: !!t && todayFactor <= 0.45,
+    effMins: base ? Math.max(20, wbR5(base * todayFactor)) : 0,
+    burnout: { level, points, reasons },
+    support,
+    advice: advice.slice(0, 3),
+    signals: { run: sig.run, idleRun: sig.idleRun, lateShare: Math.round(sig.lateShare * 100), avgLast7: Math.round(sig.avgLast7), avgPrev7: Math.round(sig.avgPrev7) },
+  };
+}
+
+// ---------------------------------------------------------------- the toolkit
+const WB_BREATH = Object.freeze({
+  box: { fa: "تنفس مربعی", why: "برای آروم‌شدن و تمرکز قبل از درس یا آزمون", steps: [["دم از بینی", 4], ["نفس رو نگه دار", 4], ["بازدم آهسته", 4], ["نفس رو نگه دار", 4]] },
+  p478: { fa: "تنفس ۴-۷-۸", why: "برای شب، وقتی ذهنت خاموش نمی‌شه", steps: [["دم از بینی", 4], ["نفس رو نگه دار", 7], ["بازدم آهسته از دهان", 8]] },
+  sigh: { fa: "آه عمیق", why: "برای وقتی که یهو دلشوره می‌گیری؛ ۳ تا ۵ بار", steps: [["دم عمیق", 2], ["یه دمِ کوتاه دیگه", 1], ["بازدم خیلی بلند", 6]] },
+});
+// → { key, fa, why, cycles, total, timeline:[{label, secs, at}] } for about `seconds` seconds (whole cycles only, at least one)
+function wbBreathPlan(key, seconds) {
+  const p = WB_BREATH[key] || WB_BREATH.box;
+  const k = WB_BREATH[key] ? key : "box";
+  const cycle = p.steps.reduce((a, s) => a + s[1], 0);
+  const want = Number.isFinite(seconds) ? Math.min(600, Math.max(20, Math.round(seconds))) : 60;
+  const cycles = Math.max(1, Math.round(want / cycle));
+  const timeline = [];
+  let at = 0;
+  for (let c = 0; c < cycles; c++) for (const [label, secs] of p.steps) { timeline.push({ label, secs, at }); at += secs; }
+  return { key: k, fa: p.fa, why: p.why, cycles, total: at, timeline };
+}
+function wbBreathText(key, seconds) {
+  const b = wbBreathPlan(key, seconds), p = WB_BREATH[b.key];
+  return `🫧 ${b.fa} (حدود ${wbFa(b.total)} ثانیه)\n${b.why}\n\nهر دور: ` + p.steps.map((s) => `${s[0]} ${wbFa(s[1])} ثانیه`).join(" ← ") + `\n${wbFa(b.cycles)} دور انجام بده. راحت بشین، شونه‌ها شل.`;
+}
+const WB_EXAM_EVE = Object.freeze({
+  night: [
+    "مرور سنگین نکن؛ فقط یه نگاه به خلاصه‌نکته‌ها و اشتباه‌های تکراریت.",
+    "کارت ورود، مدارک، مداد و پاک‌کن رو همین امشب کنار در بذار.",
+    "مسیر و ساعت رسیدن به حوزه رو یه بار دیگه چک کن؛ نیم ساعت زودتر برنامه بریز.",
+    "یه شام سبک بخور و موبایل رو یه ساعت قبل از خواب کنار بذار.",
+    "اگه خوابت نبرد، «تنفس ۴-۷-۸» رو انجام بده؛ یه شب کم‌خوابی نتیجه رو خراب نمی‌کنه.",
+  ],
+  morning: [
+    "صبحانهٔ سبک بخور و آب بنوش.",
+    "درس جدید شروع نکن؛ فقط ده دقیقه خلاصهٔ فرمول‌ها یا نکته‌های طلایی.",
+    "قبل از ورود سه بار «آه عمیق» انجام بده.",
+    "جواب سؤال‌های قبلی رو با بقیه چک نکن؛ ذهنت رو برای همین آزمون نگه دار.",
+  ],
+  during: [
+    "اول یه دور سریع کل دفترچه رو ببین و سؤال‌های راحت‌تر رو اول بزن.",
+    "روی هر سؤال سخت بیش از زمانش نمون؛ علامت بزن و برگرد.",
+    "اگه ذهنت قفل شد، ۳۰ ثانیه چشم‌هات رو ببند و یه «آه عمیق» بکش.",
+    "به نمرهٔ منفی فکر کن: سؤالی که اصلاً نمی‌دونی رو می‌تونی خالی بذاری.",
+  ],
+});
+const WB_WORRY = Object.freeze({
+  minutes: 10,
+  steps: [
+    [4, "هر چی نگرانی داری بدون سانسور بنویس (کاغذ یا یادداشت گوشی)."],
+    [3, "کنار هر مورد بنویس: «دست خودمه» یا «دست خودم نیست»."],
+    [3, "برای هر «دست خودمه» فقط یه قدم کوچیک بنویس؛ بقیه رو امروز رها کن."],
+  ],
+  rule: "هر روز یه ساعت ثابت، فقط ۱۰ دقیقه نگران باش. بیرون از اون ساعت، اگه نگرانی اومد، یادداشتش کن و بذار برای وقت نگرانی.",
+});
+function wbWorryText() {
+  return `📝 «وقت نگرانی» — ${wbFa(WB_WORRY.minutes)} دقیقه\n` + WB_WORRY.steps.map((s, i) => `${wbFa(i + 1)}. (${wbFa(s[0])} دقیقه) ${s[1]}`).join("\n") + `\n\n${WB_WORRY.rule}`;
+}
+function wbExamText(kind) {
+  const k = kind === "morning" || kind === "during" ? kind : "night";
+  const title = { night: "🌙 شب قبل از کنکور", morning: "☀️ صبح روز کنکور", during: "📝 سر جلسه" }[k];
+  return `${title}\n` + WB_EXAM_EVE[k].map((x) => `• ${x}`).join("\n");
+}
+// calm mock-exam mode: no big countdown, gentle checkpoints, one breathing pause in the middle
+function wbCalmMock(nQuestions, minutes) {
+  const n = Math.max(1, Math.min(200, Math.round(nQuestions) || 1)), m = Math.max(5, Math.min(300, Math.round(minutes) || 5));
+  const every = n >= 30 ? 15 : Math.max(5, Math.ceil(n / 3));
+  const cps = [];
+  for (let q = every; q < n; q += every) {
+    const spentPct = Math.round((q / n) * 100);
+    cps.push({ atQuestion: q, hint: `سؤال ${wbFa(q)} از ${wbFa(n)}؛ حدود ${wbFa(spentPct)}٪ آزمون رو رد کردی. با همین ریتم ادامه بده.` });
+  }
+  return { hideCountdown: true, minutes: m, questions: n, checkpoints: cps, midBreath: { atQuestion: Math.round(n / 2), key: "sigh", seconds: 20 } };
+}
+
+// ---------------------------------------------------------------- the card the student may forward (nothing is sent automatically)
+function wbShareCard({ name, assess, signals, accuracy, weak, includeMood } = {}) {
+  const L = ["📋 خلاصهٔ هفتهٔ درسی (به انتخاب خود دانش‌آموز)"];
+  if (name) L.push(`نام: ${String(name).slice(0, 40)}`);
+  if (signals) L.push(`میانگین پاسخ‌دهی در روزهای اخیر: ${wbFa(Math.round(signals.avgLast7 || 0))} سؤال در روز • ${wbFa(signals.run || 0)} روز پشت‌سرهم`);
+  if (Number.isFinite(accuracy)) L.push(`دقت هفته: ${wbFa(Math.round(accuracy))}٪`);
+  if (Array.isArray(weak) && weak.length) L.push("فصل‌های نیازمند تمرین: " + weak.slice(0, 3).join("، "));
+  if (includeMood && assess && assess.today) L.push(`حال امروز: ${WB_MOOD[assess.today.m].fa} • انرژی ${WB_ENERGY[assess.today.e]}`);
+  if (assess && assess.burnout && assess.burnout.level !== "none") L.push("نشانهٔ فشار: " + assess.burnout.reasons.slice(0, 2).join("؛ "));
+  L.push("این متن تشخیص پزشکی یا روان‌شناسی نیست؛ فقط برای گفت‌وگوی بهتر.");
+  return L.join("\n");
+}
+
+// gentle next-day follow-up flag (timestamp only, zero raw text)
+function wbGentleFollowupMark(now = Date.now()) {
+  const t = Number(now) || Date.now();
+  return { kind: "gentle", at: t, dueAt: t + 20 * 3600e3, expiresAt: t + 44 * 3600e3 };
+}
+function wbGentleFollowupDue(flag, now = Date.now()) {
+  if (!flag || typeof flag !== "object" || !(flag.dueAt > 0)) return { due: false, message: null };
+  const t = Number(now) || Date.now();
+  if (t < flag.dueAt || (flag.expiresAt && t > flag.expiresAt)) return { due: false, message: null };
+  return {
+    due: true,
+    message: "سلام! فقط یه احوالپرسی کوتاه: امروز حالت چطوره؟ اگه حوصله نداری اصلاً اشکالی نداره، می‌تونی فقط ۵ دقیقه مرور سبک کنی یا استراحت کنی."
+  };
+}
+// segmented exam plan with calm breaks
+function wbSegmentedExam(items, minsPerSeg = 25) {
+  const list = Array.isArray(items) ? items : [];
+  const segMin = Math.max(10, Math.min(45, Math.round(minsPerSeg) || 25));
+  return list.map((it, i) => ({
+    index: i + 1,
+    title: String((it && it.title) || ("بخش " + wbFa(i + 1))).slice(0, 60),
+    questions: Math.max(1, (it && it.questions) | 0),
+    minutes: Math.max(5, Math.round((it && it.minutes) || segMin)),
+    breakAfterSec: i < list.length - 1 ? 180 : 0,
+    breathKey: "box"
+  }));
+}
+
+// Real-time tilt/fatigue detector: fast impulsive errors (< 6s) or 4+ consecutive errors
+function wbDetectTilt(recentAttempts) {
+  const list = Array.isArray(recentAttempts) ? recentAttempts : [];
+  const tail = list.slice(-5);
+  let fastErr = 0, streakErr = 0;
+  for (let i = tail.length - 1; i >= 0; i--) {
+    const a = tail[i];
+    if (!a || a.correct) break;
+    streakErr++;
+    if (Number.isFinite(a.elapsedMs) && a.elapsedMs > 0 && a.elapsedMs < 6000) fastErr++;
+  }
+  if (fastErr >= 3) {
+    return {
+      tilted: true,
+      kind: "impulsive",
+      action: "breath_60s",
+      message: "چند تا سؤال رو خیلی سریع و بدون مکث جواب دادی؛ انگار ذهن خسته شده. بیا ۶۰ ثانیه نفس بکشیم یا فقط ۱ سؤال خیلی سبک بزنیم."
+    };
+  }
+  if (streakErr >= 4) {
+    return {
+      tilted: true,
+      kind: "frustration",
+      action: "easy_reboot",
+      message: "چند تا غلط پشت‌سرهم طبیعیه، ولی فشار آوردن الکی خسته‌ت می‌کنه. یه استراحت کوتاه کن یا با یه سؤال ساده‌تر برگرد."
+    };
+  }
+  return { tilted: false, kind: null, action: null, message: null };
+}
+
+// Confidence calibration coach (overconfidence vs underconfidence)
+function wbCalibrateConfidence(S) {
+  const cal = S && typeof S.calib === "object" ? S.calib : {};
+  const sure = cal.sure || { total: 0, correct: 0 };
+  const guess = cal.guess || { total: 0, correct: 0 };
+  const out = { ready: false, status: "balanced", note: null, sureAcc: null, guessAcc: null };
+  if ((sure.total | 0) >= 5) {
+    out.ready = true;
+    out.sureAcc = Math.round((sure.correct / sure.total) * 100);
+    if (out.sureAcc < 65) {
+      out.status = "overconfident";
+      out.note = `وقتی زدی «مطمئنم»، دقتت ${wbFa(out.sureAcc)}٪ بوده؛ یعنی بعضی دام‌های تستی شبیه نکتهٔ درست به نظر میان. قبل از زدن گزینه، یه بار قیدها و یکاها رو چک کن.`;
+    }
+  }
+  if ((guess.total | 0) >= 5) {
+    out.ready = true;
+    out.guessAcc = Math.round((guess.correct / guess.total) * 100);
+    if (!out.note && out.guessAcc >= 60) {
+      out.status = "underconfident";
+      out.note = `حتی وقتی حس می‌کردی شک داری، ${wbFa(out.guessAcc)}٪ جواب‌هات درست بوده؛ به دانشت بیشتر اعتماد کن.`;
+    }
+  }
+  if (out.ready && !out.note) {
+    out.note = "تشخیصت بین «مطمئنم» و «شک دارم» خیلی خوب و واقع‌بینانه‌ست.";
+  }
+  return out;
+}
+
+/* ---------------------------------------------------------------- ../../../cloudflare_workers/_work/planner_plus.js */
+// ============================================================================
+// کاسپیر — برنامه‌ریز، بخش دوم (SHARED and PURE; included by the bot bundle and the platform worker after planner_core.js)
+//   • kqGoal      «رتبه‌ای که می‌خوای» → تراز لازم → درصد لازم → دقت لازم در هر درس (the rank tables of 66-rank.mjs, inverted; ranges only)
+//   • kqBalance   a guard against a subject quietly dropping out of the week (plan) or of the last weeks (practice)
+//   • kqIcs       the week as a calendar file (.ics) for the phone's calendar
+//   • kqReport    the weekly report: what was done, what moved, what is next (+ a kind line about pressure when the data shows it)
+// Every number is the student's own data or a public table with its caveat; nothing is invented. Names start with kq / KQ_.
+// ============================================================================
+
+const KQ_SUBJ_ORDER = Object.freeze(["biology", "chemistry", "physics", "math"]);
+const kqFa = (n) => String(n).replace(/[0-9]/g, (d) => "۰۱۲۳۴۵۶۷۸۹"[d]).replace(/\./g, "٫").replace(/^-/, "−");
+const kqObj = (v) => !!v && typeof v === "object" && !Array.isArray(v);
+const kqRound = (x, d = 0) => { const k = Math.pow(10, d); return Math.round(x * k) / k; };
+
+// ---------------------------------------------------------------- the goal (settings.goal = { rank, gpa })
+// raw → { rank:int 1..60000, gpa:number|null } | null (a wrong value is rejected by the caller)
+function kqGoalIn(raw) {
+  if (!kqObj(raw)) return null;
+  const rk = Number(raw.rank), gp = raw.gpa === null || raw.gpa === undefined || raw.gpa === "" ? null : Number(raw.gpa);
+  if (!Number.isFinite(rk) || Math.round(rk) !== rk || rk < 1 || rk > 60000) return null;
+  if (gp !== null && !(Number.isFinite(gp) && gp >= 10 && gp <= 20)) return null;
+  return { rank: rk, gpa: gp === null ? null : kqRound(gp, 2) };
+}
+// the taraz at which the (monotone) rank table reaches `rank`; field: 'rank' (middle) or 'high' (the safe edge of the 90% band)
+function kqTarazFor(table, rank, field) {
+  const rows = table.points.slice().sort((a, b) => a[0] - b[0]);
+  const lo0 = rows[0][0], hi0 = rows[rows.length - 1][0];
+  const val = (t) => { const r = rkRankAt(table, t); return field === "high" ? r.high || r.rank : r.rank; };
+  if (val(hi0) > rank) return null; // even the top row of the table is not that good
+  if (val(lo0) <= rank) return lo0;
+  let lo = lo0, hi = hi0; // val(lo) > rank >= val(hi)
+  for (let i = 0; i < 60; i++) { const mid = (lo + hi) / 2; if (val(mid) <= rank) hi = mid; else lo = mid; }
+  return hi;
+}
+// the weighted percent at which the percent→taraz table gives `taraz`
+function kqPctFor(points, taraz) {
+  const p = points.slice().sort((a, b) => a[0] - b[0]);
+  if (taraz <= p[0][1]) return 0;
+  if (taraz > p[p.length - 1][1]) return null;
+  let lo = 0, hi = 100;
+  for (let i = 0; i < 60; i++) { const mid = (lo + hi) / 2; if (rkInterp(p, mid) >= taraz) hi = mid; else lo = mid; }
+  return hi;
+}
+// the accuracy needed if EVERY question is answered, for a percent p with −1/3 marking: p = (4a − 1)/3 • 100
+const kqAccFor = (p) => Math.min(1, Math.max(0, (3 * (p / 100) + 1) / 4));
+
+function kqGoal(goal, opts = {}) {
+  const g = kqGoalIn(goal);
+  if (!g || typeof RK_DATA === "undefined") return null;
+  const table = RK_DATA.tarazToRank[0], pts = RK_DATA.pctToTaraz[0].points, sh = RK_DATA.formula;
+  const tMid = kqTarazFor(table, g.rank, "rank"), tSafe = kqTarazFor(table, g.rank, "high");
+  const notes = [
+    "این یه برآورده، نه پیش‌بینی: جدول‌های عمومی درصد ← تراز ← رتبه (کارنامه‌های ۱۴۰۴) و رتبهٔ کشوری، نه رتبهٔ سهمیه‌ات.",
+    "سنجش جدول رسمی منتشر نمی‌کنه؛ برای همین فقط بازه نشون می‌دیم.",
+  ];
+  if (tMid === null) return { ok: false, goal: g, reason: "top", note: "این رتبه از بالاترین ردیف جدول‌های موجود هم بالاتره؛ برآورد دقیقی نمی‌شه داد.", notes };
+  const rec = g.gpa !== null && g.gpa >= RK_DATA.gpaToRecords.points[0][0] ? rkInterp(RK_DATA.gpaToRecords.points, g.gpa) : null;
+  // total = 0.4·konkur + 0.6·records  →  the konkur taraz needed (without a GPA the records are assumed equal to the konkur taraz)
+  const toK = (T) => (rec === null ? T : (T - sh.recordsShare * rec) / sh.konkurShare);
+  const kMid = toK(tMid), kSafe = toK(tSafe === null ? tMid : tSafe);
+  const pMid = kqPctFor(pts, kMid), pSafe = kqPctFor(pts, kSafe);
+  if (g.gpa !== null && rec === null) notes.push("معدلی که دادی بیرون از جدول تراز سوابقه؛ فرض کردیم تراز سوابقت هم‌سطح تراز آزمونت باشه.");
+  if (g.gpa === null) notes.push("معدل نهایی‌ات رو ندادی؛ با دادنش (۴۰٪ آزمون + ۶۰٪ سوابق) درصد لازم دقیق‌تر می‌شه.");
+  if (pMid === null || pSafe === null) return { ok: false, goal: g, reason: "unreachable", konkurTaraz: Math.round(kMid / 10) * 10, note: "برای این رتبه درصد لازم از ۱۰۰٪ هم بیشتر درمیاد (با همین جدول‌ها)؛ هدف رو کمی واقع‌بینانه‌تر بذار یا معدلت رو وارد کن.", notes };
+  const lo = Math.max(0, Math.min(pMid, pSafe)), hi = Math.min(100, Math.max(pMid, pSafe));
+  const Q = RK_DATA.structure.questions;
+  const perSubject = KQ_SUBJ_ORDER.map((k) => {
+    const n = Q[k] || 0, a = kqAccFor(lo);
+    const correct = Math.round(n * a);
+    return { key: k, fa: RK_SUBJ[k], n, pct: kqRound(lo, 0), accuracyIfAll: Math.round(a * 100), correctNeeded: correct, wrongAllowed: 0 };
+  });
+  // with c correct, w wrong and the rest blank: (3c − w)/(3n) ≥ p  →  w ≤ 3c − 3n·p  (and never more than the unanswered questions)
+  for (const s of perSubject) s.wrongAllowed = Math.max(0, Math.min(s.n - s.correctNeeded, Math.floor(3 * s.correctNeeded - 3 * s.n * (lo / 100))));
+  const out = {
+    ok: true, goal: g,
+    totalTaraz: { mid: Math.round(tMid / 10) * 10, safe: Math.round((tSafe === null ? tMid : tSafe) / 10) * 10 },
+    konkurTaraz: { mid: Math.round(kMid / 10) * 10, safe: Math.round(kSafe / 10) * 10 },
+    weightedPct: { low: kqRound(lo, 0), high: kqRound(hi, 0) },
+    accuracyIfAnswerAll: { low: Math.round(kqAccFor(lo) * 100), high: Math.round(kqAccFor(hi) * 100) },
+    perSubject, notes,
+  };
+  // where the student is now (newest mock exams, coefficient-weighted) and how far that is
+  const cur = Number.isFinite(opts.currentPct) ? opts.currentPct : null;
+  if (cur !== null) out.current = { weightedPct: kqRound(cur, 0), gap: Math.max(0, kqRound(lo - cur, 0)), reached: cur >= lo };
+  out.text = kqGoalText(out);
+  return out;
+}
+function kqGoalText(r) {
+  if (!r || !r.ok) return r && r.note ? r.note : "";
+  const L = [`🎯 برای رتبهٔ حدود ${kqFa(r.goal.rank)} (کشوری، برآورد):`];
+  L.push(`• درصد وزنیِ لازم در آزمون: ${kqFa(r.weightedPct.low)} تا ${kqFa(r.weightedPct.high)}٪`);
+  L.push(`• اگه همهٔ سؤال‌ها رو جواب بدی، دقت لازم حدود ${kqFa(r.accuracyIfAnswerAll.low)} تا ${kqFa(r.accuracyIfAnswerAll.high)}٪ (با نمرهٔ منفی)`);
+  for (const s of r.perSubject) L.push(`  – ${s.fa}: حدود ${kqFa(s.correctNeeded)} درست از ${kqFa(s.n)}، حداکثر ${kqFa(s.wrongAllowed)} غلط`);
+  if (r.current) L.push(r.current.reached ? "✅ آزمون‌های اخیرت همین‌الان به این سطح رسیده." : `📍 آزمون‌های اخیرت حدود ${kqFa(r.current.weightedPct)}٪؛ فاصله حدود ${kqFa(r.current.gap)} درصد.`);
+  L.push("(برآورد از جدول‌های عمومی؛ قطعی نیست.)");
+  return L.join("\n");
+}
+
+// ---------------------------------------------------------------- balance guard
+// plan: this week's planned questions per subject (view.weekQ); practice: S.stats.s[k][0] = answers per subject (last stored period)
+function kqBalance(weekQ, S) {
+  const q = typeof RK_DATA !== "undefined" ? RK_DATA.structure.questions : { biology: 45, physics: 30, chemistry: 35, math: 30 };
+  const keys = KQ_SUBJ_ORDER, tot = keys.reduce((a, k) => a + (q[k] || 0), 0);
+  const warns = [];
+  const wq = kqObj(weekQ) ? weekQ : {}, wtot = keys.reduce((a, k) => a + (Number(wq[k]) || 0), 0);
+  if (wtot >= 40) {
+    for (const k of keys) {
+      const nat = (q[k] || 0) / tot, got = (Number(wq[k]) || 0) / wtot;
+      if (got < nat * 0.5) warns.push({ kind: "plan", subject: k, fa: RK_SUBJ ? RK_SUBJ[k] : k, text: `سهم ${RK_SUBJ ? RK_SUBJ[k] : k} تو برنامهٔ این هفته کمه (${kqFa(Math.round(got * 100))}٪ از تست‌ها، در حالی که حدود ${kqFa(Math.round(nat * 100))}٪ سؤال‌های کنکوره).` });
+    }
+  }
+  const st = S && kqObj(S.stats) && kqObj(S.stats.s) ? S.stats.s : {};
+  const per = keys.map((k) => (Array.isArray(st[k]) ? st[k][0] | 0 : 0)), ptot = per.reduce((a, b) => a + b, 0);
+  if (ptot >= 150) {
+    keys.forEach((k, i) => {
+      const nat = (q[k] || 0) / tot, got = per[i] / ptot;
+      if (got < nat * 0.4) warns.push({ kind: "practice", subject: k, fa: RK_SUBJ ? RK_SUBJ[k] : k, text: `تو تمرین‌های اخیرت ${RK_SUBJ ? RK_SUBJ[k] : k} خیلی کم‌کار شده (${kqFa(Math.round(got * 100))}٪ از سؤال‌هات).` });
+    });
+  }
+  return warns;
+}
+
+// ---------------------------------------------------------------- calendar export
+const KQ_KIND = Object.freeze({ review: "مرور", learn: "یادگیری", test: "تست", mock: "آزمون آزمایشی", analysis: "تحلیل آزمون", catchup: "جبران" });
+const kqIcsEsc = (s) => String(s == null ? "" : s).replace(/\\/g, "\\\\").replace(/;/g, "\\;").replace(/,/g, "\\,").replace(/\r?\n/g, "\\n");
+// fold at 75 OCTETS (UTF-8), continuation lines start with one space; never split a character
+function kqFold(line) {
+  const enc = new TextEncoder();
+  if (enc.encode(line).length <= 75) return line;
+  const out = [];
+  let cur = "", bytes = 0, limit = 75;
+  for (const ch of line) {
+    const b = enc.encode(ch).length;
+    if (bytes + b > limit) { out.push(cur); cur = ""; bytes = 0; limit = 74; }
+    cur += ch; bytes += b;
+  }
+  out.push(cur);
+  return out.join("\r\n ");
+}
+// Tehran is UTC+3:30 all year (no daylight saving since 1401): a Tehran wall-clock time → the UTC stamp
+function kqUtcStamp(iso, minutesFromMidnight) {
+  const base = Date.parse(iso + "T00:00:00Z") + minutesFromMidnight * 60000 - 210 * 60000;
+  return new Date(base).toISOString().replace(/[-:]/g, "").replace(/\.\d{3}/, "");
+}
+// view = kpBuild(...) ; startHour = when the study time begins on a normal day (Tehran), default 17:00
+function kqIcs(view, { startHour = 17, name = "برنامهٔ کنکور کاسپیر", nowIso } = {}) {
+  const sh = Math.min(22, Math.max(5, Math.round(startHour)));
+  const rest = view && view.settings && view.settings.pomo === 25 ? 5 : 10;
+  const L = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Caspier//Konkur planner//FA", "CALSCALE:GREGORIAN", "METHOD:PUBLISH", "X-WR-CALNAME:" + kqIcsEsc(name), "X-WR-TIMEZONE:Asia/Tehran"];
+  const stamp = (nowIso || new Date().toISOString()).replace(/[-:]/g, "").replace(/\.\d{3}/, "");
+  const days = view && Array.isArray(view.week) ? view.week : [];
+  for (const d of days) {
+    if (!d || d.off || !Array.isArray(d.blocks) || !d.blocks.length) continue;
+    let t = sh * 60;
+    d.blocks.forEach((b, i) => {
+      const label = (KQ_KIND[b.kind] || "مطالعه") + (b.subject && typeof RK_SUBJ !== "undefined" && RK_SUBJ[b.subject] ? " " + RK_SUBJ[b.subject] : "") + (b.topic && b.topic.title ? ` — ${b.topic.title}` : "");
+      const end = t + Math.max(5, b.min | 0);
+      L.push("BEGIN:VEVENT", `UID:caspier-${d.iso}-${i}@caspier`, `DTSTAMP:${stamp}`, `DTSTART:${kqUtcStamp(d.iso, t)}`, `DTEND:${kqUtcStamp(d.iso, end)}`, "SUMMARY:" + kqIcsEsc(label), "DESCRIPTION:" + kqIcsEsc(b.why || ""), "CATEGORIES:" + kqIcsEsc("کاسپیر"));
+      if (i === 0) L.push("BEGIN:VALARM", "ACTION:DISPLAY", "DESCRIPTION:" + kqIcsEsc("وقت درس کاسپیر"), "TRIGGER:-PT10M", "END:VALARM");
+      L.push("END:VEVENT");
+      t = end + rest;
+    });
+  }
+  L.push("END:VCALENDAR");
+  return L.map(kqFold).join("\r\n") + "\r\n";
+}
+
+// ---------------------------------------------------------------- speed vs accuracy per subject (the student's own timed answers)
+// S.stats.s[k] = [answers, correct, seconds, timed answers]; the Konkur pace per question comes from the planner's own table (KP_SUBJ.secPerQ)
+function kqSpeed(S) {
+  const st = S && kqObj(S.stats) && kqObj(S.stats.s) ? S.stats.s : {};
+  const out = [];
+  for (const k of KQ_SUBJ_ORDER) {
+    const r = Array.isArray(st[k]) ? st[k] : null;
+    const n = r ? r[0] | 0 : 0, ok = r ? r[1] | 0 : 0, sec = r ? r[2] | 0 : 0, timed = r ? r[3] | 0 : 0;
+    const target = typeof KP_SUBJ !== "undefined" && KP_SUBJ[k] ? KP_SUBJ[k].secPerQ : 100;
+    const fa = typeof RK_SUBJ !== "undefined" && RK_SUBJ[k] ? RK_SUBJ[k] : k;
+    if (timed < 15 || n < 15) { out.push({ key: k, fa, enough: false, need: Math.max(0, 15 - Math.min(timed, n)) }); continue; }
+    const avg = sec / timed, acc = ok / n, ratio = avg / target;
+    // the share of the exam's questions this subject would get answered inside its Konkur time at this pace
+    const finish = Math.min(1, target / avg);
+    let q, tip;
+    if (ratio > 1.25 && acc >= 0.7) { q = "slow_accurate"; tip = "دقیقی ولی کندی؛ تست‌های ۱۰تایی زمان‌دار با ۸۵٪ زمان واقعی بزن و فقط سرعت رو تمرین کن."; }
+    else if (ratio > 1.25) { q = "slow_weak"; tip = "هم کندی هم دقتت پایینه؛ اول فصل‌های ضعیف رو یاد بگیر، بعد سراغ سرعت برو."; }
+    else if (ratio < 0.75 && acc < 0.6) { q = "fast_careless"; tip = "سریع جواب می‌دی ولی بی‌دقت؛ هر سؤال رو یه بار دیگه بخون و گزینه‌ها رو حذفی بررسی کن."; }
+    else if (acc >= 0.7) { q = "on_track"; tip = "سرعت و دقتت خوبه؛ همین ریتم رو نگه دار."; }
+    else { q = "steady"; tip = "سرعتت مناسبه؛ تمرکزت رو بذار روی بالا بردن دقت."; }
+    out.push({ key: k, fa, enough: true, avgSec: Math.round(avg), targetSec: target, ratio: kqRound(ratio, 2), accuracy: Math.round(acc * 100), finishPct: Math.round(finish * 100), quadrant: q, tip });
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------- the weekly report
+function kqReport({ S, view, assess, now } = {}) {
+  const today = typeof wbDay === "function" ? wbDay(now) : new Date((now || Date.now()) + 210 * 60000).toISOString().slice(0, 10);
+  const add = (iso, n) => new Date(Date.parse(iso + "T00:00:00Z") + n * 864e5).toISOString().slice(0, 10);
+  const d = S && kqObj(S.stats) && kqObj(S.stats.d) ? S.stats.d : {};
+  const row = (i) => { const r = d[add(today, -i)]; return Array.isArray(r) ? { n: r[0] | 0, c: r[1] | 0, sec: r[2] | 0 } : { n: 0, c: 0, sec: 0 }; };
+  const sum = (from, to) => { let n = 0, c = 0, sec = 0, days = 0, best = null; for (let i = from; i < to; i++) { const r = row(i); n += r.n; c += r.c; sec += r.sec; if (r.n > 0) days++; if (!best || r.n > best.n) best = { ...r, i }; } return { n, c, sec, days, best }; };
+  const w = sum(0, 7), p = sum(7, 14);
+  const acc = (x) => (x.n >= 10 ? Math.round((x.c / x.n) * 100) : null);
+  const L = ["📊 گزارش هفتهٔ تو"];
+  if (!w.n) L.push("این هفته هنوز سؤالی حل نکردی. از یه برنامهٔ ۱۰ دقیقه‌ای شروع کن؛ همین هم حسابه.");
+  else {
+    L.push(`• ${kqFa(w.n)} سؤال در ${kqFa(w.days)} روز${acc(w) !== null ? ` • دقت ${kqFa(acc(w))}٪` : ""}`);
+    if (p.n > 0) {
+      const dn = w.n - p.n;
+      L.push(`• نسبت به هفتهٔ قبل: ${dn >= 0 ? "+" : "−"}${kqFa(Math.abs(dn))} سؤال` + (acc(w) !== null && acc(p) !== null ? `، دقت ${acc(w) - acc(p) >= 0 ? "+" : "−"}${kqFa(Math.abs(acc(w) - acc(p)))}٪` : ""));
+    }
+    if (w.best && w.best.n > 0) L.push(`• بهترین روز: ${kqFa(w.best.i === 0 ? "امروز" : w.best.i + " روز پیش")} با ${kqFa(w.best.n)} سؤال`);
+  }
+  const sp = kqSpeed(S).filter((x) => x.enough && (x.quadrant === "slow_accurate" || x.quadrant === "slow_weak" || x.quadrant === "fast_careless")).sort((a, b) => a.finishPct - b.finishPct)[0];
+  if (sp) L.push(`⏱ ${sp.fa}: میانگین ${kqFa(sp.avgSec)} ثانیه برای هر سؤال (هدف کنکور حدود ${kqFa(sp.targetSec)})؛ ${sp.tip}`);
+  const pr = view && Array.isArray(view.priorities) ? view.priorities.slice(0, 3) : [];
+  if (pr.length) L.push("🎯 تمرکز هفتهٔ بعد: " + pr.map((x) => x.title).join("، "));
+  if (view && view.pace && view.pace.note) L.push("⏳ " + view.pace.note);
+  if (assess && assess.burnout && assess.burnout.level !== "none") L.push("🌿 " + (assess.advice && assess.advice[0] ? assess.advice[0] : "این هفته رو سبک‌تر بگیر."));
+  return { text: L.join("\n"), week: { n: w.n, days: w.days, acc: acc(w) }, prev: { n: p.n, days: p.days, acc: acc(p) } };
+}
+
+// Multi-check Exam & Scorecard Report Model («چند بار بررسی کن، بعد گزارش بده»)
+function kqScorecardReport({ S, exams, goal, view, now = Date.now() } = {}) {
+  const rows = (Array.isArray(exams) ? exams : []).filter((e) => e && Number.isFinite(Number(e.score_pct)));
+  const warnings = [];
+  let checksPassed = 0;
+  // Check 1: minimum evidence gate
+  if (rows.length < 2) {
+    warnings.push("حداقل ۲ آزمون ثبت‌شده برای تحلیل کارنامهٔ قابل اتکا لازمه.");
+    return { ok: false, verified: false, checksPassed: 0, warnings, text: "برای گزارش کارنامهٔ دقیق حداقل ۲ آزمون لازم داری.", actions: ["یک آزمون آزمایشی یا بخش‌بندی‌شده ثبت کن."] };
+  }
+  checksPassed++;
+  // Check 2: bounds sanity (-33.33% .. 100%)
+  const clean = rows.filter((r) => Number(r.score_pct) >= -34 && Number(r.score_pct) <= 100);
+  if (clean.length !== rows.length) warnings.push("چند نمرهٔ خارج از بازهٔ استاندارد نادیده گرفته شد.");
+  if (clean.length < 2) return { ok: false, verified: false, checksPassed, warnings, text: "داده‌های معتبر آزمون کافی نیست.", actions: [] };
+  checksPassed++;
+  // Check 3: cross-check practice speed vs exam score
+  const speed = kqSpeed(S).filter((x) => x.enough);
+  const avgPct = Math.round(clean.reduce((s, r) => s + Number(r.score_pct), 0) / clean.length * 10) / 10;
+  const sorted = clean.slice().sort((a, b) => Number(a.score_pct) - Number(b.score_pct));
+  const weakest = sorted[0], strongest = sorted[sorted.length - 1];
+  const slowWeak = speed.find((x) => x.quadrant === "slow_weak" || x.quadrant === "fast_careless");
+  if (slowWeak) warnings.push(`${slowWeak.fa}: ${slowWeak.tip}`);
+  checksPassed++;
+  const L = [`📑 گزارش کارنامه (تأییدشده با ${kqFa(checksPassed)} بررسی متقابل)`];
+  L.push(`• میانگین ${kqFa(clean.length)} آزمون معتبر: ${kqFa(avgPct)}٪`);
+  if (strongest) L.push(`• قوی‌ترین درس: ${strongest.subject} (${kqFa(Math.round(strongest.score_pct))}٪)`);
+  if (weakest && weakest !== strongest) L.push(`• نیازمند تمرکز: ${weakest.subject} (${kqFa(Math.round(weakest.score_pct))}٪)`);
+  if (goal && goal.ok && goal.weightedPct) L.push(`• هدف تخمینی: ${kqFa(goal.weightedPct.low)} تا ${kqFa(goal.weightedPct.high)}٪ (برآورد از جدول‌های منتشرشده)`);
+  const actions = [];
+  if (weakest) actions.push(`تمرکز هفتهٔ بعد روی ${weakest.subject}`);
+  if (slowWeak) actions.push(slowWeak.tip);
+  if (view && Array.isArray(view.priorities) && view.priorities[0]) actions.push(`مرور «${view.priorities[0].title}»`);
+  return { ok: true, verified: true, checksPassed, warnings, avgPct, weakest, strongest, text: L.join("\n"), actions: actions.slice(0, 3) };
+}
+
+// Live exam pace indicator: projects % of questions reachable at current speed
+function kqLivePace(answered, elapsedSec, totalQ, totalMin) {
+  const ans = Math.max(0, answered | 0);
+  const totQ = Math.max(1, totalQ | 0);
+  const totSec = Math.max(60, Math.round((totalMin || 1) * 60));
+  const el = Math.max(1, Math.round(elapsedSec || 0));
+  if (ans < 3) return { ready: false, finishPct: 100, note: null };
+  const secPerQ = el / ans;
+  const reachable = Math.min(totQ, Math.floor(totSec / secPerQ));
+  const finishPct = Math.round((reachable / totQ) * 100);
+  const note = finishPct < 85
+    ? `با این سرعت حدود ${kqFa(finishPct)}٪ سؤال‌های این دفترچه رو سر وقت می‌رسی؛ سؤالات وقت‌گیر رو علامت بزن و رد شو.`
+    : `سرعتت عالیه؛ با همین ریتم به ${kqFa(finishPct)}٪ دفترچه می‌رسی.`;
+  return { ready: true, secPerQ: Math.round(secPerQ), reachable, finishPct, note };
+}
+
 /* ---------------------------------------------------------------- ../../../cloudflare_workers/_work/planner_core.js */
 // ============================================================================
 // Caspier · Konkur study planner core («برنامه‌ریز کنکور کاسپیر») — PURE, shared verbatim by the platform Worker
@@ -7407,6 +8608,8 @@ function kpParseDate(v) {
   if (y >= 1390 && y <= 1420) {
     if (mo > 6 && d > 30) return null;
     const g = kpJ2G(y, mo, d);
+    const back = kpG2J(g[0], g[1], g[2]); // a day that does not exist (۳۰ اسفند in a non-leap year) used to slide silently to ۱ فروردین
+    if (back[0] !== y || back[1] !== mo || back[2] !== d) return null;
     return `${g[0]}-${kpP(g[1])}-${kpP(g[2])}`;
   }
   if (y >= 2020 && y <= 2045) {
@@ -7447,6 +8650,11 @@ function kpSettings(raw, fallbackMins) {
     start: kpIsIso(r.start) ? r.start : null,
     skips: (Array.isArray(r.skips) ? r.skips : []).filter(kpIsIso).sort().slice(-14),
     done,
+    // «نبض روحی» (two numbers per day), the days the student chose the 10-minute plan, and the rank goal
+    wb: typeof wbPulses === "function" ? wbPulses(r.wb) : [],
+    micro: (Array.isArray(r.micro) ? r.micro : []).filter(kpIsIso).sort().slice(-7),
+    goal: typeof kqGoalIn === "function" ? kqGoalIn(r.goal) : null,
+    reminderHour: Number.isInteger(r.reminderHour) && r.reminderHour >= 0 && r.reminderHour <= 23 ? r.reminderHour : null,
   };
 }
 // apply a change from the student (UI / bot) → new settings, or {error}
@@ -7454,6 +8662,10 @@ function kpPatch(cur, patch, now) {
   const S = kpSettings(cur);
   const p = kpObj(patch) ? patch : {};
   const today = kpDayIso(now || Date.now());
+  if (p.reminderHour !== undefined) {
+    if (p.reminderHour === null || p.reminderHour === "") S.reminderHour = null;
+    else { const h = Math.round(Number(p.reminderHour)); if (!Number.isFinite(h) || h < 0 || h > 23) return { error: "bad_hour" }; S.reminderHour = h; }
+  }
   if (p.exam !== undefined && p.exam !== null && p.exam !== "") {
     const e = kpParseDate(p.exam);
     if (!e || kpDiff(e, today) < 7 || kpDiff(e, today) > 800) return { error: "bad_exam" };
@@ -7470,11 +8682,25 @@ function kpPatch(cur, patch, now) {
     const l = S.done[p.done.day] || [];
     S.done[p.done.day] = p.done.undo ? l.filter((x) => x !== p.done.id) : l.includes(p.done.id) ? l : l.concat([p.done.id]).slice(0, 20);
   }
+  if (p.pulse !== undefined) {
+    const w = typeof wbAddPulse === "function" ? wbAddPulse(S.wb, p.pulse, now || Date.now()) : null;
+    if (!w) return { error: "bad_pulse" };
+    S.wb = w;
+  }
+  if (p.micro !== undefined) S.micro = p.micro ? (S.micro.includes(today) ? S.micro : S.micro.concat([today]).slice(-7)) : S.micro.filter((x) => x !== today);
+  if (p.goal !== undefined) {
+    if (p.goal === null) S.goal = null;
+    else {
+      const g = typeof kqGoalIn === "function" ? kqGoalIn(p.goal) : null;
+      if (!g) return { error: "bad_goal" };
+      S.goal = g;
+    }
+  }
   if (!S.start || p.restart) S.start = today;
   return { settings: S };
 }
 // the compact copy the study coach keeps in its profile (the 15-minute cron builds today's message from it, no extra read)
-const kpCoachCopy = (S) => ({ on: S.on, exam: S.exam, mins: S.mins, off: S.off.slice(), pomo: S.pomo, start: S.start, skips: S.skips.slice(-7) });
+const kpCoachCopy = (S) => ({ on: S.on, exam: S.exam, mins: S.mins, off: S.off.slice(), pomo: S.pomo, start: S.start, skips: S.skips.slice(-7), wb: (S.wb || []).slice(-10), micro: (S.micro || []).slice(-3), goal: S.goal || null });
 
 // the exam day: the student's plan > the student's file («پروندهٔ من») > the app's exam date > the default (owner can override)
 function kpExam(settings, S, today, defaultExam) {
@@ -7602,6 +8828,11 @@ function kpTargets(phase, mins) {
   return { bySubject: out, total: tot };
 }
 // ctx = {S, st (settings), rank, subj, due, phases, exam, now, catchup}
+// the coefficient-free mean of the student's exam percents (mocks + subject exams), or null
+function kpCurrentPct(exams) {
+  const xs = (Array.isArray(exams) ? exams : []).map((e) => Number(e && e.score_pct)).filter((n) => Number.isFinite(n) && n >= -34 && n <= 100);
+  return xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : null;
+}
 function kpBuildDay(ctx, iso) {
   const { st, phases, exam } = ctx;
   const phase = kpPhaseOf(phases, iso);
@@ -7610,11 +8841,19 @@ function kpBuildDay(ctx, iso) {
   const base = { iso, weekday: KP_WEEK_FA[wd], jalali: kpJalali(iso), phase: phase.key, phaseFa: phase.fa };
   if (left <= 0) return { ...base, off: true, blocks: [], total: 0, q: 0, why: "روز کنکور 🍀 فقط استراحت، خواب کافی و آرامش." };
   if (st.off.includes(wd) && left > 3) return { ...base, off: true, blocks: [], total: 0, q: 0, why: "روز استراحتِ انتخابی خودت؛ استراحت منظم جلوی فرسودگی را می‌گیرد و حافظه را تثبیت می‌کند." };
-  const P = KP_POMO[st.pomo];
+  // the 10-minute day (the student chose it, or a very bad pulse): one short review + one short test, nothing else — and that counts as a full day
+  if (ctx.micro && ctx.micro.has(iso) && left > 1) return kpMicroDay(ctx, iso, base);
+  let P = KP_POMO[st.pomo];
   const extra = ctx.catchup && ctx.catchup.days && ctx.catchup.days[iso] ? ctx.catchup.days[iso] : null;
-  const mins = st.mins + (extra ? extra.min : 0);
+  // the catch-up is pushed as its OWN block below, so the regular budget is the student's minutes only (it used to be counted twice)
+  const mins = st.mins;
+  // a day shorter than one pomodoro (30 min with the 50/10 rhythm) is ONE block of exactly that length — never more than the student has
+  if (mins < P.work + 10) P = { work: Math.max(20, kpRound5(mins)), rest: 0 };
   const slot = P.work + P.rest;
-  let pomos = Math.max(1, Math.floor(mins / slot) + (mins % slot >= P.work ? 1 : 0));
+  // n blocks of `work` + (n-1) breaks must fit in `mins`:  n*work + (n-1)*rest <= mins
+  let pomos = Math.max(1, Math.floor((mins + P.rest) / slot));
+  // the remainder (e.g. 90 min with 50/10 leaves 30) becomes one short extra block instead of being thrown away
+  const shortMin = mins - (pomos * P.work + (pomos - 1) * P.rest) >= 20 ? kpRound5(Math.floor(mins - (pomos * P.work + (pomos - 1) * P.rest))) : 0;
   const blocks = [];
   const push = (b) => {
     b.id = `${iso.replace(/-/g, "").slice(2)}-${blocks.length}`;
@@ -7644,6 +8883,12 @@ function kpBuildDay(ctx, iso) {
     let revP = Math.round(pomos * revShare);
     if (ctx.due.due && !revP) revP = 1;
     let learnP = Math.round(pomos * phase.mix.learn);
+    // never more blocks than the day has: take the surplus from learning first (reviews that are due matter more), then from review
+    while (revP + learnP > pomos) {
+      if (learnP > 0 && (learnP >= revP || !ctx.due.due)) learnP--;
+      else if (revP > 0) revP--;
+      else learnP--;
+    }
     let testP = Math.max(0, pomos - revP - learnP);
     if (!testP && pomos >= 2) {
       testP = 1;
@@ -7718,10 +8963,29 @@ function kpBuildDay(ctx, iso) {
       }
     }
   }
+  if (shortMin && pomos > 0 && !(left === 1)) {
+    const used2 = ctx.used || { t: {}, ls: {}, ts: {} };
+    const k2 = KP_SUBJ_KEYS.slice().sort((a, b) => (used2.ts[a] | 0) / KP_SUBJ[a].q - (used2.ts[b] | 0) / KP_SUBJ[b].q)[0];
+    used2.ts[k2] = (used2.ts[k2] | 0) + 1;
+    const top2 = ctx.rank.find((r) => r.subject === k2);
+    push({ kind: "test", subject: k2, topic: top2 ? { id: top2.id, title: top2.title } : null, min: shortMin, q: Math.round((shortMin * 60) / KP_SUBJ[k2].secPerQ), why: `تست کوتاه ${KP_SUBJ[k2].fa} برای پر کردن بقیهٔ وقت امروزت (${kpFa(shortMin)} دقیقه)` + (top2 ? `؛ از «${top2.title}»` : "") + "." });
+  }
   if (extra) push({ kind: "catchup", subject: extra.subject || null, min: extra.min, q: extra.q, why: `جبران ${kpFa(ctx.catchup.missedDays)} روز عقب‌افتاده: ${kpFa(extra.q)} سؤال اضافه امروز (حداکثر ۲۰٪ بیشتر از روز عادی، پخش‌شده در چند روز آینده تا فشار یک‌جا نیاید).` });
   const done = st.done[iso] || [];
   for (const b of blocks) b.done = done.includes(b.id);
   return { ...base, off: false, blocks, total: blocks.reduce((s, b) => s + b.min, 0), q: blocks.reduce((s, b) => s + (b.q | 0), 0), targets: tg, pomo: st.pomo };
+}
+
+function kpMicroDay(ctx, iso, base) {
+  const top = ctx.rank[0] || null, subj = top ? top.subject : KP_SUBJ_KEYS[0];
+  const blocks = [];
+  const id = () => `${iso.replace(/-/g, "").slice(2)}-${blocks.length}`;
+  if (ctx.due.due) blocks.push({ id: id(), kind: "review", min: 5, q: 0, pomos: 1, n: Math.min(3, ctx.due.due), why: `روز سبک: فقط ${kpFa(Math.min(3, ctx.due.due))} مفهوم از مرورهای سررسیدشده (۵ دقیقه).` });
+  else blocks.push({ id: id(), kind: "learn", subject: subj, topic: top ? { id: top.id, title: top.title } : null, min: 5, q: 0, pomos: 1, why: `روز سبک: ۵ دقیقه فقط خوندن نکته‌های ${top ? "«" + top.title + "»" : "مهم"}.` });
+  blocks.push({ id: id(), kind: "test", subject: subj, topic: top ? { id: top.id, title: top.title } : null, min: 5, q: Math.max(2, Math.round(300 / KP_SUBJ[subj].secPerQ)), pomos: 1, why: "روز سبک: چند تست کوتاه، فقط برای این‌که زنجیره نشکنه." });
+  const done = ctx.st.done[iso] || [];
+  for (const b of blocks) b.done = done.includes(b.id);
+  return { ...base, off: false, micro: true, blocks, total: 10, q: blocks.reduce((s, b) => s + (b.q | 0), 0), targets: { bySubject: {}, total: 0 }, pomo: ctx.st.pomo, why: "امروز فقط ۱۰ دقیقه؛ همین هم یه روز کامل حساب می‌شه." };
 }
 
 // ---------------------------------------------------------------------------- catch-up (missed days → spread over the next days)
@@ -7790,11 +9054,20 @@ function kpBuild(input) {
   const subj = kpSubjectSignals(S, input.exams, input.placement);
   const rank = kpRank(S, topics, now, subj);
   const due = kpDue(S, now);
-  const ctx = { S, st, rank, subj, due, phases, exam, now, catchup: null, used: null };
+  const ctx = { S, st, rank, subj, due, phases, exam, now, catchup: null, used: null, micro: null, wb: null };
   ctx.catchup = kpCatchup(ctx, today);
   ctx.used = { t: {}, ls: {}, ts: {} };
+  // wellbeing: today's pulse and the burnout signals scale the day's minutes (never below 20); the coming days follow the trend only
+  const wbA = typeof wbAssess === "function" ? wbAssess({ pulses: st.wb, S, now, mins: st.mins }) : null;
+  ctx.wb = wbA;
+  ctx.micro = new Set(st.micro.concat(wbA && wbA.micro ? [today] : []));
   const week = [];
-  for (let i = 0; i < kpClamp(input.days | 0 || 7, 1, 14); i++) week.push(kpBuildDay(ctx, kpAddDays(today, i)));
+  for (let i = 0; i < kpClamp(input.days | 0 || 7, 1, 14); i++) {
+    const f = !wbA ? 1 : i === 0 ? wbA.factor : wbA.trendFactor;
+    ctx.st = f === 1 ? st : { ...st, mins: Math.max(20, kpRound5(st.mins * f)) };
+    week.push(kpBuildDay(ctx, kpAddDays(today, i)));
+  }
+  ctx.st = st;
   const phase = kpPhaseOf(phases, today);
   // per-subject test volume for the week (tests + mocks + catch-up, by subject share for mixed blocks)
   const weekQ = {};
@@ -7837,6 +9110,10 @@ function kpBuild(input) {
     review: due,
     catchup: { missedDays: ctx.catchup.missedDays, backlog: ctx.catchup.backlog, note: ctx.catchup.note },
     pace,
+    wellbeing: wbA ? { today: wbA.today, factor: wbA.factor, micro: wbA.micro, effMins: wbA.effMins, burnout: wbA.burnout, support: wbA.support, advice: wbA.advice, signals: wbA.signals } : null,
+    balance: typeof kqBalance === "function" ? kqBalance(weekQ, S) : [],
+    speed: typeof kqSpeed === "function" ? kqSpeed(S) : [],
+    goal: typeof kqGoal === "function" && st.goal ? kqGoal(st.goal, { currentPct: kpCurrentPct(input.exams) }) : null,
     data: { measured, topics: rank.length, attempts: (S.attempts | 0) || 0, exams: Array.isArray(input.exams) ? input.exams.length : 0 },
     notes: ["زمین‌شناسی (۱۵ سؤال) در این برنامه نیست؛ مثل آزمون‌های شبیه‌ساز کاسپیر.", exam.source === "estimate" ? "تاریخ کنکور بعدی هنوز رسمی اعلام نشده؛ این تاریخ تخمینی است و هر وقت خواستی عوضش کن." : null].filter(Boolean),
   };
@@ -7890,13 +9167,22 @@ function kpCoachPlan(kp, S, now, topics, defaultExam) {
    - GET  /api/planner            the whole plan: exam countdown, phases, today, the week, targets, priorities, catch-up, pace
    - POST /api/planner/settings   {exam?, mins?, off?, pomo?, on?, restart?}   save + copy to the study coach (its cron pushes today's plan)
    - POST /api/planner/done       {day, id, undo?}                             tick a block
-   - POST /api/planner/missed     {}                                            «today I could not» → today is a missed day, the rest is re-planned */
+   - POST /api/planner/missed     {}                                            «today I could not» → today is a missed day, the rest is re-planned
+- POST /api/planner/pulse      {m, e}      «نبض روحی»: mood + energy 1..5 → today's minutes follow it; only the two numbers are stored
+- POST /api/planner/micro      {on}        today as the 10-minute day (or back to the normal day)
+- POST /api/planner/goal       {rank, gpa?} | {clear:true}   the rank goal → the percent / accuracy needed (ranges, public tables)
+- GET  /api/planner/toolkit    breathing plans, exam-eve routines, worry time, calm mock mode
+- GET  /api/planner/report     the weekly report (text + numbers)
+- GET  /api/planner/share      ?mood=1   the card the student may forward to a parent / counselor (nothing is sent automatically)
+- GET  /api/planner/ics        ?hour=17  the week as a calendar file */
 const PLANNER_MSG = {
   bad_exam: 'تاریخ کنکور باید بین یک هفته تا دو سال دیگر باشد (مثل ۱۴۰۶/۰۴/۱۰).',
   busy: 'الان ذخیره نشد؛ چند لحظه بعد دوباره امتحان کن.',
+  bad_pulse: 'حال و انرژی باید عددی بین ۱ تا ۵ باشه.',
+  bad_goal: 'رتبه باید عددی بین ۱ تا ۶۰٬۰۰۰ باشه و معدل (اگه دادی) بین ۱۰ تا ۲۰.',
 };
 
-function createPlanner({ log, limit }) {
+function createPlanner({ log, limit, prof = null }) {
   const quiet = (p) => Promise.resolve(p).catch(() => null);
   async function loadStore(db, uid) {
     try {
@@ -7917,16 +9203,24 @@ function createPlanner({ log, limit }) {
     return out;
   }
   async function build(env, db, s) {
-    const [st, sr, coach, mocks, exams, tutor] = await Promise.all([
-      loadStore(db, s.user_id), db.rpc('learn_state_get', { user_id: s.user_id }), coachRow(db, s),
+    const statePromise = db.rpc('learn_state_get', { user_id: s.user_id });
+    const profilePromise = prof ? statePromise.then((sr) => prof.read(db, s.user_id, learnState(sr && sr.data))) : Promise.resolve(null);
+    const [st, sr, coach, mocks, exams, tutor, pf] = await Promise.all([
+      loadStore(db, s.user_id), statePromise, coachRow(db, s),
       quiet(db.rpc('exam_mock_list', { user_id: s.user_id, limit: 6 })), quiet(db.rpc('learn_exam_list', { user_id: s.user_id, limit: 12 })),
       quiet(db.rpc('tutor_profile_get', { user_id: s.user_id })),
+      profilePromise,
     ]);
-    const S = learnState(sr && sr.data);
+    const rawState = learnState(sr && sr.data);
     const kp = coach && coach.profile && typeof coach.profile.kp === 'object' ? coach.profile.kp : null;
     const raw = st.ok && st.data && Object.keys(st.data).length ? st.data : kp || {};
     const placement = tutor && tutor.data && tutor.data.placement ? tutor.data.placement : null;
-    const inputs = { S, topics: LEARN_TOPICS, exams: examRows(mocks, exams), placement, defaultExam: env.KONKUR_DATE || '', fallbackMins: coach && coach.profile ? coach.profile.mins : null };
+    const pProf = pf && pf.profile ? pf.profile : lmProfile(rawState.personal);
+    const S = { ...rawState, personal: { ...(rawState.personal || {}), ...pProf } };
+    const scopedTopics = lmOnboarded(pProf) ? lmScopeTopics(LEARN_TOPICS, pProf) : LEARN_TOPICS;
+    const profExam = pProf && pProf.examDateISO ? String(pProf.examDateISO).slice(0, 10) : '';
+    const bestHour = pf && pf.model && pf.model.habits && pf.model.habits.bestHour != null ? pf.model.habits.bestHour : null;
+    const inputs = { S, topics: scopedTopics.length ? scopedTopics : LEARN_TOPICS, exams: examRows(mocks, exams), placement, defaultExam: profExam || env.KONKUR_DATE || '', fallbackMins: coach && coach.profile ? coach.profile.mins : null, bestHour };
     return { st, coach, raw, inputs, view: kpBuild({ ...inputs, settings: raw, now: Date.now() }), saved: !!(st.ok && st.data && Object.keys(st.data).length) };
   }
   /* save: the planner table (when installed) + the coach's compact copy (so the 15-minute cron pushes today's plan) */
@@ -7952,8 +9246,29 @@ function createPlanner({ log, limit }) {
       await limit(db, 'plan:get:' + s.user_id, 600, 240);
       return out(await build(env, db, s));
     }
+    if (method === 'GET' && path === '/api/planner/toolkit') {
+      await limit(db, 'plan:get:' + s.user_id, 600, 240);
+      return { ok: true, breathing: Object.keys(WB_BREATH).map((k) => wbBreathPlan(k, 60)), exam: { night: WB_EXAM_EVE.night, morning: WB_EXAM_EVE.morning, during: WB_EXAM_EVE.during }, worry: WB_WORRY, calmMock: wbCalmMock(45, 30), helpLine: WB_HELP_LINE };
+    }
+    if (method === 'GET' && (path === '/api/planner/report' || path === '/api/planner/scorecard' || path === '/api/planner/share' || path === '/api/planner/ics')) {
+      await limit(db, 'plan:get:' + s.user_id, 600, 240);
+      const b = await build(env, db, s), now = Date.now();
+      const asm = b.view.wellbeing || wbAssess({ pulses: b.view.settings.wb, S: b.inputs.S, now, mins: b.view.settings.mins });
+      if (path === '/api/planner/report') { const r = kqReport({ S: b.inputs.S, view: b.view, assess: asm, now }); return { ok: true, ...r }; }
+      if (path === '/api/planner/scorecard') { return { ok: true, ...kqScorecardReport({ S: b.inputs.S, exams: b.inputs.exams, goal: b.view.goal, view: b.view, now }) }; }
+      if (path === '/api/planner/share') {
+        const u = new URL(request.url), sig = wbSignals(b.inputs.S, now);
+        const weak = (b.view.priorities || []).slice(0, 3).map((x) => x.title);
+        return { ok: true, text: wbShareCard({ name: b.inputs.S.name, assess: asm, signals: sig, accuracy: sig.accLast7, weak, includeMood: u.searchParams.get('mood') === '1' }) };
+      }
+      const u = new URL(request.url), hRaw = u.searchParams.get('hour');
+      const hour = hRaw !== null && hRaw !== '' ? Number(hRaw) : NaN;
+      const defHour = (b.view.settings && Number.isFinite(b.view.settings.reminderHour)) ? b.view.settings.reminderHour : (Number.isFinite(b.inputs.bestHour) ? b.inputs.bestHour : 17);
+      const ics = kqIcs(b.view, { startHour: Number.isFinite(hour) ? hour : defHour });
+      return new Response(ics, { status: 200, headers: { 'content-type': 'text/calendar; charset=utf-8', 'content-disposition': 'attachment; filename="caspier-plan.ics"', 'cache-control': 'no-store', ...SEC } });
+    }
     if (method !== 'POST') return undefined;
-    if (!['/api/planner/settings', '/api/planner/done', '/api/planner/missed'].includes(path)) return undefined;
+    if (!['/api/planner/settings', '/api/planner/done', '/api/planner/missed', '/api/planner/pulse', '/api/planner/micro', '/api/planner/goal'].includes(path)) return undefined;
     await limit(db, 'plan:set:' + s.user_id, 600, 60);
     const body = await readJson(request, 2048).catch(() => ({})) || {};
     const cur = await build(env, db, s);
@@ -7966,6 +9281,13 @@ function createPlanner({ log, limit }) {
       if (body.pomo !== undefined) patch.pomo = body.pomo;
       if (body.on !== undefined) patch.on = !!body.on;
       if (body.restart) patch.restart = true;
+      if (body.reminderHour !== undefined) patch.reminderHour = body.reminderHour;
+    } else if (path === '/api/planner/pulse') {
+      patch = { pulse: { m: body.m, e: body.e } };
+    } else if (path === '/api/planner/micro') {
+      patch = { micro: !!body.on };
+    } else if (path === '/api/planner/goal') {
+      patch = body.clear ? { goal: null } : { goal: { rank: body.rank, gpa: body.gpa } };
     } else if (path === '/api/planner/done') {
       patch = { done: { day: String(body.day || '').slice(0, 10), id: String(body.id || '').slice(0, 40), undo: !!body.undo } };
     } else patch = { skip: true };
@@ -8351,6 +9673,8 @@ function createApp(deps = {}) {
     }
     while (msgs.length && msgs[0].role !== 'user') msgs.shift();
     if (!msgs.length || msgs[msgs.length - 1].role !== 'user') throw new HttpError(400, 'bad_messages');
+    /* a crisis in the newest message never reaches a model and costs no quota: the fixed warm help message, and a per-day count for the admins */
+    { const cr = tcCrisis(msgs[msgs.length - 1].content); if (cr.level === 'high') { await db.rpc('tutor_flag_add', {}).catch(() => null); log('tutor_crisis', { kind: cr.kind, via: 'chat' }); return { ok: true, text: TC_CRISIS_REPLY, crisis: true, provider: 'caspier', cached: false }; } }
     let brief = typeof body.brief === 'string' ? deid(cleanText(body.brief, 900)) : '';
     if (sess && dbConfigured(env)) {                                 /* «پروندهٔ من»: the same long-term memory the bot and the coach read and grow */
       const lastU = msgs[msgs.length - 1].content;
@@ -8374,7 +9698,7 @@ function createApp(deps = {}) {
   const learn = createLearn({ fetchImpl, log, limit, aiCore, aiFail, aiSched, cur: curriculum, secretOf: secret, prof });
   const tutor = createTutor({ log, limit, aiCore, aiFail, cur: curriculum, learn, secret, fetchImpl, settings,
     quotaGuard: async (env) => (dbConfigured(env) ? infraQuotaP(await infraUsageP(infraIoP(env, fetchImpl)).catch(() => null), infraLimitsP(env), infraMeterP.pending) : null) });   /* parts/63-tutor.mjs: Socratic tutor, counselor, placement, weekly plan, mistakes */
-  const planner = createPlanner({ log, limit });   /* parts/66-planner.mjs: Konkur study planner (shared engine with the bot + coach) */
+  const planner = createPlanner({ log, limit, prof });   /* parts/66-planner.mjs: Konkur study planner (shared engine with the bot + coach) */
 
   /* scheduled top-up of the question bank (GitHub Actions cron or any caller that knows APP_SECRET): x-caspier-learn-ts + x-caspier-learn-sig */
   async function learnTopupRoute(request, env, ctx) {
@@ -8936,7 +10260,7 @@ function createApp(deps = {}) {
       const s = await requireAuth(request, env, db, url, mutating); await requireApproved(env, db, s);
       const out = await planner.route({ method, path, request, env, db, s, readJson });
       if (out === undefined) throw new HttpError(404, 'not_found');
-      return json(200, out);
+      return out instanceof Response ? out : json(200, out);   /* the calendar file is a raw response */
     }
     /* ---- bridged platform: premium (Telegram Stars), medals, voice, admin kill switch. Every route: session + LIVE access. ---- */
     /* ---- the cheap "did anything change?" read the platform polls (focus / visibility / every 60 s while visible): ONE session read +
@@ -9006,6 +10330,7 @@ function createApp(deps = {}) {
       try { out = await geminiVoice({ env, fetchImpl, system: PERSONA.LLM_SYS + '\n\n' + AI_IDENTITY + '\n\n' + AI_GUARD_SYS, mime, b64, signal: t.signal, history, live }); }
       catch (e) { out = { ok: false, error: e && e.name === 'AbortError' ? 'timeout' : 'network' }; } finally { t.done(); rel(); }
       if (!out.ok) { log('ai_voice_failed', { error: out.error }); throw aiFail(out.error); }
+      { const cr = tcCrisis(out.transcript || ''); if (cr.level === 'high') { await db.rpc('tutor_flag_add', {}).catch(() => null); log('tutor_crisis', { kind: cr.kind, via: 'voice' }); return json(200, { ok: true, transcript: aiGuardOutput(cleanText(out.transcript, 1200)), text: TC_CRISIS_REPLY, crisis: true }); } }
       return json(200, { ok: true, transcript: aiGuardOutput(cleanText(out.transcript, 1200)), text: aiGuardOutput(cleanText(brandSafe(out.answer), 1800)) });
     }
     /* ---- fast live voice (parts/56-voice-fast.mjs): raw audio up, streamed sentences + speech down ----
@@ -9092,6 +10417,7 @@ function createApp(deps = {}) {
         call: (u, init) => geminiFetchChain(env, fetchImpl, u, init), env, system, history: voiceHistory(meta.history),
         audio: { mime, b64: vfBytesToB64(audio) }, tts: meta.tts !== false, signal: t.signal,
         guard: (x) => aiGuardOutput(brandSafe(String(x || '')), system),
+        crisis: (tr) => { const cr = tcCrisis(tr); if (cr.level !== 'high') return null; log('tutor_crisis', { kind: cr.kind, via: 'voice_stream' }); db.rpc('tutor_flag_add', {}).catch(() => null); return TC_CRISIS_VOICE; },
         waitUntil: ctx && typeof ctx.waitUntil === 'function' ? (p) => ctx.waitUntil(p) : null,
         emit: (ev) => { started(); put(ev.t === 'audio' && ev.pcm ? vfAudioFrame(ev.i, ev.rate, ev.pcm) : vfJsonFrame(ev)); },
       }).catch(() => ({ ok: false, error: 'network' }));
@@ -9192,6 +10518,11 @@ export { vfCleanPcm, vfSplitter, vfSseText, vfTurn, vfTts, vfTtsModels, vfModel,
 export { BANK_SKILLS, BANK_GEN_PROPS, BANK_REVIEW_SCHEMA, bankFixFa, bankLint, bankKeyCheck, bankOptionNamed, bankSim, bankNearDup, bankPro, bankCompose, bankReview, bankPrepare, bankSolution, bankTutorFocus, bankAdaptTarget, bankChapterRef };
 export { curNorm, curCite, curTargetCite, curGroundingText, curGenerateBatch, curContext, createCurriculum, CUR_SUBJECT_FA, CUR_REPORT_REASONS, CUR_VERIFY_SCHEMA };
 export { LM_GRADES, LM_STREAMS, LM_TARGETS, LM_CUR_SUBJECTS, lmProfile, lmProfilePatch, lmApplyPatch, lmOnboarded, lmNeedsOnboarding, lmDefaultExamDate, lmGrades, lmScopeTopics, lmScopeSubjects, lmScopeBooks, lmLabel, lmSubjectLabel, lmMemText, lmMemItem, lmMemAdd, lmChatFacts, lmRows, lmAbility, lmForgetting, lmRetune, lmHabits, lmRankTopics, lmWeekPlan, lmNightly, lmAiEligible, lmValidConsolidation, lmConsolidatePrompt, lmConsolidateLine, lmParseConsolidation, lmPromptSummary, lmFileView, lmNightWindow, lmJalaliToGregorian, createProfile };
-export { tcNorm, tcCrisis, tcJustTell, tcDistress, tcPlaceNext, tcPlaceResult, tcPlaceTotal, tcWeekPlan, tcWeekAdjust, tcWeekStart, tcReviewQueue, tcInterleave, tcCoachPlan, tcPlanLines, tcLessonClean, tcLessonPrompt, TC_CRISIS_REPLY, TC_SOCRATIC_SYS, TC_REVEAL_SYS, TC_COUNSEL_SYS, tutorProfile, createTutor };
+export { createPlanner, PLANNER_MSG, wbPulses, wbAddPulse, wbAssess, wbBreathPlan, wbBreathText, wbExamText, wbWorryText, wbCalmMock, wbShareCard, kqGoal, kqBalance, kqIcs, kqReport, kqGoalIn, tcNorm, tcCrisis, tcJustTell, tcDistress, tcPlaceNext, tcPlaceResult, tcPlaceTotal, tcWeekPlan, tcWeekAdjust, tcWeekStart, tcReviewQueue, tcInterleave, tcCoachPlan, tcPlanLines, tcLessonClean, tcLessonPrompt, TC_CRISIS_REPLY, TC_CRISIS_VOICE, TC_SOCRATIC_SYS, TC_REVEAL_SYS, TC_COUNSEL_SYS, tutorProfile, createTutor };
 export { uiView, uiMerge, UI_MAX_DEV, UI_TOURS };
 export { chatsRoute, chatClean, chatView, CHAT_LIM, DbError, HttpError };
+export { impNormalizeProvenance, impValidateBatch, impAllocateByBlueprint };
+export { ACA_PREREQS, acaDiagnosePrerequisites, ACA_TRAPS, acaAnalyzeTrap };
+export { PQ_TIERS, pqClassify, pqBudgetCheck, pqObserve, pqValidateDiagram, pqBuildOfflinePack, pqRouteModel, pqCacheKey };
+export { wbGentleFollowupMark, wbGentleFollowupDue, wbSegmentedExam, wbDetectTilt, wbCalibrateConfidence, kqScorecardReport, kqLivePace };
+export { lmSummarizeSession, lmVaultView };

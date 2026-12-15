@@ -72,3 +72,19 @@ test('night window (02:00–05:00 Tehran) and the batched consolidation parser',
   assert.equal(out[2], undefined, 'digits and brand words are rejected');
   assert.ok(W.lmConsolidateLine(W.lmProfile(null), { weak: [{ topic: 'حواس' }], habits: { bestHours: [18, 21], consistency: 70 } }).length < 200);
 });
+
+test('Memory Vault: session summary, mistake pattern in prompt summary, PII strip, and full controls', () => {
+  const sess = W.lmSummarizeSession({ kind: 'practice', topic: 'ژنتیک + a@b.com', attempts: 10, correct: 7, durationMin: 25, mistakeTop: 'calculation_error' });
+  assert.ok(sess && sess.kind === 'session');
+  assert.ok(!sess.text.includes('a@b.com'), 'PII stripped');
+  assert.ok(sess.text.includes('خطای محاسباتی'));
+  const p = W.lmProfile({ grade: 12, stream: 'tajrobi', target: 'konkur', prefs: { style: 'simple', pace: 'normal' } });
+  const model = { habits: { bestHours: [18, 20], sessionMin: 30 }, weak: [{ topic: 'ژنتیک', m: 42 }], strong: [{ topic: 'سلول', m: 88 }], mistakes: { total: 4, top: ['calculation_error'], recurring: [] } };
+  const prompt = W.lmPromptSummary(p, model, [sess, { kind: 'goal', text: 'هدفت: پزشکی.', source: 'student' }]);
+  assert.ok(prompt.includes('الگوی خطای رایج: خطای محاسباتی'));
+  assert.ok(prompt.includes('جلسهٔ تمرین'));
+  const v = W.lmVaultView({ profile: p, model, memory: [sess], S: { attempts: 10, correct: 7 } });
+  assert.equal(v.vault.sessions.length, 1);
+  assert.equal(v.vault.mistakePattern.top[0].fa, 'خطای محاسباتی');
+  assert.deepEqual(v.vault.controls, { canView: true, canEdit: true, canDelete: true, canClear: true });
+});

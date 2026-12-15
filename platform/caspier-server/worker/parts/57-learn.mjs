@@ -137,7 +137,7 @@ const learnCfg = (env) => ({
 
 /* one generation batch for one topic: write → validate → verify with a second model → dedupe → insert. Returns a report. */
 async function learnGenerateBatch({ env, db, fetchImpl, log, topic, n, avoidConcepts }) {
-  const c = learnCfg(env);
+  const c = learnCfg(env), t0 = Date.now();
   if (!geminiKey(env)) return { ok: false, error: 'ai_disabled', inserted: 0 };
   const mix = n >= 3 ? 'ترکیب سختی: حدود یک‌سوم آسان، یک‌سوم متوسط، یک‌سوم سخت.' : 'سختی را متنوع انتخاب کن.';
   const grade = { 10: 'دهم', 11: 'یازدهم', 12: 'دوازدهم' }[topic.grade];
@@ -168,16 +168,34 @@ async function learnGenerateBatch({ env, db, fetchImpl, log, topic, n, avoidConc
   } finally { vt.done(); }
   if (!ver.ok) { log('learn_verify_failed', { topic: topic.id, error: ver.error }); return { ok: false, error: ver.error, inserted: 0, generated: items.length }; }
   const answers = new Map((Array.isArray(ver.data && ver.data.answers) ? ver.data.answers : []).map((a) => [a && a.n, a]));
-  const agreed = prep.valid.filter((x, i) => { const a = answers.get(i); const ok = !!(a && a.sure === true && a.index === x.q.correct_index); if (!ok) rejected.verify = (rejected.verify || 0) + 1; return ok; });
+  const judged = prep.valid.map((x, i) => { const a = answers.get(i); return { x, i, ok: !!(a && a.sure === true && a.index === x.q.correct_index) }; });
+  /* the cheap judge (no thinking) is wrong now and then: a rejected question gets ONE second opinion from the strong model with room to think.
+     It is rescued only when that solve agrees with the key and is sure; the strict reviewer below still has the last word on everything. */
+  const doubted = judged.filter((j) => !j.ok);
+  let rescuedByJudge = 0;
+  if (doubted.length && c.genModel && String(env.LEARN_REVIEW_RECHECK || '').toLowerCase() !== 'off' && Date.now() - t0 < 40000) {
+    const sp = doubted.map((j, k) => 'سؤال ' + k + ': ' + j.x.q.stem + '\n' + j.x.q.options.map((o, m) => m + ') ' + o).join('\n')).join('\n\n') + '\n\nبرای هر سؤال n (شماره‌ی سؤال)، index (۰ تا ۳) و sure بده. خروجی فقط JSON.';
+    const st = timeout(25000);
+    try {
+      const v2 = await geminiJson({ env, fetchImpl, model: c.genModel, system: LEARN_VERIFY_SYS, prompt: sp, schema: LEARN_VERIFY_SCHEMA, maxTokens: 2048, temperature: 0, thinkingBudget: 1024, signal: st.signal });
+      if (v2.ok) {
+        const a2 = new Map((Array.isArray(v2.data && v2.data.answers) ? v2.data.answers : []).map((a) => [a && a.n, a]));
+        doubted.forEach((j, k) => { const a = a2.get(k); if (a && a.sure === true && a.index === j.x.q.correct_index) { j.ok = true; rescuedByJudge++; } });
+      }
+    } catch (e) { /* the first verdict stands */ } finally { st.done(); }
+  }
+  const agreed = judged.filter((j) => { if (!j.ok) rejected.verify = (rejected.verify || 0) + 1; return j.ok; }).map((j) => j.x);
   /* third pass: an independent solve that also sees the key and the steps — key, steps, single answer and language must all hold */
-  const rv = await bankReview({ env, fetchImpl, log, items: agreed });
+  const rv = await bankReview({ env, fetchImpl, log, items: agreed, t0 });
   bankMerge(rejected, rv.rejected);
   const keep = rv.keep.map((x) => ({ ...bankCompose(x.q, x.pro), source: 'gemini', model: c.genModel }));
   const ins = keep.length ? await db.rpc('learn_bank_insert', { questions: keep }) : { inserted: 0, duplicates: 0, rejected: 0 };
   if (ins && ins.duplicates) rejected.duplicate = (rejected.duplicate || 0) + ins.duplicates;
   if (ins && ins.inserted) await bankProPut(db, rv.keep.map((x) => bankProRow(x.q, x.pro, x)));
   log('learn_gen', { topic: topic.id, generated: items.length, inserted: (ins && ins.inserted) || 0 });
-  return { ok: true, inserted: (ins && ins.inserted) || 0, generated: items.length, rejected, ...(rv.error ? { error: 'review_' + rv.error } : {}) };
+  const rescued = rescuedByJudge + (rv.rescued || 0);
+  if (rescued) log('learn_gen_rescued', { topic: topic.id, by_judge: rescuedByJudge, by_review: rv.rescued || 0 });
+  return { ok: true, inserted: (ins && ins.inserted) || 0, generated: items.length, rejected, rescued, ...(rv.error ? { error: 'review_' + rv.error } : {}) };
 }
 
 /* ------------------------------------------------------------------ learner model (pure; same rules the app's demo used) */
@@ -418,8 +436,11 @@ function learnBrief(S, recent) {
   if (S.exams.count) lines.push('آزمون‌های داده‌شده: ' + S.exams.count + (S.exams.lastPct !== null ? '؛ آخرین درصد ' + S.exams.lastPct : ''));
   return lines.join('\n').slice(0, 1100);
 }
-const LEARN_COACH_SYS = '\n\nتو مربی درسی کنکور تجربی (زیست، شیمی، فیزیک، ریاضی پایه‌های دهم تا دوازدهم) هستی. سؤال درسی را دقیق، درست و مطابق کتاب درسی جواب بده؛ '
-  + 'اگر محاسبه لازم است گام‌ها را کوتاه بنویس. اگر درباره‌ی وضعیت یا برنامه‌ی خودش پرسید فقط از خلاصه‌ی داده‌ی واقعی‌اش استفاده کن و عددی نساز. '
+const LEARN_COACH_SYS = '\n\nتو مربی و مدرس ارشد کنکور و امتحان نهایی (متناسب با پایه و رشتهٔ دانش‌آموز در پرونده‌اش) هستی. '
+  + 'پاسخ درسی باید کاملاً دقیق، علمی، مطابق آخرین کتاب درسی رسمی، بدون حاشیه و قابل فهم باشد: ابتدا ایدهٔ اصلی و مرجع مبحث را روشن کن، '
+  + 'اگر محاسبه یا استدلال چندمرحله‌ای دارد گام‌ها را شفاف و کوتاه بچین، و در پایان یک دام رایج کنکوری یا نکتهٔ کلیدی را گوشزد کن. '
+  + 'اگر منبع کتاب داده شد دقیقاً به همان کتاب و صفحه ارجاع بده؛ اگر مطمئن نیستی حدس نزن و صادقانه بگو. '
+  + 'اگر درباره‌ی وضعیت، پیشرفت یا برنامه‌ی خودش پرسید فقط از خلاصه‌ی داده‌ی واقعی‌اش استفاده کن و هرگز عددی نساز. '
   + 'اگر خواست کاری در برنامه انجام شود (مثل شروع تمرین یا آزمون)، بگو از دکمه‌ها یا جمله‌ی کوتاه دستوری استفاده کند.';
 const LEARN_MSG = {
   bank_empty: 'بانک سؤال این بخش هنوز آماده نیست؛ چند دقیقه‌ی دیگر دوباره امتحان کن.',
@@ -618,7 +639,9 @@ function createLearn({ fetchImpl, log, limit, aiCore, aiFail, aiSched = null, cu
     if (c.dup) return { ...c.result, duplicate: true };
     const th = c.S.ability.t[q.topic];
     await exams.itemUpdate(db, [{ id: q.id, correct, theta: th ? th[0] : c.S.ability.all[0] }]);
-    return { ...c.out, state: c.S, question: { ...learnPublicQ(q), bankId: q.id, correctLetter: LEARN_LETTERS[q.correct_index], reasoning: solution.summary, whyTempting: q.why_tempting || '' } };
+    const prereq = !correct ? acaDiagnosePrerequisites(c.S, q.topic) : null;
+    const trap = !correct ? acaAnalyzeTrap({ stem: q.stem, pickedText: q.options[pickedIdx], subject: q.subject }) : null;
+    return { ...c.out, state: c.S, ...(prereq && prereq.recommendation ? { prereqTip: prereq.recommendation } : {}), ...(trap ? { trapTip: trap } : {}), question: { ...learnPublicQ(q), bankId: q.id, correctLetter: LEARN_LETTERS[q.correct_index], reasoning: solution.summary, whyTempting: q.why_tempting || '' } };
   }
 
   async function mistakes(db, s) {
@@ -685,6 +708,12 @@ function createLearn({ fetchImpl, log, limit, aiCore, aiFail, aiSched = null, cu
       }
       return { reply: learnInsightLine(S), actions: ['تمرین «' + weakest[0] + '»', 'برنامه‌ی من چیه؟', 'اشتباهات تکراری'], source: 'data' };
     }
+    /* a crisis in what the student wrote (this is the Mini App's MAIN chat): no model, no quota — the fixed, warm help message and a per-day count only */
+    { const cr = tcCrisis(msg); if (cr.level === 'high') {
+      await db.rpc('tutor_flag_add', {}).catch(() => null);
+      log('tutor_crisis', { kind: cr.kind, via: 'coach' });
+      return { reply: TC_CRISIS_REPLY, actions: ['برنامهٔ سبک امروز', 'تمرین تنفس'], source: 'caspier', crisis: true };
+    } }
     /* free text: Gemini is the brain, with the student's real progress summary */
     /* recent attempts and the textbook grounding are independent: read them together */
     const [recent, g] = await Promise.all([db.rpc('learn_recent_attempts', { user_id: s.user_id, limit: 20 }).catch(() => []),
@@ -863,7 +892,25 @@ function createLearn({ fetchImpl, log, limit, aiCore, aiFail, aiSched = null, cu
     if (method === 'GET' && path === '/api/learn/home') { const { S } = await loadState(db, s.user_id); return { ok: true, ...learnHomeView(S), state: S }; }
     if (method === 'GET' && path === '/api/learn/progress') { const { S } = await loadState(db, s.user_id); return { ok: true, subject: S.subject, trend: S.trend.slice(), mastery: { ...S.mastery } }; }
     if (method === 'GET' && path === '/api/learn/mistakes') return { ok: true, ...(await mistakes(db, s)) };
-    if (method === 'GET' && path === '/api/learn/exams') return { ok: true, exams: await db.rpc('learn_exam_list', { user_id: s.user_id, limit: int(url.searchParams.get('limit'), 10, 1, 50) }) };
+    if (method === 'GET' && path === '/api/learn/bedtime-review') {
+      const { S } = await loadState(db, s.user_id);
+      const misses = Object.entries(S.misses || {}).filter(([, m]) => m && !m.resolved && m.miss > 0).sort((a, b) => (b[1].miss | 0) - (a[1].miss | 0)).slice(0, 3);
+      return { ok: true, count: misses.length, items: misses.map(([concept, m]) => ({ concept, topic: m.topic || '', miss: m.miss | 0 })) };
+    }
+    if (method === 'GET' && path === '/api/learn/quick-one') {
+      const q = await question(env, db, s, { difficulty: 'easy', mode: 'quick' }, ctx);
+      return { ok: true, mode: 'quick', ...q };
+    }
+        if (method === 'GET' && path === '/api/learn/offline-pack') {
+      const { S } = await loadState(db, s.user_id);
+      const p = lmProfile(S.personal);
+      const topics = lmScopeTopics(LEARN_TOPICS, p).slice(0, 8).map((t) => t.id);
+      const cands = topics.length ? await db.rpc('learn_bank_candidates', { topic_ids: topics, limit: 20 }).catch(() => []) : [];
+      const ids = (Array.isArray(cands) ? cands : []).map((x) => x && x.id).filter(Boolean).slice(0, 20);
+      const rows = ids.length ? await db.rpc('learn_questions_get', { ids }).catch(() => []) : [];
+      return { ok: true, ...pqBuildOfflinePack({ questions: rows, profile: p, limit: 20 }) };
+    }
+        if (method === 'GET' && path === '/api/learn/exams') return { ok: true, exams: await db.rpc('learn_exam_list', { user_id: s.user_id, limit: int(url.searchParams.get('limit'), 10, 1, 50) }) };
     let m;
     if (method === 'GET' && (m = path.match(/^\/api\/learn\/exam\/([^/]+)$/))) return { ok: true, ...(await examGet(db, s, m[1])) };
     if (/^\/api\/learn\/(analytics|strategy|adaptive\/plan|mock\/|final\/|weekly$)/.test(path)) {
@@ -876,12 +923,76 @@ function createLearn({ fetchImpl, log, limit, aiCore, aiFail, aiSched = null, cu
     }
     if (method !== 'POST') return undefined;
     if (path === '/api/learn/question') return { ok: true, ...(await question(env, db, s, await readJson(request, 2048), ctx)) };
+    if (path === '/api/learn/question-from-mistake') {
+      const b = await readJson(request, 1024).catch(() => ({})) || {};
+      const { S } = await loadState(db, s.user_id);
+      const misses = Object.entries(S.misses || {}).filter(([, m]) => m && !m.resolved && m.miss > 0).sort((a, b2) => (b2[1].miss | 0) - (a[1].miss | 0));
+      const targetConcept = String(b.concept || (misses[0] && misses[0][0]) || '').slice(0, 80);
+      const targetTopic = String(b.topic || (misses[0] && misses[0][1] && misses[0][1].topic) || '').slice(0, 80);
+      const qRes = await question(env, db, s, { topic: targetTopic || undefined, difficulty: 'medium', mode: 'mistake_review' }, ctx);
+      return { ok: true, targetedConcept: targetConcept || null, targetedTopic: targetTopic || null, ...qRes };
+    }
+    if (path === '/api/learn/admin/import') {
+      if (!s.tg_id || !isAdminId(env, s.tg_id)) throw new HttpError(403, 'forbidden');
+      const b = await readJson(request, 128 * 1024);
+      const topic = LEARN_TOPICS.find((t) => t.id === (b && b.topicId));
+      if (!topic) throw new HttpError(400, 'invalid_topic');
+      const res = impValidateBatch({ meta: b && b.meta, items: (b && (b.questions || b.items)) || [], topic });
+      if (!res.ok) throw new HttpError(400, 'validation', { errors: res.errors });
+      if (!res.valid.length) throw new HttpError(422, 'no_valid_questions', { rejected_count: res.rejected.length, rejected: res.rejected });
+      const questions = await Promise.all(res.valid.map(async (q) => ({
+        subject: q.subject, topic_id: q.topic_id, topic: q.topic, concept: q.concept, difficulty: q.difficulty,
+        stem: q.stem, options: q.options, correct_index: q.correct_index, explanation: q.explanation,
+        why_tempting: q.why_tempting || '', mistake_kind: q.mistake_kind || 'conceptual',
+        source: 'seed', model: null, stem_hash: await learnStemHash(q.stem),
+      })));
+      let saved;
+      try {
+        saved = await db.rpc('learn_import_batch_apply', {
+          meta: res.provenance,
+          topic: { id: topic.id, subject: topic.subject, title: topic.title },
+          questions,
+        });
+      } catch (_) {
+        throw new HttpError(503, 'import_unavailable');
+      }
+      if (!saved || saved.ok !== true || saved.inserted !== questions.length) {
+        const reason = saved && saved.reason;
+        if (reason === 'duplicate_batch' || reason === 'duplicate_question' || reason === 'duplicate_questions') throw new HttpError(409, 'duplicate_import');
+        if (reason && reason.startsWith('invalid_')) throw new HttpError(422, 'import_rejected');
+        throw new HttpError(503, 'import_unavailable');
+      }
+      return { ok: true, imported: true, batch_id: saved.batch_id, valid_count: saved.inserted, rejected_count: res.rejected.length, rejected: res.rejected };
+    }
+    if (path === '/api/learn/admin/import-revoke') {
+      if (!s.tg_id || !isAdminId(env, s.tg_id)) throw new HttpError(403, 'forbidden');
+      const b = await readJson(request, 1024);
+      const batchId = String((b && b.batch_id) || '').slice(0, 48);
+      if (!/^[A-Za-z0-9_-]{4,48}$/.test(batchId)) throw new HttpError(400, 'validation');
+      let revoked;
+      try { revoked = await db.rpc('learn_import_batch_revoke', { batch_id: batchId }); }
+      catch (_) { throw new HttpError(503, 'revoke_unavailable'); }
+      if (!revoked || revoked.ok !== true) {
+        if (revoked && revoked.reason === 'batch_not_found') throw new HttpError(404, 'batch_not_found');
+        throw new HttpError(503, 'revoke_unavailable');
+      }
+      return { ok: true, batch_id: batchId, revoked: true, retired_count: revoked.retired || 0 };
+    }
     if (path === '/api/learn/answer') return { ok: true, ...(await answer(env, db, s, await readJson(request, 2048))) };
     if (path === '/api/learn/solution') return { ok: true, ...(await solutionOf(db, s, await readJson(request, 1024))) };
     if (path === '/api/learn/coach') return { ok: true, ...(await coach(env, db, s, await readJson(request, 16 * 1024), ih)) };
     if (path === '/api/learn/exam/start') return { ok: true, ...(await examStart(env, db, s, await readJson(request, 2048), ctx)) };
     if (path === '/api/learn/exam/submit') return { ok: true, ...(await examSubmit(env, db, s, await readJson(request, 8 * 1024))) };
-    if (path === '/api/learn/correct-mistake') {
+    if (path === '/api/learn/quality-vote') {
+      const b = await readJson(request, 1024);
+      const qid = String((b && b.questionId) || '').slice(0, 64);
+      const vote = b && (b.vote === 'up' || b.vote === 'down') ? b.vote : '';
+      if (!qid || !vote) throw new HttpError(400, 'validation');
+      const reason = String((b && b.reason) || '').replace(/[<>]/g, '').slice(0, 200);
+      const r = await db.rpc('learn_quality_vote_add', { p_user_id: s.user_id, p_question_id: qid, p_vote: vote, p_reason: reason }).catch(() => ({ ok: false, pending_sql: true }));
+      return { ok: true, saved: !!(r && r.ok) };
+    }
+        if (path === '/api/learn/correct-mistake') {
       const b = await readJson(request, 1024), key = typeof b.conceptTag === 'string' ? b.conceptTag.slice(0, 80) : '';
       await setProfile(db, s, (S) => { if (key && S.misses[key]) S.misses[key].userLabel = cleanText(b.category, 40) || null; });
       return { ok: true };

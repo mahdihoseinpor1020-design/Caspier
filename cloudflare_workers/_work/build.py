@@ -25,13 +25,16 @@ BC_START = "// ==== BC_ENGINE (generated from _work/bc_engine.js; do not edit he
 BC_END = "// ==== /BC_ENGINE ===="
 
 bot_src = (W / "bot.src.js").read_text(encoding="utf-8")
-for extra in ("learn_port.js", "bot.pro.js", "coach.js", "curriculum_bot.js", "tutor_core.js", "tutor_bot.js", "chatfx.js", "live_relay.js", "gemini_egress.js", "infra.js", "feedback.js", "rtl_text.js", "maintenance.js", "captcha.js", "admin_overrides.js", "exams_bot.js", "reactions.js", "planner_core.js", "planner_bot.js", "stability.js"):
+for extra in ("learn_port.js", "bot.pro.js", "coach.js", "curriculum_bot.js", "tutor_core.js", "tutor_bot.js", "chatfx.js", "live_relay.js", "gemini_egress.js", "infra.js", "feedback.js", "rtl_text.js", "maintenance.js", "captcha.js", "admin_overrides.js", "exams_bot.js", "reactions.js", "wellbeing_core.js", "planner_plus.js", "planner_core.js", "planner_bot.js", "wellbeing_bot.js", "stability.js"):
     bot_src = bot_src.rstrip("\n") + "\n\n" + (W / extra).read_text(encoding="utf-8")
 bot_out_dir = R / "2_bot_worker"
 bot_out_dir.mkdir(parents=True, exist_ok=True)
 # security guard (rate limits, AI prompt-injection guard, payment checks, account erase) — kept on its own line on purpose
 bot_src = bot_src.rstrip("\n") + "\n\n" + (W / "security_guard.js").read_text(encoding="utf-8")
 # «پروندهٔ من»: the SHARED learner model (the platform's own file, one source for both) + the bot's onboarding and nightly job
+ACA_SRC = R.parent / "platform" / "caspier-server" / "worker" / "parts" / "57-academic-engine.mjs"
+PQ_SRC = R.parent / "platform" / "caspier-server" / "worker" / "parts" / "59-priority-infra.mjs"
+bot_src = bot_src.rstrip("\n") + "\n\n" + ACA_SRC.read_text(encoding="utf-8").rstrip("\n") + "\n\n" + PQ_SRC.read_text(encoding="utf-8").rstrip("\n")
 LM_SRC = R.parent / "platform" / "caspier-server" / "worker" / "parts" / "58-learner-model.mjs"
 bot_src = bot_src.rstrip("\n") + "\n\n" + LM_SRC.read_text(encoding="utf-8").rstrip("\n") + "\n\n" + (W / "personal.js").read_text(encoding="utf-8")
 # legal: the SAME documents the platform's /terms and /privacy pages render (one source), then the bot's commands + one-time notice

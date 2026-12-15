@@ -103,3 +103,93 @@ test('BP7 the generator stores structured rows after insert; learn-topup asks fo
   const wf = fs.readFileSync(new URL('../../../.github/workflows/learn-topup.yml', import.meta.url), 'utf8');
   assert.match(wf, /cron: "17 \* \* \* \*"/); assert.match(wf, /\\"stream\\":\\"tajrobi\\"/); assert.match(wf, /--max-time 280/);
 });
+
+// ---- the AI judge / reviewer must CHECK AGAIN before it reports a problem (majority of passes), so good questions are not thrown away by one rushed verdict
+const OKR = { n: 0, solved_index: 1, key_ok: true, steps_ok: true, single_answer: true, language_ok: true };
+const reviewFetch = (script, calls) => async (url, init) => {
+  const body = JSON.parse(init.body);
+  const sch = body.generationConfig.responseSchema.properties;
+  const model = (String(url).match(/models\/([^:]+):/) || [])[1];
+  const prompt = body.contents[0].parts[0].text;
+  calls.push({ model, kind: sch.reviews ? 'review' : sch.answers ? 'judge' : 'gen', thinking: body.generationConfig.thinkingConfig && body.generationConfig.thinkingConfig.thinkingBudget, prompt, sys: body.systemInstruction && body.systemInstruction.parts[0].text });
+  const step = script.shift();
+  if (step === 'fail') return new Response('{}', { status: 500 });
+  return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: JSON.stringify(step) }] } }] }));
+};
+const rv = (o) => ({ reviews: [{ ...OKR, ...o }] });
+async function prepared(n = 1) {
+  const base = [good(), good({ stem: 'نیروی خالص ۱۲ نیوتون بر جسمی به جرم ۳ کیلوگرم وارد می‌شود. شتاب آن چند متر بر مجذور ثانیه است؟', options: ['۴', '۳۶', '۹', '۱۵'], correct_index: 0, steps: ['a = F/m = 12/3', 'نتیجه: ۴ متر بر مجذور ثانیه، گزینهٔ اول'] })];
+  return (await bankPrepare({ items: base.slice(0, n), topic: T, db: memDb([]) })).valid;
+}
+
+test('BP8 review: a clean first pass costs exactly one call (no extra cost on the normal path)', async () => {
+  const calls = [];
+  const r = await bankReview({ env: { GEMINI_API_KEY: 'k' }, fetchImpl: reviewFetch([rv({})], calls), items: await prepared() });
+  assert.equal(r.keep.length, 1); assert.equal(calls.length, 1); assert.equal(r.rescued, 0);
+});
+
+test('BP9 review: ONE flag is not enough — the strong model re-reviews, and when it flags too, the question is rejected (2 of 2)', async () => {
+  const calls = [];
+  const r = await bankReview({ env: { GEMINI_API_KEY: 'k' }, fetchImpl: reviewFetch([rv({ steps_ok: false }), rv({ steps_ok: false })], calls), items: await prepared() });
+  assert.deepEqual(r.rejected, { review_steps: 1 }); assert.equal(r.keep.length, 0);
+  assert.equal(calls.length, 2);
+  assert.notEqual(calls[0].model, calls[1].model, 'the second opinion comes from the strong model');
+  assert.ok(calls[1].thinking > calls[0].thinking, 'and gets more room to think');
+  assert.match(calls[1].sys, /بازبینی دوم/);
+});
+
+test('BP10 review: flagged once, cleared by the strong model, cleared again by a third pass → KEPT (2 of 3), counted as rescued', async () => {
+  const calls = [];
+  const r = await bankReview({ env: { GEMINI_API_KEY: 'k' }, fetchImpl: reviewFetch([rv({ language_ok: false }), rv({}), rv({})], calls), items: await prepared() });
+  assert.equal(r.keep.length, 1); assert.equal(r.keep[0].reviewed, true); assert.equal(r.rescued, 1); assert.deepEqual(r.rejected, {});
+  assert.equal(calls.length, 3);
+});
+
+test('BP11 review: a split decision is settled by the third pass: flag, clear, FLAG → rejected; a wrong-key suspicion needs two clean re-checks', async () => {
+  const calls = [];
+  const r = await bankReview({ env: { GEMINI_API_KEY: 'k' }, fetchImpl: reviewFetch([rv({ solved_index: 2 }), rv({}), rv({ solved_index: 3 })], calls), items: await prepared() });
+  assert.deepEqual(r.rejected, { review_disagree: 1 }); assert.equal(r.keep.length, 0); assert.equal(r.rescued, 0);
+  assert.equal(calls.length, 3);
+});
+
+test('BP12 review: only the FLAGGED questions are re-reviewed (the others are not charged again)', async () => {
+  const calls = [];
+  const items = await prepared(2);
+  const first = { reviews: [{ ...OKR, n: 0 }, { ...OKR, n: 1, solved_index: 0, steps_ok: false }] };
+  const r = await bankReview({ env: { GEMINI_API_KEY: 'k' }, fetchImpl: reviewFetch([first, { reviews: [{ ...OKR, n: 0, solved_index: 0 }] }, { reviews: [{ ...OKR, n: 0, solved_index: 0 }] }], calls), items });
+  assert.equal(r.keep.length, 2); assert.equal(r.rescued, 1);
+  assert.ok(!/سؤال 1:/.test(calls[1].prompt), 'the re-check prompt holds one question only');
+  assert.match(calls[1].prompt, /سؤال 0:/);
+});
+
+test('BP13 review: if the re-check cannot run (provider error), the first verdict stands — nothing is rescued blindly; RECHECK=off keeps the old single pass', async () => {
+  const calls = [];
+  const r = await bankReview({ env: { GEMINI_API_KEY: 'k' }, fetchImpl: reviewFetch([rv({ steps_ok: false }), 'fail'], calls), items: await prepared() });
+  assert.deepEqual(r.rejected, { review_steps: 1 }); assert.equal(r.rescued, 0);
+  const c2 = [];
+  const off = await bankReview({ env: { GEMINI_API_KEY: 'k', LEARN_REVIEW_RECHECK: 'off' }, fetchImpl: reviewFetch([rv({ steps_ok: false })], c2), items: await prepared() });
+  assert.deepEqual(off.rejected, { review_steps: 1 }); assert.equal(c2.length, 1);
+});
+
+test('BP14 the blind judge: a cheap "disagree" gets ONE second opinion from the strong model; rescued only when that one agrees and is sure (the reviewer still has the last word)', async () => {
+  const gen = (qs) => ({ questions: qs });
+  const run = async (script) => {
+    const calls = [], put = [];
+    const db = { async rpc(name, p) { if (name === 'learn_bank_insert') return { inserted: p.questions.length }; if (name === 'learn_pro_put') { put.push(...p.items); return { ok: true }; } return null; } };
+    const r = await learnGenerateBatch({ env: { GEMINI_API_KEY: 'k' }, db, fetchImpl: reviewFetch(script, calls), log: () => {}, topic: T, n: 1 });
+    return { r, calls };
+  };
+  // judge says index 2 (wrong) → second opinion says 1 (the key) and sure → goes on to the reviewer, which clears it → inserted
+  let o = await run([gen([good()]), { answers: [{ n: 0, index: 2, sure: true }] }, { answers: [{ n: 0, index: 1, sure: true }] }, rv({})]);
+  assert.equal(o.r.inserted, 1); assert.equal(o.r.rescued, 1);
+  assert.deepEqual(o.calls.map((c) => c.kind), ['gen', 'judge', 'judge', 'review']);
+  assert.notEqual(o.calls[1].model, o.calls[2].model);
+  // the second opinion agrees with the judge → rejected as before (2 of 2)
+  o = await run([gen([good()]), { answers: [{ n: 0, index: 2, sure: true }] }, { answers: [{ n: 0, index: 2, sure: true }] }]);
+  assert.equal(o.r.inserted, 0); assert.deepEqual(o.r.rejected, { verify: 1 }); assert.equal(o.r.rescued, 0);
+  // "not sure" twice is also a rejection; a normal agreeing judge costs no extra call
+  o = await run([gen([good()]), { answers: [{ n: 0, index: 1, sure: false }] }, { answers: [{ n: 0, index: 1, sure: false }] }]);
+  assert.deepEqual(o.r.rejected, { verify: 1 });
+  o = await run([gen([good()]), { answers: [{ n: 0, index: 1, sure: true }] }, rv({})]);
+  assert.equal(o.calls.length, 3); assert.equal(o.r.inserted, 1); assert.equal(o.r.rescued, 0);
+});

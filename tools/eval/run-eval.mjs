@@ -21,7 +21,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
-export const SUBJECTS = ['biology', 'chemistry', 'physics', 'math', 'persian_lit', 'arabic', 'religion', 'english'];
+export const SUBJECTS = ['biology', 'chemistry', 'physics', 'math', 'persian_lit', 'arabic', 'religion', 'geology', 'english'];
 
 /* ------------------------------------------------------------------ question set */
 export function loadQuestions(file = path.join(HERE, 'questions.tsv')) {

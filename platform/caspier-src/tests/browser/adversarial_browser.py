@@ -111,9 +111,10 @@ with sync_playwright() as p:
     check('avatar: truncated JPEG header rejected', not attempt('trunc', b'\xff\xd8\xff' + b'\x00' * 200, 'image/jpeg'))
     check('avatar: non-image MIME rejected', not attempt('html', b'<script>1</script>' * 20, 'text/html'))
     check('avatar: oversize file (>6 MB) rejected', not attempt('big', png(100, 100) + b'0' * (6 * 1024 * 1024 + 10)))
+    valid_jpeg = open(os.path.join(os.path.dirname(__file__), 'fixtures', 'avatar-valid.jpg'), 'rb').read()
     ok = []
     for i in range(6):
-        ok.append(attempt('ok%d' % i, open('/home/claude/test_photo.jpg', 'rb').read(), 'image/jpeg')); pg.keyboard.press('Escape'); pg.wait_for_timeout(200)
+        ok.append(attempt('ok%d' % i, valid_jpeg, 'image/jpeg')); pg.keyboard.press('Escape'); pg.wait_for_timeout(200)
     check('avatar: repeated select/cancel cycles open the cropper every time and leave no overlay behind', all(ok) and pg.evaluate("document.querySelectorAll('.ac-overlay').length") == 0, ok)
     # ---- 5. concurrency: two tabs writing the same keys
     p2 = ctx.new_page(); p2.goto(ART); p2.wait_for_timeout(1200)

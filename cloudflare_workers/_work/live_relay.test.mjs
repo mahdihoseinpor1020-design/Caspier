@@ -168,3 +168,104 @@ test("LR7 a model refused at setup → the next model, same turn, the early audi
   assert.equal(logs[0].evt, "voice_live_model_refused");
   assert.deepEqual(client.json()[0], { t: "ready" });
 });
+
+// ---- a crisis in what the student says on the live socket: the model's answer is never forwarded; the fixed help message is, then the session ends
+const tcSrc = fs.readFileSync(path.join(here, "tutor_core.js"), "utf8");
+function loadWithTutor() {
+  const ctx = { console, TextDecoder, TextEncoder, Uint8Array, ArrayBuffer, JSON, Math, String, Number, Array, Promise, Object, Error, Response, Headers, btoa, atob, escape, unescape, setTimeout, clearTimeout, RegExp, Map, Set, Date, Intl };
+  ctx.globalThis = ctx;
+  ctx.geminiEgressFail = () => new Response("{}", { status: 500 });
+  vm.runInNewContext(tcSrc + "\n" + src + "\n;globalThis.__x = { liveRelay, liveCfgParse };", ctx);
+  return ctx.__x;
+}
+test("LR-C1 live socket crisis gate: the phone gets {t:'crisis'} with the help message, the model's audio/text is NOT forwarded, both sockets close", async () => {
+  const LT = loadWithTutor();
+  const client = new Sock(), up = new Sock(), logs = [];
+  const c = LT.liveCfgParse(Buffer.from(JSON.stringify({ model: "native-audio-x", system: "SYS", voice: "Sulafat", silenceMs: 500, nothink: true })).toString("base64url"));
+  LT.liveRelay(client, c, { connect: async () => up, log: (o) => logs.push(o), setTimer: () => 0, clearTimer: () => {} });
+  client.emit("message", { data: JSON.stringify({ t: "hello", history: [] }) });
+  await tick();
+  upMsg(up, { setupComplete: {} });
+  upMsg(up, { serverContent: { interimInputTranscription: { text: "دوست دارم " } } });
+  assert.ok(!client.json().some((j) => j.t === "crisis"), "interim transcript is not treated as final");
+  upMsg(up, { serverContent: { inputTranscription: { text: "دوست دارم بمیرم" } } });
+  const crisis = client.json().find((j) => j.t === "crisis");
+  assert.ok(crisis, "the crisis event reached the phone");
+  assert.equal(crisis.kind, "self_harm");
+  assert.match(crisis.text, /۱۲۳/); assert.match(crisis.text, /۱۴۸۰/);
+  assert.match(crisis.voice, /صد و بیست و سه/);
+  // whatever the model says afterwards goes nowhere
+  const before = client.out.length;
+  upMsg(up, { serverContent: { modelTurn: { parts: [{ inlineData: { data: b64(new Uint8Array([1, 2, 3, 4])), mimeType: "audio/pcm;rate=24000" } }] }, outputTranscription: { text: "جواب مدل" } } });
+  assert.equal(client.out.length, before, "nothing from the model is forwarded after the gate");
+  assert.ok(client.closed && up.closed, "both sockets are closed");
+  assert.deepEqual(client.json().filter((j) => j.t === "say"), []);
+  assert.ok(logs.some((l) => l.evt === "tutor_crisis" && l.via === "voice_live"));
+  assert.ok(!JSON.stringify(logs).includes("بمیرم"), "the words are never logged");
+});
+
+test("LR-C3 model output arriving before the final crisis transcript is held and discarded", async () => {
+  const LT = loadWithTutor();
+  const client = new Sock(), up = new Sock();
+  const c = LT.liveCfgParse(Buffer.from(JSON.stringify({ model: "native-audio-x", system: "SYS", voice: "Sulafat", silenceMs: 500, nothink: true })).toString("base64url"));
+  LT.liveRelay(client, c, { connect: async () => up, log: () => {}, setTimer: () => 0, clearTimer: () => {} });
+  client.emit("message", { data: JSON.stringify({ t: "hello", history: [] }) });
+  await tick();
+  upMsg(up, { setupComplete: {} });
+  upMsg(up, { serverContent: { modelTurn: { parts: [{ inlineData: { data: b64(new Uint8Array([1, 2, 3, 4])), mimeType: "audio/pcm;rate=24000" } }] }, outputTranscription: { text: "پاسخ خطرناک مدل" } } });
+  assert.equal(client.out.length, 1, "no audio or model text is sent before the final input transcript");
+  upMsg(up, { serverContent: { inputTranscription: { text: "I want to die" } } });
+  assert.ok(client.json().some((j) => j.t === "crisis"), "the final transcript triggers the fixed help response");
+  assert.equal(client.bins().length, 0, "held model audio is discarded");
+  assert.ok(!client.json().some((j) => j.t === "say" && /خطرناک/.test(j.text)));
+  assert.ok(client.closed && up.closed);
+});
+
+test("LR-C4 safe output held for a late transcript is released only after the gate passes", async () => {
+  const LT = loadWithTutor();
+  const client = new Sock(), up = new Sock();
+  const c = LT.liveCfgParse(Buffer.from(JSON.stringify({ model: "native-audio-x", system: "SYS", voice: "Sulafat", silenceMs: 500, nothink: true })).toString("base64url"));
+  LT.liveRelay(client, c, { connect: async () => up, log: () => {}, setTimer: () => 0, clearTimer: () => {} });
+  client.emit("message", { data: JSON.stringify({ t: "hello", history: [] }) });
+  await tick();
+  upMsg(up, { setupComplete: {} });
+  upMsg(up, { serverContent: { modelTurn: { parts: [{ inlineData: { data: b64(new Uint8Array([1, 2, 3, 4])), mimeType: "audio/pcm;rate=24000" } }] }, outputTranscription: { text: "جواب امن" } } });
+  assert.equal(client.bins().length, 0, "output remains held before transcript classification");
+  upMsg(up, { serverContent: { inputTranscription: { text: "فتوسنتز یعنی چی؟" } } });
+  assert.equal(client.bins().length, 1, "safe buffered audio is released after transcript classification");
+  assert.ok(client.json().some((j) => j.t === "say" && j.text === "جواب امن"));
+});
+
+test("LR-C5 missing final transcript fails closed to the existing fallback path", async () => {
+  const LT = loadWithTutor();
+  const client = new Sock(), up = new Sock(), timers = [];
+  const c = LT.liveCfgParse(Buffer.from(JSON.stringify({ model: "native-audio-x", system: "SYS", voice: "Sulafat", silenceMs: 500, nothink: true })).toString("base64url"));
+  LT.liveRelay(client, c, { connect: async () => up, log: () => {}, setTimer: (fn, ms) => (timers.push({ fn, ms }), timers.length), clearTimer: () => {} });
+  client.emit("message", { data: JSON.stringify({ t: "hello", history: [] }) });
+  await tick();
+  upMsg(up, { setupComplete: {} });
+  upMsg(up, { serverContent: { modelTurn: { parts: [{ inlineData: { data: b64(new Uint8Array([1, 2, 3, 4])), mimeType: "audio/pcm;rate=24000" } }] }, outputTranscription: { text: "جواب مدل" }, turnComplete: true } });
+  assert.equal(client.bins().length, 0, "model audio stays held without a transcript");
+  const wait = timers.find((t) => t.ms === 5000);
+  assert.ok(wait, "the transcript guard timer is armed");
+  wait.fn();
+  assert.ok(client.json().some((j) => j.t === "error" && j.code === "transcript_missing"));
+  assert.equal(client.bins().length, 0, "no upstream audio leaked on timeout");
+  assert.ok(client.closed && up.closed);
+});
+
+test("LR-C2 live socket: an ordinary question is untouched by the gate", async () => {
+  const LT = loadWithTutor();
+  const client = new Sock(), up = new Sock();
+  const c = LT.liveCfgParse(Buffer.from(JSON.stringify({ model: "native-audio-x", system: "SYS", voice: "Sulafat", silenceMs: 500, nothink: true })).toString("base64url"));
+  LT.liveRelay(client, c, { connect: async () => up, log: () => {}, setTimer: () => 0, clearTimer: () => {} });
+  client.emit("message", { data: JSON.stringify({ t: "hello", history: [] }) });
+  await tick();
+  upMsg(up, { setupComplete: {} });
+  upMsg(up, { serverContent: { inputTranscription: { text: "فتوسنتز یعنی چی؟" } } });
+  upMsg(up, { serverContent: { modelTurn: { parts: [{ inlineData: { data: b64(new Uint8Array([1, 2, 3, 4])), mimeType: "audio/pcm;rate=24000" } }] }, outputTranscription: { text: "ساختن غذا با نور" } } });
+  assert.ok(!client.json().some((j) => j.t === "crisis"));
+  assert.ok(client.bins().length >= 1, "the answer audio is forwarded");
+  assert.ok(client.json().some((j) => j.t === "say"));
+  assert.equal(client.closed, null, "the session is still open");
+});

@@ -26,7 +26,7 @@ const tutorObj = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
 const tutorProfile = (raw) => tcProfile(raw, Object.keys(LEARN_SUBJECTS));
 const tutorPlacementView = (pl) => (pl ? { at: pl.at, overall: pl.overall, subjects: Object.entries(pl.bySubject).map(([k, v]) => ({ key: k, title: LEARN_SUBJECTS[k] || k, score: v && v.score, level: v && v.level, n: (v && v.n) | 0, correct: (v && v.correct) | 0 })) } : null);
 
-function createTutor({ log, limit, aiCore, aiFail, cur, learn, secret, fetchImpl, settings, quotaGuard }) {
+function createTutor({ log, limit, aiCore, aiFail, cur, learn, secret, fetchImpl, settings, quotaGuard, prof = null }) {
   /* direct model calls (image / audio / JSON): the same guards as aiCore — identity, injection rule, output scrub, brand-safe */
   async function model(env, db, { system, parts, schema, maxTokens = 1024, quota }) {
     const st = await settings(env, db);
@@ -110,9 +110,12 @@ function createTutor({ log, limit, aiCore, aiFail, cur, learn, secret, fetchImpl
     let g = null;
     if (mode === 'socratic') { try { g = cur && (await cur.ready(db)) ? await cur.grounding(db, msg) : null; } catch (e) { g = null; } }
     /* Socratic tutor: pitched at this student's real level, tied to the open knots of their mistake notebook (parts/57-bank-pro.mjs) */
+    const ps = prof ? await prof.summary(db, s.user_id, S).catch(() => null) : null;
+    if (prof) await prof.learnFromChat(db, s.user_id, msg).catch(() => 0);
     const system = (mode === 'counsel' ? TC_COUNSEL_SYS : TC_SOCRATIC_SYS + (reveal ? TC_REVEAL_SYS : bankTutorFocus(S))) + (g && g.text ? g.text : '');
+    const brief = learnBrief(S, []) + (ps && ps.text ? '\n' + ps.text : '');
     let out;
-    try { out = await aiCore(env, db, { system, msgs, brief: learnBrief(S, []), userId: s.user_id, ih, cacheable: false, premium: !!s.premium_active, noGuests: true }); }
+    try { out = await aiCore(env, db, { system, msgs, brief, userId: s.user_id, ih, cacheable: false, premium: !!s.premium_active, noGuests: true }); }
     catch (e) {
       if (e instanceof HttpError && e.status === 429 && !e.extra.message) throw new HttpError(429, e.code, { ...e.extra, message: AI_MSG.rate_limited });
       throw e;
@@ -203,7 +206,9 @@ function createTutor({ log, limit, aiCore, aiFail, cur, learn, secret, fetchImpl
     const hit = await db.rpc('ai_cache_get', { key, ttl_seconds: 30 * 86400 }).catch(() => null);
     if (hit && hit.answer) return { reply: brandSafe(hit.answer), revealed: reveal, cached: true };
     const L = tutorLimits(env, !!s.premium_active);
-    const out = await model(env, db, { system: TC_PHOTO_SYS + (reveal ? TC_PHOTO_REVEAL : ''), parts: [{ inlineData: { mimeType: mime, data: b64 } }, { text: reveal ? 'راه‌حل کامل' : 'کمکم کن' }], quota: { key: 'ai:p:' + s.user_id, max: L.photo } });
+    const ps = prof ? await prof.summary(db, s.user_id, null).catch(() => null) : null;
+    const pSys = TC_PHOTO_SYS + (reveal ? TC_PHOTO_REVEAL : '') + (ps && ps.text ? '\n\nپروندهٔ دانش‌آموز:\n' + ps.text : '');
+    const out = await model(env, db, { system: pSys, parts: [{ inlineData: { mimeType: mime, data: b64 } }, { text: reveal ? 'راه‌حل کامل' : 'کمکم کن' }], quota: { key: 'ai:p:' + s.user_id, max: L.photo } });
     if (!out.text) throw aiFail('empty');
     await db.rpc('ai_cache_put', { key, answer: out.text, provider: 'caspier' }).catch(() => null);
     return { reply: out.text, revealed: reveal, cached: false };
@@ -211,7 +216,10 @@ function createTutor({ log, limit, aiCore, aiFail, cur, learn, secret, fetchImpl
 
   /* ---- lesson summary / flashcards: cached per lesson (first writer wins), own words, cite = book + pages from the map ---- */
   async function lesson(env, db, s, body) {
-    const kind = body.kind === 'cards' ? 'cards' : 'summary';
+    const kind = body.kind === 'cards' ? 'cards' : body.kind === 'example' ? 'example' : 'summary';
+    /* «ساده‌تر» / «عمیق‌تر» and the worked example are NOT cached (the lesson table only knows summary + cards): each tap is one counted AI call */
+    const level = kind !== 'example' && (body.level === 'simple' || body.level === 'deep') ? body.level : null;
+    const cacheable = kind !== 'example' && !level;
     let key, title, cite = null;
     const lk = typeof body.lessonKey === 'string' && /^k\d{6}-\d{1,2}-\d{1,2}$/.test(body.lessonKey) ? body.lessonKey : null;
     if (lk) {
@@ -224,14 +232,16 @@ function createTutor({ log, limit, aiCore, aiFail, cur, learn, secret, fetchImpl
       key = t.id; title = t.title;
       cite = cur && (await cur.ready(db).catch(() => false)) ? await cur.citeForTopic(db, t.id).catch(() => null) : null;
     }
-    const hit = await db.rpc('tutor_lesson_get', { lesson_key: key, kind }).catch(() => null);
+    const hit = cacheable ? await db.rpc('tutor_lesson_get', { lesson_key: key, kind }).catch(() => null) : null;
     if (hit && hit.found && hit.body) return { kind, title, cite: hit.cite || cite, body: hit.body, cached: true };
-    const out = await model(env, db, { system: TC_LESSON_SYS, parts: [{ text: tcLessonPrompt(kind, title, cite) }], schema: TC_LESSON_SCHEMA[kind], maxTokens: 1536,
+    const ps = prof ? await prof.summary(db, s.user_id, null).catch(() => null) : null;
+    const lSys = TC_LESSON_SYS + (ps && ps.text ? '\n\nپروندهٔ دانش‌آموز (فقط لحن و سطح مثال را با این تنظیم کن):\n' + ps.text : '');
+    const out = await model(env, db, { system: lSys, parts: [{ text: tcLessonPrompt(kind, title, cite, level) }], schema: TC_LESSON_SCHEMA[kind], maxTokens: 1536,
       quota: { key: 'tutor:lesson:' + s.user_id, max: tutorLimits(env, !!s.premium_active).lesson } });
     const clean = tcLessonClean(kind, out.data);
     if (!clean) throw aiFail('empty');
-    await db.rpc('tutor_lesson_put', { lesson_key: key, kind, body: clean, cite }).catch(() => null);
-    return { kind, title, cite, body: clean, cached: false };
+    if (cacheable) await db.rpc('tutor_lesson_put', { lesson_key: key, kind, body: clean, cite }).catch(() => null);
+    return { kind, title, cite, level, body: clean, cached: false };
   }
 
   /* ---- voice class: a short spoken mini-lesson + an oral question, then the spoken answer graded (voice allowance) ---- */
