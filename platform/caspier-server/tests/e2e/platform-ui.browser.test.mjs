@@ -46,7 +46,20 @@ test.before(async () => {
   const wav = path.join(os.tmpdir(), 'caspier-e2e-mic.wav'); micWav(wav);
   browser = await chromium.launch({ args: ['--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', '--use-file-for-fake-audio-capture=' + wav + '%noloop', '--autoplay-policy=no-user-gesture-required'] });
 });
-test.after(async () => { if (browser) await browser.close(); });
+test.after(async () => {
+  if (!browser) return;
+  let timer;
+  try {
+    await Promise.race([
+      browser.close(),
+      new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('Chromium did not close within 10 seconds')), 10000); }),
+    ]);
+  } catch (e) {
+    console.error('[e2e teardown] Chromium shutdown did not complete:', e.message);
+  } finally {
+    clearTimeout(timer);
+  }
+});
 
 /* ------------------------------------------------------------------ helpers */
 async function open(p, { signedIn = true, onboarded = true, hash = '', tg = false } = {}) {
@@ -143,9 +156,13 @@ test('E3 gate states: waiting list (Persian position), not a member yet, rejecte
 });
 
 /* ------------------------------------------------------------------ onboarding */
-test('E4 onboarding: four steps, RTL progress dots, the name typed is saved on the server and greets on home', { skip, timeout: 30000 }, async () => {
+test('E4 onboarding: four steps, RTL progress dots, the name typed is saved on the server and greets on home', { skip, timeout: 45000 }, async () => {
   const p = await startFakePlatform({ user: 'approved' });
-  const { ctx, page, errors } = await open(p, { onboarded: false });
+  let ctx;
+  try {
+  const opened = await open(p, { onboarded: false });
+  ({ ctx } = opened);
+  const { page, errors } = opened;
   await page.waitForSelector('#onboarding.open');
   await screenChecks(page, 'onboarding');
   await shot(page, '05-onboarding');
@@ -154,12 +171,20 @@ test('E4 onboarding: four steps, RTL progress dots, the name typed is saved on t
   const active = dots.find((d) => d.on), maxX = Math.max(...dots.map((d) => d.x));
   assert.equal(active.x, maxX, 'first step = right-most dot (RTL)');
   await page.fill('#onboardingNameInput', 'سارا');
-  for (let i = 0; i < 6 && await page.locator('#onboarding.open').count(); i++) await page.locator('#onboardingCard .btn-primary').click();
+  for (let i = 0; i < 6 && await page.locator('#onboarding.open').count(); i++) {
+    const next = page.locator('#onboardingCard .btn-primary');
+    await next.click();
+    // The final step runs a motion-aware farewell and temporarily disables pointer events.
+    await until(page, () => !document.querySelector('#onboarding.open') || document.querySelector('#onboardingCard .btn-primary')?.getAttribute('aria-busy') !== 'true', 10000);
+  }
   await until(page, () => !document.querySelector('#onboarding.open'), 5000);
   await until(page, () => /سارا/.test(document.getElementById('homeGreeting').textContent), 8000);
   assert.ok(p.calls.some((c) => c.path === '/api/learn/profile/name' && c.body && c.body.name === 'سارا'));
   assert.deepEqual(errors, []);
-  await ctx.close(); await p.close();
+  } finally {
+    try { await ctx?.close(); } catch {}
+    try { await p.close(); } catch {}
+  }
 });
 
 /* ------------------------------------------------------------------ home + every tab */
@@ -433,7 +458,11 @@ test('E13 «پروندهٔ من»: profile card shows grade/stream, stats, prefe
 /* ------------------------------------------------------------------ simple settings + graphics memory */
 test('E12 settings: ONE simple card (exam goal, theme, text size, graphics خودکار/سبک, notifications), big tap targets, no nested menus; «سبک» is saved on the server', { skip, timeout: 40000 }, async () => {
   const p = await startFakePlatform({ user: 'approved' });
-  const { ctx, page, errors } = await open(p);
+  let ctx;
+  try {
+  const opened = await open(p);
+  ({ ctx } = opened);
+  const { page, errors } = opened;
   await until(page, () => window.CaspierData && window.CaspierData.allTopics.length > 0, 10000);
   await page.evaluate(() => window.goto('profile'));
   await page.waitForSelector('#ph-settings');
@@ -459,7 +488,10 @@ test('E12 settings: ONE simple card (exam goal, theme, text size, graphics خو�
   await page.evaluate(() => { window.goto('home'); window.Tools.open('set'); });
   await until(page, () => document.body.dataset.view === 'profile' && !document.querySelector('#toolsScreen.open'), 5000);
   assert.deepEqual(errors, []);
-  await ctx.close(); await p.close();
+  } finally {
+    try { await ctx?.close(); } catch {}
+    try { await p.close(); } catch {}
+  }
 });
 
 test('E13 graphics memory: the tier saved for this device opens before the first paint after a reload, and a fresh device gets it from the account', { skip, timeout: 60000 }, async () => {
@@ -730,26 +762,35 @@ test('E12 planner: the 10-minute day (the student chooses it) and back to the no
 
 test('E13 planner «آرامش»: guided breathing really runs (label changes, the circle grows, the countdown falls) and ends back on the tab', { skip, timeout: 60000 }, async () => {
   const p = await startFakePlatform({ user: 'approved' });
-  const { ctx, page, errors } = await openPlanner(p, 'calm');
-  assert.match(await page.locator('.kp-body').innerText(), /تنفس هدایت‌شده/);
-  await screenChecks(page, 'planner calm');
-  await shot(page, '12-planner-calm');
-  await page.getByRole('button', { name: 'آه عمیق' }).click();           // 2 s in, 1 s in, 6 s out per cycle: the shortest protocol
-  await until(page, () => /دم عمیق/.test(document.querySelector('.kp-orb-label').textContent), 12000);
-  const t0 = await page.evaluate(() => document.querySelector('.kp-orb').style.transform);
-  assert.equal(t0, 'scale(1.55)', 'the circle grows while breathing in');
-  await until(page, () => /بازدم/.test(document.querySelector('.kp-orb-label').textContent), 15000);
-  assert.equal(await page.evaluate(() => document.querySelector('.kp-orb').style.transform), 'scale(1)', 'and shrinks on the way out');
-  const l1 = await page.locator('.kp-orb-left').innerText();
-  await page.waitForTimeout(2200);
-  const l2 = await page.locator('.kp-orb-left').innerText();
-  assert.notEqual(l1, l2, 'the countdown moves');
-  await screenChecks(page, 'planner breathing');
-  await shot(page, '13-planner-breathing');
-  await page.getByRole('button', { name: 'پایان' }).click();
-  await until(page, () => /تنفس هدایت‌شده/.test(document.querySelector('#plannerModal .kp-body').innerText) && !document.querySelector('.kp-orb'), 5000);
-  assert.deepEqual(errors, []);
-  await ctx.close(); await p.close();
+  let ctx;
+  try {
+    const opened = await openPlanner(p, 'calm');
+    ({ ctx } = opened);
+    const { page, errors } = opened;
+    assert.match(await page.locator('.kp-body').innerText(), /تنفس هدایت‌شده/);
+    await screenChecks(page, 'planner calm');
+    await shot(page, '12-planner-calm');
+    await page.getByRole('button', { name: 'آه عمیق' }).click();           // 2 s in, 1 s in, 6 s out per cycle: the shortest protocol
+    // Toolkit loading is asynchronous; the label does not exist until the breathing screen is mounted.
+    await until(page, () => /دم عمیق/.test(document.querySelector('.kp-orb-label')?.textContent || ''), 12000);
+    const t0 = await page.evaluate(() => document.querySelector('.kp-orb')?.style.transform);
+    assert.equal(t0, 'scale(1.55)', 'the circle grows while breathing in');
+    await until(page, () => /بازدم/.test(document.querySelector('.kp-orb-label')?.textContent || ''), 15000);
+    assert.equal(await page.evaluate(() => document.querySelector('.kp-orb')?.style.transform), 'scale(1)', 'and shrinks on the way out');
+    const l1 = await page.locator('.kp-orb-left').innerText();
+    await page.waitForTimeout(2200);
+    const l2 = await page.locator('.kp-orb-left').innerText();
+    assert.notEqual(l1, l2, 'the countdown moves');
+    await screenChecks(page, 'planner breathing');
+    await shot(page, '13-planner-breathing');
+    await page.getByRole('button', { name: 'پایان' }).click();
+    await until(page, () => /تنفس هدایت‌شده/.test(document.querySelector('#plannerModal .kp-body')?.innerText || '') && !document.querySelector('.kp-orb'), 5000);
+    assert.deepEqual(errors, []);
+  } finally {
+    // A failed assertion must not leave Chromium contexts or fake servers alive until the CI job timeout.
+    try { await ctx?.close(); } catch {}
+    try { await p.close(); } catch {}
+  }
 });
 
 test('E14 planner «آرامش»: exam routines, worry time, the weekly report and the card for a parent (nothing is sent anywhere)', { skip, timeout: 50000 }, async () => {

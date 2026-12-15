@@ -26,7 +26,20 @@ const PHONE = { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch:
 
 let browser;
 test.before(async () => { if (!skip) browser = await chromium.launch(); });
-test.after(async () => { if (browser) await browser.close(); });
+test.after(async () => {
+  if (!browser) return;
+  let timer;
+  try {
+    await Promise.race([
+      browser.close(),
+      new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('Chromium did not close within 10 seconds')), 10000); }),
+    ]);
+  } catch (e) {
+    console.error('[ux17 teardown] Chromium shutdown did not complete:', e.message);
+  } finally {
+    clearTimeout(timer);
+  }
+});
 
 async function until(page, fn, ms = 10000, arg) {
   const end = Date.now() + ms;

@@ -4743,10 +4743,11 @@ html body .practice-pick .pick-row{ display:grid; grid-template-columns:1fr 1fr;
 html body .practice-pick .pick-field{ display:flex; flex-direction:column; gap:6px; min-width:0; font-size:var(--t-caption); color:var(--text-dim); }
 html body .practice-pick select{ width:100%; min-width:0; min-height:44px; padding:0 12px; border-radius:var(--u-radius-sm, 12px); border:1px solid var(--border);
   background:var(--surface); color:var(--text); font:inherit; font-size:var(--t-small); }
-/* v16 simple settings: one card, big tap targets (44px+) for every control */
-html body #ph-settings .ph-seg button{min-height:44px;font-size:14px;}
-html body #ph-settings .ph-link{min-height:44px;display:inline-flex;align-items:center;gap:8px;}
+/* v16 simple settings: one card, big visual tap targets (44px+) after the app's global UI scaling */
+html body #ph-settings .ph-seg button{min-height:48px;font-size:14px;}
+html body #ph-settings .ph-link{min-height:48px;display:inline-flex;align-items:center;gap:8px;}
 html body #ph-settings .ph-list button{min-height:54px;}
+html body #ph-settings .ph-switch{height:30px;}
 </style>
 <style id="v15-voice">/* live voice mode (voice-live.js + voice-orb.js): one deliberate look — a dark room, one light source. The orb is the only thing
    that moves; everything else is quiet. Full-screen, RTL, safe-area aware, no horizontal scroll, transitions on opacity/transform only. */
