@@ -149,7 +149,11 @@ async function world(env = {}) {
     bodies.push(body);
     return J(next);
   });
-  return { w, L, bodies, model: (call, text) => (next = { candidates: [{ content: { parts: [...(text ? [{ text }] : []), ...(call ? [{ functionCall: call }] : [])] } }] }) };
+  return {
+    w, L, bodies,
+    model: (call, text) => (next = { candidates: [{ content: { parts: [...(text ? [{ text }] : []), ...(call ? [{ functionCall: call }] : [])] } }] }),
+    modelMany: (calls, text) => (next = { candidates: [{ content: { parts: [...(text ? [{ text }] : []), ...calls.map((functionCall) => ({ functionCall }))] } }] }),
+  };
 }
 const msg = (from, text) => ({
   update_id: Math.floor(Math.random() * 1e9),
@@ -215,6 +219,50 @@ test("e2e: confirm flow — signed, single-use, bound to the user; ✅ runs it, 
   assert.equal(L.puts.length, nPuts2, "❌ changes nothing");
   assert.ok(!L.puts.some((p) => p.state?.personal?.prefs?.pace === "fast"));
   assert.ok(outs(w, UID).some((m) => /لغو شد/.test(m.text)));
+});
+
+test("e2e batch: two actions get one ordered preview and one user-bound confirmation; cancel runs none", async () => {
+  const { w, modelMany, L } = await world();
+  const calls = [
+    { name: "settings", args: { op: "explain_style", style: "simple" } },
+    { name: "settings", args: { op: "pace", pace: "fast" } },
+  ];
+  const changes = () => L.puts.filter((p) => p.state?.personal?.prefs?.style === "simple" || p.state?.personal?.prefs?.pace === "fast");
+  modelMany(calls, "انجام شد؛ همه چیز را تغییر دادم.");
+  await send(w, msg(UID, "سبک توضیح رو ساده کن و سرعت رو تند بذار"));
+  const preview = last(w, UID);
+  assert.match(preview.text, /پیش‌نمایش مجموعه \(به ترتیب\)/);
+  assert.ok(preview.text.indexOf("سبک توضیح") < preview.text.indexOf("سرعت درس"), "preview preserves requested order");
+  assert.equal(btns(preview).length, 2, "one confirm and one cancel for the whole set");
+  assert.match(btns(preview)[0].text, /تأیید همه/);
+  assert.equal(changes().length, 0, "no side effect before approval");
+
+  const [ok] = btns(preview);
+  await send(w, press("5151", ok.callback_data));
+  assert.equal(changes().length, 0, "another account cannot approve the set");
+  await send(w, press(UID, ok.callback_data));
+  assert.equal(changes().length, 2, "the caller's one approval executes both actions");
+  assert.equal(changes()[0].state.personal.prefs.style, "simple");
+  assert.equal(changes()[1].state.personal.prefs.pace, "fast");
+  assert.match(last(w, UID).text, /مجموعه کامل شد/);
+
+  modelMany(calls);
+  await send(w, msg(UID, "دوباره این دو تنظیم رو عوض کن"));
+  const cancel = btns(last(w, UID))[1];
+  const before = changes().length;
+  await send(w, press(UID, cancel.callback_data));
+  assert.equal(changes().length, before, "cancel executes none of the queued actions");
+  assert.match(last(w, UID).text, /لغو شد/);
+});
+
+test("e2e batch: more than four model calls are rejected as a whole", async () => {
+  const { w, modelMany, L } = await world();
+  const call = { name: "learn", args: { op: "progress" } };
+  modelMany([call, call, call, call, call]);
+  await send(w, msg(UID, "پنج کار رو با هم انجام بده"));
+  assert.match(last(w, UID).text, /بیش از ۴ کار مستقل/);
+  assert.doesNotMatch(last(w, UID).text, /پیش‌نمایش مجموعه/);
+  assert.equal(L.puts.length, 0, "overflow must not execute or stage a partial batch");
 });
 
 test("e2e: a student (and injected text) cannot run owner actions; the owner can, always after confirm", async () => {

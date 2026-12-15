@@ -645,3 +645,20 @@ function kpCoachPlan(kp, S, now, topics, defaultExam) {
     lines: `🎯 ${kpFa(v.exam.days)} روز تا کنکور · فاز «${v.phase.fa}»\n${kpDayText(d, false)}${v.catchup.note ? `\n\n⏩ ${v.catchup.note}` : ""}`,
   };
 }
+
+// Pure parser: explicit duration components only; null rejects ambiguous, invalid, or excessive values.
+function kpParseDurationSeconds(value, maxSeconds = 2592000) {
+  if (typeof value !== "string" || !Number.isFinite(maxSeconds) || maxSeconds <= 0) return null;
+  let s = value.normalize("NFKC").replace(/[۰-۹]/g, c => String(c.charCodeAt(0)-0x6f0)).replace(/[٠-٩]/g, c => String(c.charCodeAt(0)-0x660)).trim().toLowerCase();
+  const re = /(\d+(?:\.\d+)?)\s*(ثانیه|دقیقه|ساعت|روز|seconds?|minutes?|hours?|days?)/gy;
+  const scale = {ثانیه:1, second:1, seconds:1, دقیقه:60, minute:60, minutes:60, ساعت:3600, hour:3600, hours:3600, روز:86400, day:86400, days:86400};
+  let pos=0,total=0,n=0,prev=Infinity,m;
+  while(pos<s.length) {
+    while(/[\s،,و]/.test(s[pos]||"")) pos++;
+    if(pos>=s.length) break; re.lastIndex=pos; m=re.exec(s); if(!m) return null;
+    const unit=scale[m[2]], amount=Number(m[1]); if(!unit||!Number.isFinite(amount)||amount<=0||unit>=prev) return null;
+    total+=unit*amount; prev=unit; n++; pos=re.lastIndex;
+    const rest=s.slice(pos).trim(); if(/^(?:و\s*)?نیم(?:\b|$)/.test(rest)){total+=unit/2;pos=s.length;}
+  }
+  return n&&total>0&&total<=maxSeconds&&Number.isFinite(total)?total:null;
+}

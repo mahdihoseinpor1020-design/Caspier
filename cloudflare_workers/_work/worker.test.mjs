@@ -13,6 +13,20 @@ const adminMod = await import(pathToFileURL(path.join(rootDir, "3_admin_worker",
 const bot = botMod.default;
 const admin = adminMod.default;
 
+test("group replies are opt-in, stateless, per-sender, and onboarding stays private", () => {
+  const src = fs.readFileSync(path.join(__dirname, "bot.src.js"), "utf8");
+  const route = src.slice(src.indexOf("async function handleGroupMessage("), src.indexOf("async function sendGroupPrivateStart("));
+  assert.match(src, /if \(message\.chat\.type !== "private"\) \{\s*return handleGroupMessage\(message, env, text\);/);
+  assert.match(route, /if \(!addressedAsk && !mentioned && !replied\) return;/);
+  assert.match(route, /const linked = await platformUser\(env, uid\)/);
+  assert.match(route, /aiQuota\(env, uid, linked\?\.ok \? linked\.user_id : null, "chat"\)/);
+  assert.match(route, /history: \[\], message: safe\.text, tools: false/);
+  assert.match(route, /reply_parameters: \{ message_id: message\.message_id \}/);
+  assert.doesNotMatch(route, /proAiMessage|mbLoadIndex|mbContext|proRunAction|sendStatusCard|premium|profile|admin/i);
+  assert.match(src, /https:\/\/t\.me\/\$\{bot\}\?start=group/);
+  assert.match(src, /startCmd[\s\S]*sendGroupPrivateStart/);
+});
+
 function buildTelegramInitData(botToken, userObj) {
   const params = new URLSearchParams();
   params.set("auth_date", String(Math.floor(Date.now() / 1000)));
@@ -1951,7 +1965,5 @@ test("Native App Bridge (/api/app/bridge) isolates waitlisted users (403) and is
     globalThis.fetch = prevFetch;
   }
 });
-
-
 
 

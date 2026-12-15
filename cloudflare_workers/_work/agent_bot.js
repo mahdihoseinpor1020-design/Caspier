@@ -136,6 +136,27 @@ async function agbRun(env, ctx, chatId, uid, row, id, params = {}, opts = {}) {
   }
 }
 
+// Batch mode permits only non-financial, non-destructive read/navigation/write/settings actions; the whole set is previewed and confirmed once.
+async function agbRunBatch(env, ctx, chatId, uid, row, calls, opts = {}) {
+  uid = String(uid);
+  if (!Array.isArray(calls) || calls.length < 2 || calls.length > 4) return sendMessage(env, chatId, "این مجموعه قابل تأیید امن نیست؛ هیچ کاری انجام نشد.");
+  const items = [], seen = new Set();
+  for (const call of calls) {
+    const id = call?.name === "agent" ? call.args?.id : null, action = AGR_BY_ID.get(id);
+    if (!action || call.args?.denied || seen.has(id) || !["read", "nav", "write", "settings"].includes(action.kind) || !AGB_H[id]) {
+      return sendMessage(env, chatId, "مجموعه شامل مورد نامعتبر، تکراری یا غیرقابل‌اجرای گروهی است؛ هیچ کاری انجام نشد.");
+    }
+    seen.add(id); items.push({ a: action, p: agrValidate(action, call.args?.params || {}) });
+  }
+  if (!items.every((x) => agrAllowed(x.a, agbIsOwner(env, uid)))) return sendMessage(env, chatId, AGB_MSG.denied);
+  if (!(await agbRateOk(env, uid, agbIsOwner(env, uid)))) return sendMessage(env, chatId, AGB_MSG.rate);
+  const n = b64u(crypto.getRandomValues(new Uint8Array(6)));
+  await ustore(env, uid).put("agc", { n, b: items.map((x) => ({ a: x.a.id, p: x.p })), exp: Date.now() + AGB_CONFIRM_MS });
+  const preview = items.map((x, i) => `${i + 1}. ${x.a.fa}${agbParamsFa(x.a, x.p)}`).join("\n");
+  await Promise.all(items.map((x) => agbAudit(env, uid, x.a.id, "ask", { src: "batch" })));
+  return sendMessage(env, chatId, `پیش‌نمایش مجموعه (به ترتیب):\n${preview}\n\n${AGB_MSG.ask}`, { reply_markup: await kb(env, uid, [[{ t: "✅ تأیید همه", a: "ag", g: n }, { t: "❌ لغو", a: "an", g: n }]]) });
+}
+
 // «✅ تأیید» / «❌ لغو» (x.ag.<nonce>.<sig> / x.an.<nonce>.<sig>) — the signature already binds the button to this user
 async function agbConfirmCallback(env, ctx, cb, p, chatId, mid, uid) {
   const st = ustore(env, uid);
@@ -148,8 +169,31 @@ async function agbConfirmCallback(env, ctx, cb, p, chatId, mid, uid) {
   await st.del("agc").catch(() => {}); // single use
   if (p.action === "an") {
     await answerCallback(env, cb.id, "لغو شد", false);
-    await agbAudit(env, uid, pend.a, "cancel");
+    if (Array.isArray(pend.b)) await Promise.all(pend.b.map((item) => agbAudit(env, uid, item.a, "cancel", { src: "batch" })));
+    else if (pend.a) await agbAudit(env, uid, pend.a, "cancel");
     return showView(env, chatId, mid, AGB_MSG.cancelled, null);
+  }
+  if (Array.isArray(pend.b)) {
+    await answerCallback(env, cb.id, "✅", false);
+    const results = [];
+    for (let i = 0; i < pend.b.length; i++) {
+      const item = pend.b[i], action = AGR_BY_ID.get(item.a), ownerNow = agbIsOwner(env, uid);
+      if (!action || !["read", "nav", "write", "settings"].includes(action.kind) || !agrAllowed(action, ownerNow)) {
+        await agbAudit(env, uid, item.a, "denied", { src: "batch_confirm", index: i }); results.push(`⛔ مورد ${i + 1}: مجوز تغییر کرد؛ ادامه متوقف شد.`); break;
+      }
+      const access = await proAccess(env, uid);
+      if (!access.ok && action.perm !== "owner") { results.push(`⛔ مورد ${i + 1}: دسترسی نیست؛ ادامه متوقف شد.`); break; }
+      try {
+        const out = await AGB_H[item.a]({ env, ctx, chatId, uid, row: access.row || null, owner: ownerNow, message: null }, agrValidate(action, item.p || {}));
+        if (out === null || out === undefined) { results.push(`⚠️ مورد ${i + 1} پاسخ قابل‌تأیید نداد؛ ادامه متوقف شد.`); break; }
+        results.push(`✅ ${i + 1}. ${action.fa}`); await agbAudit(env, uid, item.a, "ok", { src: "batch_confirm", index: i });
+      } catch (e) {
+        await agbAudit(env, uid, item.a, "error", { src: "batch_confirm", index: i, err: String(e?.message || e).slice(0, 80) });
+        results.push(`⚠️ مورد ${i + 1} شکست خورد؛ ادامه متوقف شد.`); break;
+      }
+    }
+    const completed = results.filter((x) => x.startsWith("✅")).length;
+    return showView(env, chatId, mid, `${completed === pend.b.length ? "✅ مجموعه کامل شد." : `⚠️ اجرای ناقص: ${completed} از ${pend.b.length} مورد انجام شد.`}\n${results.join("\n")}`, null);
   }
   const action = AGR_BY_ID.get(pend.a);
   const owner = agbIsOwner(env, uid);
