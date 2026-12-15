@@ -144,6 +144,7 @@ function kpSettings(raw, fallbackMins) {
     wb: typeof wbPulses === "function" ? wbPulses(r.wb) : [],
     micro: (Array.isArray(r.micro) ? r.micro : []).filter(kpIsIso).sort().slice(-7),
     goal: typeof kqGoalIn === "function" ? kqGoalIn(r.goal) : null,
+    reminderHour: Number.isInteger(r.reminderHour) && r.reminderHour >= 0 && r.reminderHour <= 23 ? r.reminderHour : null,
   };
 }
 // apply a change from the student (UI / bot) → new settings, or {error}
@@ -151,6 +152,10 @@ function kpPatch(cur, patch, now) {
   const S = kpSettings(cur);
   const p = kpObj(patch) ? patch : {};
   const today = kpDayIso(now || Date.now());
+  if (p.reminderHour !== undefined) {
+    if (p.reminderHour === null || p.reminderHour === "") S.reminderHour = null;
+    else { const h = Math.round(Number(p.reminderHour)); if (!Number.isFinite(h) || h < 0 || h > 23) return { error: "bad_hour" }; S.reminderHour = h; }
+  }
   if (p.exam !== undefined && p.exam !== null && p.exam !== "") {
     const e = kpParseDate(p.exam);
     if (!e || kpDiff(e, today) < 7 || kpDiff(e, today) > 800) return { error: "bad_exam" };

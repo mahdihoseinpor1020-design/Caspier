@@ -14,8 +14,14 @@ const LM_STREAMS = Object.freeze({ tajrobi: 'تجربی', riazi: 'ریاضی', e
 const LM_TARGETS = Object.freeze({ konkur: 'کنکور', final: 'امتحان نهایی', both: 'کنکور و امتحان نهایی' });
 const LM_STYLES = Object.freeze({ simple: 'ساده و قدم‌به‌قدم', normal: 'معمولی', deep: 'عمیق و کامل' });
 const LM_PACES = Object.freeze({ slow: 'آرام', normal: 'متعادل', fast: 'تند' });
-const LM_MEM_KINDS = Object.freeze({ goal: 'هدف', struggle: 'جای سخت', strength: 'نقطهٔ قوت', pref: 'سلیقه', habit: 'عادت', note: 'یادداشت', fact: 'دربارهٔ من' });
+const LM_MEM_KINDS = Object.freeze({ goal: 'هدف', struggle: 'جای سخت', strength: 'نقطهٔ قوت', pref: 'سلیقه', habit: 'عادت', note: 'یادداشت', fact: 'دربارهٔ من', session: 'خلاصهٔ جلسه', mistake: 'الگوی خطا' });
 const LM_MEM_SOURCES = Object.freeze({ student: 'خودت نوشتی', chat: 'از گفت‌وگو', nightly: 'جمع‌بندی شبانه', coach: 'مربی', onboarding: 'شروع کار' });
+const LM_MISTAKE_FA = Object.freeze({
+  knowledge_gap: 'شکاف دانشی', conceptual_misunderstanding: 'بدفهمی مفهومی', prerequisite_weakness: 'ضعف پیش‌نیاز',
+  procedural_error: 'خطای روندی', calculation_error: 'خطای محاسباتی', reading_error: 'بدخوانی سؤال',
+  distractor_confusion: 'گول گزینهٔ مشابه', careless: 'بی‌دقتی', time_pressure_failure: 'فشار زمان',
+  transfer_failure: 'انتقال به موقعیت تازه', multi_step_failure: 'استدلال چندمرحله‌ای'
+});
 const LM_MEM_MAX = 60;            // items per student (oldest non-student items are dropped first)
 const LM_MEM_TEXT = 200;          // characters per item
 /* subjects of the original question bank (LEARN_TOPICS) each stream studies. Physics of the riazi stream has its own books; the
@@ -177,6 +183,8 @@ function lmMemSlot(item) {
   if (it.kind === 'fact' && /^پایه|^رشته/.test(t)) return 'fact:' + (/^پایه/.test(t) ? 'grade' : 'stream');
   if (it.kind === 'fact' && /^حال و هوا/.test(t)) return 'fact:mood';
   if (it.kind === 'note' && /^بازخورد:/.test(t)) return 'note:feedback';
+  if (it.kind === 'mistake' && /^الگوی خطا:/.test(t)) return 'mistake:top';
+  if (it.kind === 'session') { const m = t.match(/^جلسهٔ\s+([^:]+):/); if (m) return 'session:' + m[1].trim().slice(0, 20); }
   if (it.kind === 'note' && /^تصمیمت:/.test(t)) return '';
   return '';
 }
@@ -417,7 +425,28 @@ function lmValidConsolidation(text, brand = (t) => t) {
 }
 
 /* ------------------------------------------------------------------ the compact summary the tutor / coach / chat read (token budget) */
-function lmPromptSummary(p, model, memory, max = 560) {
+/* privacy-safe structured summary of one study/practice/exam/chat session (never raw chat text) */
+function lmSummarizeSession(raw) {
+  const r = lmObj(raw) ? raw : {};
+  const kindMap = { practice: 'تمرین', exam: 'آزمون', lesson: 'درس', tutor: 'معلم', chat: 'گفت‌وگو', review: 'مرور' };
+  const k = kindMap[r.kind] || 'مطالعه';
+  const topic = lmMemText(r.topic || r.subject || '');
+  const parts = [];
+  if (Number.isFinite(+r.attempts) && +r.attempts > 0) {
+    const att = Math.min(500, Math.max(1, Math.round(+r.attempts)));
+    const ok = Number.isFinite(+r.correct) ? Math.min(att, Math.max(0, Math.round(+r.correct))) : null;
+    parts.push(lmFa(att) + ' سؤال' + (ok !== null ? ' (دقت ' + lmFa(Math.round(ok / att * 100)) + '٪)' : ''));
+  }
+  if (Number.isFinite(+r.durationMin) && +r.durationMin > 0) parts.push(lmFa(Math.min(360, Math.round(+r.durationMin))) + ' دقیقه');
+  if (r.mistakeTop && LM_MISTAKE_FA[r.mistakeTop]) parts.push('خطای غالب: ' + LM_MISTAKE_FA[r.mistakeTop]);
+  const note = lmMemText(r.note || '');
+  if (note && note.length >= 3) parts.push(note.slice(0, 60));
+  const head = 'جلسهٔ ' + k + (topic ? ' «' + topic.slice(0, 32) + '»' : '') + ': ';
+  const text = lmMemText(head + (parts.length ? parts.join(' • ') : 'ثبت شد'));
+  return text.length >= 6 ? { kind: 'session', text, source: r.source && LM_MEM_SOURCES[r.source] ? r.source : 'coach' } : null;
+}
+
+function lmPromptSummary(p, model, memory, max = 640) {
   const parts = [];
   if (lmOnboarded(p)) parts.push('پایه و رشته: ' + lmLabel(p));
   if (p && p.examDateISO) { const d = Math.ceil((Date.parse(p.examDateISO) - Date.now()) / 864e5); if (d >= 0) parts.push(d + ' روز تا ' + (p.target === 'final' ? 'امتحان نهایی' : 'آزمون')); }
@@ -426,10 +455,14 @@ function lmPromptSummary(p, model, memory, max = 560) {
   if (model && model.habits && model.habits.bestHours) parts.push('بهترین ساعت تمرکز: ' + model.habits.bestHours[0] + ' تا ' + model.habits.bestHours[1]);
   if (model && model.weak && model.weak.length) parts.push('نیازمند تمرین: ' + model.weak.slice(0, 3).map((w) => w.topic).join('، '));
   if (model && model.strong && model.strong.length) parts.push('قوی در: ' + model.strong.slice(0, 2).map((w) => w.topic).join('، '));
-  /* the most useful facts first (who they are, goals, what is hard, how they like answers), newest first inside a kind */
-  const PRI = { fact: 0, goal: 1, struggle: 2, pref: 3, strength: 4, habit: 5, note: 6 };
+  if (model && model.mistakes && Array.isArray(model.mistakes.top) && model.mistakes.top.length) {
+    const mk = model.mistakes.top.slice(0, 2).map((k) => LM_MISTAKE_FA[k] || k).join('، ');
+    parts.push('الگوی خطای رایج: ' + mk);
+  }
+  /* the most useful facts first (who they are, goals, what is hard, how they like answers, recent session), newest first inside a kind */
+  const PRI = { fact: 0, goal: 1, struggle: 2, mistake: 3, pref: 4, strength: 5, habit: 6, session: 7, note: 8 };
   const mem = (Array.isArray(memory) ? memory : []).map(lmMemItem).filter(Boolean).map((m, i) => [m, i])
-    .sort((a, b) => (PRI[a[0].kind] ?? 9) - (PRI[b[0].kind] ?? 9) || b[1] - a[1]).slice(0, 8).map(([m]) => m.text.slice(0, 60));
+    .sort((a, b) => (PRI[a[0].kind] ?? 9) - (PRI[b[0].kind] ?? 9) || b[1] - a[1]).slice(0, 9).map(([m]) => m.text.slice(0, 68));
   if (mem.length) parts.push('دربارهٔ دانش‌آموز: ' + mem.join(' | '));
   let s = parts.join('\n');
   if (s.length > max) s = s.slice(0, max - 1) + '…';
@@ -450,6 +483,30 @@ function lmFileView({ profile, model, memory, S, now = Date.now() }) {
     habits: m ? m.habits : null, srs: m ? m.srs : null, plan: m ? m.plan : null, mistakes: m ? m.mistakes : lmMistakes(st),
     learnedAt: m ? m.at : null,
     memory: (Array.isArray(memory) ? memory : []).map(lmMemItem).filter(Boolean),
+  };
+}
+
+/* organized «گاوصندوق حافظه» view with full student control (view / edit / delete / clear) and prompt preview */
+function lmVaultView({ profile, model, memory, S, now = Date.now() }) {
+  const base = lmFileView({ profile, model, memory, S, now });
+  const items = base.memory || [];
+  const sessions = items.filter((m) => m.kind === 'session');
+  const studentNotes = items.filter((m) => m.kind !== 'session');
+  const mistakes = base.mistakes && Array.isArray(base.mistakes.top)
+    ? { total: base.mistakes.total | 0, top: base.mistakes.top.map((k) => ({ id: k, fa: LM_MISTAKE_FA[k] || k })), recurring: base.mistakes.recurring || [] }
+    : { total: 0, top: [], recurring: [] };
+  return {
+    ...base,
+    vault: {
+      basics: { grade: base.profile.grade, stream: base.profile.stream, target: base.profile.target, label: base.label, examDateISO: base.profile.examDateISO },
+      mastery: { weak: base.weak, strong: base.strong },
+      styleAndPeak: { style: base.profile.prefs.style, pace: base.profile.prefs.pace, bestHours: base.habits ? base.habits.bestHours : null, sessionMin: base.habits ? base.habits.sessionMin : null },
+      mistakePattern: mistakes,
+      sessions,
+      studentNotes,
+      promptPreview: lmPromptSummary(base.profile, model, items),
+      controls: { canView: true, canEdit: true, canDelete: true, canClear: true }
+    }
   };
 }
 

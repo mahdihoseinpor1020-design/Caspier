@@ -14,6 +14,7 @@ const repo = path.resolve(here, "..", "..");
 const rd = (p) => fs.readFileSync(path.join(repo, p), "utf8");
 const CORE = rd("cloudflare_workers/_work/planner_core.js");
 const LEARN = rd("cloudflare_workers/_work/learn_port.js");
+const LM = rd("platform/caspier-server/worker/parts/58-learner-model.mjs");
 const COACH = rd("cloudflare_workers/_work/coach.js");
 const ROUTE = rd("platform/caspier-server/worker/parts/66-planner.mjs");
 const BOTP = rd("cloudflare_workers/_work/planner_bot.js");
@@ -142,7 +143,7 @@ test("registry: plan group, date params validated, never an account id", async (
 test("platform route: session's own account, CSRF-free GET, validated writes, coach copy", async () => {
   class HttpError extends Error { constructor(status, code, extra) { super(code); this.status = status; this.code = code; Object.assign(this, extra || {}); } }
   // eslint-disable-next-line no-new-func
-  const mk = new Function("HttpError", `${LEARN}\n${CORE}\n${ROUTE}\nreturn createPlanner;`)(HttpError);
+  const mk = new Function("HttpError", `${LEARN}\n${LM}\n${CORE}\n${ROUTE}\nreturn createPlanner;`)(HttpError);
   const calls = [];
   const store = new Map();
   const coach = new Map();
@@ -176,6 +177,32 @@ test("platform route: session's own account, CSRF-free GET, validated writes, co
   const m = await call(A, "POST", "/api/planner/missed", {});
   assert.ok(m.settings.skips.length === 1);
   assert.equal(await call(A, "POST", "/api/planner/nope", {}), undefined);
+});
+
+test("platform planner uses profile service date and account scope", async () => {
+  class HttpError extends Error { constructor(status, code, extra) { super(code); this.status = status; this.code = code; Object.assign(this, extra || {}); } }
+  // eslint-disable-next-line no-new-func
+  const make = new Function("HttpError", `${LEARN}\n${LM}\n${CORE}\n${ROUTE}\nreturn createPlanner;`)(HttpError);
+  const userId = "22222222-3333-4444-8555-666666666666";
+  let reads = 0;
+  const profile = { grade: 12, stream: "riazi", target: "konkur", examDateISO: "2027-04-10", prefs: { style: "normal", pace: "normal" } };
+  const planner = make({
+    log: () => {}, limit: async () => {},
+    prof: { read: async (_db, uid, state) => { reads++; assert.equal(uid, userId); assert.ok(state && typeof state === "object"); return { profile, model: { habits: { bestHour: 19 } } }; } },
+  });
+  const db = { rpc: async (fn) => {
+    if (fn === "student_plan_get" || fn === "learn_state_get") return { found: false, version: 0, data: {} };
+    if (fn === "coach_get") return { found: false };
+    if (fn === "learn_exam_list" || fn === "exam_mock_list") return [];
+    if (fn === "tutor_profile_get") return { data: null };
+    return [];
+  } };
+  const view = await planner.route({ method: "GET", path: "/api/planner", request: {}, env: {}, db, s: { user_id: userId, tg_id: "4242" }, readJson: async () => ({}) });
+  assert.equal(reads, 1);
+  assert.equal(view.exam.iso, "2027-04-10");
+  assert.equal(view.exam.source, "profile", "a profile date must not be mislabeled as an estimate");
+  const unavailable = make({ log: () => {}, limit: async () => {}, prof: { read: async () => { throw new Error("profile_backend_unavailable"); } } });
+  await assert.rejects(unavailable.route({ method: "GET", path: "/api/planner", request: {}, env: {}, db, s: { user_id: userId, tg_id: "4242" }, readJson: async () => ({}) }), /profile_backend_unavailable/);
 });
 
 // ---------------------------------------------------------------------------- the bot: agent `plan` actions end to end

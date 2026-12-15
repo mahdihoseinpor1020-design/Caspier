@@ -85,6 +85,24 @@ function createProfile({ log, limit }) {
       examDefault: lmOnboarded(f.profile) ? lmDefaultExamDate(f.profile) : null, nightly: !!f.model };
   }
 
+  async function vaultView(db, uid) {
+    const f = await read(db, uid);
+    const v = lmVaultView({ profile: f.profile, model: f.model, memory: f.memory, S: f.S });
+    const need = lmNeedsOnboarding(f.profile);
+    return { ok: true, sql: f.sql, ...v, needsOnboarding: need.ask, nudge: need.nudge };
+  }
+
+  async function recordSession(db, uid, raw) {
+    const it = lmSummarizeSession(raw);
+    if (!it) return null;
+    const slot = lmMemSlot(it);
+    if (slot) {
+      const f = await read(db, uid).catch(() => null);
+      if (f && f.sql) for (const m of f.memory) if (m.id && UUID.test(m.id) && m.source !== 'student' && lmMemSlot(m) === slot) await rpc(db, 'student_memory_delete', { user_id: uid, id: m.id }).catch(() => null);
+    }
+    return addMemory(db, uid, it).catch(() => null);
+  }
+
   /* the compact summary the coach / tutor read (token budget ~480 characters); never throws */
   async function summary(db, uid, S) {
     try { const f = await read(db, uid, S); return { text: lmPromptSummary(f.profile, f.model, f.memory), profile: f.profile }; }
@@ -119,6 +137,7 @@ function createProfile({ log, limit }) {
   async function route({ method, path, request, env, db, s, readJson }) {
     const uid = s.user_id;
     if (method === 'GET' && path === '/api/profile') return view(db, uid, env);
+    if (method === 'GET' && path === '/api/profile/vault') return vaultView(db, uid);
     if (method === 'GET' && path === '/api/profile/admin/nightly') {
       if (!s.tg_id || !isAdminId(env, s.tg_id)) throw new HttpError(403, 'forbidden', { message: PROF_MSG.forbidden });
       const r = await rpc(db, 'student_nightly_stats', { days: 14 });
@@ -138,6 +157,12 @@ function createProfile({ log, limit }) {
       const p = await write(db, uid, (cur) => lmApplyPatch(cur, pt.patch));
       log('profile_saved', { kind: path.endsWith('onboarding') ? 'onboarding' : 'update', grade: p.grade, stream: p.stream });
       return { ok: true, profile: p, label: lmLabel(p), scope: { subjects: lmScopeSubjects(p), grades: lmGrades(p) } };
+    }
+    if (path === '/api/profile/session') {
+      const b = await readJson(request, 2048);
+      const r = await recordSession(db, uid, b);
+      if (!r) throw new HttpError(400, 'validation', { message: PROF_MSG.validation });
+      return { ok: true, ...r };
     }
     if (path === '/api/profile/memory') {
       const b = await readJson(request, 2048);
@@ -176,5 +201,5 @@ function createProfile({ log, limit }) {
     }
     return undefined;
   }
-  return { route, read, summary, learnFromChat, addMemory };
+  return { route, read, summary, learnFromChat, addMemory, recordSession };
 }

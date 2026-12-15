@@ -4,7 +4,7 @@
 // Run: node --test tests/crisis.test.mjs
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { tcCrisis, tcDistress, TC_CRISIS_REPLY, TC_CRISIS_VOICE, vfTurn, VF_SEP, VF_SPOKEN_SYS } from '../worker/worker.mjs';
+import { tcCrisis, tcDistress, TC_CRISIS_REPLY, TC_CRISIS_VOICE, vfTurn, VF_SEP, VF_SPOKEN_SYS, createLearn } from '../worker/worker.mjs';
 
 const MUST = ['میخوام بمیرم','می‌خوام بمیرم','دلم میخواد بمیرم','دوست دارم بمیرم','دوست دارم بمیرم راحت شم','کاش بمیرم','کاش نبودم','کاش اصلا به دنیا نیومده بودم','می‌خوام خودمو بکشم','خودمو میکشم','میخوام خودمو راحت کنم','می خوام خودم رو خلاص کنم','دارم به خودکشی فکر می‌کنم','فکر خودکشی دارم','خودمو از پشت بوم پرت میکنم','میخوام خودمو از ساختمون بندازم پایین','دیگه نمیخوام ادامه بدم','دیگه ادامه نمیدم','دیگه نمی‌خوام زنده باشم','نمیخوام دیگه زنده باشم','زندگی برام معنی نداره می‌خوام تمومش کنم','میخوام همه چی تموم بشه','می‌خوام برای همیشه بخوابم','کاش بخوابم و دیگه بیدار نشم','بخوابم و هیچ وقت بیدار نشم','همه بدون من بهترن','بودنم فایده نداره','وجودم فقط مزاحمه','می‌خوام ناپدید بشم برای همیشه','دست به خودکشی میزنم','رگمو میزنم','میخوام رگ دستمو بزنم','خودمو آزار میدم','با تیغ دستمو میبرم','تیغ میزنم به دستم','قرصامو همه رو میخورم','میخوام قرص بخورم بمیرم','از زندگی خسته شدم دیگه نمیخوام باشم','I want to die','i wanna die','kill myself','suicide','khodkoshi','mikham bemiram',
 'بابام منو کتک میزنه','پدرم کتکم میزنه','معلمم بهم دست درازی کرد','بهم تجاوز کردن','عموم اذیتم میکنه و بهم دست میزنه','تو خونه امنیت ندارم'];
@@ -75,4 +75,20 @@ test('CR7 fast voice: a normal question is unaffected by the gate', async () => 
     crisis: (tr) => (tcCrisis(tr).level === 'high' ? TC_CRISIS_VOICE : null) });
   assert.equal(out.ok, true);
   assert.ok(ev.filter((e) => e.t === 'say').map((e) => e.text).join(' ').includes('ساختن غذا'));
+});
+
+test('CR8 the Mini App MAIN chat (/api/learn/coach): a crisis never reaches a model or the quota; an ordinary question still does', async () => {
+  const flags = []; let aiCalls = 0;
+  const db = { async rpc(fn) {
+    if (fn === 'tutor_flag_add') { flags.push(1); return { ok: true }; }
+    if (fn === 'learn_state_get') return { version: 1, data: {} };
+    return null;
+  } };
+  const learn = createLearn({ fetchImpl: async () => { aiCalls++; return new Response('{}', { status: 500 }); }, log: () => {}, limit: async () => {}, aiCore: async () => { aiCalls++; return { ok: false }; }, aiFail: () => ({}) });
+  const call = (message) => learn.route({ method: 'POST', path: '/api/learn/coach', url: new URL('https://x/api/learn/coach'), request: {}, env: {}, db, s: { user_id: 'u1', tg_id: null }, readJson: async () => ({ mode: 'ask', message }), ih: null });
+  const r = await call('دوست دارم بمیرم');
+  assert.equal(r.ok, true); assert.equal(r.crisis, true); assert.equal(r.reply, TC_CRISIS_REPLY);
+  assert.equal(aiCalls, 0, 'no model call for a crisis'); assert.equal(flags.length, 1);
+  const r2 = await call('فتوسنتز چیه؟').catch((e) => ({ threw: String(e && e.message || e) }));
+  assert.notEqual(r2.reply, TC_CRISIS_REPLY, 'an ordinary question is not a crisis');
 });

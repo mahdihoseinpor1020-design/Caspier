@@ -219,9 +219,12 @@ function mount(host, opts) {
     if (m !== 'listening') userSpoke = false;
     if (m === 'thinking') thinkT = nowT;
     if (m === 'thinking') thinkLag = 0;
+    if (charInst && charInst.set) { try { charInst.set(ORB_TO_CHAR[m] || 'idle'); } catch (e) {} }
     if (prev !== m) emit('mode', m);
     wake();
   }
+  let charInst = o.char || null;
+  api.attachChar = c => { charInst = c || null; if (charInst && charInst.set) { try { charInst.set(ORB_TO_CHAR[mode] || 'idle'); } catch (e) {} } return api; };
   api.setMode = (m, op) => { if (!(op && op.keepAuto)) auto = false; if (m !== mode || (op && op.force)) applyMode(m, 'manual'); return api; };
   api.flinch = () => { flinch = 1; wake(); return api; };                 // barge-in: the user cut the reply short
   api.thinking = sec => { thinkLag = clamp((+sec || 0) / 12, 0, 1); return api; };   // server latency: the comets speed up as the wait grows
@@ -389,6 +392,7 @@ function mount(host, opts) {
     for (let i = 0; i < NL; i++) ph[i] += dt * (sw * (1 + .3 * i) * (.75 + .5 * lvl) + spinV * (1 + .25 * i));
     for (let i = 0; i < 3; i++) oph[i] += dt * [2.3, -1.7, 3.0][i] * g('orbit') * (RM ? .3 : 1) * (1 + .5 * lvl + .8 * thinkLag);
     memAng += dt * (.35 + .5 * d.lvl) + spinV * dt * .6;
+    if (charInst && charInst.feed && (mode === 'listening' || mode === 'speaking')) { try { charInst.feed(d.lvl); } catch (e) {} }
     drawScene(t, d, lvl); drawLogo(t);
     rafId = RM && t > settleUntil ? 0 : requestAnimationFrame(frame);
   }
@@ -432,5 +436,6 @@ function mark(cv, color, bg) {
   c.fill(); c.fillStyle = bg || '#0a0a0c'; for (const p of EYE) c.fill(p); c.restore();
 }
 
-root.CaspierOrb = Object.freeze({ mount, Meter, MODES, view, VIEW, mark });
+const ORB_TO_CHAR = Object.freeze({ off: 'sleep', idle: 'idle', listening: 'listening', thinking: 'thinking', speaking: 'speaking', muted: 'idle', error: 'error' });
+root.CaspierOrb = Object.freeze({ mount, Meter, MODES, ORB_TO_CHAR, view, VIEW, mark });
 })(typeof window !== 'undefined' ? window : this);

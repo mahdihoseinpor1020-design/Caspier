@@ -873,7 +873,25 @@ async function submitAnswer(){
     }, { source: 'practice' });
     revealResult(data);
   }catch(err){
-    showToast((err && err.userMessage) || 'ارزیابی پاسخ ممکن نشد', 2400);
+    if(window.CaspierStore && CaspierStore.syncQueue && (!navigator.onLine || (err && (!err.status || err.status >= 500)))){
+      const queued = CaspierStore.syncQueue.enqueue('/api/session/answer', {
+        questionId, pickedLetter: p.letter, confidence: window._confidence,
+        elapsedMs: window._qShownAt ? Date.now() - window._qShownAt : null,
+        hintsUsed: !!window._hintUsed, sessionId: window._sessionId || null
+      });
+      if (queued && queued.ok) {
+        showToast(queued.persisted ? 'پاسخ روی همین دستگاه ذخیره شد و پس از وصل شدن ارسال می‌شه' : 'پاسخ تا وقتی این برگه بازه نگه داشته شد؛ اتصال که برگشت ارسال می‌شه', 3000);
+        if (navigator.onLine) setTimeout(function () {
+          if (window.CaspierStore && CaspierStore.syncQueue) CaspierStore.syncQueue.flush(function (path, payload) {
+            return api(path, payload).then(function () { return true; }, function () { return false; });
+          });
+        }, 2500);
+      } else {
+        showToast('پاسخ ارسال نشد و در صف هم جا نشد؛ لطفاً بعد از وصل شدن دوباره امتحان کن', 3400);
+      }
+    } else {
+      showToast((err && err.userMessage) || 'ارزیابی پاسخ ممکن نشد', 2400);
+    }
     console.error(err);
   } finally {
     conf.innerHTML = confKeep;
@@ -890,6 +908,7 @@ function revealResult(data){
   else { p.el.classList.add('correct'); }
 
   pingAmbient(data.correct ? 'correct' : 'wrong');
+  try{ if(window.CaspierChat){ var stk = data.adaptive && data.adaptive.streak; CaspierChat.react(data.correct ? (stk >= 3 ? 'streak' : 'correct') : 'wrong'); } }catch(e){}
 
   document.querySelector('#feedback .result-tag').className = 'result-tag ' + (data.correct ? 'right' : 'wrong');
   document.querySelector('#feedback .result-tag').textContent = data.correct ? '✓ درست' : '✕ نادرست';
@@ -898,7 +917,11 @@ function revealResult(data){
   const fbr = document.getElementById('fbReasoning');
   if(window.StepReveal) StepReveal.mount(fbr, data.solution, data.reasoning); else fbr.textContent = data.reasoning;
   document.getElementById('fbTempting').textContent = data.whyTempting;
-  document.getElementById('confNote').textContent = data.insight;
+  var extraTips = [];
+  if(data.insight) extraTips.push(data.insight);
+  if(data.trapTip && data.trapTip.tip) extraTips.push('دام تستی (' + data.trapTip.fa + '): ' + data.trapTip.tip);
+  if(data.prereqTip) extraTips.push(data.prereqTip);
+  document.getElementById('confNote').textContent = extraTips.join(' • ');
   renderDiagnosis(data.diagnosis);
   renderAdaptive(data.adaptive);
 
@@ -997,8 +1020,10 @@ function appendCoachMessage(html){
   document.getElementById('coachMessages').insertAdjacentHTML('beforeend', html);
   const box = document.getElementById('coachMessages');
   box.scrollTop = box.scrollHeight;
+  try{ if(window.CaspierChat) CaspierChat.afterAppend(box.lastElementChild); }catch(e){}     /* the character reacts to every message */
 }
 function showCoachThinking(){
+  try{ if(window.CaspierChat) CaspierChat.think(); }catch(e){}
   appendCoachMessage('<div class="coach-thinking" id="coachThinkingRow"><div class="cs-loader is-sm" role="img" aria-label="کاسپیر در حال فکر کردن است">' + csArt() + '</div></div>');
 }
 /* a small caption next to the thinking mark, only when the answer is taking a network trip (it fades in after ~0.5 s, so quick answers never flash it) */
@@ -1006,6 +1031,7 @@ function setCoachThinkingNote(msg){
   const row = document.getElementById('coachThinkingRow');
   if(!row || row.querySelector('.ct-note')) return;
   const n = document.createElement('span'); n.className = 'ct-note'; n.textContent = msg; row.appendChild(n);
+  try{ if(window.CaspierChat && /اینترنت/.test(String(msg))) CaspierChat.search(); }catch(e){}
 }
 function hideCoachThinking(){
   const el = document.getElementById('coachThinkingRow');
@@ -1248,6 +1274,7 @@ async function askCoach(mode, userVisibleMessage, rawMessage){
           if(data.source === 'gemini') srcBadge = 'از اینترنت · هوش مصنوعی';
         }catch(err){
           console.error(err);
+          try{ if(window.CaspierChat) CaspierChat.error(); }catch(e){}
           reply = (err && err.userMessage) || 'الان نمی‌تونم جواب بدم، یه لحظه دیگه دوباره امتحان کن.'; actions = [];
         }
       }
@@ -2171,3 +2198,11 @@ KSafe.on('hist-del', el => {
   if(!window.CaspierMemory) return;
   try{ restoreCoachThread(CaspierMemory.currentMessages()); }catch(e){ console.error(e); }
 })();
+
+try{
+  window.addEventListener('online', function(){
+    if(window.CaspierStore && CaspierStore.syncQueue && CaspierStore.syncQueue.size() > 0 && typeof api === 'function'){
+      CaspierStore.syncQueue.flush(function(path, payload){ return api(path, payload).then(function(){ return true; }, function(){ return false; }); });
+    }
+  });
+}catch(e){}

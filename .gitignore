@@ -10,3 +10,4 @@ dist
 /platform/caspier-server/wrangler.app.egress.toml
 /wrangler.json
 /wrangler.toml
+*.bundle

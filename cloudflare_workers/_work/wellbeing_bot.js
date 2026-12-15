@@ -90,7 +90,11 @@ async function wbbReport(env, chatId, messageId, uid) {
   const r = kqReport({ S: cur.inputs.S, view: v, assess: v.wellbeing, now });
   const sig = wbSignals(cur.inputs.S, now);
   const weak = (v.priorities || []).slice(0, 3).map((x) => x.title);
-  const extra = v.balance && v.balance.length ? "\n\n⚖️ " + v.balance[0].text : "";
+  const extraParts = [];
+  if (v.balance && v.balance.length) extraParts.push("⚖️ " + v.balance[0].text);
+  if (typeof wbCalibrateConfidence === "function") { const cal = wbCalibrateConfidence(cur.inputs.S); if (cal.ready && cal.note) extraParts.push("🎯 " + cal.note); }
+  if (weak.length && typeof acaDiagnosePrerequisites === "function") { const pre = acaDiagnosePrerequisites(cur.inputs.S, weak[0]); if (pre.recommendation) extraParts.push("🧩 " + pre.recommendation); }
+  const extra = extraParts.length ? "\n\n" + extraParts.join("\n") : "";
   return showView(env, chatId, messageId, r.text + extra, await kb(env, uid, [[{ t: "📋 کارت برای والد/مشاور", a: "wc", g: "share" }, { t: "🌿 آرامش", a: "wc", g: "menu" }]]), {});
 }
 
@@ -106,8 +110,9 @@ async function wbbCalendar(env, chatId, uid, replyTo) {
   }
   const v = kpBuild({ ...cur.inputs, settings: cur.raw, now: Date.now() });
   if (!v.settings.on) return sendMessage(env, chatId, PLANNER_BOT_MSG.off, { reply_markup: await plannerBotRows(env, uid, false) });
-  const ics = kqIcs(v, { startHour: 17 });
-  const sent = await vrUpload(env, "sendDocument", chatId, "document", new Blob([ics], { type: "text/calendar" }), "caspier-plan.ics", "📅 برنامهٔ این هفته. روی فایل بزن و «افزودن به تقویم» رو انتخاب کن. (ساعت شروع پیش‌فرض ۱۷:۰۰ است؛ تو تقویم می‌تونی جابه‌جاش کنی.)", null, replyTo);
+  const startHour = Number.isInteger(v.settings.reminderHour) ? v.settings.reminderHour : (Number.isInteger(cur.inputs.fallbackHour) ? cur.inputs.fallbackHour : 17);
+  const ics = kqIcs(v, { startHour });
+  const sent = await vrUpload(env, "sendDocument", chatId, "document", new Blob([ics], { type: "text/calendar" }), "caspier-plan.ics", `📅 برنامهٔ این هفته. روی فایل بزن و «افزودن به تقویم» رو انتخاب کن. (ساعت شروع پیش‌فرض ${wbFa(startHour)}:۰۰ است؛ تو تقویم می‌تونی جابه‌جاش کنی.)`, null, replyTo);
   if (!sent) return sendMessage(env, chatId, WBB_MSG.busy);
   return null;
 }

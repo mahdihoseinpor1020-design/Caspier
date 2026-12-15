@@ -10,6 +10,7 @@
 const PLANNER_BOT_WD = Object.freeze({ sat: 0, sun: 1, mon: 2, tue: 3, wed: 4, thu: 5, fri: 6 });
 const PLANNER_BOT_MSG = {
   bad_exam: "تاریخ کنکور باید بین یک هفته تا دو سال دیگر باشد (مثل ۱۴۰۶/۰۴/۱۰).",
+  bad_hour: "ساعت یادآوری باید بین ۰ تا ۲۳ باشد.",
   busy: "الان ذخیره نشد؛ چند لحظه بعد دوباره امتحان کن.",
   off: "🗓 برنامهٔ کنکور خاموش است. هر وقت خواستی بگو «برنامهٔ کنکور بساز».",
   stopped: "🔕 برنامهٔ کنکور خاموش شد. مربی دوباره برنامهٔ ساده از نقاط ضعفت می‌فرستد.",
@@ -46,11 +47,12 @@ async function plannerBotLoad(env, uid, userId) {
   const raw = saved ? st.data : kp || {};
   const inputs = {
     S,
-    topics: LEARN_TOPICS,
+    topics: typeof personalTopics === "function" ? personalTopics(S) : LEARN_TOPICS,
     exams: plannerBotExamRows(mocks, exams),
     placement: tutor && tutor.data && tutor.data.placement ? tutor.data.placement : null,
-    defaultExam: env.KONKUR_DATE || "",
+    defaultExam: (S && S.personal && S.personal.examDateISO) || env.KONKUR_DATE || "",
     fallbackMins: coach && coach.profile ? coach.profile.mins : null,
+    fallbackHour: coach && coach.profile ? coach.profile.evening : null,
   };
   return { st, coach, raw, saved, inputs };
 }
@@ -104,6 +106,7 @@ function plannerBotPatch(p, extra) {
   if (p && p.hours) patch.hours = p.hours;
   if (p && p.exam_date) patch.exam = p.exam_date;
   if (p && p.weekday) patch.off = p.weekday === "none" ? [] : [PLANNER_BOT_WD[p.weekday]];
+  if (p && p.reminder_hour !== undefined) patch.reminderHour = p.reminder_hour;
   return patch;
 }
 

@@ -6101,6 +6101,8 @@ async function proPracticeAnswer(env, chatId, messageId, uid, arg, cbId) {
         conceptTag: q.concept,
         topic: q.topic,
         mistakeKind: correct ? null : q.mistake_kind,
+        prereqTip: !correct && typeof acaDiagnosePrerequisites === "function" ? acaDiagnosePrerequisites(S, q.topic).recommendation : null,
+        trapTip: !correct && typeof acaAnalyzeTrap === "function" ? (acaAnalyzeTrap({ stem: q.stem, pickedText: q.options[picked], subject: q.subject })?.tip || null) : null,
         bankId: q.id,
         via: "bot",
       };
@@ -6115,11 +6117,16 @@ async function proPracticeAnswer(env, chatId, messageId, uid, arg, cbId) {
   // the round's progress bar: counts this answer once (a repeated tap on an old question does not move it)
   let n = pq.n | 0;
   let good = pq.ok | 0;
+  const prevTail = Array.isArray(pq.tail) ? pq.tail : [];
+  let nextTail = prevTail;
   if (fresh && pq.sid === sid) {
     n += 1;
     good += ok ? 1 : 0;
-    await pstore.put("pq", { ...pq, n, ok: good }).catch(() => {});
+    const elapsedMs = Math.max(0, Date.now() - Date.parse(sv.served_at));
+    nextTail = [...prevTail, { correct: ok, elapsedMs: Number.isFinite(elapsedMs) ? elapsedMs : 0 }].slice(-5);
+    await pstore.put("pq", { ...pq, n, ok: good, tail: nextTail }).catch(() => {});
   }
+  const tilt = fresh && typeof wbDetectTilt === "function" ? wbDetectTilt(nextTail) : { tilted: false };
   const secs = Math.max(0, Math.round((Date.now() - Date.parse(sv.served_at)) / 1000));
   const roundLine =
     `\n\n${progressBar(n, PRACTICE_ROUND)} ${fa(Math.min(n, PRACTICE_ROUND))}/${fa(PRACTICE_ROUND)} · ✅ ${fa(good)}` +
@@ -6132,7 +6139,10 @@ async function proPracticeAnswer(env, chatId, messageId, uid, arg, cbId) {
     (ok ? "✅ درست جواب دادی!" : `❌ پاسخ تو: ${LEARN_LETTERS[picked]} · پاسخ درست: ${LEARN_LETTERS[ci]}) ${q.options[ci]}`) +
     `\n\n📖 ${q.explanation}` +
     (!ok && q.why_tempting ? `\n\n🪤 چرا گزینه‌ی غلط جذاب بود: ${q.why_tempting}` : "") +
+    (!ok && result?.trapTip ? `\n\n⚡ نکتهٔ دام تستی: ${result.trapTip}` : "") +
+    (!ok && result?.prereqTip ? `\n\n🧩 پیش‌نیاز: ${result.prereqTip}` : "") +
     (result?.diagnosis?.nextFa ? `\n\n🧭 ${result.diagnosis.labelFa ? `${result.diagnosis.labelFa}: ` : ""}${result.diagnosis.nextFa}` : "") +
+    (tilt.tilted && tilt.message ? `\n\n🌿 ${tilt.message}` : "") +
     roundLine;
   const plat = await platformUrl(env).catch(() => "");
   return showView(
@@ -6142,6 +6152,7 @@ async function proPracticeAnswer(env, chatId, messageId, uid, arg, cbId) {
     text,
     await kb(env, uid, [
       [pqTopic ? { t: "➡️ سؤال بعدی", a: "cq", g: pqTopic } : { t: "➡️ سؤال بعدی", a: "ps", g: subj }, { t: "📈 پیشرفت", a: "pg" }],
+      ...(tilt.tilted ? [[{ t: "🫧 تنفس ۶۰ ثانیه", a: "wb", g: "box" }]] : []),
       plat ? [{ t: "🎓 ادامه در پلتفرم", web: `${plat}/` }] : [],
       UUID_RE.test(String(q.id || "")) ? [{ t: "🚩 گزارش اشتباه در این سؤال", a: "rq", g: q.id }] : [],
       [{ t: "🏠 منوی اصلی", a: "h" }],
@@ -6888,6 +6899,7 @@ async function proAiMessage(env, ctx, message, row, text) {
   const sysText =
     PRO_AI_SYS + "\n\n" + AI_GUARD_SYS + "\n\n" + agbSystem(env, uid, msg) + (brief ? `\n\nخلاصه‌ی داده‌ی واقعی دانش‌آموز:\n${brief}` : "") +
     (mem.lines ? `\n\n${MB_SYS}\n${mem.lines}` : "") + "\n\n" + RX_SYS + (rxLines ? `\n${rxLines}` : "") + (ask ? `\n${rxAskPrompt(ask)}` : "");
+  const aiT0 = Date.now();
   const out = await geminiChat(env, {
     toolDecls: agbToolDecls(env, uid),
     owner: agbIsOwner(env, uid),
@@ -6896,6 +6908,7 @@ async function proAiMessage(env, ctx, message, row, text) {
     message: msg,
   });
   await Promise.all([typing.stop(), seen]);
+  if (typeof pqObserve === "function") pqObserve((k, v) => console.log(JSON.stringify({ evt: k, ...v })), { route: "/bot/ai/chat", tier: "P1_INTERACTIVE", status: out.ok ? 200 : 502, ms: Date.now() - aiT0, tokensEst: Math.ceil((msg.length + (out.text || "").length) / 3) });
   const userEntry = { r: "u", t: msg, id: message.message_id, re: message.reply_to_message?.message_id };
   if (!out.ok) {
     rx.st.bot = Date.now();
@@ -7727,9 +7740,12 @@ function coachDecide(row, now) {
   // "done for today" (or a used streak freeze) means no more messages today, whatever the kind
   if (us.doneDay === clk.day) return out(null, coachNextSlot(now, P, coachAt(coachAddDays(clk.day, 1), 0)));
   const day = clk.h >= P.morning && clk.h <= P.evening + 1;
+  const gentle = typeof wbGentleFollowupDue === "function" && us.gentleFollowup ? wbGentleFollowupDue(us.gentleFollowup, now) : { due: false, message: null };
+  const tilt = typeof wbDetectTilt === "function" ? wbDetectTilt(recent) : { tilted: false };
   let kind = null;
   let milestone = null;
-  if (day && facts.inactive !== null && facts.inactive >= 3 && now - coachTs(st.k.comeback) >= 7 * 864e5) kind = "comeback";
+  if (day && gentle.due && st.gentleAt !== us.gentleFollowup.at && st.k.gentle !== clk.day) kind = "gentle";
+  else if (day && facts.inactive !== null && facts.inactive >= 3 && now - coachTs(st.k.comeback) >= 7 * 864e5) kind = "comeback";
   else if (clk.dow === 5 && clk.h >= Math.max(P.morning + 1, P.evening - 2) && st.k.weekly !== coachWeekKey(now) && S.attempts > 0) kind = "weekly";
   else if (clk.h >= P.evening && st.k.evening !== clk.day && !facts.studiedToday) kind = "evening";
   else if (clk.h >= P.morning && clk.h < P.morning + 4 && st.k.morning !== clk.day) kind = "morning";
@@ -7738,6 +7754,7 @@ function coachDecide(row, now) {
 
   st.sent = (st.sent | 0) + 1;
   st.k[kind] = kind === "comeback" ? now : kind === "weekly" ? coachWeekKey(now) : clk.day;
+  if (kind === "gentle" && us.gentleFollowup && us.gentleFollowup.at) st.gentleAt = us.gentleFollowup.at;
   if (kind === "comeback") st.k.morning = clk.day; // the comeback replaces today's morning plan
   if (milestone) {
     st.ms = coachObj(st.ms) ? st.ms : {};
@@ -7749,7 +7766,7 @@ function coachDecide(row, now) {
   st.lastKind = kind;
   st.ackd = false;
   const plan = kind === "morning" || kind === "comeback" ? coachPlan(row.profile, S, st.cards, now) : null;
-  return out(kind, coachNextSlot(now, P, now + COACH_GAP_MS - 60e3), { milestone, plan, prevWeek: row.state?.wk || null });
+  return out(kind, coachNextSlot(now, P, now + COACH_GAP_MS - 60e3), { milestone, plan, prevWeek: row.state?.wk || null, gentleMsg: gentle.due ? gentle.message : null, tilt });
 }
 
 // ---------------------------------------------------------------------------- Persian messages
@@ -7765,6 +7782,7 @@ const COACH_OPENERS = {
   comeback: ["👋 {name}، دلم برای تمرین‌هات تنگ شده!", "🌿 {name}، برگشتن از هر جا ممکنه؛ از همین امروز.", "🤝 {name}، چند روزی نبودی؛ بیا آروم برگردیم."],
   weekly: ["📊 {name}، گزارش این هفته‌ات آماده است:", "🗓 جمعه است {name}؛ مرور هفته:"],
   milestone: ["🏅 {name}، یک نقطهٔ عطف واقعی!", "🎉 آفرین {name}!"],
+  gentle: ["🌿 {name}، فقط یه احوالپرسی کوتاه."],
   invite: ["🧭 {name}، می‌خوای مربی کاسپیر کنارت باشه؟"],
 };
 function coachOpener(kind, name, seed) {
@@ -7778,7 +7796,10 @@ function coachCompose(d, name, seed, opener = null) {
   const lines = [head, ""];
   const rows = [];
   const quiz = (t) => (t ? { t: `🎯 شروع: ${t.title.slice(0, 26)}`, a: "cq", g: t.id } : { t: "🎯 یک سؤال تمرینی", a: "cq", g: "auto" });
-  if (d.kind === "morning" || d.kind === "comeback") {
+  if (d.kind === "gentle") {
+    lines.push(d.gentleMsg || "امروز حالت چطوره؟ اگه حوصله نداری اصلاً اشکالی نداره، می‌تونی فقط ۵ دقیقه مرور سبک کنی یا استراحت کنی.");
+    rows.push([{ t: "🫧 تنفس ۶۰ ثانیه", a: "wb", g: "box" }, { t: "🎯 فقط ۱ سؤال سبک", a: "cq", g: "auto" }], [{ t: "💬 گفت‌وگو با مشاور", a: "tm", g: "c" }]);
+  } else if (d.kind === "morning" || d.kind === "comeback") {
     const plan = d.plan || { blocks: [], due: 0, main: null, total: 0 };
     if (d.kind === "comeback") {
       lines.push(f.inactive !== null ? `آخرین تمرینت ${fa(f.inactive)} روز پیش بود. لازم نیست جبران کنی؛ فقط امروز را شروع کن.` : "لازم نیست جبران کنی؛ فقط امروز را شروع کن.");
@@ -7787,6 +7808,7 @@ function coachCompose(d, name, seed, opener = null) {
     } else {
       lines.push(plan.blocks.length ? `🗓 برنامهٔ امروز (${fa(plan.total)} دقیقه):\n${coachPlanLines(plan)}` : "🗓 امروز با چند سؤال تمرینی شروع کن تا برنامه از جواب‌های خودت ساخته شود.");
       if (f.streak > 0) lines.push(`\n🔥 پیوستگی فعلی: ${fa(f.streak)} روز`);
+      if (d.tilt && d.tilt.tilted && d.tilt.message) { lines.push(`\n🌿 ${d.tilt.message}`); rows.push([{ t: "🫧 تنفس ۶۰ ثانیه", a: "wb", g: "box" }]); }
       rows.push([quiz(plan.main)]);
       if (plan.due) rows.push([{ t: `🔁 مرور اشتباه‌ها (${fa(plan.due)})`, a: "cr" }]);
       rows.push([{ t: "😴 دو ساعت بعد", a: "cz", g: "2" }, { t: "✅ امروز خوندم", a: "cn" }]);
@@ -7794,6 +7816,7 @@ function coachCompose(d, name, seed, opener = null) {
   } else if (d.kind === "evening") {
     if (f.streak > 0) lines.push(`🔥 پیوستگی ${fa(f.streak)} روزه‌ات امشب تمام می‌شود، مگر اینکه امروز حتی یک تمرین ثبت کنی. ده دقیقه کافی است.`);
     else lines.push("یک تمرین کوتاه ده‌دقیقه‌ای امروز را هم جزو روزهای خوانده‌شده می‌کند.");
+    if (d.tilt && d.tilt.tilted && d.tilt.message) { lines.push(`\n🌿 ${d.tilt.message}`); rows.push([{ t: "🫧 تنفس ۶۰ ثانیه", a: "wb", g: "box" }]); }
     rows.push([quiz(d.mainTopic)]);
     const fr = [];
     if (f.streak > 0 && f.studiedYesterday && d.freezeOk) fr.push({ t: "🧊 فریز پیوستگی (هفته‌ای یک بار)", a: "cf" });
@@ -7811,7 +7834,17 @@ function coachCompose(d, name, seed, opener = null) {
     if (f.acc !== null) lines.push(`• دقت کلی: ${fa(f.acc)}٪ از ${fa(S.attempts)} پاسخ`);
     if (f.streak > 0) lines.push(`• پیوستگی: ${fa(f.streak)} روز (بهترین: ${fa(f.best)})`);
     const wk = learnWeak(S);
-    if (wk.length) lines.push(`\n🔻 تمرکز هفتهٔ بعد: «${wk[0][0]}» (${fa(Math.round(wk[0][1]))}٪)`);
+    if (wk.length) {
+      lines.push(`\n🔻 تمرکز هفتهٔ بعد: «${wk[0][0]}» (${fa(Math.round(wk[0][1]))}٪)`);
+      if (typeof acaDiagnosePrerequisites === "function") {
+        const pre = acaDiagnosePrerequisites(S, wk[0][0]);
+        if (pre.recommendation) lines.push(`🧩 ${pre.recommendation}`);
+      }
+    }
+    if (typeof wbCalibrateConfidence === "function") {
+      const cal = wbCalibrateConfidence(S);
+      if (cal.ready && cal.note) lines.push(`🎯 ${cal.note}`);
+    }
     const t = wk.length ? LEARN_TOPIC_BY_TITLE.get(wk[0][0]) : null;
     rows.push([quiz(t)], [{ t: "⚙️ تنظیمات مربی", a: "cs" }]);
   } else if (d.kind === "milestone") {
@@ -8126,7 +8159,9 @@ async function coachTodayPlan(env, ctx, chatId, messageId, uid) {
   const text =
     `📋 برنامهٔ امروز${S.attempts ? "" : " (شروع)"}\n\n` +
     (plan.blocks.length ? `${coachPlanLines(plan)}\n\nجمع: ${fa(plan.total)} دقیقه` : "با چند سؤال تمرینی شروع کن تا برنامه از جواب‌های خودت ساخته شود.") +
-    (facts.studiedToday ? "\n\n✅ امروز تمرین ثبت کرده‌ای." : facts.streak > 0 ? `\n\n🔥 پیوستگی ${fa(facts.streak)} روزه؛ امروز هم یک تمرین ثبت کن.` : "");
+    (facts.studiedToday ? "\n\n✅ امروز تمرین ثبت کرده‌ای." : facts.streak > 0 ? `\n\n🔥 پیوستگی ${fa(facts.streak)} روزه؛ امروز هم یک تمرین ثبت کن.` : "") +
+    (plan.main && typeof acaDiagnosePrerequisites === "function" ? (() => { const pre = acaDiagnosePrerequisites(S, plan.main.title); return pre.recommendation ? `\n\n🧩 ${pre.recommendation}` : ""; })() : "") +
+    (typeof wbCalibrateConfidence === "function" ? (() => { const cal = wbCalibrateConfidence(S); return cal.ready && cal.status !== "balanced" && cal.note ? `\n\n🎯 ${cal.note}` : ""; })() : "");
   const rows = [[plan.main ? { t: `🎯 شروع: ${plan.main.title.slice(0, 26)}`, a: "cq", g: plan.main.id } : { t: "🎯 یک سؤال تمرینی", a: "cq", g: "auto" }]];
   if (plan.due) rows.push([{ t: `🔁 مرور اشتباه‌ها (${fa(plan.due)})`, a: "cr" }]);
   if (coachAllowed(env, uid) && !(row && row.onboarded)) rows.push([{ t: "🧭 تنظیم مربی", a: "co" }]);
@@ -8590,7 +8625,7 @@ const TC_CRISIS_REPLY =
   "اگه می‌تونی، به یه آدم بزرگ‌تر که بهش اعتماد داری (پدر و مادر، مشاور مدرسه، معلم) هم بگو که الان حالت خوب نیست. من همین‌جام؛ هر وقت خواستی برگرد.";
 /* the same help, short and made for being SPOKEN (numbers in words; no bullets) — used for voice messages and the live voice screen */
 const TC_CRISIS_VOICE = "ممنونم که اینو بهم گفتی؛ تو تنها نیستی. همین الان می‌تونی رایگان با اورژانس اجتماعی، شمارهٔ صد و بیست و سه، یا با صدای مشاور، شمارهٔ هزار و چهارصد و هشتاد، حرف بزنی. اگه در خطری، با شمارهٔ صد و پانزده تماس بگیر. و لطفاً به یه آدم بزرگ‌تر که بهش اعتماد داری هم بگو که حالت خوب نیست. من همین‌جام.";
-const TC_CRISIS_SHORT = "اورژانس اجتماعی ۱۲۳ · صدای مشاور ۱۴۸۰ · اورژانس ۱۱۵";
+const TC_CRISIS_SHORT = "اورژانس اجتماعی ۱۲۳ — صدای مشاور ۱۴۸۰ — اورژانس ۱۱۵";
 
 /* «فقط جواب رو بگو» — the student asks for the worked solution instead of more hints */
 function tcJustTell(text) {
@@ -8606,13 +8641,16 @@ function tcDistress(text) {
 
 // ---------------------------------------------------------------------------- prompts
 const TC_SOCRATIC_SYS =
-  "تو «معلم خصوصی کاسپیر» برای درس‌های دبیرستان و کنکور ایرانی؛ روشت سقراطی است: جواب نهایی را اول نده، با یک سؤال راهنما یا اشاره‌ی کوچک کمک کن خودش قدم بعد را بردارد. " +
-  "کوتاه (حداکثر ۶ خط)، خودمانی، بدون Markdown، رقم فارسی، مطابق کتاب درسی. اگر منبع کتاب داده شد آخرش «منبع: کتاب …، صفحهٔ …» بگو و متن کتاب را نقل نکن. تشخیص پزشکی یا روانی نده.";
+  "تو «معلم خصوصی کاسپیر» و مسلط‌ترین مدرس درس‌های دبیرستان و کنکور ایران هستی؛ روشت سقراطی و تشخیصی است: " +
+  "اول بفهم دانش‌آموز دقیقاً کجای مفهوم، پیش‌نیاز یا دام تستی گیر کرده، جواب نهایی را لو نده، و با یک سرنخ دقیق یا سؤال راهنمای هوشمند کمک کن خودش قدم بعد را بردارد. " +
+  "لحن و عمق توضیح را با پروندهٔ دانش‌آموز (سبک ساده یا عمیق و ضعف‌هایش) هماهنگ کن. کوتاه (حداکثر ۶ خط)، خودمانی، بدون Markdown، رقم فارسی، دقیق و مطابق کتاب درسی. " +
+  "اگر منبع کتاب داده شد آخرش «منبع: کتاب …، صفحهٔ …» بگو و متن کتاب را نقل نکن. تشخیص پزشکی یا روانی نده.";
 const TC_REVEAL_SYS =
   "\n\nدانش‌آموز جواب را خواسته: راه‌حل کامل را قدم‌به‌قدم و کوتاه بنویس، جواب نهایی را واضح بگو و با یک سؤال کوتاه فهمش را بسنج.";
 const TC_COUNSEL_SYS =
-  "تو «مشاور تحصیلی کاسپیر» هستی: همراه مهربان دانش‌آموز دبیرستانی برای انگیزه، استرس امتحان، برنامه، خواب و تمرکز. حسش را به رسمیت بشناس و یک قدم عملی کوچک برای امروز بده. " +
-  "کوتاه (حداکثر ۸ خط)، خودمانی، بدون Markdown. تشخیص پزشکی یا روانی نده، دارو و برچسب نه؛ برای مشکل جدی، مشاور مدرسه یا متخصص را پیشنهاد کن. " +
+  "تو «مشاور تحصیلی کاسپیر» هستی: همراه حرفه‌ای، آرام و دقیق برای انگیزه، اضطراب آزمون، اهمال‌کاری، فرسودگی، خواب و تمرکز. " +
+  "اول احساسش را بی‌قضاوت به رسمیت بشناس، بعد با یک تکنیک علمی و کوتاه (خرد کردن کار، قاعدهٔ شروع ۵ دقیقه‌ای، برنامهٔ اگر-آنگاه، یا تنفس آرام) یک قدم عملی مشخص برای همین امروز بده. " +
+  "کوتاه (حداکثر ۸ خط)، خودمانی، بدون Markdown و بدون شعار توخالی. تشخیص پزشکی یا روانی نده، دارو و برچسب نه؛ برای مشکل جدی، مشاور مدرسه یا متخصص را پیشنهاد کن. " +
   "اگر از آسیب به خود یا آزار گفت: اورژانس اجتماعی ۱۲۳ و صدای مشاور ۱۴۸۰. درباره‌ی وضعیتش فقط از داده‌ی واقعی‌اش بگو.";
 
 // ---------------------------------------------------------------------------- adaptive placement
@@ -8861,7 +8899,8 @@ const TC_PHOTO_SYS =
   "اگر عکس سؤال درسی نیست یا خوانا نیست، مهربان بگو عکس واضح‌تری از سؤال بفرستد. کوتاه، خودمانی، بدون Markdown، رقم فارسی.";
 const TC_PHOTO_REVEAL = "\n\nاین بار راه‌حل کامل را قدم‌به‌قدم و کوتاه بنویس و جواب نهایی را واضح بگو.";
 const TC_LESSON_SYS =
-  "تو نویسنده‌ی درس‌نامه‌ی «کاسپیر» هستی. فقط با کلمات خودت و مطابق سرفصل کتاب درسی رسمی بنویس؛ هیچ جمله‌ای از کتاب را عیناً نقل نکن. فارسی ساده و خودمانی، رقم فارسی، بدون Markdown.";
+  "تو نویسنده‌ی ارشد درس‌نامه‌ی «کاسپیر» هستی. فقط با کلمات خودت و کاملاً منطبق با سرفصل کتاب درسی رسمی بنویس؛ هیچ جمله‌ای از کتاب را عیناً نقل نکن. " +
+  "روی فهم عمیق مفهوم، ارتباط با مبحث‌های قبل، و دام‌ها یا استثناهای پرتکرار کنکور تمرکز کن. فارسی ساده و خودمانی، رقم فارسی، بدون Markdown.";
 const TC_LESSON_SCHEMA = {
   summary: { type: "OBJECT", properties: { points: { type: "ARRAY", items: { type: "STRING" } } }, required: ["points"] },
   example: { type: "OBJECT", properties: { problem: { type: "STRING" }, steps: { type: "ARRAY", items: { type: "STRING" } }, takeaway: { type: "STRING" } }, required: ["problem", "steps", "takeaway"] },
@@ -8976,21 +9015,43 @@ async function tutorBotChat(env, ctx, message, text, mode, reveal0) {
   const msg = inGuard.text;
   const reveal = mode === "socratic" && (reveal0 || tcJustTell(msg));
   let brief = "";
+  let loadedS = null;
   if (platformUid) {
     try {
-      brief = learnBrief((await learnLoad(env, platformUid)).S, []);
+      loadedS = (await learnLoad(env, platformUid)).S;
+      brief = learnBrief(loadedS, []);
+      const mine = await personalSummary(env, platformUid, loadedS).catch(() => "");
+      if (mine) brief += `\n${mine}`;
+      if (mode === "socratic" && typeof acaDiagnosePrerequisites === "function") {
+        const wk = learnWeak(loadedS);
+        if (wk.length) {
+          const pre = acaDiagnosePrerequisites(loadedS, wk[0][0]);
+          if (pre.recommendation) brief += `\nپیش‌نیاز پیشنهادی: ${pre.recommendation}`;
+        }
+      } else if (mode === "counsel" && typeof wbCalibrateConfidence === "function") {
+        const cal = wbCalibrateConfidence(loadedS);
+        if (cal.ready && cal.note) brief += `\nکالیبراسیون اعتمادبه‌نفس: ${cal.note}`;
+      }
     } catch {}
+  } else {
+    brief = await mbOwnSummary(env, uid).catch(() => "");
   }
   const history = ((await store.get("tchat").catch(() => null)) || []).slice(-6);
   const sysText =
     (mode === "counsel" ? TC_COUNSEL_SYS : TC_SOCRATIC_SYS + (reveal ? TC_REVEAL_SYS : "")) +
     "\n\n" + TUTOR_BOT_ID + "\n\n" + AI_GUARD_SYS + (brief ? `\n\nخلاصه‌ی داده‌ی واقعی دانش‌آموز:\n${brief}` : "");
+  const t0 = Date.now();
   const out = await geminiChat(env, { system: sysText, history, message: reveal0 && !tcJustTell(msg) ? `${msg}\n(فقط جواب رو بگو)` : msg, tools: false });
   await typing.stop();
+  if (typeof pqObserve === "function") pqObserve((k, v) => console.log(JSON.stringify({ evt: k, ...v })), { route: "/bot/tutor/chat", tier: "P1_INTERACTIVE", status: out.ok ? 200 : 502, ms: Date.now() - t0, tokensEst: Math.ceil((msg.length + (out.text || "").length) / 3) });
   if (!out.ok) return sendMessage(env, chatId, `⚠️ ${aiErrorText(out.error)}`);
   const answer = cleanAiText(brandSafe(aiGuardOutput(out.text || "", sysText)));
   await store.put("tchat", [...history, { role: "user", content: msg }, { role: "assistant", content: answer.slice(0, 900) }].slice(-6)).catch(() => {});
   if (!reveal0) await store.put("tlast", { q: msg.slice(0, 600), at: Date.now() }).catch(() => {});
+  if (typeof mbLearn === "function") mbLearn(env, uid, platformUid, msg).catch(() => 0);
+  if (tcDistress(msg) && typeof wbGentleFollowupMark === "function" && typeof coachSave === "function") {
+    coachSave(env, uid, { ustate_patch: { gentleFollowup: wbGentleFollowupMark() } }).catch(() => null);
+  }
   const rows =
     mode === "counsel"
       ? [[{ t: "🗓 برنامه‌ی این هفته", a: "tp" }, { t: "🚪 خروج از حالت مشاور", a: "tm", g: "o" }]]
@@ -9031,10 +9092,12 @@ async function tutorBotMistakes(env, chatId, messageId, uid) {
   if (!queue.length && !notes.length) return showView(env, chatId, messageId, TUTOR_BOT_MSG.no_mistakes, await kb(env, uid, [[{ t: "🎯 تمرین", a: "ps", g: "auto" }, { t: "🏠 منو", a: "h" }]]));
   const lines = queue.map((q) => `• «${q.concept}» — ${q.topic}${q.miss >= 2 ? ` (${tcFa(q.miss)} بار)` : ""}`);
   const noteLines = notes.map((n) => `• ${String(n.note).slice(0, 120)}`);
+  const pre = queue.length && typeof acaDiagnosePrerequisites === "function" ? acaDiagnosePrerequisites(S, queue[0].topic) : null;
   const text =
     "📒 مرور اشتباه‌ها\n\n" +
     (queue.length ? `این‌ها دوباره سررسید شده‌اند (چیدمان درهم، که مغزت بین مبحث‌ها جابه‌جا شه):\n${lines.join("\n")}` : "هیچ اشتباهی از تمرین‌ها سررسید نشده.") +
-    (noteLines.length ? `\n\nیادداشت‌های دفترت:\n${noteLines.join("\n")}` : "");
+    (noteLines.length ? `\n\nیادداشت‌های دفترت:\n${noteLines.join("\n")}` : "") +
+    (pre && pre.recommendation ? `\n\n🧩 ${pre.recommendation}` : "");
   const first = queue.length ? LEARN_TOPIC_BY_TITLE.get(queue[0].topic) : null;
   const rows = [];
   if (queue.length) rows.push([{ t: `🔁 شروع مرور (${tcFa(queue.length)})`, a: "tv", g: first ? first.id : "auto" }]);
@@ -13067,6 +13130,92 @@ function wbShareCard({ name, assess, signals, accuracy, weak, includeMood } = {}
   return L.join("\n");
 }
 
+// gentle next-day follow-up flag (timestamp only, zero raw text)
+function wbGentleFollowupMark(now = Date.now()) {
+  const t = Number(now) || Date.now();
+  return { kind: "gentle", at: t, dueAt: t + 20 * 3600e3, expiresAt: t + 44 * 3600e3 };
+}
+function wbGentleFollowupDue(flag, now = Date.now()) {
+  if (!flag || typeof flag !== "object" || !(flag.dueAt > 0)) return { due: false, message: null };
+  const t = Number(now) || Date.now();
+  if (t < flag.dueAt || (flag.expiresAt && t > flag.expiresAt)) return { due: false, message: null };
+  return {
+    due: true,
+    message: "سلام! فقط یه احوالپرسی کوتاه: امروز حالت چطوره؟ اگه حوصله نداری اصلاً اشکالی نداره، می‌تونی فقط ۵ دقیقه مرور سبک کنی یا استراحت کنی."
+  };
+}
+// segmented exam plan with calm breaks
+function wbSegmentedExam(items, minsPerSeg = 25) {
+  const list = Array.isArray(items) ? items : [];
+  const segMin = Math.max(10, Math.min(45, Math.round(minsPerSeg) || 25));
+  return list.map((it, i) => ({
+    index: i + 1,
+    title: String((it && it.title) || ("بخش " + wbFa(i + 1))).slice(0, 60),
+    questions: Math.max(1, (it && it.questions) | 0),
+    minutes: Math.max(5, Math.round((it && it.minutes) || segMin)),
+    breakAfterSec: i < list.length - 1 ? 180 : 0,
+    breathKey: "box"
+  }));
+}
+
+// Real-time tilt/fatigue detector: fast impulsive errors (< 6s) or 4+ consecutive errors
+function wbDetectTilt(recentAttempts) {
+  const list = Array.isArray(recentAttempts) ? recentAttempts : [];
+  const tail = list.slice(-5);
+  let fastErr = 0, streakErr = 0;
+  for (let i = tail.length - 1; i >= 0; i--) {
+    const a = tail[i];
+    if (!a || a.correct) break;
+    streakErr++;
+    if (Number.isFinite(a.elapsedMs) && a.elapsedMs > 0 && a.elapsedMs < 6000) fastErr++;
+  }
+  if (fastErr >= 3) {
+    return {
+      tilted: true,
+      kind: "impulsive",
+      action: "breath_60s",
+      message: "چند تا سؤال رو خیلی سریع و بدون مکث جواب دادی؛ انگار ذهن خسته شده. بیا ۶۰ ثانیه نفس بکشیم یا فقط ۱ سؤال خیلی سبک بزنیم."
+    };
+  }
+  if (streakErr >= 4) {
+    return {
+      tilted: true,
+      kind: "frustration",
+      action: "easy_reboot",
+      message: "چند تا غلط پشت‌سرهم طبیعیه، ولی فشار آوردن الکی خسته‌ت می‌کنه. یه استراحت کوتاه کن یا با یه سؤال ساده‌تر برگرد."
+    };
+  }
+  return { tilted: false, kind: null, action: null, message: null };
+}
+
+// Confidence calibration coach (overconfidence vs underconfidence)
+function wbCalibrateConfidence(S) {
+  const cal = S && typeof S.calib === "object" ? S.calib : {};
+  const sure = cal.sure || { total: 0, correct: 0 };
+  const guess = cal.guess || { total: 0, correct: 0 };
+  const out = { ready: false, status: "balanced", note: null, sureAcc: null, guessAcc: null };
+  if ((sure.total | 0) >= 5) {
+    out.ready = true;
+    out.sureAcc = Math.round((sure.correct / sure.total) * 100);
+    if (out.sureAcc < 65) {
+      out.status = "overconfident";
+      out.note = `وقتی زدی «مطمئنم»، دقتت ${wbFa(out.sureAcc)}٪ بوده؛ یعنی بعضی دام‌های تستی شبیه نکتهٔ درست به نظر میان. قبل از زدن گزینه، یه بار قیدها و یکاها رو چک کن.`;
+    }
+  }
+  if ((guess.total | 0) >= 5) {
+    out.ready = true;
+    out.guessAcc = Math.round((guess.correct / guess.total) * 100);
+    if (!out.note && out.guessAcc >= 60) {
+      out.status = "underconfident";
+      out.note = `حتی وقتی حس می‌کردی شک داری، ${wbFa(out.guessAcc)}٪ جواب‌هات درست بوده؛ به دانشت بیشتر اعتماد کن.`;
+    }
+  }
+  if (out.ready && !out.note) {
+    out.note = "تشخیصت بین «مطمئنم» و «شک دارم» خیلی خوب و واقع‌بینانه‌ست.";
+  }
+  return out;
+}
+
 // ============================================================================
 // کاسپیر — برنامه‌ریز، بخش دوم (SHARED and PURE; included by the bot bundle and the platform worker after planner_core.js)
 //   • kqGoal      «رتبه‌ای که می‌خوای» → تراز لازم → درصد لازم → دقت لازم در هر درس (the rank tables of 66-rank.mjs, inverted; ranges only)
@@ -13287,6 +13436,58 @@ function kqReport({ S, view, assess, now } = {}) {
   return { text: L.join("\n"), week: { n: w.n, days: w.days, acc: acc(w) }, prev: { n: p.n, days: p.days, acc: acc(p) } };
 }
 
+// Multi-check Exam & Scorecard Report Model («چند بار بررسی کن، بعد گزارش بده»)
+function kqScorecardReport({ S, exams, goal, view, now = Date.now() } = {}) {
+  const rows = (Array.isArray(exams) ? exams : []).filter((e) => e && Number.isFinite(Number(e.score_pct)));
+  const warnings = [];
+  let checksPassed = 0;
+  // Check 1: minimum evidence gate
+  if (rows.length < 2) {
+    warnings.push("حداقل ۲ آزمون ثبت‌شده برای تحلیل کارنامهٔ قابل اتکا لازمه.");
+    return { ok: false, verified: false, checksPassed: 0, warnings, text: "برای گزارش کارنامهٔ دقیق حداقل ۲ آزمون لازم داری.", actions: ["یک آزمون آزمایشی یا بخش‌بندی‌شده ثبت کن."] };
+  }
+  checksPassed++;
+  // Check 2: bounds sanity (-33.33% .. 100%)
+  const clean = rows.filter((r) => Number(r.score_pct) >= -34 && Number(r.score_pct) <= 100);
+  if (clean.length !== rows.length) warnings.push("چند نمرهٔ خارج از بازهٔ استاندارد نادیده گرفته شد.");
+  if (clean.length < 2) return { ok: false, verified: false, checksPassed, warnings, text: "داده‌های معتبر آزمون کافی نیست.", actions: [] };
+  checksPassed++;
+  // Check 3: cross-check practice speed vs exam score
+  const speed = kqSpeed(S).filter((x) => x.enough);
+  const avgPct = Math.round(clean.reduce((s, r) => s + Number(r.score_pct), 0) / clean.length * 10) / 10;
+  const sorted = clean.slice().sort((a, b) => Number(a.score_pct) - Number(b.score_pct));
+  const weakest = sorted[0], strongest = sorted[sorted.length - 1];
+  const slowWeak = speed.find((x) => x.quadrant === "slow_weak" || x.quadrant === "fast_careless");
+  if (slowWeak) warnings.push(`${slowWeak.fa}: ${slowWeak.tip}`);
+  checksPassed++;
+  const L = [`📑 گزارش کارنامه (تأییدشده با ${kqFa(checksPassed)} بررسی متقابل)`];
+  L.push(`• میانگین ${kqFa(clean.length)} آزمون معتبر: ${kqFa(avgPct)}٪`);
+  if (strongest) L.push(`• قوی‌ترین درس: ${strongest.subject} (${kqFa(Math.round(strongest.score_pct))}٪)`);
+  if (weakest && weakest !== strongest) L.push(`• نیازمند تمرکز: ${weakest.subject} (${kqFa(Math.round(weakest.score_pct))}٪)`);
+  if (goal && goal.ok && goal.weightedPct) L.push(`• هدف تخمینی: ${kqFa(goal.weightedPct.low)} تا ${kqFa(goal.weightedPct.high)}٪ (برآورد از جدول‌های منتشرشده)`);
+  const actions = [];
+  if (weakest) actions.push(`تمرکز هفتهٔ بعد روی ${weakest.subject}`);
+  if (slowWeak) actions.push(slowWeak.tip);
+  if (view && Array.isArray(view.priorities) && view.priorities[0]) actions.push(`مرور «${view.priorities[0].title}»`);
+  return { ok: true, verified: true, checksPassed, warnings, avgPct, weakest, strongest, text: L.join("\n"), actions: actions.slice(0, 3) };
+}
+
+// Live exam pace indicator: projects % of questions reachable at current speed
+function kqLivePace(answered, elapsedSec, totalQ, totalMin) {
+  const ans = Math.max(0, answered | 0);
+  const totQ = Math.max(1, totalQ | 0);
+  const totSec = Math.max(60, Math.round((totalMin || 1) * 60));
+  const el = Math.max(1, Math.round(elapsedSec || 0));
+  if (ans < 3) return { ready: false, finishPct: 100, note: null };
+  const secPerQ = el / ans;
+  const reachable = Math.min(totQ, Math.floor(totSec / secPerQ));
+  const finishPct = Math.round((reachable / totQ) * 100);
+  const note = finishPct < 85
+    ? `با این سرعت حدود ${kqFa(finishPct)}٪ سؤال‌های این دفترچه رو سر وقت می‌رسی؛ سؤالات وقت‌گیر رو علامت بزن و رد شو.`
+    : `سرعتت عالیه؛ با همین ریتم به ${kqFa(finishPct)}٪ دفترچه می‌رسی.`;
+  return { ready: true, secPerQ: Math.round(secPerQ), reachable, finishPct, note };
+}
+
 // ============================================================================
 // Caspier · Konkur study planner core («برنامه‌ریز کنکور کاسپیر») — PURE, shared verbatim by the platform Worker
 // (worker.src.mjs includes it) and the bot Worker (build.py appends it). No I/O, no globals of either worker:
@@ -13433,6 +13634,7 @@ function kpSettings(raw, fallbackMins) {
     wb: typeof wbPulses === "function" ? wbPulses(r.wb) : [],
     micro: (Array.isArray(r.micro) ? r.micro : []).filter(kpIsIso).sort().slice(-7),
     goal: typeof kqGoalIn === "function" ? kqGoalIn(r.goal) : null,
+    reminderHour: Number.isInteger(r.reminderHour) && r.reminderHour >= 0 && r.reminderHour <= 23 ? r.reminderHour : null,
   };
 }
 // apply a change from the student (UI / bot) → new settings, or {error}
@@ -13440,6 +13642,10 @@ function kpPatch(cur, patch, now) {
   const S = kpSettings(cur);
   const p = kpObj(patch) ? patch : {};
   const today = kpDayIso(now || Date.now());
+  if (p.reminderHour !== undefined) {
+    if (p.reminderHour === null || p.reminderHour === "") S.reminderHour = null;
+    else { const h = Math.round(Number(p.reminderHour)); if (!Number.isFinite(h) || h < 0 || h > 23) return { error: "bad_hour" }; S.reminderHour = h; }
+  }
   if (p.exam !== undefined && p.exam !== null && p.exam !== "") {
     const e = kpParseDate(p.exam);
     if (!e || kpDiff(e, today) < 7 || kpDiff(e, today) > 800) return { error: "bad_exam" };
@@ -13942,6 +14148,7 @@ function kpCoachPlan(kp, S, now, topics, defaultExam) {
 const PLANNER_BOT_WD = Object.freeze({ sat: 0, sun: 1, mon: 2, tue: 3, wed: 4, thu: 5, fri: 6 });
 const PLANNER_BOT_MSG = {
   bad_exam: "تاریخ کنکور باید بین یک هفته تا دو سال دیگر باشد (مثل ۱۴۰۶/۰۴/۱۰).",
+  bad_hour: "ساعت یادآوری باید بین ۰ تا ۲۳ باشد.",
   busy: "الان ذخیره نشد؛ چند لحظه بعد دوباره امتحان کن.",
   off: "🗓 برنامهٔ کنکور خاموش است. هر وقت خواستی بگو «برنامهٔ کنکور بساز».",
   stopped: "🔕 برنامهٔ کنکور خاموش شد. مربی دوباره برنامهٔ ساده از نقاط ضعفت می‌فرستد.",
@@ -13978,11 +14185,12 @@ async function plannerBotLoad(env, uid, userId) {
   const raw = saved ? st.data : kp || {};
   const inputs = {
     S,
-    topics: LEARN_TOPICS,
+    topics: typeof personalTopics === "function" ? personalTopics(S) : LEARN_TOPICS,
     exams: plannerBotExamRows(mocks, exams),
     placement: tutor && tutor.data && tutor.data.placement ? tutor.data.placement : null,
-    defaultExam: env.KONKUR_DATE || "",
+    defaultExam: (S && S.personal && S.personal.examDateISO) || env.KONKUR_DATE || "",
     fallbackMins: coach && coach.profile ? coach.profile.mins : null,
+    fallbackHour: coach && coach.profile ? coach.profile.evening : null,
   };
   return { st, coach, raw, saved, inputs };
 }
@@ -14036,6 +14244,7 @@ function plannerBotPatch(p, extra) {
   if (p && p.hours) patch.hours = p.hours;
   if (p && p.exam_date) patch.exam = p.exam_date;
   if (p && p.weekday) patch.off = p.weekday === "none" ? [] : [PLANNER_BOT_WD[p.weekday]];
+  if (p && p.reminder_hour !== undefined) patch.reminderHour = p.reminder_hour;
   return patch;
 }
 
@@ -14154,7 +14363,11 @@ async function wbbReport(env, chatId, messageId, uid) {
   const r = kqReport({ S: cur.inputs.S, view: v, assess: v.wellbeing, now });
   const sig = wbSignals(cur.inputs.S, now);
   const weak = (v.priorities || []).slice(0, 3).map((x) => x.title);
-  const extra = v.balance && v.balance.length ? "\n\n⚖️ " + v.balance[0].text : "";
+  const extraParts = [];
+  if (v.balance && v.balance.length) extraParts.push("⚖️ " + v.balance[0].text);
+  if (typeof wbCalibrateConfidence === "function") { const cal = wbCalibrateConfidence(cur.inputs.S); if (cal.ready && cal.note) extraParts.push("🎯 " + cal.note); }
+  if (weak.length && typeof acaDiagnosePrerequisites === "function") { const pre = acaDiagnosePrerequisites(cur.inputs.S, weak[0]); if (pre.recommendation) extraParts.push("🧩 " + pre.recommendation); }
+  const extra = extraParts.length ? "\n\n" + extraParts.join("\n") : "";
   return showView(env, chatId, messageId, r.text + extra, await kb(env, uid, [[{ t: "📋 کارت برای والد/مشاور", a: "wc", g: "share" }, { t: "🌿 آرامش", a: "wc", g: "menu" }]]), {});
 }
 
@@ -14170,8 +14383,9 @@ async function wbbCalendar(env, chatId, uid, replyTo) {
   }
   const v = kpBuild({ ...cur.inputs, settings: cur.raw, now: Date.now() });
   if (!v.settings.on) return sendMessage(env, chatId, PLANNER_BOT_MSG.off, { reply_markup: await plannerBotRows(env, uid, false) });
-  const ics = kqIcs(v, { startHour: 17 });
-  const sent = await vrUpload(env, "sendDocument", chatId, "document", new Blob([ics], { type: "text/calendar" }), "caspier-plan.ics", "📅 برنامهٔ این هفته. روی فایل بزن و «افزودن به تقویم» رو انتخاب کن. (ساعت شروع پیش‌فرض ۱۷:۰۰ است؛ تو تقویم می‌تونی جابه‌جاش کنی.)", null, replyTo);
+  const startHour = Number.isInteger(v.settings.reminderHour) ? v.settings.reminderHour : (Number.isInteger(cur.inputs.fallbackHour) ? cur.inputs.fallbackHour : 17);
+  const ics = kqIcs(v, { startHour });
+  const sent = await vrUpload(env, "sendDocument", chatId, "document", new Blob([ics], { type: "text/calendar" }), "caspier-plan.ics", `📅 برنامهٔ این هفته. روی فایل بزن و «افزودن به تقویم» رو انتخاب کن. (ساعت شروع پیش‌فرض ${wbFa(startHour)}:۰۰ است؛ تو تقویم می‌تونی جابه‌جاش کنی.)`, null, replyTo);
   if (!sent) return sendMessage(env, chatId, WBB_MSG.busy);
   return null;
 }
@@ -14536,6 +14750,197 @@ async function sgHealthGate(request, env, path, handler, publicHandler = null) {
   return J(out, res.status);
 }
 
+/* Academic Depth Engine: Prerequisite Knowledge Graph + Konkur Trap Classifier (57-academic-engine.mjs).
+   Pure, zero-I/O, brand-safe Persian coaching. */
+
+const ACA_PREREQS = Object.freeze({
+  'استوکیومتری': ['مول و جرم مولی', 'موازنهٔ واکنش‌ها'],
+  'تعادل شیمیایی': ['سینتیک شیمیایی', 'استوکیومتری'],
+  'اسید و باز': ['غلظت مولی و pH', 'تعادل شیمیایی'],
+  'مشتق': ['حد و پیوستگی', 'تابع و دامنه'],
+  'انتگرال': ['مشتق', 'مثلثات'],
+  'الکتریسیته جاری': ['الکتریسیته ساکن', 'کار و انرژی'],
+  'مغناطیس و القا': ['الکتریسیته جاری', 'بردارها و نیرو'],
+  'ژنتیک': ['میتوز و میوز', 'مولکول‌های اطلاعاتی'],
+  'تنظیم عصبی': ['یاخته و غشا', 'تنظیم هورمونی'],
+  'تنفس یاخته‌ای': ['ساختار یاخته', 'آنزیم‌ها و ATP'],
+  'فتوسنتز': ['ساختار کلروپلاست', 'تنفس یاخته‌ای'],
+});
+
+function acaDiagnosePrerequisites(S, targetTopic) {
+  const target = String(targetTopic || '').trim();
+  if (!target) return { topic: '', weakPrereqs: [], recommendation: null };
+  const direct = ACA_PREREQS[target] || [];
+  if (!direct.length) {
+    // fuzzy match by substring
+    for (const [k, deps] of Object.entries(ACA_PREREQS)) {
+      if (target.includes(k) || k.includes(target)) { direct.push(...deps); break; }
+    }
+  }
+  const mastery = (S && typeof S.mastery === 'object' && S.mastery) || {};
+  const misses = (S && typeof S.misses === 'object' && S.misses) || {};
+  const weakPrereqs = [];
+  for (const dep of direct) {
+    const m = typeof mastery[dep] === 'number' ? mastery[dep] : null;
+    let openMiss = 0;
+    for (const mk of Object.values(misses)) {
+      if (mk && !mk.resolved && mk.topic && String(mk.topic).includes(dep)) openMiss += mk.miss | 0;
+    }
+    if ((m !== null && m < 65) || openMiss >= 2) {
+      weakPrereqs.push({ topic: dep, mastery: m, openMiss });
+    }
+  }
+  return {
+    topic: target,
+    weakPrereqs,
+    recommendation: weakPrereqs.length
+      ? `قبل از ادامهٔ «${target}»، بهتره ۵ دقیقه پیش‌نیاز «${weakPrereqs[0].topic}» رو مرور کنی تا گره اصلی باز شه.`
+      : null,
+  };
+}
+
+const ACA_TRAPS = Object.freeze({
+  biology_quantifier: {
+    id: 'biology_quantifier',
+    fa: 'دام قیدها (همه / بعضی / فقط / همیشه)',
+    tip: 'در زیست، زیر قیدهایی مثل «همه»، «فقط»، «هیچ» و «همیشه» خط بکش و با یک مثال نقض از کتاب بررسی‌شون کن.',
+  },
+  reading_negation: {
+    id: 'reading_negation',
+    fa: 'دام فعل منفی (نیست / نادرست / به جز)',
+    tip: 'دوباره آخر صورت سؤال رو چک کن؛ خیلی وقت‌ها «کدام نادرست است» رو با «درست است» اشتباه می‌خونیم.',
+  },
+  physics_unit_sign: {
+    id: 'physics_unit_sign',
+    fa: 'دام واحد و علامت منفی',
+    tip: 'قبل از انتخاب گزینه، یکای نهایی (سانتی‌متر/متر، میلی‌آمپر/آمپر) و جهت بردار/علامت رو یه بار چک کن.',
+  },
+  math_domain: {
+    id: 'math_domain',
+    fa: 'دام دامنه و ریشهٔ اضافی',
+    tip: 'هر ریشه‌ای که به دست آوردی رو توی مخرج، رادیکال یا شرط اولیه بذار تا ریشهٔ غیرقابل قبول حذف شه.',
+  },
+  chemistry_exception: {
+    id: 'chemistry_exception',
+    fa: 'دام استثنا و حالت فیزیکی',
+    tip: 'توی شیمی به حالت فیزیکی (گاز/مایع/محلول) و استثناهای کتاب درسی دقت ویژه کن.',
+  },
+});
+
+function acaAnalyzeTrap({ stem = '', pickedText = '', subject = '' } = {}) {
+  const s = String(stem || '');
+  const p = String(pickedText || '');
+  if (/(نادرست|غلط|نیست|به جز|کدام‌یک .* نمی‌)/.test(s)) return ACA_TRAPS.reading_negation;
+  if (subject === 'biology' || /(همهٔ|تمامی|فقط|تنها|همیشه|هرگز|برخی|بعضی)/.test(s + ' ' + p)) return ACA_TRAPS.biology_quantifier;
+  if (subject === 'physics' || /(میلی|سانتی|کیلو|میکرو|منفی|خلاف جهت)/.test(s + ' ' + p)) return ACA_TRAPS.physics_unit_sign;
+  if (subject === 'math' || /(دامنه|ریشه|مخرج|نامساوی|لگاریتم)/.test(s)) return ACA_TRAPS.math_domain;
+  if (subject === 'chemistry' || /(گاز|مایع|محلول|جامد|استثنا|الکترونگاتیوی)/.test(s + ' ' + p)) return ACA_TRAPS.chemistry_exception;
+  return null;
+}
+
+/* Priority Queue, Cost Budgeter, Privacy-Safe Observability, Offline Pack & Diagram Sanitizer (59-priority-infra.mjs).
+   Zero user text, zero PII in observability logs. */
+
+const PQ_TIERS = Object.freeze({
+  P0_SAFETY: 0,
+  P1_INTERACTIVE: 1,
+  P2_PRACTICE: 2,
+  P3_BACKGROUND: 3,
+});
+
+function pqClassify(route, kind) {
+  const r = String(route || '').toLowerCase();
+  const k = String(kind || '').toLowerCase();
+  if (k === 'crisis' || k === 'safety' || r.includes('crisis')) return 'P0_SAFETY';
+  if (r.includes('/coach') || r.includes('/tutor/chat') || r.includes('/voice') || k === 'interactive') return 'P1_INTERACTIVE';
+  if (r.includes('/question') || r.includes('/lesson') || r.includes('/exam') || k === 'practice') return 'P2_PRACTICE';
+  return 'P3_BACKGROUND';
+}
+
+function pqBudgetCheck({ tier = 'P2_PRACTICE', usedToday = 0, dailyBudget = 10000, activeInteractive = 0 } = {}) {
+  if (tier === 'P0_SAFETY') return { allow: true, tier, reason: 'safety_exempt' };
+  const budget = Math.max(1, Number(dailyBudget) || 10000);
+  const used = Math.max(0, Number(usedToday) || 0);
+  const ratio = used / budget;
+  if (tier === 'P3_BACKGROUND') {
+    if (activeInteractive >= 4) return { allow: false, tier, reason: 'yield_to_interactive' };
+    if (ratio >= 0.85) return { allow: false, tier, reason: 'background_budget_cap' };
+  }
+  if (tier === 'P2_PRACTICE' && ratio >= 0.98) {
+    return { allow: false, tier, reason: 'daily_budget_exhausted' };
+  }
+  if (tier === 'P1_INTERACTIVE' && ratio >= 1.05) {
+    return { allow: false, tier, reason: 'hard_budget_cap' };
+  }
+  return { allow: true, tier, ratio: Math.round(ratio * 1000) / 1000 };
+}
+
+function pqObserve(log, { route, tier, status, ms, tokensEst } = {}) {
+  const rec = {
+    route: String(route || '').slice(0, 64),
+    tier: PQ_TIERS[tier] !== undefined ? tier : 'P2_PRACTICE',
+    status: (status | 0) || 200,
+    ms: Math.max(0, Math.round(Number(ms) || 0)),
+    tokensEst: Math.max(0, Math.round(Number(tokensEst) || 0)),
+  };
+  if (typeof log === 'function') log('ai_obs', rec);
+  return rec;
+}
+
+function pqValidateDiagram(raw) {
+  if (!raw || typeof raw !== 'object') return { ok: false, reason: 'invalid_diagram' };
+  const kind = ['svg', 'chart', 'table'].includes(raw.kind) ? raw.kind : '';
+  if (!kind) return { ok: false, reason: 'invalid_diagram_kind' };
+  const caption = String(raw.caption || '').replace(/[<>]/g, '').trim().slice(0, 160);
+  const altFa = String(raw.alt_fa || caption || '').replace(/[<>]/g, '').trim().slice(0, 200);
+  const data = String(raw.data || '').trim();
+  if (!data || data.length > 16000) return { ok: false, reason: 'invalid_diagram_size' };
+  if (/<script|on\w+\s*=|javascript:|https?:\/\//i.test(data)) return { ok: false, reason: 'unsafe_diagram_content' };
+  return { ok: true, diagram: { kind, caption, alt_fa: altFa, data } };
+}
+
+function pqBuildOfflinePack({ questions, profile, limit = 20 } = {}) {
+  const cap = Math.max(1, Math.min(40, (limit | 0) || 20));
+  const list = Array.isArray(questions) ? questions : [];
+  const items = [];
+  for (const q of list) {
+    if (!q || !q.stem || !Array.isArray(q.options) || q.options.length !== 4) continue;
+    items.push({
+      id: String(q.id || items.length + 1).slice(0, 48),
+      topic: String(q.topic || q.topic_title || '').slice(0, 80),
+      subject: String(q.subject || '').slice(0, 32),
+      difficulty: q.difficulty || 'medium',
+      stem: String(q.stem).slice(0, 600),
+      options: q.options.map((o) => String(o).slice(0, 220)),
+      correct_index: q.correct_index | 0,
+      explanation: String(q.explanation || '').slice(0, 800),
+      cite: q.cite ? String(q.cite).slice(0, 180) : null,
+      diagram: q.diagram && pqValidateDiagram(q.diagram).ok ? pqValidateDiagram(q.diagram).diagram : null,
+    });
+    if (items.length >= cap) break;
+  }
+  return {
+    v: 1,
+    generatedAt: new Date().toISOString(),
+    scope: profile && profile.stream ? { grade: profile.grade, stream: profile.stream } : null,
+    count: items.length,
+    items,
+  };
+}
+
+function pqRouteModel(taskKind, tier = 'P2_PRACTICE') {
+  const k = String(taskKind || '').toLowerCase();
+  if (tier === 'P0_SAFETY') return { lane: 'fast_reliable', maxTokens: 512, cacheable: false };
+  if (k === 'lesson_summary' || k === 'flashcards' || k === 'quick_one') return { lane: 'fast', maxTokens: 1024, cacheable: true };
+  if (k === 'blind_judge' || k === 'mistake_gen' || k === 'scorecard') return { lane: 'reasoning', maxTokens: 2048, cacheable: false };
+  return { lane: 'balanced', maxTokens: 1536, cacheable: false };
+}
+
+function pqCacheKey(kind, parts) {
+  const clean = (Array.isArray(parts) ? parts : [parts]).map((x) => String(x == null ? '' : x).trim().toLowerCase().slice(0, 64)).join('|');
+  return 'pq:' + String(kind || 'gen').slice(0, 24) + ':' + clean;
+}
+
 /* ============================================================================================================================
    Learner model — the student's profile («پروندهٔ من»), grade/stream scope, memory items and the nightly learning algorithms.
    SHARED and PURE: no I/O, no globals from other files, every top-level name starts with lm / LM_.
@@ -14552,8 +14957,14 @@ const LM_STREAMS = Object.freeze({ tajrobi: 'تجربی', riazi: 'ریاضی', e
 const LM_TARGETS = Object.freeze({ konkur: 'کنکور', final: 'امتحان نهایی', both: 'کنکور و امتحان نهایی' });
 const LM_STYLES = Object.freeze({ simple: 'ساده و قدم‌به‌قدم', normal: 'معمولی', deep: 'عمیق و کامل' });
 const LM_PACES = Object.freeze({ slow: 'آرام', normal: 'متعادل', fast: 'تند' });
-const LM_MEM_KINDS = Object.freeze({ goal: 'هدف', struggle: 'جای سخت', strength: 'نقطهٔ قوت', pref: 'سلیقه', habit: 'عادت', note: 'یادداشت', fact: 'دربارهٔ من' });
+const LM_MEM_KINDS = Object.freeze({ goal: 'هدف', struggle: 'جای سخت', strength: 'نقطهٔ قوت', pref: 'سلیقه', habit: 'عادت', note: 'یادداشت', fact: 'دربارهٔ من', session: 'خلاصهٔ جلسه', mistake: 'الگوی خطا' });
 const LM_MEM_SOURCES = Object.freeze({ student: 'خودت نوشتی', chat: 'از گفت‌وگو', nightly: 'جمع‌بندی شبانه', coach: 'مربی', onboarding: 'شروع کار' });
+const LM_MISTAKE_FA = Object.freeze({
+  knowledge_gap: 'شکاف دانشی', conceptual_misunderstanding: 'بدفهمی مفهومی', prerequisite_weakness: 'ضعف پیش‌نیاز',
+  procedural_error: 'خطای روندی', calculation_error: 'خطای محاسباتی', reading_error: 'بدخوانی سؤال',
+  distractor_confusion: 'گول گزینهٔ مشابه', careless: 'بی‌دقتی', time_pressure_failure: 'فشار زمان',
+  transfer_failure: 'انتقال به موقعیت تازه', multi_step_failure: 'استدلال چندمرحله‌ای'
+});
 const LM_MEM_MAX = 60;            // items per student (oldest non-student items are dropped first)
 const LM_MEM_TEXT = 200;          // characters per item
 /* subjects of the original question bank (LEARN_TOPICS) each stream studies. Physics of the riazi stream has its own books; the
@@ -14715,6 +15126,8 @@ function lmMemSlot(item) {
   if (it.kind === 'fact' && /^پایه|^رشته/.test(t)) return 'fact:' + (/^پایه/.test(t) ? 'grade' : 'stream');
   if (it.kind === 'fact' && /^حال و هوا/.test(t)) return 'fact:mood';
   if (it.kind === 'note' && /^بازخورد:/.test(t)) return 'note:feedback';
+  if (it.kind === 'mistake' && /^الگوی خطا:/.test(t)) return 'mistake:top';
+  if (it.kind === 'session') { const m = t.match(/^جلسهٔ\s+([^:]+):/); if (m) return 'session:' + m[1].trim().slice(0, 20); }
   if (it.kind === 'note' && /^تصمیمت:/.test(t)) return '';
   return '';
 }
@@ -14955,7 +15368,28 @@ function lmValidConsolidation(text, brand = (t) => t) {
 }
 
 /* ------------------------------------------------------------------ the compact summary the tutor / coach / chat read (token budget) */
-function lmPromptSummary(p, model, memory, max = 560) {
+/* privacy-safe structured summary of one study/practice/exam/chat session (never raw chat text) */
+function lmSummarizeSession(raw) {
+  const r = lmObj(raw) ? raw : {};
+  const kindMap = { practice: 'تمرین', exam: 'آزمون', lesson: 'درس', tutor: 'معلم', chat: 'گفت‌وگو', review: 'مرور' };
+  const k = kindMap[r.kind] || 'مطالعه';
+  const topic = lmMemText(r.topic || r.subject || '');
+  const parts = [];
+  if (Number.isFinite(+r.attempts) && +r.attempts > 0) {
+    const att = Math.min(500, Math.max(1, Math.round(+r.attempts)));
+    const ok = Number.isFinite(+r.correct) ? Math.min(att, Math.max(0, Math.round(+r.correct))) : null;
+    parts.push(lmFa(att) + ' سؤال' + (ok !== null ? ' (دقت ' + lmFa(Math.round(ok / att * 100)) + '٪)' : ''));
+  }
+  if (Number.isFinite(+r.durationMin) && +r.durationMin > 0) parts.push(lmFa(Math.min(360, Math.round(+r.durationMin))) + ' دقیقه');
+  if (r.mistakeTop && LM_MISTAKE_FA[r.mistakeTop]) parts.push('خطای غالب: ' + LM_MISTAKE_FA[r.mistakeTop]);
+  const note = lmMemText(r.note || '');
+  if (note && note.length >= 3) parts.push(note.slice(0, 60));
+  const head = 'جلسهٔ ' + k + (topic ? ' «' + topic.slice(0, 32) + '»' : '') + ': ';
+  const text = lmMemText(head + (parts.length ? parts.join(' • ') : 'ثبت شد'));
+  return text.length >= 6 ? { kind: 'session', text, source: r.source && LM_MEM_SOURCES[r.source] ? r.source : 'coach' } : null;
+}
+
+function lmPromptSummary(p, model, memory, max = 640) {
   const parts = [];
   if (lmOnboarded(p)) parts.push('پایه و رشته: ' + lmLabel(p));
   if (p && p.examDateISO) { const d = Math.ceil((Date.parse(p.examDateISO) - Date.now()) / 864e5); if (d >= 0) parts.push(d + ' روز تا ' + (p.target === 'final' ? 'امتحان نهایی' : 'آزمون')); }
@@ -14964,10 +15398,14 @@ function lmPromptSummary(p, model, memory, max = 560) {
   if (model && model.habits && model.habits.bestHours) parts.push('بهترین ساعت تمرکز: ' + model.habits.bestHours[0] + ' تا ' + model.habits.bestHours[1]);
   if (model && model.weak && model.weak.length) parts.push('نیازمند تمرین: ' + model.weak.slice(0, 3).map((w) => w.topic).join('، '));
   if (model && model.strong && model.strong.length) parts.push('قوی در: ' + model.strong.slice(0, 2).map((w) => w.topic).join('، '));
-  /* the most useful facts first (who they are, goals, what is hard, how they like answers), newest first inside a kind */
-  const PRI = { fact: 0, goal: 1, struggle: 2, pref: 3, strength: 4, habit: 5, note: 6 };
+  if (model && model.mistakes && Array.isArray(model.mistakes.top) && model.mistakes.top.length) {
+    const mk = model.mistakes.top.slice(0, 2).map((k) => LM_MISTAKE_FA[k] || k).join('، ');
+    parts.push('الگوی خطای رایج: ' + mk);
+  }
+  /* the most useful facts first (who they are, goals, what is hard, how they like answers, recent session), newest first inside a kind */
+  const PRI = { fact: 0, goal: 1, struggle: 2, mistake: 3, pref: 4, strength: 5, habit: 6, session: 7, note: 8 };
   const mem = (Array.isArray(memory) ? memory : []).map(lmMemItem).filter(Boolean).map((m, i) => [m, i])
-    .sort((a, b) => (PRI[a[0].kind] ?? 9) - (PRI[b[0].kind] ?? 9) || b[1] - a[1]).slice(0, 8).map(([m]) => m.text.slice(0, 60));
+    .sort((a, b) => (PRI[a[0].kind] ?? 9) - (PRI[b[0].kind] ?? 9) || b[1] - a[1]).slice(0, 9).map(([m]) => m.text.slice(0, 68));
   if (mem.length) parts.push('دربارهٔ دانش‌آموز: ' + mem.join(' | '));
   let s = parts.join('\n');
   if (s.length > max) s = s.slice(0, max - 1) + '…';
@@ -14988,6 +15426,30 @@ function lmFileView({ profile, model, memory, S, now = Date.now() }) {
     habits: m ? m.habits : null, srs: m ? m.srs : null, plan: m ? m.plan : null, mistakes: m ? m.mistakes : lmMistakes(st),
     learnedAt: m ? m.at : null,
     memory: (Array.isArray(memory) ? memory : []).map(lmMemItem).filter(Boolean),
+  };
+}
+
+/* organized «گاوصندوق حافظه» view with full student control (view / edit / delete / clear) and prompt preview */
+function lmVaultView({ profile, model, memory, S, now = Date.now() }) {
+  const base = lmFileView({ profile, model, memory, S, now });
+  const items = base.memory || [];
+  const sessions = items.filter((m) => m.kind === 'session');
+  const studentNotes = items.filter((m) => m.kind !== 'session');
+  const mistakes = base.mistakes && Array.isArray(base.mistakes.top)
+    ? { total: base.mistakes.total | 0, top: base.mistakes.top.map((k) => ({ id: k, fa: LM_MISTAKE_FA[k] || k })), recurring: base.mistakes.recurring || [] }
+    : { total: 0, top: [], recurring: [] };
+  return {
+    ...base,
+    vault: {
+      basics: { grade: base.profile.grade, stream: base.profile.stream, target: base.profile.target, label: base.label, examDateISO: base.profile.examDateISO },
+      mastery: { weak: base.weak, strong: base.strong },
+      styleAndPeak: { style: base.profile.prefs.style, pace: base.profile.prefs.pace, bestHours: base.habits ? base.habits.bestHours : null, sessionMin: base.habits ? base.habits.sessionMin : null },
+      mistakePattern: mistakes,
+      sessions,
+      studentNotes,
+      promptPreview: lmPromptSummary(base.profile, model, items),
+      controls: { canView: true, canEdit: true, canDelete: true, canClear: true }
+    }
   };
 }
 

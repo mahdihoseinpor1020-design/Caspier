@@ -32,6 +32,9 @@ bot_out_dir.mkdir(parents=True, exist_ok=True)
 # security guard (rate limits, AI prompt-injection guard, payment checks, account erase) — kept on its own line on purpose
 bot_src = bot_src.rstrip("\n") + "\n\n" + (W / "security_guard.js").read_text(encoding="utf-8")
 # «پروندهٔ من»: the SHARED learner model (the platform's own file, one source for both) + the bot's onboarding and nightly job
+ACA_SRC = R.parent / "platform" / "caspier-server" / "worker" / "parts" / "57-academic-engine.mjs"
+PQ_SRC = R.parent / "platform" / "caspier-server" / "worker" / "parts" / "59-priority-infra.mjs"
+bot_src = bot_src.rstrip("\n") + "\n\n" + ACA_SRC.read_text(encoding="utf-8").rstrip("\n") + "\n\n" + PQ_SRC.read_text(encoding="utf-8").rstrip("\n")
 LM_SRC = R.parent / "platform" / "caspier-server" / "worker" / "parts" / "58-learner-model.mjs"
 bot_src = bot_src.rstrip("\n") + "\n\n" + LM_SRC.read_text(encoding="utf-8").rstrip("\n") + "\n\n" + (W / "personal.js").read_text(encoding="utf-8")
 # legal: the SAME documents the platform's /terms and /privacy pages render (one source), then the bot's commands + one-time notice

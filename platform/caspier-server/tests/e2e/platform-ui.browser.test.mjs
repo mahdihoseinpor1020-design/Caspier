@@ -800,3 +800,35 @@ test('E15 planner: the rank goal → percent range, per-subject numbers, caveats
   assert.deepEqual(errors.filter((e) => !/status of 400|Failed to load resource/.test(e)), []);
   await ctx.close(); await p.close();
 });
+
+/* ------------------------------------------------------------------ the Caspier character in the chat (chat-char.js, engine caspier-char.js) */
+test('E16 chat character: the stage mounts, the newest answer has a live avatar and older ones a still frame, typing/thinking/speaking/error change its state, a crisis answer never smiles', { skip, timeout: 60000 }, async () => {
+  const p = await startFakePlatform({ user: 'approved' });
+  const { ctx, page, errors } = await open(p);
+  await page.evaluate(() => window.goto('coach'));
+  await until(page, () => !!document.querySelector('#kcStage canvas') && !!document.querySelector('#coachMessages .msg-ai .kc-av canvas'), 15000);
+  assert.equal(await page.locator('#kcStage').getAttribute('aria-hidden'), 'true', 'decorative: screen readers read the messages, not the face');
+  const st = () => page.evaluate(() => document.querySelector('#kcStage .kc-cap').textContent);
+  assert.ok((await st()).length > 0, 'the caption names the state');
+  // typing → listening
+  await page.locator('#coachTextInput').fill('سلام');
+  await page.locator('#coachTextInput').dispatchEvent('input');
+  await until(page, () => /گوش/.test(document.querySelector('#kcStage .kc-cap').textContent), 4000);
+  // a new answer: the character speaks, the new answer gets the avatar, the OLD avatar becomes a still frame (one live avatar at most)
+  await page.evaluate(() => { window.appendCoachMessage('<div class="msg msg-ai">جواب اول با چند کلمه برای تست حرکت دهان کاسپیر</div>'); window.appendCoachMessage('<div class="msg msg-ai">جواب دوم هم همین‌طور</div>'); });
+  await until(page, () => /جواب|پاسخ|می‌دهد/.test(document.querySelector('#kcStage .kc-cap').textContent), 4000);
+  assert.equal(await page.locator('#coachMessages .msg-ai .kc-av canvas').count() >= 2, true);
+  // error → the error face; the next answer does not override it with a smile
+  await page.evaluate(() => { window.CaspierChat.error(); window.appendCoachMessage('<div class="msg msg-ai">الان نمی‌تونم جواب بدم</div>'); });
+  await until(page, () => /خطا/.test(document.querySelector('#kcStage .kc-cap').textContent), 4000);
+  // a crisis answer (with the help lines): listening, calm — never speaking/happy
+  await page.evaluate(() => window.appendCoachMessage('<div class="msg msg-ai">تو تنها نیستی. اورژانس اجتماعی ۱۲۳ و صدای مشاور ۱۴۸۰ رایگانه.</div>'));
+  await until(page, () => /گوش/.test(document.querySelector('#kcStage .kc-cap').textContent), 4000);
+  await page.waitForTimeout(3500);
+  assert.match(await st(), /گوش/, 'it is still just listening after the speaking time would have passed');
+  // the thread still works: no horizontal scroll, the stage + avatars fit the phone
+  await screenChecks(page, 'chat character');
+  await shot(page, '15-chat-character');
+  assert.deepEqual(errors, []);
+  await ctx.close(); await p.close();
+});

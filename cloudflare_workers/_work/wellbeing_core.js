@@ -243,3 +243,89 @@ function wbShareCard({ name, assess, signals, accuracy, weak, includeMood } = {}
   L.push("این متن تشخیص پزشکی یا روان‌شناسی نیست؛ فقط برای گفت‌وگوی بهتر.");
   return L.join("\n");
 }
+
+// gentle next-day follow-up flag (timestamp only, zero raw text)
+function wbGentleFollowupMark(now = Date.now()) {
+  const t = Number(now) || Date.now();
+  return { kind: "gentle", at: t, dueAt: t + 20 * 3600e3, expiresAt: t + 44 * 3600e3 };
+}
+function wbGentleFollowupDue(flag, now = Date.now()) {
+  if (!flag || typeof flag !== "object" || !(flag.dueAt > 0)) return { due: false, message: null };
+  const t = Number(now) || Date.now();
+  if (t < flag.dueAt || (flag.expiresAt && t > flag.expiresAt)) return { due: false, message: null };
+  return {
+    due: true,
+    message: "سلام! فقط یه احوالپرسی کوتاه: امروز حالت چطوره؟ اگه حوصله نداری اصلاً اشکالی نداره، می‌تونی فقط ۵ دقیقه مرور سبک کنی یا استراحت کنی."
+  };
+}
+// segmented exam plan with calm breaks
+function wbSegmentedExam(items, minsPerSeg = 25) {
+  const list = Array.isArray(items) ? items : [];
+  const segMin = Math.max(10, Math.min(45, Math.round(minsPerSeg) || 25));
+  return list.map((it, i) => ({
+    index: i + 1,
+    title: String((it && it.title) || ("بخش " + wbFa(i + 1))).slice(0, 60),
+    questions: Math.max(1, (it && it.questions) | 0),
+    minutes: Math.max(5, Math.round((it && it.minutes) || segMin)),
+    breakAfterSec: i < list.length - 1 ? 180 : 0,
+    breathKey: "box"
+  }));
+}
+
+// Real-time tilt/fatigue detector: fast impulsive errors (< 6s) or 4+ consecutive errors
+function wbDetectTilt(recentAttempts) {
+  const list = Array.isArray(recentAttempts) ? recentAttempts : [];
+  const tail = list.slice(-5);
+  let fastErr = 0, streakErr = 0;
+  for (let i = tail.length - 1; i >= 0; i--) {
+    const a = tail[i];
+    if (!a || a.correct) break;
+    streakErr++;
+    if (Number.isFinite(a.elapsedMs) && a.elapsedMs > 0 && a.elapsedMs < 6000) fastErr++;
+  }
+  if (fastErr >= 3) {
+    return {
+      tilted: true,
+      kind: "impulsive",
+      action: "breath_60s",
+      message: "چند تا سؤال رو خیلی سریع و بدون مکث جواب دادی؛ انگار ذهن خسته شده. بیا ۶۰ ثانیه نفس بکشیم یا فقط ۱ سؤال خیلی سبک بزنیم."
+    };
+  }
+  if (streakErr >= 4) {
+    return {
+      tilted: true,
+      kind: "frustration",
+      action: "easy_reboot",
+      message: "چند تا غلط پشت‌سرهم طبیعیه، ولی فشار آوردن الکی خسته‌ت می‌کنه. یه استراحت کوتاه کن یا با یه سؤال ساده‌تر برگرد."
+    };
+  }
+  return { tilted: false, kind: null, action: null, message: null };
+}
+
+// Confidence calibration coach (overconfidence vs underconfidence)
+function wbCalibrateConfidence(S) {
+  const cal = S && typeof S.calib === "object" ? S.calib : {};
+  const sure = cal.sure || { total: 0, correct: 0 };
+  const guess = cal.guess || { total: 0, correct: 0 };
+  const out = { ready: false, status: "balanced", note: null, sureAcc: null, guessAcc: null };
+  if ((sure.total | 0) >= 5) {
+    out.ready = true;
+    out.sureAcc = Math.round((sure.correct / sure.total) * 100);
+    if (out.sureAcc < 65) {
+      out.status = "overconfident";
+      out.note = `وقتی زدی «مطمئنم»، دقتت ${wbFa(out.sureAcc)}٪ بوده؛ یعنی بعضی دام‌های تستی شبیه نکتهٔ درست به نظر میان. قبل از زدن گزینه، یه بار قیدها و یکاها رو چک کن.`;
+    }
+  }
+  if ((guess.total | 0) >= 5) {
+    out.ready = true;
+    out.guessAcc = Math.round((guess.correct / guess.total) * 100);
+    if (!out.note && out.guessAcc >= 60) {
+      out.status = "underconfident";
+      out.note = `حتی وقتی حس می‌کردی شک داری، ${wbFa(out.guessAcc)}٪ جواب‌هات درست بوده؛ به دانشت بیشتر اعتماد کن.`;
+    }
+  }
+  if (out.ready && !out.note) {
+    out.note = "تشخیصت بین «مطمئنم» و «شک دارم» خیلی خوب و واقع‌بینانه‌ست.";
+  }
+  return out;
+}

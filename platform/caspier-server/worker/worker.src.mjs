@@ -254,11 +254,14 @@ const timeout = (ms) => { const c = new AbortController(); const t = setTimeout(
 //#include parts/56-voice-live.mjs
 //#include parts/57-bank-pro.mjs
 //#include parts/57-learn.mjs
+//#include parts/57-authorized-import.mjs
+//#include parts/57-academic-engine.mjs
 //#include parts/57-curriculum.mjs
 //#include parts/58-learner-model.mjs
 //#include parts/58-maintenance.mjs
 //#include parts/58-profile.mjs
 //#include parts/59-infra.mjs
+//#include parts/59-priority-infra.mjs
 //#include parts/60-setup.mjs
 //#include parts/61-guard.mjs
 //#include parts/62-legal-text.mjs
@@ -674,7 +677,7 @@ function createApp(deps = {}) {
   const learn = createLearn({ fetchImpl, log, limit, aiCore, aiFail, aiSched, cur: curriculum, secretOf: secret, prof });
   const tutor = createTutor({ log, limit, aiCore, aiFail, cur: curriculum, learn, secret, fetchImpl, settings,
     quotaGuard: async (env) => (dbConfigured(env) ? infraQuotaP(await infraUsageP(infraIoP(env, fetchImpl)).catch(() => null), infraLimitsP(env), infraMeterP.pending) : null) });   /* parts/63-tutor.mjs: Socratic tutor, counselor, placement, weekly plan, mistakes */
-  const planner = createPlanner({ log, limit });   /* parts/66-planner.mjs: Konkur study planner (shared engine with the bot + coach) */
+  const planner = createPlanner({ log, limit, prof });   /* parts/66-planner.mjs: Konkur study planner (shared engine with the bot + coach) */
 
   /* scheduled top-up of the question bank (GitHub Actions cron or any caller that knows APP_SECRET): x-caspier-learn-ts + x-caspier-learn-sig */
   async function learnTopupRoute(request, env, ctx) {
@@ -1497,3 +1500,8 @@ export { LM_GRADES, LM_STREAMS, LM_TARGETS, LM_CUR_SUBJECTS, lmProfile, lmProfil
 export { createPlanner, PLANNER_MSG, wbPulses, wbAddPulse, wbAssess, wbBreathPlan, wbBreathText, wbExamText, wbWorryText, wbCalmMock, wbShareCard, kqGoal, kqBalance, kqIcs, kqReport, kqGoalIn, tcNorm, tcCrisis, tcJustTell, tcDistress, tcPlaceNext, tcPlaceResult, tcPlaceTotal, tcWeekPlan, tcWeekAdjust, tcWeekStart, tcReviewQueue, tcInterleave, tcCoachPlan, tcPlanLines, tcLessonClean, tcLessonPrompt, TC_CRISIS_REPLY, TC_CRISIS_VOICE, TC_SOCRATIC_SYS, TC_REVEAL_SYS, TC_COUNSEL_SYS, tutorProfile, createTutor };
 export { uiView, uiMerge, UI_MAX_DEV, UI_TOURS };
 export { chatsRoute, chatClean, chatView, CHAT_LIM, DbError, HttpError };
+export { impNormalizeProvenance, impValidateBatch, impAllocateByBlueprint };
+export { ACA_PREREQS, acaDiagnosePrerequisites, ACA_TRAPS, acaAnalyzeTrap };
+export { PQ_TIERS, pqClassify, pqBudgetCheck, pqObserve, pqValidateDiagram, pqBuildOfflinePack, pqRouteModel, pqCacheKey };
+export { wbGentleFollowupMark, wbGentleFollowupDue, wbSegmentedExam, wbDetectTilt, wbCalibrateConfidence, kqScorecardReport, kqLivePace };
+export { lmSummarizeSession, lmVaultView };

@@ -406,6 +406,8 @@ async function proPracticeAnswer(env, chatId, messageId, uid, arg, cbId) {
         conceptTag: q.concept,
         topic: q.topic,
         mistakeKind: correct ? null : q.mistake_kind,
+        prereqTip: !correct && typeof acaDiagnosePrerequisites === "function" ? acaDiagnosePrerequisites(S, q.topic).recommendation : null,
+        trapTip: !correct && typeof acaAnalyzeTrap === "function" ? (acaAnalyzeTrap({ stem: q.stem, pickedText: q.options[picked], subject: q.subject })?.tip || null) : null,
         bankId: q.id,
         via: "bot",
       };
@@ -420,11 +422,16 @@ async function proPracticeAnswer(env, chatId, messageId, uid, arg, cbId) {
   // the round's progress bar: counts this answer once (a repeated tap on an old question does not move it)
   let n = pq.n | 0;
   let good = pq.ok | 0;
+  const prevTail = Array.isArray(pq.tail) ? pq.tail : [];
+  let nextTail = prevTail;
   if (fresh && pq.sid === sid) {
     n += 1;
     good += ok ? 1 : 0;
-    await pstore.put("pq", { ...pq, n, ok: good }).catch(() => {});
+    const elapsedMs = Math.max(0, Date.now() - Date.parse(sv.served_at));
+    nextTail = [...prevTail, { correct: ok, elapsedMs: Number.isFinite(elapsedMs) ? elapsedMs : 0 }].slice(-5);
+    await pstore.put("pq", { ...pq, n, ok: good, tail: nextTail }).catch(() => {});
   }
+  const tilt = fresh && typeof wbDetectTilt === "function" ? wbDetectTilt(nextTail) : { tilted: false };
   const secs = Math.max(0, Math.round((Date.now() - Date.parse(sv.served_at)) / 1000));
   const roundLine =
     `\n\n${progressBar(n, PRACTICE_ROUND)} ${fa(Math.min(n, PRACTICE_ROUND))}/${fa(PRACTICE_ROUND)} · ✅ ${fa(good)}` +
@@ -437,7 +444,10 @@ async function proPracticeAnswer(env, chatId, messageId, uid, arg, cbId) {
     (ok ? "✅ درست جواب دادی!" : `❌ پاسخ تو: ${LEARN_LETTERS[picked]} · پاسخ درست: ${LEARN_LETTERS[ci]}) ${q.options[ci]}`) +
     `\n\n📖 ${q.explanation}` +
     (!ok && q.why_tempting ? `\n\n🪤 چرا گزینه‌ی غلط جذاب بود: ${q.why_tempting}` : "") +
+    (!ok && result?.trapTip ? `\n\n⚡ نکتهٔ دام تستی: ${result.trapTip}` : "") +
+    (!ok && result?.prereqTip ? `\n\n🧩 پیش‌نیاز: ${result.prereqTip}` : "") +
     (result?.diagnosis?.nextFa ? `\n\n🧭 ${result.diagnosis.labelFa ? `${result.diagnosis.labelFa}: ` : ""}${result.diagnosis.nextFa}` : "") +
+    (tilt.tilted && tilt.message ? `\n\n🌿 ${tilt.message}` : "") +
     roundLine;
   const plat = await platformUrl(env).catch(() => "");
   return showView(
@@ -447,6 +457,7 @@ async function proPracticeAnswer(env, chatId, messageId, uid, arg, cbId) {
     text,
     await kb(env, uid, [
       [pqTopic ? { t: "➡️ سؤال بعدی", a: "cq", g: pqTopic } : { t: "➡️ سؤال بعدی", a: "ps", g: subj }, { t: "📈 پیشرفت", a: "pg" }],
+      ...(tilt.tilted ? [[{ t: "🫧 تنفس ۶۰ ثانیه", a: "wb", g: "box" }]] : []),
       plat ? [{ t: "🎓 ادامه در پلتفرم", web: `${plat}/` }] : [],
       UUID_RE.test(String(q.id || "")) ? [{ t: "🚩 گزارش اشتباه در این سؤال", a: "rq", g: q.id }] : [],
       [{ t: "🏠 منوی اصلی", a: "h" }],
@@ -1193,6 +1204,7 @@ async function proAiMessage(env, ctx, message, row, text) {
   const sysText =
     PRO_AI_SYS + "\n\n" + AI_GUARD_SYS + "\n\n" + agbSystem(env, uid, msg) + (brief ? `\n\nخلاصه‌ی داده‌ی واقعی دانش‌آموز:\n${brief}` : "") +
     (mem.lines ? `\n\n${MB_SYS}\n${mem.lines}` : "") + "\n\n" + RX_SYS + (rxLines ? `\n${rxLines}` : "") + (ask ? `\n${rxAskPrompt(ask)}` : "");
+  const aiT0 = Date.now();
   const out = await geminiChat(env, {
     toolDecls: agbToolDecls(env, uid),
     owner: agbIsOwner(env, uid),
@@ -1201,6 +1213,7 @@ async function proAiMessage(env, ctx, message, row, text) {
     message: msg,
   });
   await Promise.all([typing.stop(), seen]);
+  if (typeof pqObserve === "function") pqObserve((k, v) => console.log(JSON.stringify({ evt: k, ...v })), { route: "/bot/ai/chat", tier: "P1_INTERACTIVE", status: out.ok ? 200 : 502, ms: Date.now() - aiT0, tokensEst: Math.ceil((msg.length + (out.text || "").length) / 3) });
   const userEntry = { r: "u", t: msg, id: message.message_id, re: message.reply_to_message?.message_id };
   if (!out.ok) {
     rx.st.bot = Date.now();

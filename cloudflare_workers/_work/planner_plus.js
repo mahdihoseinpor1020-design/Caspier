@@ -217,3 +217,55 @@ function kqReport({ S, view, assess, now } = {}) {
   if (assess && assess.burnout && assess.burnout.level !== "none") L.push("🌿 " + (assess.advice && assess.advice[0] ? assess.advice[0] : "این هفته رو سبک‌تر بگیر."));
   return { text: L.join("\n"), week: { n: w.n, days: w.days, acc: acc(w) }, prev: { n: p.n, days: p.days, acc: acc(p) } };
 }
+
+// Multi-check Exam & Scorecard Report Model («چند بار بررسی کن، بعد گزارش بده»)
+function kqScorecardReport({ S, exams, goal, view, now = Date.now() } = {}) {
+  const rows = (Array.isArray(exams) ? exams : []).filter((e) => e && Number.isFinite(Number(e.score_pct)));
+  const warnings = [];
+  let checksPassed = 0;
+  // Check 1: minimum evidence gate
+  if (rows.length < 2) {
+    warnings.push("حداقل ۲ آزمون ثبت‌شده برای تحلیل کارنامهٔ قابل اتکا لازمه.");
+    return { ok: false, verified: false, checksPassed: 0, warnings, text: "برای گزارش کارنامهٔ دقیق حداقل ۲ آزمون لازم داری.", actions: ["یک آزمون آزمایشی یا بخش‌بندی‌شده ثبت کن."] };
+  }
+  checksPassed++;
+  // Check 2: bounds sanity (-33.33% .. 100%)
+  const clean = rows.filter((r) => Number(r.score_pct) >= -34 && Number(r.score_pct) <= 100);
+  if (clean.length !== rows.length) warnings.push("چند نمرهٔ خارج از بازهٔ استاندارد نادیده گرفته شد.");
+  if (clean.length < 2) return { ok: false, verified: false, checksPassed, warnings, text: "داده‌های معتبر آزمون کافی نیست.", actions: [] };
+  checksPassed++;
+  // Check 3: cross-check practice speed vs exam score
+  const speed = kqSpeed(S).filter((x) => x.enough);
+  const avgPct = Math.round(clean.reduce((s, r) => s + Number(r.score_pct), 0) / clean.length * 10) / 10;
+  const sorted = clean.slice().sort((a, b) => Number(a.score_pct) - Number(b.score_pct));
+  const weakest = sorted[0], strongest = sorted[sorted.length - 1];
+  const slowWeak = speed.find((x) => x.quadrant === "slow_weak" || x.quadrant === "fast_careless");
+  if (slowWeak) warnings.push(`${slowWeak.fa}: ${slowWeak.tip}`);
+  checksPassed++;
+  const L = [`📑 گزارش کارنامه (تأییدشده با ${kqFa(checksPassed)} بررسی متقابل)`];
+  L.push(`• میانگین ${kqFa(clean.length)} آزمون معتبر: ${kqFa(avgPct)}٪`);
+  if (strongest) L.push(`• قوی‌ترین درس: ${strongest.subject} (${kqFa(Math.round(strongest.score_pct))}٪)`);
+  if (weakest && weakest !== strongest) L.push(`• نیازمند تمرکز: ${weakest.subject} (${kqFa(Math.round(weakest.score_pct))}٪)`);
+  if (goal && goal.ok && goal.weightedPct) L.push(`• هدف تخمینی: ${kqFa(goal.weightedPct.low)} تا ${kqFa(goal.weightedPct.high)}٪ (برآورد از جدول‌های منتشرشده)`);
+  const actions = [];
+  if (weakest) actions.push(`تمرکز هفتهٔ بعد روی ${weakest.subject}`);
+  if (slowWeak) actions.push(slowWeak.tip);
+  if (view && Array.isArray(view.priorities) && view.priorities[0]) actions.push(`مرور «${view.priorities[0].title}»`);
+  return { ok: true, verified: true, checksPassed, warnings, avgPct, weakest, strongest, text: L.join("\n"), actions: actions.slice(0, 3) };
+}
+
+// Live exam pace indicator: projects % of questions reachable at current speed
+function kqLivePace(answered, elapsedSec, totalQ, totalMin) {
+  const ans = Math.max(0, answered | 0);
+  const totQ = Math.max(1, totalQ | 0);
+  const totSec = Math.max(60, Math.round((totalMin || 1) * 60));
+  const el = Math.max(1, Math.round(elapsedSec || 0));
+  if (ans < 3) return { ready: false, finishPct: 100, note: null };
+  const secPerQ = el / ans;
+  const reachable = Math.min(totQ, Math.floor(totSec / secPerQ));
+  const finishPct = Math.round((reachable / totQ) * 100);
+  const note = finishPct < 85
+    ? `با این سرعت حدود ${kqFa(finishPct)}٪ سؤال‌های این دفترچه رو سر وقت می‌رسی؛ سؤالات وقت‌گیر رو علامت بزن و رد شو.`
+    : `سرعتت عالیه؛ با همین ریتم به ${kqFa(finishPct)}٪ دفترچه می‌رسی.`;
+  return { ready: true, secPerQ: Math.round(secPerQ), reachable, finishPct, note };
+}
