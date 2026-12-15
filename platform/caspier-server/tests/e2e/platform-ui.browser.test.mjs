@@ -843,12 +843,20 @@ test('E15 planner: the rank goal → percent range, per-subject numbers, caveats
 });
 
 /* ------------------------------------------------------------------ the Caspier character in the chat (chat-char.js, engine caspier-char.js) */
-test('E16 chat character: the stage mounts, the newest answer has a live avatar and older ones a still frame, typing/thinking/speaking/error change its state, a crisis answer never smiles', { skip, timeout: 60000 }, async () => {
+test('E16 chat character: one top-of-chat avatar, transparent messages, live state changes, and a calm crisis response', { skip, timeout: 60000 }, async () => {
   const p = await startFakePlatform({ user: 'approved' });
-  const { ctx, page, errors } = await open(p);
+  let ctx;
+  try {
+  const opened = await open(p);
+  ctx = opened.ctx;
+  const { page, errors } = opened;
   await page.evaluate(() => window.goto('coach'));
-  await until(page, () => !!document.querySelector('#kcStage canvas') && !!document.querySelector('#coachMessages .msg-ai .kc-av canvas'), 15000);
-  assert.equal(await page.locator('#kcStage').getAttribute('aria-hidden'), 'true', 'decorative: screen readers read the messages, not the face');
+  await until(page, () => {
+    const host = document.querySelector('#kcStage .kc-char');
+    return !!(host && host.shadowRoot && host.shadowRoot.querySelector('canvas'));
+  }, 15000);
+  assert.equal(await page.locator('#coachMessages .msg-ai .kc-av').count(), 0, 'one persistent character belongs above the conversation, not in each message');
+  assert.equal(await page.locator('#kcStage .kc-char').getAttribute('aria-hidden'), 'true', 'the canvas face is decorative while the live caption remains available');
   const st = () => page.evaluate(() => document.querySelector('#kcStage .kc-cap').textContent);
   assert.ok((await st()).length > 0, 'the caption names the state');
   // typing → listening
@@ -858,7 +866,9 @@ test('E16 chat character: the stage mounts, the newest answer has a live avatar 
   // a new answer: the character speaks, the new answer gets the avatar, the OLD avatar becomes a still frame (one live avatar at most)
   await page.evaluate(() => { window.appendCoachMessage('<div class="msg msg-ai">جواب اول با چند کلمه برای تست حرکت دهان کاسپیر</div>'); window.appendCoachMessage('<div class="msg msg-ai">جواب دوم هم همین‌طور</div>'); });
   await until(page, () => /جواب|پاسخ|می‌دهد/.test(document.querySelector('#kcStage .kc-cap').textContent), 4000);
-  assert.equal(await page.locator('#coachMessages .msg-ai .kc-av canvas').count() >= 2, true);
+  assert.equal(await page.locator('#coachMessages .msg-ai .kc-av').count(), 0, 'answers keep using the single top-of-chat character');
+  assert.equal(await page.evaluate(() => document.querySelector('#kcStage .kc-char').shadowRoot.querySelectorAll('canvas').length), 1, 'the stage remains mounted as messages arrive');
+  assert.equal(await page.locator('#coachMessages .msg-ai').first().evaluate((e) => getComputedStyle(e).backgroundColor), 'rgba(0, 0, 0, 0)', 'AI messages stay transparent behind the character');
   // error → the error face; the next answer does not override it with a smile
   await page.evaluate(() => { window.CaspierChat.error(); window.appendCoachMessage('<div class="msg msg-ai">الان نمی‌تونم جواب بدم</div>'); });
   await until(page, () => /خطا/.test(document.querySelector('#kcStage .kc-cap').textContent), 4000);
@@ -871,5 +881,8 @@ test('E16 chat character: the stage mounts, the newest answer has a live avatar 
   await screenChecks(page, 'chat character');
   await shot(page, '15-chat-character');
   assert.deepEqual(errors, []);
-  await ctx.close(); await p.close();
+  } finally {
+    try { await ctx?.close(); } catch {}
+    try { await p.close(); } catch {}
+  }
 });

@@ -2271,10 +2271,7 @@ async function handleUpdateInner(update, env, ctx = null) {
   if (message.chat.type === "private") update.__lgOk = true;
 
   if (message.chat.type !== "private") {
-    if (cmd(/^\/start(?:@\w+)?(?:\s|$)/i)) {
-      await sendMessage(env, message.chat.id, "🔒 برای حفظ امنیت و حریم خصوصی شمارهٔ شما، ثبت‌نام و گزینش فقط در گفت‌وگوی خصوصی با ربات انجام می‌شود.");
-    }
-    return;
+    return handleGroupMessage(message, env, text);
   }
 
   if (cmd(/^\/stop(?:@\w+)?(?:\s|$)/i)) return handleStop(message, env, text);
@@ -2466,6 +2463,52 @@ async function handleUpdateInner(update, env, ctx = null) {
   }
 
   return sendHelpGuide(env, message.chat.id, isAdminUser(env, userId));
+}
+
+// Separate, stateless group lane: never load personal prompts, memory, tools, or profile data.
+async function handleGroupMessage(message, env, text) {
+  const bot = String(await botUsername(env).catch(() => "") || "").replace(/^@/, "");
+  const uid = String(message.from?.id || "");
+  if (!uid || !message.chat?.id) return;
+  const startCmd = /^\/start(?:@(\w+))?(?:\s|$)/i.exec(text);
+  if (startCmd && (!startCmd[1] || startCmd[1].toLowerCase() === bot.toLowerCase())) {
+    return sendGroupPrivateStart(env, message.chat.id, bot, message.message_id);
+  }
+  const askCmd = /^\/ask@(\w+)\s+([\s\S]+)$/i.exec(text);
+  const addressedAsk = !!(askCmd && askCmd[1].toLowerCase() === bot.toLowerCase());
+  const mentioned = bot && new RegExp(`(?:^|\\s)@${bot}\\b`, "i").test(text);
+  const replied = !!(bot && message.reply_to_message?.from?.is_bot && String(message.reply_to_message.from?.username || "").toLowerCase() === bot.toLowerCase());
+  if (!addressedAsk && !mentioned && !replied) return;
+
+  const row = await dbGetUser(env, uid).catch(() => null);
+  if (!row || row.status !== "verified") return sendGroupPrivateStart(env, message.chat.id, bot, message.message_id);
+  const channel = await checkChannelMembership(env, uid, false).catch(() => ({ ok: false }));
+  if (!channel?.ok) return; // Account/channel state is private and is never disclosed in the group.
+  let question = addressedAsk ? askCmd[2] : text;
+  if (bot) question = question.replace(new RegExp(`@${bot}\\b`, "ig"), "").trim();
+  question = question.replace(/^\/ask(?:@\w+)?\s*/i, "").trim().slice(0, 1200) || "لطفاً سوال عمومی‌ات را بنویس.";
+  const linked = await platformUser(env, uid).catch(() => ({ ok: false }));
+  const quotaError = await aiQuota(env, uid, linked?.ok ? linked.user_id : null, "chat");
+  if (quotaError) {
+    const reply = quotaError === "rate_limited" ? "سهمیهٔ روزانهٔ پاسخ گروهی فعلاً تمام شده؛ در گفت‌وگوی خصوصی ادامه بده." : "فعلاً امکان پاسخ‌گویی نیست.";
+    return sendMessage(env, message.chat.id, reply, { reply_parameters: { message_id: message.message_id } });
+  }
+  const safe = aiGuardInput(cleanUserText(question, AI_GUARD_MAX));
+  if (safe.blocked || !safe.text) return sendMessage(env, message.chat.id, "به این درخواست نمی‌توانم پاسخ بدهم.", { reply_parameters: { message_id: message.message_id } });
+  const result = await geminiChat(env, {
+    system: "تو دستیار عمومی گروه کاسپیر هستی. فقط به پرسش عمومی همین پیام پاسخ بده. از اطلاعات شخصی، حافظه یا پروندهٔ هیچ کاربری استفاده نکن؛ هیچ ابزار، اکشن، وضعیت حساب، پرداخت، پروفایل یا اطلاعات مدیریتی ارائه یا اجرا نکن. پاسخ کوتاه و محترمانه به فارسی باشد.",
+    history: [], message: safe.text, tools: false,
+  });
+  const answer = result?.ok && result.text ? cleanAiText(brandSafe(result.text)).slice(0, 1200) : "الان نتونستم پاسخ بدم؛ لطفاً کمی بعد دوباره بپرس.";
+  return sendMessage(env, message.chat.id, `${answer}\n\n— کاسپیر | دستیار مطالعه و برنامه‌ریزی`, { reply_parameters: { message_id: message.message_id } });
+}
+
+async function sendGroupPrivateStart(env, chatId, bot, messageId) {
+  const link = bot ? `https://t.me/${bot}?start=group` : "";
+  return sendMessage(env, chatId, link ? "🔒 ثبت‌نام و پیگیری فقط توی گفت‌وگوی خصوصی انجام می‌شه؛ برای شروع دکمه رو بزن." : "🔒 ثبت‌نام و پیگیری فقط توی گفت‌وگوی خصوصی انجام می‌شه؛ گفت‌وگوی خصوصی ربات رو باز کن و /start رو بفرست.", {
+    ...(messageId ? { reply_parameters: { message_id: messageId } } : {}),
+    ...(link ? { reply_markup: { inline_keyboard: [[{ text: "گفت‌وگوی خصوصی با ربات", url: link }]] } } : {}),
+  });
 }
 
 async function handleBotScreeningAnswer(message, env, row, step, text, ctx) {

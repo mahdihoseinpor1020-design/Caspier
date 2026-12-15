@@ -884,13 +884,15 @@ async function geminiChat(env, { system, history, message, tools = true, toolDec
   if (!r.ok) return { ok: false, error: await geminiErrorCode(r) };
   const j = await r.json().catch(() => null);
   const parts = j?.candidates?.[0]?.content?.parts || [];
-  const call = parts.find((p) => p && p.functionCall)?.functionCall || null;
+  const rawCalls = parts.filter((p) => p && p.functionCall).map((p) => p.functionCall);
+  const calls = rawCalls.slice(0, 4).map((fc) => sanitizeToolCall(fc, owner) || { name: "invalid", args: {} });
+  const call = calls[0] || null;
   const text = brandSafe(parts.map((p) => (p && typeof p.text === "string" ? p.text : "")).join("").trim());
   if (!call && !text) {
     console.log(JSON.stringify({ evt: "gemini_error", where: "bot_chat", error: "empty", finish: String(j?.candidates?.[0]?.finishReason || j?.promptFeedback?.blockReason || "").slice(0, 40) }));
     return { ok: false, error: "empty" };
   }
-  return { ok: true, text, call: sanitizeToolCall(call, owner) };
+  return { ok: true, text, call, calls, callsOverLimit: rawCalls.length > 4 };
 }
 
 async function geminiVoiceCall(env, { system, mime, b64 }) {
@@ -1265,6 +1267,18 @@ async function proAiMessage(env, ctx, message, row, text) {
     await rxSave(env, uid, rx.st);
     await rxReactLater(env, ctx, chatId, message.message_id, e); // replaces (or clears) the 👀 after a short pause
   };
+  if (out.callsOverLimit) {
+    await rxReactLater(env, ctx, chatId, message.message_id, "").catch(() => null);
+    await rxSave(env, uid, rx.st);
+    await remember("", null);
+    return sendMessage(env, chatId, "درخواستت بیش از ۴ کار مستقل داشت؛ برای اینکه چیزی جا نیفتد، لطفاً آن‌ها را در چند پیام جدا بفرست.");
+  }
+  if ((out.calls || []).length > 1) {
+    await rxReactLater(env, ctx, chatId, message.message_id, "").catch(() => null);
+    await rxSave(env, uid, rx.st);
+    await remember("", null);
+    return agbRunBatch(env, ctx, chatId, uid, row, out.calls, { source: "model", message });
+  }
   if (out.call) {
     let sent = null;
     if (out.text) {

@@ -21,7 +21,7 @@ const BOTP = rd("cloudflare_workers/_work/planner_bot.js");
 const UI = rd("platform/caspier-src/app/modules/planner.js");
 
 // eslint-disable-next-line no-new-func
-const K = new Function(`${LEARN}\n${CORE}\nreturn { kpBuild, kpPatch, kpSettings, kpPhases, kpParseDate, kpJalali, kpJ2G, kpG2J, kpDayIso, kpCoachPlan, kpCoachCopy, kpDayText, learnState, LEARN_TOPICS };`)();
+const K = new Function(`${LEARN}\n${CORE}\nreturn { kpBuild, kpPatch, kpSettings, kpPhases, kpParseDate, kpJalali, kpJ2G, kpG2J, kpDayIso, kpParseDurationSeconds, kpCoachPlan, kpCoachCopy, kpDayText, learnState, LEARN_TOPICS };`)();
 const T = (iso) => Date.parse(iso);
 const NOW = T("2026-12-07T08:00:00+03:30"); // Monday in Tehran
 const S0 = (extra = {}) => K.learnState({ attempts: 0, ...extra });
@@ -37,6 +37,13 @@ test("Jalali ⇄ Gregorian and date parsing (Persian digits, slashes, bad dates)
   assert.equal(K.kpParseDate("hello"), null);
   assert.equal(K.kpJalali("2027-07-01"), "۱۰ تیر ۱۴۰۶");
   assert.equal(K.kpDayIso(T("2026-12-06T21:00:00Z")), "2026-12-07", "Tehran day rolls over at 20:30 UTC");
+});
+
+test("canonical duration parser normalizes Persian, Arabic and Latin digits", () => {
+  assert.equal(K.kpParseDurationSeconds("۱۵ دقیقه و نیم"),930); assert.equal(K.kpParseDurationSeconds("15 دقیقه و نیم"),930);
+  assert.equal(K.kpParseDurationSeconds("۱۵ دقیقه و ۳۰ ثانیه"),930); assert.equal(K.kpParseDurationSeconds("٢ ساعت و ١٠ دقیقه"),7800);
+  assert.equal(K.kpParseDurationSeconds("2 hours 10 minutes"),7800);
+  for(const x of ["نیم ساعت","15 minutes and maybe","0 دقیقه","۱۵ دقیقه ۲۰ دقیقه","999999 ساعت"]) assert.equal(K.kpParseDurationSeconds(x),null,x);
 });
 
 test("phases are back-planned from the exam and cover every day exactly once", () => {
