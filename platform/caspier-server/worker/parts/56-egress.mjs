@@ -121,28 +121,80 @@ async function geminiFetch(env, fetchImpl, url, init = {}) {
   return res;
 }
 
-/* drop-in for fetchImpl(url, init) at every Gemini call site; `init` keeps its key header for the direct fallback only.
-   A 404 for the model (alias retired / renamed) retries gemini-2.5-flash, then gemini-2.0-flash (not for TTS models). */
+/* Circuit breaker (per isolate): a model that failed or hung EGRESS_BREAK_FAILS times within a minute is moved to the end of the
+   chain (still a last resort) for a minute, so a sick model costs nobody 7 s. Every hop has a deadline; the chain always ends in a
+   Response (a synthetic 504 when every model hung), so the caller shows its gentle Persian message instead of hanging. */
+const EGRESS_HOP_MS = 7000, EGRESS_HOP_SLOW_MS = 15000, EGRESS_LAST_HOP_MS = 25000;
+const EGRESS_BREAK_FAILS = 2, EGRESS_BREAK_WINDOW_MS = 60000, EGRESS_BREAK_OPEN_MS = 60000;
+const egressBreaker = new Map();
+function egressBreakerOpen(model, now = Date.now()) { const b = egressBreaker.get(model); return !!b && b.until > now; }
+function egressBreakerNote(model, ok, now = Date.now()) {
+  if (ok) { egressBreaker.delete(model); return; }
+  const b = egressBreaker.get(model) || { fails: 0, at: 0, until: 0 };
+  if (now - b.at > EGRESS_BREAK_WINDOW_MS) b.fails = 0;
+  b.fails++; b.at = now;
+  if (b.fails >= EGRESS_BREAK_FAILS) { b.until = now + EGRESS_BREAK_OPEN_MS; console.log(JSON.stringify({ evt: 'gemini_breaker_open', model: String(model).slice(0, 60) })); }
+  egressBreaker.set(model, b);
+}
+function egressBreakerOrder(chain, now = Date.now()) {
+  const ok = chain.filter((m) => !egressBreakerOpen(m, now));
+  return ok.length ? ok.concat(chain.filter((m) => egressBreakerOpen(m, now))) : chain.slice();
+}
+function egressTimeoutResponse(model) {
+  return new Response(JSON.stringify({ error: { code: 504, message: 'model_timeout', status: 'DEADLINE_EXCEEDED' } }),
+    { status: 504, headers: { 'content-type': 'application/json', 'x-caspier-ai-timeout': String(model || '').slice(0, 60) } });
+}
+/* one AbortController per hop, linked to the caller's signal: a hop that hit its deadline is cancelled all the way to the relay object. */
+function egressHopSignal(parent) {
+  if (typeof AbortController !== 'function') return null;
+  const ctrl = new AbortController();
+  const onParent = () => ctrl.abort(parent.reason);
+  if (parent) { if (parent.aborted) ctrl.abort(parent.reason); else parent.addEventListener('abort', onParent, { once: true }); }
+  return {
+    signal: ctrl.signal,
+    cancel: () => { try { ctrl.abort(new DOMException('hop deadline', 'TimeoutError')); } catch (e) { /* already aborted */ } },
+    done: () => { if (parent) parent.removeEventListener('abort', onParent); },
+  };
+}
+function egressHopRace(attempt, ms) { let t; return Promise.race([attempt.finally(() => clearTimeout(t)), new Promise((r) => { t = setTimeout(() => r(null), ms); })]); }
+
+/* drop-in for fetchImpl(url, init) at every Gemini call site; `init` keeps its key header for the direct fallback only. */
 async function geminiFetchChain(env, fetchImpl, url, init = {}) {
   const m = EGRESS_URL.exec(String(url));
   if (!m) return egressOnce(env, fetchImpl, url, init);
   const asked = decodeURIComponent(m[2]);
   const first = egressModelSwap.get(asked) || asked;
-  const chain = /tts/i.test(asked) ? [...new Set([first, EGRESS_TTS_FALLBACK])] : /image|embed|audio/i.test(asked) ? [asked] : [first].concat(EGRESS_FALLBACK_MODELS.filter((x) => x !== first));
+  const slow = /tts|audio/i.test(asked);
+  const base = /tts/i.test(asked) ? [...new Set([first, EGRESS_TTS_FALLBACK])] : /image|embed|audio/i.test(asked) ? [asked] : [first].concat(EGRESS_FALLBACK_MODELS.filter((x) => x !== first));
+  const chain = base.length > 1 ? egressBreakerOrder(base) : base;
   let res;
   let gone404 = false;
   for (let i = 0; i < chain.length; i++) {
-    const attempt = egressOnce(env, fetchImpl, m[1] + encodeURIComponent(chain[i]) + m[3], init);
-    /* the configured model (often an overloaded alias) may hang: after EGRESS_FIRST_TRY_MS move on to the next model */
-    res = i === 0 && chain.length > 1 ? await Promise.race([attempt, new Promise((r) => setTimeout(() => r(null), EGRESS_FIRST_TRY_MS))]) : await attempt;
-    if (res === null) { attempt.catch(() => {}); console.log(JSON.stringify({ evt: 'gemini_model_slow', model: chain[i].slice(0, 60), next: chain[i + 1] })); continue; }
+    if (init.signal && init.signal.aborted) break;
+    const last = i === chain.length - 1;
+    const hop = egressHopSignal(init.signal);
+    const attempt = egressOnce(env, fetchImpl, m[1] + encodeURIComponent(chain[i]) + m[3], hop ? { ...init, signal: hop.signal } : init);
+    const ms = last ? (chain.length > 1 ? EGRESS_LAST_HOP_MS : 0) : slow ? EGRESS_HOP_SLOW_MS : EGRESS_HOP_MS;
+    try { res = ms ? await egressHopRace(attempt, ms) : await attempt; } catch (e) {
+      if (hop) hop.done();
+      if (init.signal && init.signal.aborted) throw e;
+      egressBreakerNote(chain[i], false);
+      console.log(JSON.stringify({ evt: 'gemini_model_error', model: chain[i].slice(0, 60), next: chain[i + 1] || null }));
+      if (last) throw e;
+      continue;
+    }
+    if (res === null) { if (hop) hop.cancel(); attempt.catch(() => {}); egressBreakerNote(chain[i], false); console.log(JSON.stringify({ evt: 'gemini_model_slow', model: chain[i].slice(0, 60), next: chain[i + 1] || null })); res = egressTimeoutResponse(chain[i]); continue; }
+    if (hop) hop.done();
     try { egressUsedModel.set(res, chain[i]); } catch (e) { /* non-object mock */ }
-    if (!EGRESS_NEXT_MODEL_STATUS.has(res.status) || i === chain.length - 1) { if (res.ok && chain[i] !== asked && gone404) egressModelSwap.set(asked, chain[i]); return res; }
+    const retryable = EGRESS_NEXT_MODEL_STATUS.has(res.status);
+    if (res.status !== 404) egressBreakerNote(chain[i], !retryable);
+    if (!retryable || last) { if (res.ok && chain[i] !== asked && gone404) egressModelSwap.set(asked, chain[i]); return res; }
     if (res.status === 404) gone404 = true;
     console.log(JSON.stringify({ evt: res.status === 404 ? 'gemini_model_404' : 'gemini_model_busy', http: res.status, model: chain[i].slice(0, 60), next: chain[i + 1] }));
     if (chain[i] === first && first !== asked) egressModelSwap.delete(asked);
   }
-  return res;
+  if (!res && init.signal && init.signal.aborted) throw init.signal.reason || new DOMException('The operation was aborted.', 'AbortError');
+  return res || egressTimeoutResponse(chain[chain.length - 1]);
 }
 
 async function egressOnce(env, fetchImpl, url, init = {}) {
@@ -160,7 +212,7 @@ async function egressOnce(env, fetchImpl, url, init = {}) {
       const ns = env.GEMINI_EGRESS;
       const stub = ns.get(ns.idFromName(EGRESS_PREFIX + randomInt(EGRESS_POOL)), { locationHint: EGRESS_HINT });
       const headers = { 'content-type': 'application/json', ...(init.egressProbe ? { 'x-caspier-egress-probe': '1' } : {}) };
-      res = await egressRace(stub.fetch('https://gemini-egress' + path, { method: 'POST', headers, body }), init.signal);
+      res = await egressRace(stub.fetch('https://gemini-egress' + path, { method: 'POST', headers, body, ...(init.signal ? { signal: init.signal } : {}) }), init.signal);
     } else {
       const headers = { 'content-type': 'application/json', ...(init.egressProbe ? { 'x-caspier-egress-probe': '1' } : {}), ...(await egressSign(env, u.pathname, body)) };
       res = await fetchImpl(egressBase(env) + EGRESS_ROUTE + path, { method: 'POST', headers, body, signal: init.signal });

@@ -327,26 +327,7 @@ function withTimeout(promise, ms) {
   ]);
 }
 
-// Hand an incoming Telegram update to its user's actor. Waits up to ~8s so
-// Telegram retries if something truly fails; slow work keeps running after.
-async function dispatchUpdateToActor(rawHook, update, env, ctx) {
-  const uid = updateUserId(update);
-  if (!uid) return false;
-  const job = actorStub(env, uid)
-    .fetch("https://actor.internal/actor/update", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: rawHook,
-    })
-    .then(async (r) => {
-      await r.arrayBuffer().catch(() => null);
-      if (!r.ok) throw new Error(`actor HTTP ${r.status}`);
-      return "ok";
-    });
-  const res = await withTimeout(job, 8000);
-  if (res === "__timeout__") ctx?.waitUntil?.(job.catch(() => {}));
-  return true;
-}
+// Hand an incoming Telegram update to its user's actor: stabDispatch (stability.js) — retry + inline fallback.
 
 async function dispatcherEnqueue(env, items) {
   if (!env.DISPATCHER || !items.length) return false;
@@ -521,12 +502,15 @@ export class CasperUserActor {
         update = JSON.parse(await request.text());
       } catch {}
       if (!update) return new Response("bad update", { status: 400 });
+      // Telegram re-delivers an update when the webhook was slow or failed: each update_id is answered once (stabSeen)
+      if (await stabSeen(this, update.update_id)) return new Response("dup");
       try {
         await this.serial(() => handleUpdate(update, this.env, ctx));
       } catch (e) {
         const msg = String(e?.message || "update_failed").slice(0, 180);
         console.error("actor update failed:", msg);
         ctx.waitUntil(kvSet(this.env, "bot_last_error", `${new Date().toISOString()} · update error: ${msg}`));
+        await stabFallbackReply(this.env, update); // never silence: a gentle Persian line instead
       }
       return new Response("ok");
     }
@@ -1014,10 +998,17 @@ async function route(request, env, ctx, local = false) {
     } catch {
       return new Response("Invalid JSON", { status: 400 });
     }
-    if (env.USER_ACTOR && !local && (await dispatchUpdateToActor(rawHook, updateObj, env, ctx))) {
-      return new Response("ok", { status: 200 });
+    if (env.USER_ACTOR && !local) {
+      // the user's actor answers; when the Durable Object itself fails twice, the update is handled right here (no silence)
+      const via = await stabDispatch(rawHook, updateObj, env, ctx);
+      if (via !== "inline") return new Response("ok", { status: 200 });
     }
-    await handleUpdate(updateObj, env, ctx);
+    try {
+      await handleUpdate(updateObj, env, ctx);
+    } catch (e) {
+      console.error("inline update failed:", String(e?.message || "unknown").slice(0, 160));
+      await stabFallbackReply(env, updateObj);
+    }
     kickOutbox(env, ctx, 10, 3);
     return new Response("ok", { status: 200 });
   } catch (error) {

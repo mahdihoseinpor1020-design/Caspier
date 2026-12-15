@@ -331,6 +331,9 @@ const INFRA_PROBLEM_TEXT = {
   quota_db: "حجم پایگاه داده نزدیک سقف رایگان است",
 };
 function infraAdminIds(env) {
+  // alerts go to the OWNER only (ADMIN_OWNER_ID) when it is set; otherwise to the admin list (ADMIN_TELEGRAM_IDS), as before
+  const owner = String(env.ADMIN_OWNER_ID || "").trim();
+  if (/^-?\d{1,20}$/.test(owner)) return [owner];
   return [...new Set(String(env.ADMIN_TELEGRAM_IDS || env.ADMIN_TG_IDS || "").split(",").map((x) => x.trim()).filter((x) => /^-?\d{1,20}$/.test(x)))];
 }
 function infraIsWatchdogMinute(scheduledTime) {
@@ -423,11 +426,29 @@ async function infraWatchdog(env, io, now = Date.now()) {
   }
   // an alert that reached nobody is tried again next run (unless there are no admins at all: then the dedup state is kept)
   if (text && admins.length && !sent) for (const k of plan.alert) if (plan.state.problems[k]) plan.state.problems[k].last_alert = 0;
+  // uptime record: per Tehran-less UTC day, how many watchdog rounds ran and how many found nothing wrong (14 days kept)
+  plan.state.uptime = infraUptimeNote(prev && prev.uptime, !Object.keys(problems).length, now);
   infraWatchdogMem = plan.state;
   if (dbOk) await io.kvSet("infra_watchdog", JSON.stringify(plan.state)).catch(() => {});
   return { ok: !Object.keys(problems).length, problems: Object.keys(problems), alerted: plan.alert, recovered: plan.recovered.map((r) => r.k), sent };
 }
 let infraWatchdogMem = null;
+function infraUptimeNote(prev, ok, now = Date.now()) {
+  const day = new Date(now).toISOString().slice(0, 10);
+  const u = prev && typeof prev === "object" ? { ...prev } : {};
+  const d = u[day] && typeof u[day] === "object" ? { ...u[day] } : { runs: 0, ok: 0 };
+  d.runs = (Number(d.runs) || 0) + 1;
+  d.ok = (Number(d.ok) || 0) + (ok ? 1 : 0);
+  u[day] = d;
+  for (const k of Object.keys(u).sort().slice(0, -14)) delete u[k];
+  return u;
+}
+function infraUptimeSummary(u) {
+  const days = Object.keys(u || {}).sort();
+  let runs = 0, ok = 0;
+  for (const k of days) { runs += Number(u[k].runs) || 0; ok += Number(u[k].ok) || 0; }
+  return { days: days.length, rounds: runs, healthy_pct: runs ? Math.round((ok / runs) * 1000) / 10 : null };
+}
 
 // ------------------------------------------------------------------ engineer-only access
 function infraEngineerOk(request, env) {
@@ -564,7 +585,7 @@ async function infraHealth(request, env, base) {
     default_text_model: geminiTextModel(env),
     quota: q,
     isolate_pending: infraMeter.pending,
-    watchdog: wd ? { last_run: wd.last_run ? new Date(wd.last_run).toISOString() : null, problems: Object.keys(wd.problems || {}) } : null,
+    watchdog: wd ? { last_run: wd.last_run ? new Date(wd.last_run).toISOString() : null, problems: Object.keys(wd.problems || {}), uptime: infraUptimeSummary(wd.uptime) } : null,
     admins_for_alerts: infraAdminIds(env).length,
     platform_hosts: infraUrlList(env.PLATFORM_URL, env.PLATFORM_ALT_URLS).length,
   };

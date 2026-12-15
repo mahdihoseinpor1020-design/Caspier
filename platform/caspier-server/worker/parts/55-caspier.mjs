@@ -92,11 +92,14 @@ function voiceHistory(raw) {                              /* [{role:'user'|'mode
     .filter((m) => m && m.parts[0].text);
 }
 /* text → speech is on by default; AI_TTS_MODEL picks another model, or 'off' switches it off */
-/* the spoken voice of «کاسپیر»: warm, calm, a touch slower than conversational speed (the reply is study material). A delivery
-   note goes before the text, the way the speech model expects it; AI_TTS_STYLE replaces it, 'off' sends the bare text. */
-const TTS_STYLE_DEFAULT = 'Read the following Persian text aloud in a warm, calm, friendly teacher\'s voice, at a slightly slower than conversational pace, with natural pauses:';
+/* the spoken voice of «کاسپیر». The speech model has NO separate instruction channel: whatever is in the text is SPOKEN. An in-band note
+   («Read the following … :») was read aloud to students, so the default is now the BARE text (tone comes from the voice itself).
+   AI_TTS_STYLE (owner opt-in) still prepends a note; ttsClean() removes any leaked note-like line from the text that is about to be spoken. */
+const TTS_STYLE_DEFAULT = '';
 const ttsStyle = (env) => { const v = String(env.AI_TTS_STYLE || '').trim(); return /^(off|none|0|false)$/i.test(v) ? '' : (v || TTS_STYLE_DEFAULT).slice(0, 240); };
-const ttsPrompt = (env, text) => { const st = ttsStyle(env); return st ? st + '\n\n' + text : text; };
+const TTS_LEAK_RE = /^\s*(?:read|say|speak|narrate|pronounce|voice)\b[^\n]{0,200}(?:aloud|following|text|voice|pace|tone|pauses?)[^\n]*:?\s*$/i;
+const ttsClean = (text) => String(text == null ? '' : text).split('\n').filter((l) => !TTS_LEAK_RE.test(l)).join('\n').trim();
+const ttsPrompt = (env, text) => { const st = ttsStyle(env); const t = ttsClean(text); return st ? st + '\n\n' + t : t; };
 const ttsModel = (env) => { const m = String(env.AI_TTS_MODEL || '').trim(); return /^(off|none|0|false)$/i.test(m) ? '' : m || 'gemini-2.5-flash-preview-tts'; };
 
 /* audio question → {transcript, answer}. The audio goes to Gemini once; the answer is plain text (no actions are possible from voice). */

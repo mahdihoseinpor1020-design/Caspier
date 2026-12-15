@@ -173,28 +173,115 @@ async function geminiFetch(env, url, init = {}, direct = (u, i) => fetch(u, i)) 
   return res;
 }
 
+// Circuit breaker (per isolate): a model that failed or hung STAB_BREAK_FAILS times within STAB_BREAK_WINDOW_MS is
+// skipped (moved to the end of the chain, still a last resort) for STAB_BREAK_OPEN_MS, so a sick model costs nobody 7 s.
+const GEMINI_HOP_MS = 7000;            // a hop with no response headers by then: try the next model (it keeps running)
+const GEMINI_HOP_SLOW_MS = 15000;      // speech / audio hops (larger, slower first byte)
+const GEMINI_LAST_HOP_MS = 25000;      // the last resort still ends: a synthetic 504 instead of a silent hang
+const GEMINI_BREAK_FAILS = 2;
+const GEMINI_BREAK_WINDOW_MS = 60_000;
+const GEMINI_BREAK_OPEN_MS = 60_000;
+const geminiBreaker = new Map(); // model → { fails, at, until }
+function geminiBreakerOpen(model, now = Date.now()) {
+  const b = geminiBreaker.get(model);
+  return !!b && b.until > now;
+}
+function geminiBreakerNote(model, ok, now = Date.now()) {
+  if (ok) {
+    geminiBreaker.delete(model);
+    return;
+  }
+  const b = geminiBreaker.get(model) || { fails: 0, at: 0, until: 0 };
+  if (now - b.at > GEMINI_BREAK_WINDOW_MS) b.fails = 0;
+  b.fails++;
+  b.at = now;
+  if (b.fails >= GEMINI_BREAK_FAILS) {
+    b.until = now + GEMINI_BREAK_OPEN_MS;
+    console.log(JSON.stringify({ evt: "gemini_breaker_open", model: String(model).slice(0, 60) }));
+  }
+  geminiBreaker.set(model, b);
+}
+// healthy models first (in order), the ones with an open breaker after them
+function geminiBreakerOrder(chain, now = Date.now()) {
+  const ok = chain.filter((m) => !geminiBreakerOpen(m, now));
+  return ok.length ? ok.concat(chain.filter((m) => geminiBreakerOpen(m, now))) : chain.slice();
+}
+function geminiTimeoutResponse(model) {
+  return new Response(JSON.stringify({ error: { code: 504, message: "model_timeout", status: "DEADLINE_EXCEEDED" } }), {
+    status: 504,
+    headers: { "content-type": "application/json", "x-caspier-ai-timeout": String(model || "").slice(0, 60) },
+  });
+}
+// One AbortController per hop, linked to the caller's signal: cancelling it reaches the relay object (stub.fetch gets the signal),
+// so a hop that timed out stops burning the US relay instead of hanging until its own 55 s ceiling.
+function geminiHopSignal(parent) {
+  if (typeof AbortController !== "function") return null;
+  const ctrl = new AbortController();
+  const onParent = () => ctrl.abort(parent.reason);
+  if (parent) {
+    if (parent.aborted) ctrl.abort(parent.reason);
+    else parent.addEventListener("abort", onParent, { once: true });
+  }
+  return {
+    signal: ctrl.signal,
+    cancel: () => {
+      try {
+        ctrl.abort(new DOMException("hop deadline", "TimeoutError"));
+      } catch {}
+    },
+    done: () => {
+      if (parent) parent.removeEventListener("abort", onParent);
+    },
+  };
+}
+function geminiHopRace(attempt, ms) {
+  let t;
+  return Promise.race([attempt.finally(() => clearTimeout(t)), new Promise((r) => (t = setTimeout(() => r(null), ms)))]);
+}
+
 // Drop-in replacement for fetch(url, init) at every Gemini call site of the bot.
 // `init` keeps its x-goog-api-key header: it is used only by the direct fallback.
-// A 404 for the model (alias retired / renamed) retries gemini-2.5-flash, then gemini-2.0-flash.
+// Every hop has a deadline (no hop can hang the student), a model that keeps failing is skipped for a minute (breaker),
+// and the chain always ends in a Response (a synthetic 504 when every model hung) so callers send their graceful reply.
 async function geminiFetchChain(env, url, init = {}, direct = (u, i) => fetch(u, i)) {
   const m = GEMINI_URL_RE.exec(String(url));
   if (!m) return geminiFetchOnce(env, url, init, direct);
   const asked = decodeURIComponent(m[2]);
   const first = geminiModelSwap.get(asked) || asked;
-  const chain = /tts/i.test(asked) ? [...new Set([first, GEMINI_TTS_FALLBACK])] : /image|embed|audio/i.test(asked) ? [asked] : [first, ...GEMINI_FALLBACK_MODELS.filter((x) => x !== first)];
+  const slow = /tts|audio/i.test(asked);
+  const base = /tts/i.test(asked) ? [...new Set([first, GEMINI_TTS_FALLBACK])] : /image|embed|audio/i.test(asked) ? [asked] : [first, ...GEMINI_FALLBACK_MODELS.filter((x) => x !== first)];
+  const chain = base.length > 1 ? geminiBreakerOrder(base) : base;
   let res;
   let gone404 = false;
   for (let i = 0; i < chain.length; i++) {
-    const attempt = geminiFetchOnce(env, m[1] + encodeURIComponent(chain[i]) + m[3], init, direct);
-    // the configured model (often an overloaded alias) may hang: after GEMINI_FIRST_TRY_MS move on to the next model
-    res = i === 0 && chain.length > 1 ? await Promise.race([attempt, new Promise((r) => setTimeout(() => r(null), GEMINI_FIRST_TRY_MS))]) : await attempt;
-    if (res === null) {
-      attempt.catch(() => {});
-      console.log(JSON.stringify({ evt: "gemini_model_slow", model: chain[i].slice(0, 60), next: chain[i + 1] }));
+    if (init.signal && init.signal.aborted) break;
+    const last = i === chain.length - 1;
+    const hop = geminiHopSignal(init.signal);
+    const attempt = geminiFetchOnce(env, m[1] + encodeURIComponent(chain[i]) + m[3], hop ? { ...init, signal: hop.signal } : init, direct);
+    const ms = last ? (chain.length > 1 ? GEMINI_LAST_HOP_MS : 0) : slow ? GEMINI_HOP_SLOW_MS : GEMINI_HOP_MS;
+    try {
+      res = ms ? await geminiHopRace(attempt, ms) : await attempt;
+    } catch (e) {
+      if (hop) hop.done();
+      if (init.signal && init.signal.aborted) throw e;
+      geminiBreakerNote(chain[i], false);
+      console.log(JSON.stringify({ evt: "gemini_model_error", model: chain[i].slice(0, 60), next: chain[i + 1] || null }));
+      if (last) throw e;
       continue;
     }
+    if (res === null) {
+      if (hop) hop.cancel(); // tell the relay to stop: the hop is given up, nobody will read its answer
+      attempt.catch(() => {});
+      geminiBreakerNote(chain[i], false);
+      console.log(JSON.stringify({ evt: "gemini_model_slow", model: chain[i].slice(0, 60), next: chain[i + 1] || null }));
+      res = geminiTimeoutResponse(chain[i]);
+      continue;
+    }
+    if (hop) hop.done();
     geminiUsedModel.set(res, chain[i]);
-    if (!GEMINI_NEXT_MODEL_STATUS.has(res.status) || i === chain.length - 1) {
+    const retryable = GEMINI_NEXT_MODEL_STATUS.has(res.status);
+    if (res.status !== 404) geminiBreakerNote(chain[i], !retryable);
+    if (!retryable || last) {
       if (res.ok && chain[i] !== asked && gone404) geminiModelSwap.set(asked, chain[i]);
       return res;
     }
@@ -202,7 +289,8 @@ async function geminiFetchChain(env, url, init = {}, direct = (u, i) => fetch(u,
     console.log(JSON.stringify({ evt: res.status === 404 ? "gemini_model_404" : "gemini_model_busy", http: res.status, model: chain[i].slice(0, 60), next: chain[i + 1] }));
     if (chain[i] === first && first !== asked) geminiModelSwap.delete(asked);
   }
-  return res;
+  if (!res && init.signal && init.signal.aborted) throw init.signal.reason || new DOMException("The operation was aborted.", "AbortError");
+  return res || geminiTimeoutResponse(chain[chain.length - 1]);
 }
 
 // One attempt through the egress object (or direct when it is off / refuses / is unreachable).
@@ -225,6 +313,7 @@ async function geminiFetchOnce(env, url, init = {}, direct = (u, i) => fetch(u, 
         method: "POST",
         headers: { "content-type": "application/json", ...(init.egressProbe ? { "x-caspier-egress-probe": "1" } : {}) },
         body,
+        ...(init.signal ? { signal: init.signal } : {}),
       }),
       init.signal
     );
@@ -334,6 +423,7 @@ export class GeminiEgress {
 
   async fetch(request) {
     const u = new URL(request.url);
+    if (u.pathname === "/__live") return handleLiveUpgrade(request, this.env);
     if (u.pathname === "/__egress/health") {
       const w = await this.locate();
       return new Response(JSON.stringify({ ok: true, hint: GEMINI_EGRESS_HINT, ...w }), { headers: { "content-type": "application/json" } });

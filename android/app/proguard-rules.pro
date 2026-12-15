@@ -31,3 +31,11 @@
 -keepclassmembers class * extends com.google.crypto.tink.shaded.protobuf.GeneratedMessageLite {
     <fields>;
 }
+
+# R8 "missing class" fixes (Tink / security-crypto reference compile-time-only annotations)
+-dontwarn com.google.errorprone.annotations.**
+-dontwarn com.google.errorprone.annotations.concurrent.**
+-dontwarn javax.annotation.concurrent.**
+-dontwarn org.checkerframework.**
+-dontwarn com.google.j2objc.annotations.**
+-dontwarn kotlin.Unit

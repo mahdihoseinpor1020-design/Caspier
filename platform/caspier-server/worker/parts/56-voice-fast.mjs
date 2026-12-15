@@ -15,7 +15,8 @@ const VF_TTS_DEFAULT = 'gemini-3.8-flash-lite-tts';       /* the fast speech mod
 const VF_TTS_BACKUP = 'gemini-2.5-flash-preview-tts';
 const VF_MAX_SPEAK = 600;                                  /* spoken answers stay short: ≈ 40 s of speech at most */
 const VF_TTS_PARALLEL = 2;
-const VF_TTS_STYLE = 'Read the following Persian text aloud in a warm, calm, friendly teacher\'s voice, at a natural conversational pace:';
+/* no in-band delivery note by default: the speech model reads everything in the text aloud (it read the note to students) */
+const VF_TTS_STYLE = '';
 /* compact system prompt for a spoken turn (the long chat persona is not needed to talk; fewer tokens = faster first sentence) */
 const VF_SPOKEN_SYS = 'تو «کاسپیر» هستی، معلم و دستیار درسی مهربان دانش‌آموزان ایرانی. پاسخت با صدا پخش می‌شود: فارسی محاوره‌ای، گرم و طبیعی، ' +
   'معمولاً دو جملهٔ کوتاه و حداکثر سه جمله؛ جملهٔ اول خودش جواب اصلی باشد. بدون فهرست، مارک‌داون، ایموجی یا فرمول طولانی. ' +
@@ -31,10 +32,14 @@ function vfTtsModels(env) {
   const first = String((env && env.AI_VOICE_TTS_MODEL) || '').trim() || VF_TTS_DEFAULT;
   return [...new Set([first, String((env && env.AI_TTS_MODEL) || '').trim() || VF_TTS_BACKUP])];
 }
+/* any leaked delivery note («Read the following … aloud:», «Say cheerfully:») must never reach the speech model: it would be spoken */
+const VF_TTS_LEAK_RE = /^\s*(?:read|say|speak|narrate|pronounce|voice)\b[^\n]{0,200}(?:aloud|following|text|voice|pace|tone|pauses?)[^\n]*:?\s*$/i;
+function vfTtsClean(text) { return String(text == null ? '' : text).split('\n').filter((l) => !VF_TTS_LEAK_RE.test(l)).join('\n').trim(); }
 function vfTtsPrompt(env, text) {
   const v = String((env && env.AI_TTS_STYLE) || '').trim();
   const st = vfOff(v) ? '' : (v || VF_TTS_STYLE).slice(0, 240);
-  return st ? st + '\n\n' + text : text;
+  const t = vfTtsClean(text);
+  return st ? st + '\n\n' + t : t;
 }
 /* end-of-speech silence for the live mode (ms): VOICE_VAD_HANGOVER_MS, 400…1400, default 700 (was a fixed 1000) */
 function vfVadHangover(env) {
