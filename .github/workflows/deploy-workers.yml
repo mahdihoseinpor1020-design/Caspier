@@ -2,6 +2,7 @@ name: Build & Deploy Caspier Cloudflare Workers
 
 on:
   push:
+    branches: [main]
     paths:
       - "cloudflare_workers/**"
       - "platform/**"
@@ -14,6 +15,7 @@ concurrency:
 
 jobs:
   build-and-deploy:
+    if: github.ref == 'refs/heads/main'
     name: Build & Deploy Bot + Mini App + Admin Workers
     runs-on: ubuntu-latest
     permissions:

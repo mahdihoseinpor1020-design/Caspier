@@ -34,6 +34,12 @@ const boot = new Function(
 
 const B = boot();
 
+test("production deploy workflow is restricted to main, including manual dispatch", () => {
+  const workflow = read("../../.github/workflows/deploy-workers.yml");
+  assert.match(workflow, /^on:\n  push:\n    branches: \[main\]/m);
+  assert.match(workflow, /^  build-and-deploy:\n    if: github\.ref == 'refs\/heads\/main'/m);
+});
+
 test("RQ1 coachDecide & coachCompose: gentle follow-up fires once per distress event and never repeats next day", () => {
   const t0 = Date.parse("2026-12-10T10:00:00Z"); // 13:30 Tehran
   const flag = B.wbGentleFollowupMark(t0);
