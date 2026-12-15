@@ -100,7 +100,7 @@ async function tutorBotChat(env, ctx, message, text, mode, reveal0) {
           reveal ? [{ t: "📒 به دفتر اشتباه‌ها", a: "tn" }] : [{ t: "🙋 فقط جواب رو بگو", a: "tj" }, { t: "📒 به دفتر اشتباه‌ها", a: "tn" }],
           [{ t: "🚪 خروج از حالت معلم", a: "tm", g: "o" }],
         ];
-  const extra = mode === "socratic" && tcDistress(msg) ? "\n\n💬 اگه دلت خواست، حالت مشاور هم هست: /tutor" : "";
+  const extra = mode === "socratic" && tcDistress(msg) ? "\n\n💬 اگه دلت خواست، حالت مشاور هم هست: /tutor · یا برای تنفس و آرامش: /calm" : "";
   return sendMessage(env, chatId, (answer || AI_MSG.ai_unavailable) + extra, { reply_markup: await kb(env, uid, rows) });
 }
 

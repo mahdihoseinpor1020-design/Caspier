@@ -137,7 +137,7 @@ const learnCfg = (env) => ({
 
 /* one generation batch for one topic: write → validate → verify with a second model → dedupe → insert. Returns a report. */
 async function learnGenerateBatch({ env, db, fetchImpl, log, topic, n, avoidConcepts }) {
-  const c = learnCfg(env);
+  const c = learnCfg(env), t0 = Date.now();
   if (!geminiKey(env)) return { ok: false, error: 'ai_disabled', inserted: 0 };
   const mix = n >= 3 ? 'ترکیب سختی: حدود یک‌سوم آسان، یک‌سوم متوسط، یک‌سوم سخت.' : 'سختی را متنوع انتخاب کن.';
   const grade = { 10: 'دهم', 11: 'یازدهم', 12: 'دوازدهم' }[topic.grade];
@@ -168,16 +168,34 @@ async function learnGenerateBatch({ env, db, fetchImpl, log, topic, n, avoidConc
   } finally { vt.done(); }
   if (!ver.ok) { log('learn_verify_failed', { topic: topic.id, error: ver.error }); return { ok: false, error: ver.error, inserted: 0, generated: items.length }; }
   const answers = new Map((Array.isArray(ver.data && ver.data.answers) ? ver.data.answers : []).map((a) => [a && a.n, a]));
-  const agreed = prep.valid.filter((x, i) => { const a = answers.get(i); const ok = !!(a && a.sure === true && a.index === x.q.correct_index); if (!ok) rejected.verify = (rejected.verify || 0) + 1; return ok; });
+  const judged = prep.valid.map((x, i) => { const a = answers.get(i); return { x, i, ok: !!(a && a.sure === true && a.index === x.q.correct_index) }; });
+  /* the cheap judge (no thinking) is wrong now and then: a rejected question gets ONE second opinion from the strong model with room to think.
+     It is rescued only when that solve agrees with the key and is sure; the strict reviewer below still has the last word on everything. */
+  const doubted = judged.filter((j) => !j.ok);
+  let rescuedByJudge = 0;
+  if (doubted.length && c.genModel && String(env.LEARN_REVIEW_RECHECK || '').toLowerCase() !== 'off' && Date.now() - t0 < 40000) {
+    const sp = doubted.map((j, k) => 'سؤال ' + k + ': ' + j.x.q.stem + '\n' + j.x.q.options.map((o, m) => m + ') ' + o).join('\n')).join('\n\n') + '\n\nبرای هر سؤال n (شماره‌ی سؤال)، index (۰ تا ۳) و sure بده. خروجی فقط JSON.';
+    const st = timeout(25000);
+    try {
+      const v2 = await geminiJson({ env, fetchImpl, model: c.genModel, system: LEARN_VERIFY_SYS, prompt: sp, schema: LEARN_VERIFY_SCHEMA, maxTokens: 2048, temperature: 0, thinkingBudget: 1024, signal: st.signal });
+      if (v2.ok) {
+        const a2 = new Map((Array.isArray(v2.data && v2.data.answers) ? v2.data.answers : []).map((a) => [a && a.n, a]));
+        doubted.forEach((j, k) => { const a = a2.get(k); if (a && a.sure === true && a.index === j.x.q.correct_index) { j.ok = true; rescuedByJudge++; } });
+      }
+    } catch (e) { /* the first verdict stands */ } finally { st.done(); }
+  }
+  const agreed = judged.filter((j) => { if (!j.ok) rejected.verify = (rejected.verify || 0) + 1; return j.ok; }).map((j) => j.x);
   /* third pass: an independent solve that also sees the key and the steps — key, steps, single answer and language must all hold */
-  const rv = await bankReview({ env, fetchImpl, log, items: agreed });
+  const rv = await bankReview({ env, fetchImpl, log, items: agreed, t0 });
   bankMerge(rejected, rv.rejected);
   const keep = rv.keep.map((x) => ({ ...bankCompose(x.q, x.pro), source: 'gemini', model: c.genModel }));
   const ins = keep.length ? await db.rpc('learn_bank_insert', { questions: keep }) : { inserted: 0, duplicates: 0, rejected: 0 };
   if (ins && ins.duplicates) rejected.duplicate = (rejected.duplicate || 0) + ins.duplicates;
   if (ins && ins.inserted) await bankProPut(db, rv.keep.map((x) => bankProRow(x.q, x.pro, x)));
   log('learn_gen', { topic: topic.id, generated: items.length, inserted: (ins && ins.inserted) || 0 });
-  return { ok: true, inserted: (ins && ins.inserted) || 0, generated: items.length, rejected, ...(rv.error ? { error: 'review_' + rv.error } : {}) };
+  const rescued = rescuedByJudge + (rv.rescued || 0);
+  if (rescued) log('learn_gen_rescued', { topic: topic.id, by_judge: rescuedByJudge, by_review: rv.rescued || 0 });
+  return { ok: true, inserted: (ins && ins.inserted) || 0, generated: items.length, rejected, rescued, ...(rv.error ? { error: 'review_' + rv.error } : {}) };
 }
 
 /* ------------------------------------------------------------------ learner model (pure; same rules the app's demo used) */

@@ -80,3 +80,5 @@
 .tt-icon{font-size:22px; line-height:1; display:flex; align-items:center; justify-content:center;}
 .tt-tool-i{font-size:18px; line-height:1;}
 @media (prefers-reduced-motion: reduce){ .tt-sheet *{transition:none !important; animation:none !important;} }
+.tt-ex-q{margin:0; padding:10px 12px; border-radius:14px; background:var(--accent-dim, rgba(22,87,245,.08)); color:var(--text); line-height:1.9; overflow-wrap:anywhere;}
+.tt-ex-take{margin:0; color:var(--text); font-weight:700; line-height:1.9; overflow-wrap:anywhere;}

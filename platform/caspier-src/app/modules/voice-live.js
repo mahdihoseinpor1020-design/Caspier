@@ -378,8 +378,15 @@
       if (!lv.aLine) lv.aLine = line('a', a); else lv.aLine.textContent = a;
       S.said = a; if (S.state === 'speaking') swap(S.ui.status, a);
     }
+    else if (ev.t === 'crisis') {
+      /* a crisis in what was said: the server dropped the model's answer and sent the fixed, warm help message (text) */
+      lv.crisis = true; lv.ans = String(ev.text || ev.voice || '');
+      if (!lv.you) lv.you = line('u', lv.heard || '…');
+      var ca = lv.ans.replace(/[ \t]+/g, ' ').trim(); if (!lv.aLine) lv.aLine = line('a', ca); else lv.aLine.textContent = ca;
+      S.said = ca; S.rtFails = 0;
+    }
     else if (ev.t === 'done') rtDone(lv, true);
-    else if (ev.t === 'error') { if (lv.got) rtDone(lv, false); else rtFail(lv, ev.code || 'error'); }
+    else if (ev.t === 'error') { if (lv.got || lv.crisis) rtDone(lv, false); else rtFail(lv, ev.code || 'error'); }
   }
   function rtDone(lv, ok) {
     lv.done = true; root.clearTimeout(lv.timer); if (S.live === lv) S.live = null; S.rtFails = 0;
@@ -387,7 +394,7 @@
     var a = lv.ans.replace(/\s+/g, ' ').trim();
     rtPrev = { ok: !!ok, path: 'live', first_audio: lv.got && lv.endAt ? Math.round(lv.got - lv.endAt) : 0, ready: 0 };
     lastMs = { client_first_audio: rtPrev.first_audio, server: null, path: 'live' };
-    if (lv.heard || a) { S.hist.push({ role: 'user', text: lv.heard.slice(0, 400) }, { role: 'model', text: a.slice(0, 400) }); S.hist = S.hist.slice(-8); }
+    if ((lv.heard || a) && !lv.crisis) { S.hist.push({ role: 'user', text: lv.heard.slice(0, 400) }, { role: 'model', text: a.slice(0, 400) }); S.hist = S.hist.slice(-8); }   /* the crisis exchange never becomes model context */
     if (lv.you && !lv.heard) lv.you.textContent = '—';
     S.pending = 0; closeQueue(lv.id);
   }

@@ -219,14 +219,18 @@
   }
   function renderNotes() {
     var sel = topicPicker('ttNoteTopic'), out = el('div', { class: 'tt-notes' });
-    var go = function (kind) {
+    var go = function (kind, level) {
       clear(out); out.appendChild(note('در حال آماده کردن…', 'tt-wait'));
-      ACC.request('POST', '/api/tutor/lesson', { topicId: sel.value, kind: kind }, 40000).then(function (r) {
+      ACC.request('POST', '/api/tutor/lesson', { topicId: sel.value, kind: kind, level: level || undefined }, 40000).then(function (r) {
         clear(out);
         if (!r.ok) { out.appendChild(err(r)); return; }
         var b = r.body.body || {};
-        out.appendChild(el('h3', { class: 'tt-h', text: r.body.title + (kind === 'cards' ? ' · فلش‌کارت' : ' · خلاصه') }));
-        if (kind === 'cards') (b.cards || []).forEach(function (c) {
+        out.appendChild(el('h3', { class: 'tt-h', text: r.body.title + (kind === 'cards' ? ' • فلش‌کارت' : kind === 'example' ? ' • مثال حل‌شده' : level === 'simple' ? ' • خلاصه (ساده‌تر)' : level === 'deep' ? ' • خلاصه (عمیق‌تر)' : ' • خلاصه') }));
+        if (kind === 'example') {
+          out.appendChild(el('p', { class: 'tt-ex-q', text: b.problem || '' }));
+          var ol = el('ol', { class: 'tt-list' }); (b.steps || []).forEach(function (st) { ol.appendChild(el('li', { text: st })); }); out.appendChild(ol);
+          out.appendChild(el('p', { class: 'tt-ex-take', text: '✅ ' + (b.takeaway || '') }));
+        } else if (kind === 'cards') (b.cards || []).forEach(function (c) {
           var card = el('button', { type: 'button', class: 'tt-flash', 'aria-pressed': 'false' }, el('span', { class: 'tt-fq', text: c.q }), el('span', { class: 'tt-fa', text: c.a }));
           card.addEventListener('click', function () { var on = card.classList.toggle('on'); card.setAttribute('aria-pressed', on ? 'true' : 'false'); });
           out.appendChild(card);
@@ -239,6 +243,7 @@
     S.body.appendChild(el('label', { class: 'tt-lab', for: 'ttNoteTopic', text: 'کدوم مبحث؟' }));
     S.body.appendChild(sel);
     S.body.appendChild(el('div', { class: 'btn-row' }, btn('خلاصه‌ی درس', 'btn-primary', function () { go('summary'); }), btn('فلش‌کارت', 'btn-ghost', function () { go('cards'); })));
+    S.body.appendChild(el('div', { class: 'btn-row' }, btn('ساده‌تر', 'btn-ghost', function () { go('summary', 'simple'); }), btn('عمیق‌تر', 'btn-ghost', function () { go('summary', 'deep'); }), btn('مثال حل‌شده', 'btn-ghost', function () { go('example'); })));
     S.body.appendChild(out);
   }
 

@@ -268,7 +268,7 @@ function vfAudioFrame(i, rate, pcm) {
    emit(ev): {t:'heard', text} · {t:'say', i, text} · {t:'audio', i, pcm, rate, cached} · {t:'audio', i, error}
    guard(text) cleans every piece of model text before it is shown or spoken (the caller's output guard + brand filter).
    → {ok, transcript, answer, chunks, ms:{first_text, first_audio, total}, cached} or {ok:false, res|error} before anything was emitted. */
-async function vfTurn({ call, env, system, history = [], audio = null, text = '', tts = true, emit = () => {}, guard = (s) => s, signal, now = () => Date.now(), split = {}, waitUntil, maxTokens = 400 }) {
+async function vfTurn({ call, env, system, history = [], audio = null, text = '', tts = true, emit = () => {}, guard = (s) => s, signal, now = () => Date.now(), split = {}, waitUntil, maxTokens = 400, crisis = null }) {
   const t0 = now();
   const user = audio
     ? { role: 'user', parts: [{ inlineData: { mimeType: String(audio.mime || '').split(';')[0].toLowerCase(), data: audio.b64 } }, { text: VF_AUDIO_FMT }] }
@@ -293,7 +293,7 @@ async function vfTurn({ call, env, system, history = [], audio = null, text = ''
 
   const sp = vfSplitter(split);
   const ms = { first_text: 0, first_audio: 0, total: 0 };
-  let heard = !audio, pre = '', transcript = '', answer = '', idx = 0, cached = 0, running = 0;
+  let heard = !audio, pre = '', transcript = '', answer = '', idx = 0, cached = 0, running = 0, stop = false;
   const waiters = [];
   const slot = () => (running < VF_TTS_PARALLEL ? (running++, Promise.resolve()) : new Promise((res) => waiters.push(res)));
   const free = () => { const w = waiters.shift(); if (w) w(); else running--; };
@@ -321,22 +321,26 @@ async function vfTurn({ call, env, system, history = [], audio = null, text = ''
       heard = true;
       transcript = k >= 0 ? guard(pre.slice(0, k).replace(/\s+/g, ' ').trim()).slice(0, 600) : '';
       emit({ t: 'heard', text: transcript });
+      /* a crisis in what the student SAID: the model's own answer is never spoken — the fixed, warm help message replaces it */
+      const cr = crisis ? crisis(transcript) : null;
+      if (cr) { stop = true; say(cr); return; }
       delta = k >= 0 ? pre.slice(k + VF_SEP.length) : pre;
     }
+    if (stop) return;
     for (const c of sp.push(delta)) say(c);
   };
   try {
     let cut = false;
-    for await (const d of vfSseText(r.body)) { feed(d); if (sp.done) { cut = true; break; } }
+    for await (const d of vfSseText(r.body)) { feed(d); if (sp.done || stop) { cut = true; break; } }
     if (cut) { try { await r.body.cancel(); } catch (e) { /* already closed */ } }        /* the spoken cap is reached: stop the model */
   } catch (e) {
     if (!idx) return { ok: false, error: signal && signal.aborted ? 'timeout' : 'network' };
   }
   if (!heard) {                                                  /* the model skipped the separator: everything is the answer */
     heard = true; emit({ t: 'heard', text: '' });
-    for (const c of sp.push(pre)) say(c);
+    if (!stop) for (const c of sp.push(pre)) say(c);
   }
-  for (const c of sp.flush()) say(c);
+  if (!stop) for (const c of sp.flush()) say(c);
   await chain;
   ms.total = now() - t0;
   if (!idx) return { ok: false, error: 'empty' };

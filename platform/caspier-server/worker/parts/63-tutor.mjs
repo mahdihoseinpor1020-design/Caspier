@@ -211,7 +211,10 @@ function createTutor({ log, limit, aiCore, aiFail, cur, learn, secret, fetchImpl
 
   /* ---- lesson summary / flashcards: cached per lesson (first writer wins), own words, cite = book + pages from the map ---- */
   async function lesson(env, db, s, body) {
-    const kind = body.kind === 'cards' ? 'cards' : 'summary';
+    const kind = body.kind === 'cards' ? 'cards' : body.kind === 'example' ? 'example' : 'summary';
+    /* «ساده‌تر» / «عمیق‌تر» and the worked example are NOT cached (the lesson table only knows summary + cards): each tap is one counted AI call */
+    const level = kind !== 'example' && (body.level === 'simple' || body.level === 'deep') ? body.level : null;
+    const cacheable = kind !== 'example' && !level;
     let key, title, cite = null;
     const lk = typeof body.lessonKey === 'string' && /^k\d{6}-\d{1,2}-\d{1,2}$/.test(body.lessonKey) ? body.lessonKey : null;
     if (lk) {
@@ -224,14 +227,14 @@ function createTutor({ log, limit, aiCore, aiFail, cur, learn, secret, fetchImpl
       key = t.id; title = t.title;
       cite = cur && (await cur.ready(db).catch(() => false)) ? await cur.citeForTopic(db, t.id).catch(() => null) : null;
     }
-    const hit = await db.rpc('tutor_lesson_get', { lesson_key: key, kind }).catch(() => null);
+    const hit = cacheable ? await db.rpc('tutor_lesson_get', { lesson_key: key, kind }).catch(() => null) : null;
     if (hit && hit.found && hit.body) return { kind, title, cite: hit.cite || cite, body: hit.body, cached: true };
-    const out = await model(env, db, { system: TC_LESSON_SYS, parts: [{ text: tcLessonPrompt(kind, title, cite) }], schema: TC_LESSON_SCHEMA[kind], maxTokens: 1536,
+    const out = await model(env, db, { system: TC_LESSON_SYS, parts: [{ text: tcLessonPrompt(kind, title, cite, level) }], schema: TC_LESSON_SCHEMA[kind], maxTokens: 1536,
       quota: { key: 'tutor:lesson:' + s.user_id, max: tutorLimits(env, !!s.premium_active).lesson } });
     const clean = tcLessonClean(kind, out.data);
     if (!clean) throw aiFail('empty');
-    await db.rpc('tutor_lesson_put', { lesson_key: key, kind, body: clean, cite }).catch(() => null);
-    return { kind, title, cite, body: clean, cached: false };
+    if (cacheable) await db.rpc('tutor_lesson_put', { lesson_key: key, kind, body: clean, cite }).catch(() => null);
+    return { kind, title, cite, level, body: clean, cached: false };
   }
 
   /* ---- voice class: a short spoken mini-lesson + an oral question, then the spoken answer graded (voice allowance) ---- */

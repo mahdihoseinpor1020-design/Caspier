@@ -2337,6 +2337,9 @@ async function handleUpdateInner(update, env, ctx = null) {
     if (!a.ok) return sendMessage(env, message.chat.id, PRO_NO_ACCESS);
     return mbMemoryView(env, message.chat.id, null, userId);
   }
+  // «آرامش و حال خوب»: /mood /calm /breathe /goal /report /calendar (wellbeing_bot.js)
+  const wbbM = text.match(/^\/(mood|calm|breathe|goal|report|calendar)(?:@\w+)?(?:\s+([\s\S]*))?$/i);
+  if (wbbM) return wbbCommand(env, ctx, message, wbbM[1].toLowerCase(), wbbM[2] || "");
   const tutorCmd = (text.match(/^\/(tutor|mistakes|plan)(?:@\w+)?(?:\s|$)/i) || [])[1];
   if (tutorCmd) return tutorBotCommand(env, ctx, message, tutorCmd.toLowerCase());
   const deep = text.match(/^\/start(?:@\w+)?\s+(practice|exam|menu|progress|coach)$/i);

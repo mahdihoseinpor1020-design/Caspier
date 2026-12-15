@@ -17,6 +17,7 @@ const LIVE_WS_URL = "https://generativelanguage.googleapis.com/ws/google.ai.gene
 const LIVE_MAX_MS = 90_000; // a turn never holds the object longer than this
 const LIVE_HELLO_WAIT_MS = 600; // the phone's history message: setup waits at most this long for it
 const LIVE_MAX_UP_BYTES = 16000 * 2 * 60; // ≤ 60 s of speech per turn
+const LIVE_TRANSCRIPT_WAIT_MS = 5000; // no model output is released unless the student's final transcript arrives
 const LIVE_BRAND_RE = /(gemini|google\s*ai|google|deepmind|جمینای|جمنای|جِمینای|گوگل|دیپ‌?مایند)/gi;
 
 function liveB64(u8) {
@@ -109,8 +110,9 @@ function liveRelay(client, cfg, { connect, now = () => Date.now(), setTimer = (f
   const t0 = now();
   const ms = { setup: 0, ready: 0, end: 0, heard: 0, first_audio: 0, first_audio_after_end: 0, total: 0 };
   let up = null, ready = false, closed = false, hello = null, setupSent = false, gotAudio = false, upBytes = 0, endSent = false, mi = 0, helloOver = false;
-  let heard = "", said = "";
+  let heard = "", said = "", crisisDone = false, transcriptSeen = false, transcriptTimer = null, transcriptWaitArmed = false;
   const pending = []; // audio that arrived before the upstream was ready
+  const heldOutput = []; // model output stays here until the final input transcription passes the crisis gate
   const sendC = (o) => {
     if (closed) return;
     try {
@@ -130,6 +132,9 @@ function liveRelay(client, cfg, { connect, now = () => Date.now(), setTimer = (f
     closed = true;
     clearTimer(cap);
     clearTimer(helloTimer);
+    if (transcriptWaitArmed) clearTimer(transcriptTimer);
+    transcriptTimer = null;
+    transcriptWaitArmed = false;
     try { client.close(1000, ok ? "done" : "error"); } catch {}
     try { up && up.close(1000, "done"); } catch {}
     log({ evt: "voice_live", ok: !!ok, code: ok ? "" : String(code || "failed").slice(0, 40), audio: gotAudio, model: String(cfg.models[mi] || cfg.model).slice(0, 60), fallback_model: mi, mode: cfg.mode, tag: cfg.tag, ...ms });
@@ -150,6 +155,40 @@ function liveRelay(client, cfg, { connect, now = () => Date.now(), setTimer = (f
     if (!ms.end) ms.end = now() - t0;
     if (cfg.mode === "manual") sendU({ realtimeInput: { activityEnd: {} } });
     else sendU({ realtimeInput: { audioStreamEnd: true } });
+  }
+  function waitForTranscript() {
+    if (transcriptWaitArmed || transcriptSeen || closed) return;
+    transcriptWaitArmed = true;
+    transcriptTimer = setTimer(() => {
+      transcriptWaitArmed = false;
+      transcriptTimer = null;
+      if (!closed && !transcriptSeen) finish(false, "transcript_missing");
+    }, LIVE_TRANSCRIPT_WAIT_MS);
+  }
+  function forwardContent(sc) {
+    if (closed) return;
+    const parts = (sc.modelTurn && sc.modelTurn.parts) || [];
+    for (const p of parts) {
+      if (p && p.inlineData && p.inlineData.data) {
+        const pcm = liveUnB64(p.inlineData.data);
+        if (!gotAudio) {
+          gotAudio = true;
+          ms.first_audio = now() - t0;
+          if (ms.end) ms.first_audio_after_end = ms.first_audio - ms.end;
+        }
+        sendC(pcm.length & 1 ? pcm.subarray(0, pcm.length - 1) : pcm);
+      }
+    }
+    if (sc.outputTranscription && sc.outputTranscription.text) {
+      said += sc.outputTranscription.text;
+      sendC({ t: "say", text: liveBrand(sc.outputTranscription.text) });
+    }
+    if (sc.interrupted) sendC({ t: "interrupted" });
+    if (sc.turnComplete) {
+      if (gotAudio || said) finish(true);
+      else if (!heard.trim()) finish(false, "no_speech");
+      else finish(false, "no_audio");
+    }
   }
   function trySetup(force) {
     if (force) helloOver = true;
@@ -177,32 +216,40 @@ function liveRelay(client, cfg, { connect, now = () => Date.now(), setTimer = (f
       return;
     }
     if (sc.inputTranscription && sc.inputTranscription.text) {
-      heard += sc.inputTranscription.text;
+      // inputTranscription is the provider's final transcript (interimInputTranscription is separate).
+      // It can arrive before or after modelTurn; never let generated content pass before this gate.
+      heard = String(sc.inputTranscription.text).trim();
       if (!ms.heard) ms.heard = now() - t0;
       sendC({ t: "heard", text: liveBrand(heard).replace(/\s+/g, " ").trim().slice(0, 600) });
-    }
-    const parts = (sc.modelTurn && sc.modelTurn.parts) || [];
-    for (const p of parts) {
-      if (p && p.inlineData && p.inlineData.data) {
-        const pcm = liveUnB64(p.inlineData.data);
-        if (!gotAudio) {
-          gotAudio = true;
-          ms.first_audio = now() - t0;
-          if (ms.end) ms.first_audio_after_end = ms.first_audio - ms.end;
+      if (!crisisDone && typeof tcCrisis === "function") {
+        const cr = tcCrisis(heard);
+        if (cr && cr.level === "high") {
+          crisisDone = true;
+          sendC({ t: "crisis", kind: cr.kind || "self_harm", text: typeof TC_CRISIS_REPLY === "string" ? TC_CRISIS_REPLY : "", voice: typeof TC_CRISIS_VOICE === "string" ? TC_CRISIS_VOICE : "" });
+          log({ evt: "tutor_crisis", kind: cr.kind || "self_harm", via: "voice_live" });
+          finish(true, "crisis");
+          return;
         }
-        sendC(pcm.length & 1 ? pcm.subarray(0, pcm.length - 1) : pcm);
+      }
+      transcriptSeen = true;
+      if (transcriptWaitArmed) clearTimer(transcriptTimer);
+      transcriptTimer = null;
+      transcriptWaitArmed = false;
+      for (const held of heldOutput.splice(0)) {
+        forwardContent(held);
+        if (closed) break;
       }
     }
-    if (sc.outputTranscription && sc.outputTranscription.text) {
-      said += sc.outputTranscription.text;
-      sendC({ t: "say", text: liveBrand(sc.outputTranscription.text) });
+    if (closed) return;
+    const hasOutput = !!((sc.modelTurn && sc.modelTurn.parts && sc.modelTurn.parts.length) || sc.outputTranscription || sc.interrupted || sc.turnComplete);
+    if (!transcriptSeen) {
+      if (hasOutput) {
+        heldOutput.push(sc);
+        waitForTranscript();
+      }
+      return;
     }
-    if (sc.interrupted) sendC({ t: "interrupted" });
-    if (sc.turnComplete) {
-      if (gotAudio || said) finish(true);
-      else if (!heard.trim()) finish(false, "no_speech");
-      else finish(false, "no_audio");
-    }
+    forwardContent(sc);
   }
 
   client.addEventListener("message", (ev) => {

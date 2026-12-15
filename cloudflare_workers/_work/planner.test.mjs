@@ -254,3 +254,28 @@ test("brand rule: only «کاسپیر» reaches students from the planner", () =
   assert.ok(!bad.test(JSON.stringify(v)));
   assert.ok(/کاسپیر/.test(UI));
 });
+
+test("a day that does not exist is rejected, not slid forward (۳۰ اسفند in a non-leap year)", () => {
+  assert.equal(K.kpParseDate("1405-12-30"), null, "1405 is not a leap year: Esfand has 29 days");
+  assert.equal(K.kpParseDate("1405-12-29"), "2027-03-20");
+  assert.equal(K.kpParseDate("1403-12-30"), "2025-03-20", "1403 IS a leap year");
+});
+
+test("a planned day never exceeds the student's minutes (pomodoro never inflates a short day); catch-up is not double counted", () => {
+  const topics = K.LEARN_TOPICS;
+  const S = S0();
+  S.history = { h1: { topic: topics[0].title, attempts: 3, lastAt: NOW - 864e5, dueAt: NOW - 3600e3, box: 1 } }; // something is due → a review block is planned
+  S.mastery = { [topics[0].title]: 40 };
+  for (const mins of [30, 45, 60, 75, 90, 120, 180]) {
+    for (const pomo of [25, 50]) {
+      const plan = K.kpBuild({ now: NOW, S, topics, settings: { exam: "2027-07-01", mins, pomo, off: [6], start: "2026-12-07" }, exams: [], placement: null, days: 7 });
+      for (const d of plan.week) {
+        if (d.off) continue;
+        const regular = d.blocks.filter((b) => b.kind !== "catchup" && b.kind !== "mock" && b.kind !== "analysis").reduce((s, b) => s + b.min, 0);
+        if (d.blocks.some((b) => b.kind === "mock")) continue; // a mock exam day is its own shape
+        assert.ok(regular <= mins, `${d.iso}: ${regular} min planned for a ${mins}-min day (pomo ${pomo})`);
+        if (mins >= 60) assert.ok(regular >= mins * 0.6, `${d.iso}: only ${regular} of ${mins} min used`);
+      }
+    }
+  }
+});

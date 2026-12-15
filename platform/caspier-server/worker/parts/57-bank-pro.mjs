@@ -168,29 +168,60 @@ function bankReviewPrompt(items, ctx) {
     + '\nکلید پیشنهادی: ' + q.correct_index + '\nراه‌حل: ' + (pro.steps.length ? pro.steps.map((s, k) => (k + 1) + ') ' + s).join(' ') : q.explanation)).join('\n\n')
     + '\n\nبرای هر سؤال n، solved_index، key_ok، steps_ok، single_answer و language_ok بده. خروجی فقط JSON.';
 }
-/* items = [{q, pro}] that already passed the blind solve → {keep:[…], rejected:{…}, error?} */
-async function bankReview({ env, fetchImpl, log, items, ctx }) {
-  const rejected = {};
-  if (!items.length) return { keep: [], rejected };
-  if (String(env.LEARN_REVIEW || '').toLowerCase() === 'off') return { keep: items.map((x) => ({ ...x, reviewed: false })), rejected };
-  const c = learnCfg(env), model = env.LEARN_REVIEW_MODEL || c.verifyModel;
-  const t = timeout(28000);
+/* One review pass over `items` with `model` → Map(index → reason|null), or null when the call failed. The verdict rules are the same for every pass. */
+async function bankReviewPass({ env, fetchImpl, log, items, ctx, model, thinking, hint }) {
+  const c = learnCfg(env), t = timeout(28000);
   let r;
   try {
-    r = await geminiJson({ env, fetchImpl, model, system: BANK_REVIEW_SYS, prompt: bankReviewPrompt(items, ctx), schema: BANK_REVIEW_SCHEMA, maxTokens: 3072, temperature: 0, thinkingBudget: 512, signal: t.signal });
-    if (!r.ok && /^provider_404$/.test(r.error) && model !== c.genModel) r = await geminiJson({ env, fetchImpl, model: c.genModel, system: BANK_REVIEW_SYS, prompt: bankReviewPrompt(items, ctx), schema: BANK_REVIEW_SCHEMA, maxTokens: 3072, temperature: 0, thinkingBudget: 512, signal: t.signal });
+    const system = BANK_REVIEW_SYS + (hint || '');
+    r = await geminiJson({ env, fetchImpl, model, system, prompt: bankReviewPrompt(items, ctx), schema: BANK_REVIEW_SCHEMA, maxTokens: 3072, temperature: 0, thinkingBudget: thinking, signal: t.signal });
+    if (!r.ok && /^provider_404$/.test(r.error) && model !== c.genModel) r = await geminiJson({ env, fetchImpl, model: c.genModel, system, prompt: bankReviewPrompt(items, ctx), schema: BANK_REVIEW_SCHEMA, maxTokens: 3072, temperature: 0, thinkingBudget: thinking, signal: t.signal });
   } finally { t.done(); }
-  if (!r.ok) { if (log) log('bank_review_failed', { error: r.error }); return { keep: [], rejected: { review_failed: items.length }, error: r.error }; }
+  if (!r.ok) { if (log) log('bank_review_failed', { error: r.error }); return { error: r.error, why: null }; }
   const byN = new Map((Array.isArray(r.data && r.data.reviews) ? r.data.reviews : []).map((a) => [a && a.n, a]));
-  const keep = [];
+  const why = new Map();
   items.forEach((x, i) => {
     const a = byN.get(i);
-    const why = !a ? 'review_missing' : a.solved_index !== x.q.correct_index ? 'review_disagree' : a.key_ok !== true ? 'review_key' : a.steps_ok !== true ? 'review_steps'
-      : a.single_answer !== true ? 'review_ambiguous' : a.language_ok !== true ? 'review_language' : null;
+    why.set(i, !a ? 'review_missing' : a.solved_index !== x.q.correct_index ? 'review_disagree' : a.key_ok !== true ? 'review_key' : a.steps_ok !== true ? 'review_steps'
+      : a.single_answer !== true ? 'review_ambiguous' : a.language_ok !== true ? 'review_language' : null);
+  });
+  return { why };
+}
+/* a cheap single pass flags questions wrongly now and then (a rushed solve, a nit in the wording). Nothing is thrown away on ONE flag any more:
+   a flagged question is re-reviewed by the strong model with room to think, and only when that also flags it is it rejected (2 of 2).
+   If the two disagree (1 flag, 1 clear) a third, independent pass decides: the question is kept only if 2 of 3 passes cleared it.
+   A re-check that cannot run (provider error, no time left) never rescues anything: the first verdict stands. */
+const BANK_RECHECK_HINT = ' این بازبینی دوم است: هر سؤال را از صفر و مرحله‌به‌مرحله حل کن، بعد کلید و گام‌ها را بسنج؛ فقط وقتی false بگذار که اشکال علمی، محاسباتی یا ابهام واقعی پیدا کردی، نه برای نگارش جزئی.';
+/* items = [{q, pro}] that already passed the blind solve → {keep:[…], rejected:{…}, rescued:n, error?} */
+async function bankReview({ env, fetchImpl, log, items, ctx, t0 }) {
+  const rejected = {};
+  if (!items.length) return { keep: [], rejected, rescued: 0 };
+  if (String(env.LEARN_REVIEW || '').toLowerCase() === 'off') return { keep: items.map((x) => ({ ...x, reviewed: false })), rejected, rescued: 0 };
+  const c = learnCfg(env), model = env.LEARN_REVIEW_MODEL || c.verifyModel, start = Number.isFinite(t0) ? t0 : Date.now();
+  const p1 = await bankReviewPass({ env, fetchImpl, log, items, ctx, model, thinking: 512 });
+  if (p1.error) return { keep: [], rejected: { review_failed: items.length }, error: p1.error, rescued: 0 };
+  const verdict = new Map(items.map((_, i) => [i, p1.why.get(i)]));
+  const recheckOn = String(env.LEARN_REVIEW_RECHECK || '').toLowerCase() !== 'off';
+  const flagged = items.map((_, i) => i).filter((i) => verdict.get(i));
+  let rescued = 0;
+  if (recheckOn && flagged.length && Date.now() - start < 40000) {
+    const sub2 = flagged.map((i) => items[i]);
+    const p2 = await bankReviewPass({ env, fetchImpl, log, items: sub2, ctx, model: c.genModel, thinking: 1024, hint: BANK_RECHECK_HINT });
+    if (p2.why) {
+      const split = [];                                              // flagged once, cleared once → needs the third opinion
+      flagged.forEach((i, k) => { if (!p2.why.get(k)) split.push(i); });
+      let p3 = null;
+      if (split.length && Date.now() - start < 48000) p3 = await bankReviewPass({ env, fetchImpl, log, items: split.map((i) => items[i]), ctx, model: c.genModel, thinking: 2048, hint: BANK_RECHECK_HINT });
+      if (p3 && p3.why) split.forEach((i, k) => { if (!p3.why.get(k)) { verdict.set(i, null); rescued++; } });   // 2 of 3 passes cleared it
+    }
+  }
+  const keep = [];
+  items.forEach((x, i) => {
+    const why = verdict.get(i);
     if (why) { rejected[why] = (rejected[why] || 0) + 1; return; }
     keep.push({ ...x, reviewed: true });
   });
-  return { keep, rejected };
+  return { keep, rejected, rescued };
 }
 
 /* validate → pro fields → lint → key check → near-duplicates (batch + this chapter's bank). Shared by both generators. */

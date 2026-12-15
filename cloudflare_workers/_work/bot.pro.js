@@ -1334,6 +1334,13 @@ async function proVoiceMessage(env, ctx, message, row) {
   const out = await geminiVoiceCall(env, { system: sysV, mime: /^audio\//.test(mime) ? mime : "audio/ogg", b64: bytesToB64(buf) });
   await done();
   if (!out.ok) return sendMessage(env, chatId, `⚠️ ${aiErrorText(out.error)}`);
+  // a crisis in what the student SAID: the model's answer is dropped; the fixed warm help message goes out (nothing is stored, only a per-day count)
+  const crV = tcCrisis(out.transcript || "");
+  if (crV.level === "high") {
+    lrpc(env, "tutor_flag_add", {}).catch(() => null);
+    console.log(JSON.stringify({ evt: "tutor_crisis", kind: crV.kind, via: "voice" }));
+    return sendMessage(env, chatId, TC_CRISIS_REPLY, { reply_parameters: { message_id: message.message_id, allow_sending_without_reply: true } });
+  }
   const ansV = cleanAiText(out.answer) || AI_MSG.ai_unavailable;
   const sentV = await sendMessage(env, chatId, `🎙 «${out.transcript || "…"}»\n\n${ansV}`, { reply_parameters: { message_id: message.message_id, allow_sending_without_reply: true } });
   if (out.transcript) {
@@ -1404,6 +1411,12 @@ async function handleProCallback(cb, env, ctx) {
     const a = await proAccess(env, uid);
     if (!a.ok) return answerCallback(env, cb.id, PRO_NO_ACCESS.slice(0, 190), true);
     return exwCallback(env, cb, p, chatId, mid, uid);
+  }
+  if (WBB_ACTIONS.has(p.action)) {
+    // mood pulse, breathing, exam routines, weekly report, calendar file, rank goal (wellbeing_bot.js): students with access only
+    const a = await proAccess(env, uid);
+    if (!a.ok) return answerCallback(env, cb.id, PRO_NO_ACCESS.slice(0, 190), true);
+    return wbbCallback(env, ctx, cb, p, chatId, mid, uid);
   }
   if (TUTOR_BOT_ACTIONS.has(p.action)) {
     // the AI tutor (tutor_bot.js): students with access only

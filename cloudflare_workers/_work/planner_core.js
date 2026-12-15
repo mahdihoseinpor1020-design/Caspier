@@ -98,6 +98,8 @@ function kpParseDate(v) {
   if (y >= 1390 && y <= 1420) {
     if (mo > 6 && d > 30) return null;
     const g = kpJ2G(y, mo, d);
+    const back = kpG2J(g[0], g[1], g[2]); // a day that does not exist (۳۰ اسفند in a non-leap year) used to slide silently to ۱ فروردین
+    if (back[0] !== y || back[1] !== mo || back[2] !== d) return null;
     return `${g[0]}-${kpP(g[1])}-${kpP(g[2])}`;
   }
   if (y >= 2020 && y <= 2045) {
@@ -138,6 +140,10 @@ function kpSettings(raw, fallbackMins) {
     start: kpIsIso(r.start) ? r.start : null,
     skips: (Array.isArray(r.skips) ? r.skips : []).filter(kpIsIso).sort().slice(-14),
     done,
+    // «نبض روحی» (two numbers per day), the days the student chose the 10-minute plan, and the rank goal
+    wb: typeof wbPulses === "function" ? wbPulses(r.wb) : [],
+    micro: (Array.isArray(r.micro) ? r.micro : []).filter(kpIsIso).sort().slice(-7),
+    goal: typeof kqGoalIn === "function" ? kqGoalIn(r.goal) : null,
   };
 }
 // apply a change from the student (UI / bot) → new settings, or {error}
@@ -161,11 +167,25 @@ function kpPatch(cur, patch, now) {
     const l = S.done[p.done.day] || [];
     S.done[p.done.day] = p.done.undo ? l.filter((x) => x !== p.done.id) : l.includes(p.done.id) ? l : l.concat([p.done.id]).slice(0, 20);
   }
+  if (p.pulse !== undefined) {
+    const w = typeof wbAddPulse === "function" ? wbAddPulse(S.wb, p.pulse, now || Date.now()) : null;
+    if (!w) return { error: "bad_pulse" };
+    S.wb = w;
+  }
+  if (p.micro !== undefined) S.micro = p.micro ? (S.micro.includes(today) ? S.micro : S.micro.concat([today]).slice(-7)) : S.micro.filter((x) => x !== today);
+  if (p.goal !== undefined) {
+    if (p.goal === null) S.goal = null;
+    else {
+      const g = typeof kqGoalIn === "function" ? kqGoalIn(p.goal) : null;
+      if (!g) return { error: "bad_goal" };
+      S.goal = g;
+    }
+  }
   if (!S.start || p.restart) S.start = today;
   return { settings: S };
 }
 // the compact copy the study coach keeps in its profile (the 15-minute cron builds today's message from it, no extra read)
-const kpCoachCopy = (S) => ({ on: S.on, exam: S.exam, mins: S.mins, off: S.off.slice(), pomo: S.pomo, start: S.start, skips: S.skips.slice(-7) });
+const kpCoachCopy = (S) => ({ on: S.on, exam: S.exam, mins: S.mins, off: S.off.slice(), pomo: S.pomo, start: S.start, skips: S.skips.slice(-7), wb: (S.wb || []).slice(-10), micro: (S.micro || []).slice(-3), goal: S.goal || null });
 
 // the exam day: the student's plan > the student's file («پروندهٔ من») > the app's exam date > the default (owner can override)
 function kpExam(settings, S, today, defaultExam) {
@@ -293,6 +313,11 @@ function kpTargets(phase, mins) {
   return { bySubject: out, total: tot };
 }
 // ctx = {S, st (settings), rank, subj, due, phases, exam, now, catchup}
+// the coefficient-free mean of the student's exam percents (mocks + subject exams), or null
+function kpCurrentPct(exams) {
+  const xs = (Array.isArray(exams) ? exams : []).map((e) => Number(e && e.score_pct)).filter((n) => Number.isFinite(n) && n >= -34 && n <= 100);
+  return xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : null;
+}
 function kpBuildDay(ctx, iso) {
   const { st, phases, exam } = ctx;
   const phase = kpPhaseOf(phases, iso);
@@ -301,11 +326,19 @@ function kpBuildDay(ctx, iso) {
   const base = { iso, weekday: KP_WEEK_FA[wd], jalali: kpJalali(iso), phase: phase.key, phaseFa: phase.fa };
   if (left <= 0) return { ...base, off: true, blocks: [], total: 0, q: 0, why: "روز کنکور 🍀 فقط استراحت، خواب کافی و آرامش." };
   if (st.off.includes(wd) && left > 3) return { ...base, off: true, blocks: [], total: 0, q: 0, why: "روز استراحتِ انتخابی خودت؛ استراحت منظم جلوی فرسودگی را می‌گیرد و حافظه را تثبیت می‌کند." };
-  const P = KP_POMO[st.pomo];
+  // the 10-minute day (the student chose it, or a very bad pulse): one short review + one short test, nothing else — and that counts as a full day
+  if (ctx.micro && ctx.micro.has(iso) && left > 1) return kpMicroDay(ctx, iso, base);
+  let P = KP_POMO[st.pomo];
   const extra = ctx.catchup && ctx.catchup.days && ctx.catchup.days[iso] ? ctx.catchup.days[iso] : null;
-  const mins = st.mins + (extra ? extra.min : 0);
+  // the catch-up is pushed as its OWN block below, so the regular budget is the student's minutes only (it used to be counted twice)
+  const mins = st.mins;
+  // a day shorter than one pomodoro (30 min with the 50/10 rhythm) is ONE block of exactly that length — never more than the student has
+  if (mins < P.work + 10) P = { work: Math.max(20, kpRound5(mins)), rest: 0 };
   const slot = P.work + P.rest;
-  let pomos = Math.max(1, Math.floor(mins / slot) + (mins % slot >= P.work ? 1 : 0));
+  // n blocks of `work` + (n-1) breaks must fit in `mins`:  n*work + (n-1)*rest <= mins
+  let pomos = Math.max(1, Math.floor((mins + P.rest) / slot));
+  // the remainder (e.g. 90 min with 50/10 leaves 30) becomes one short extra block instead of being thrown away
+  const shortMin = mins - (pomos * P.work + (pomos - 1) * P.rest) >= 20 ? kpRound5(Math.floor(mins - (pomos * P.work + (pomos - 1) * P.rest))) : 0;
   const blocks = [];
   const push = (b) => {
     b.id = `${iso.replace(/-/g, "").slice(2)}-${blocks.length}`;
@@ -335,6 +368,12 @@ function kpBuildDay(ctx, iso) {
     let revP = Math.round(pomos * revShare);
     if (ctx.due.due && !revP) revP = 1;
     let learnP = Math.round(pomos * phase.mix.learn);
+    // never more blocks than the day has: take the surplus from learning first (reviews that are due matter more), then from review
+    while (revP + learnP > pomos) {
+      if (learnP > 0 && (learnP >= revP || !ctx.due.due)) learnP--;
+      else if (revP > 0) revP--;
+      else learnP--;
+    }
     let testP = Math.max(0, pomos - revP - learnP);
     if (!testP && pomos >= 2) {
       testP = 1;
@@ -409,10 +448,29 @@ function kpBuildDay(ctx, iso) {
       }
     }
   }
+  if (shortMin && pomos > 0 && !(left === 1)) {
+    const used2 = ctx.used || { t: {}, ls: {}, ts: {} };
+    const k2 = KP_SUBJ_KEYS.slice().sort((a, b) => (used2.ts[a] | 0) / KP_SUBJ[a].q - (used2.ts[b] | 0) / KP_SUBJ[b].q)[0];
+    used2.ts[k2] = (used2.ts[k2] | 0) + 1;
+    const top2 = ctx.rank.find((r) => r.subject === k2);
+    push({ kind: "test", subject: k2, topic: top2 ? { id: top2.id, title: top2.title } : null, min: shortMin, q: Math.round((shortMin * 60) / KP_SUBJ[k2].secPerQ), why: `تست کوتاه ${KP_SUBJ[k2].fa} برای پر کردن بقیهٔ وقت امروزت (${kpFa(shortMin)} دقیقه)` + (top2 ? `؛ از «${top2.title}»` : "") + "." });
+  }
   if (extra) push({ kind: "catchup", subject: extra.subject || null, min: extra.min, q: extra.q, why: `جبران ${kpFa(ctx.catchup.missedDays)} روز عقب‌افتاده: ${kpFa(extra.q)} سؤال اضافه امروز (حداکثر ۲۰٪ بیشتر از روز عادی، پخش‌شده در چند روز آینده تا فشار یک‌جا نیاید).` });
   const done = st.done[iso] || [];
   for (const b of blocks) b.done = done.includes(b.id);
   return { ...base, off: false, blocks, total: blocks.reduce((s, b) => s + b.min, 0), q: blocks.reduce((s, b) => s + (b.q | 0), 0), targets: tg, pomo: st.pomo };
+}
+
+function kpMicroDay(ctx, iso, base) {
+  const top = ctx.rank[0] || null, subj = top ? top.subject : KP_SUBJ_KEYS[0];
+  const blocks = [];
+  const id = () => `${iso.replace(/-/g, "").slice(2)}-${blocks.length}`;
+  if (ctx.due.due) blocks.push({ id: id(), kind: "review", min: 5, q: 0, pomos: 1, n: Math.min(3, ctx.due.due), why: `روز سبک: فقط ${kpFa(Math.min(3, ctx.due.due))} مفهوم از مرورهای سررسیدشده (۵ دقیقه).` });
+  else blocks.push({ id: id(), kind: "learn", subject: subj, topic: top ? { id: top.id, title: top.title } : null, min: 5, q: 0, pomos: 1, why: `روز سبک: ۵ دقیقه فقط خوندن نکته‌های ${top ? "«" + top.title + "»" : "مهم"}.` });
+  blocks.push({ id: id(), kind: "test", subject: subj, topic: top ? { id: top.id, title: top.title } : null, min: 5, q: Math.max(2, Math.round(300 / KP_SUBJ[subj].secPerQ)), pomos: 1, why: "روز سبک: چند تست کوتاه، فقط برای این‌که زنجیره نشکنه." });
+  const done = ctx.st.done[iso] || [];
+  for (const b of blocks) b.done = done.includes(b.id);
+  return { ...base, off: false, micro: true, blocks, total: 10, q: blocks.reduce((s, b) => s + (b.q | 0), 0), targets: { bySubject: {}, total: 0 }, pomo: ctx.st.pomo, why: "امروز فقط ۱۰ دقیقه؛ همین هم یه روز کامل حساب می‌شه." };
 }
 
 // ---------------------------------------------------------------------------- catch-up (missed days → spread over the next days)
@@ -481,11 +539,20 @@ function kpBuild(input) {
   const subj = kpSubjectSignals(S, input.exams, input.placement);
   const rank = kpRank(S, topics, now, subj);
   const due = kpDue(S, now);
-  const ctx = { S, st, rank, subj, due, phases, exam, now, catchup: null, used: null };
+  const ctx = { S, st, rank, subj, due, phases, exam, now, catchup: null, used: null, micro: null, wb: null };
   ctx.catchup = kpCatchup(ctx, today);
   ctx.used = { t: {}, ls: {}, ts: {} };
+  // wellbeing: today's pulse and the burnout signals scale the day's minutes (never below 20); the coming days follow the trend only
+  const wbA = typeof wbAssess === "function" ? wbAssess({ pulses: st.wb, S, now, mins: st.mins }) : null;
+  ctx.wb = wbA;
+  ctx.micro = new Set(st.micro.concat(wbA && wbA.micro ? [today] : []));
   const week = [];
-  for (let i = 0; i < kpClamp(input.days | 0 || 7, 1, 14); i++) week.push(kpBuildDay(ctx, kpAddDays(today, i)));
+  for (let i = 0; i < kpClamp(input.days | 0 || 7, 1, 14); i++) {
+    const f = !wbA ? 1 : i === 0 ? wbA.factor : wbA.trendFactor;
+    ctx.st = f === 1 ? st : { ...st, mins: Math.max(20, kpRound5(st.mins * f)) };
+    week.push(kpBuildDay(ctx, kpAddDays(today, i)));
+  }
+  ctx.st = st;
   const phase = kpPhaseOf(phases, today);
   // per-subject test volume for the week (tests + mocks + catch-up, by subject share for mixed blocks)
   const weekQ = {};
@@ -528,6 +595,10 @@ function kpBuild(input) {
     review: due,
     catchup: { missedDays: ctx.catchup.missedDays, backlog: ctx.catchup.backlog, note: ctx.catchup.note },
     pace,
+    wellbeing: wbA ? { today: wbA.today, factor: wbA.factor, micro: wbA.micro, effMins: wbA.effMins, burnout: wbA.burnout, support: wbA.support, advice: wbA.advice, signals: wbA.signals } : null,
+    balance: typeof kqBalance === "function" ? kqBalance(weekQ, S) : [],
+    speed: typeof kqSpeed === "function" ? kqSpeed(S) : [],
+    goal: typeof kqGoal === "function" && st.goal ? kqGoal(st.goal, { currentPct: kpCurrentPct(input.exams) }) : null,
     data: { measured, topics: rank.length, attempts: (S.attempts | 0) || 0, exams: Array.isArray(input.exams) ? input.exams.length : 0 },
     notes: ["زمین‌شناسی (۱۵ سؤال) در این برنامه نیست؛ مثل آزمون‌های شبیه‌ساز کاسپیر.", exam.source === "estimate" ? "تاریخ کنکور بعدی هنوز رسمی اعلام نشده؛ این تاریخ تخمینی است و هر وقت خواستی عوضش کن." : null].filter(Boolean),
   };

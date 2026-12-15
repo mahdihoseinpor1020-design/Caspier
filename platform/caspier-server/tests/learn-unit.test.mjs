@@ -49,13 +49,13 @@ test('L3 duplicate detection: letter forms, digits, spaces, ZWNJ and punctuation
 });
 
 /* a fake Gemini that answers the write call and the check call */
-function fakeGemini({ items, verify }) {
-  const calls = [];
+function fakeGemini({ items, verify, verify2 }) {
+  const calls = []; let judged = 0;   /* verify2: what the STRONG second opinion says about the questions the cheap judge doubted */
   const fetch = async (url, init) => {
     const body = JSON.parse(init.body); calls.push({ url: String(url), body });
     const isGen = !!body.generationConfig.responseSchema.properties.questions;
     const isReview = !!body.generationConfig.responseSchema.properties.reviews;   /* the third pass (bank pro review): agrees with every key it is shown */
-    const data = isGen ? { questions: items } : isReview ? { reviews: [...String(body.contents[0].parts[0].text).matchAll(/کلید پیشنهادی: (\d)/g)].map((m, n) => ({ n, solved_index: +m[1], key_ok: true, steps_ok: true, single_answer: true, language_ok: true })) } : { answers: verify };
+    const data = isGen ? { questions: items } : isReview ? { reviews: [...String(body.contents[0].parts[0].text).matchAll(/کلید پیشنهادی: (\d)/g)].map((m, n) => ({ n, solved_index: +m[1], key_ok: true, steps_ok: true, single_answer: true, language_ok: true })) } : { answers: judged++ === 0 || !verify2 ? verify : verify2 };
     return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: JSON.stringify(data) }] } }] }), { status: 200 });
   };
   return { fetch, calls };
@@ -67,14 +67,16 @@ test('L4 generator: JSON mode + schema, strict validation, blind second check �
     good({ stem: 'کدام کمیت برداری است و جهت دارد؟ (سؤال سوم برای آزمون دوم)', options: ['جرم', 'تندی', 'نیرو', 'انرژی'], correct_index: 2, explanation: 'نیرو اندازه و جهت دارد پس برداری است؛ بقیه نرده‌ای‌اند.' }),
     good({ options: ['۱', '۱', '۲', '۳'] }),                                                   // invalid: not distinct
     good({ stem: good().stem + ' ' })];                                                       // duplicate of the first
-  const g = fakeGemini({ items, verify: [{ n: 0, index: 1, sure: true }, { n: 1, index: 0, sure: true }, { n: 2, index: 2, sure: false }] });
+  const g = fakeGemini({ items, verify: [{ n: 0, index: 1, sure: true }, { n: 1, index: 0, sure: true }, { n: 2, index: 2, sure: false }],
+    verify2: [{ n: 0, index: 0, sure: true }, { n: 1, index: 2, sure: false }] });   // the second opinion on the two doubted questions: it still disagrees / still not sure
   const db = memDb();
   const r = await learnGenerateBatch({ env: { GEMINI_API_KEY: 'k' }, db, fetchImpl: g.fetch, log: () => {}, topic: T, n: 5, avoidConcepts: ['شتاب'] });
   assert.equal(r.ok, true); assert.equal(r.generated, 5); assert.equal(r.inserted, 1);
   assert.equal(r.rejected.options_not_distinct, 1); assert.equal(r.rejected.duplicate, 1); assert.equal(r.rejected.verify, 2);
   assert.equal(db.ins.length, 1); assert.equal(db.ins[0].source, 'gemini'); assert.match(db.ins[0].stem_hash, /^[0-9a-f]{64}$/);
-  assert.equal(g.calls.length, 3, 'write + blind solve + review');
-  assert.match(JSON.stringify(g.calls[2].body.generationConfig.responseSchema), /reviews/);
+  assert.equal(g.calls.length, 4, 'write + blind solve + second opinion on the two doubted questions + review');
+  assert.match(JSON.stringify(g.calls[3].body.generationConfig.responseSchema), /reviews/);
+  assert.doesNotMatch(g.calls[2].url, /gemini-flash-lite-latest/, 'the second opinion comes from the strong model');
   const gen = g.calls[0].body;
   assert.equal(gen.generationConfig.responseMimeType, 'application/json'); assert.deepEqual(gen.generationConfig.responseSchema, LEARN_GEN_SCHEMA);
   assert.match(gen.contents[0].parts[0].text, /دینامیک/); assert.match(gen.contents[0].parts[0].text, /شتاب/);

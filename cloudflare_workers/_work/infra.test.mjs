@@ -15,7 +15,7 @@ function loadInfra() {
   const names = [
     "infraDay", "infraLimits", "infraCount", "infraFlush", "infraFlushDue", "infraUsage", "infraQuotaState", "aiqNorm", "aiqScope", "aiqEligible",
     "aiqKey", "aiqGet", "aiqPut", "infraTgRecover", "infraUrlList", "infraPickHost", "infraAlertPlan", "infraAlertText", "infraWatchdog",
-    "infraIsWatchdogMinute", "infraEngineerOk", "infraAdminIds", "INFRA_MSG",
+    "infraIsWatchdogMinute", "infraEngineerOk", "infraAdminIds", "INFRA_MSG", "infraConfirm", "INFRA_CONFIRM_WAITS", "INFRA_DETERMINISTIC",
   ];
   const ct = (a, b) => typeof a === "string" && typeof b === "string" && a.length === b.length && a === b;
   // eslint-disable-next-line no-new-func
@@ -295,4 +295,38 @@ test("watchdog alerts go to the owner only when ADMIN_OWNER_ID is set; otherwise
   assert.deepEqual(I.infraAdminIds({ ADMIN_TELEGRAM_IDS: "111, 222,abc,111" }), ["111", "222"]);
   assert.deepEqual(I.infraAdminIds({ ADMIN_OWNER_ID: "not-a-number", ADMIN_TELEGRAM_IDS: "333" }), ["333"]);
   assert.deepEqual(I.infraAdminIds({}), []);
+});
+
+
+test("watchdog: ONE failed look is never reported — a failing check is re-run (3 looks) and only a problem still there on every look is alerted", async () => {
+  const I = loadInfra();
+  const kv = new Map(), sent = [], waits = [];
+  const mk = (checks) => ({ kvGet: async (k) => kv.get(k) || null, kvSet: async (k, v) => kv.set(k, v), tg: async (m, p) => (sent.push(p), { ok: true }), checks, sleep: async (ms) => { waits.push(ms); } });
+  const env = { ADMIN_OWNER_ID: "111" };
+  const t0 = Date.UTC(2026, 11, 9, 10, 7);
+  // 1) a blip: fails once (timeout), fine on the second look → no problem, no alert, only noted as flaky
+  let n = 0;
+  let r = await I.infraWatchdog(env, mk({ ai: async () => (++n === 1 ? "HTTP 503" : null) }), t0);
+  assert.deepEqual(r.problems, []); assert.deepEqual(r.alerted, []); assert.deepEqual(r.flaky, ["ai"]); assert.equal(sent.length, 0); assert.equal(n, 2);
+  // 2) a check that THROWS once and heals is the same
+  n = 0;
+  r = await I.infraWatchdog(env, mk({ platform: async () => { if (++n === 1) throw new Error("fetch failed"); return null; } }), t0 + 15 * 60_000);
+  assert.deepEqual(r.alerted, []); assert.equal(sent.length, 0);
+  // 3) a fail-fail-ok sequence still heals on the third look
+  n = 0;
+  r = await I.infraWatchdog(env, mk({ ai: async () => (++n < 3 ? "HTTP 500" : null) }), t0 + 30 * 60_000);
+  assert.deepEqual(r.alerted, []); assert.equal(n, 3);
+  // 4) a real outage: three failed looks with the waits 2 s and 5 s → ONE alert, to the owner only
+  waits.length = 0; n = 0;
+  r = await I.infraWatchdog(env, mk({ ai: async () => (++n, "HTTP 503") }), t0 + 45 * 60_000);
+  assert.deepEqual(r.alerted, ["ai"]); assert.equal(n, 3); assert.deepEqual(waits, [2000, 5000]); assert.equal(sent.length, 1);
+  assert.equal(String(sent[0].chat_id), "111");
+  // 5) configuration problems do not heal by waiting: judged on the first look, no waits
+  waits.length = 0; n = 0;
+  r = await I.infraWatchdog({ ADMIN_OWNER_ID: "111" }, mk({ ai: async () => (++n, { ai_config: "GEMINI_API_KEY" }) }), t0 + 2 * 3600_000);
+  assert.ok(r.problems.includes("ai_config")); assert.equal(n, 1); assert.deepEqual(waits, []);
+  // 6) a healthy check costs one look and no wait
+  waits.length = 0; n = 0;
+  await I.infraWatchdog(env, mk({ ai: async () => { n++; return null; } }), t0 + 3 * 3600_000);
+  assert.equal(n, 1); assert.deepEqual(waits, []);
 });

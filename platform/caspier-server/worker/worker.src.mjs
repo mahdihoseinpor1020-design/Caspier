@@ -272,6 +272,8 @@ const timeout = (ms) => { const c = new AbortController(); const t = setTimeout(
 //#include parts/64-exams.mjs
 //#include parts/66-rank.mjs
 //#include parts/65-agent.mjs
+//#include ../../../cloudflare_workers/_work/wellbeing_core.js
+//#include ../../../cloudflare_workers/_work/planner_plus.js
 //#include ../../../cloudflare_workers/_work/planner_core.js
 //#include parts/66-planner.mjs
 
@@ -647,6 +649,8 @@ function createApp(deps = {}) {
     }
     while (msgs.length && msgs[0].role !== 'user') msgs.shift();
     if (!msgs.length || msgs[msgs.length - 1].role !== 'user') throw new HttpError(400, 'bad_messages');
+    /* a crisis in the newest message never reaches a model and costs no quota: the fixed warm help message, and a per-day count for the admins */
+    { const cr = tcCrisis(msgs[msgs.length - 1].content); if (cr.level === 'high') { await db.rpc('tutor_flag_add', {}).catch(() => null); log('tutor_crisis', { kind: cr.kind, via: 'chat' }); return { ok: true, text: TC_CRISIS_REPLY, crisis: true, provider: 'caspier', cached: false }; } }
     let brief = typeof body.brief === 'string' ? deid(cleanText(body.brief, 900)) : '';
     if (sess && dbConfigured(env)) {                                 /* «پروندهٔ من»: the same long-term memory the bot and the coach read and grow */
       const lastU = msgs[msgs.length - 1].content;
@@ -1232,7 +1236,7 @@ function createApp(deps = {}) {
       const s = await requireAuth(request, env, db, url, mutating); await requireApproved(env, db, s);
       const out = await planner.route({ method, path, request, env, db, s, readJson });
       if (out === undefined) throw new HttpError(404, 'not_found');
-      return json(200, out);
+      return out instanceof Response ? out : json(200, out);   /* the calendar file is a raw response */
     }
     /* ---- bridged platform: premium (Telegram Stars), medals, voice, admin kill switch. Every route: session + LIVE access. ---- */
     /* ---- the cheap "did anything change?" read the platform polls (focus / visibility / every 60 s while visible): ONE session read +
@@ -1302,6 +1306,7 @@ function createApp(deps = {}) {
       try { out = await geminiVoice({ env, fetchImpl, system: PERSONA.LLM_SYS + '\n\n' + AI_IDENTITY + '\n\n' + AI_GUARD_SYS, mime, b64, signal: t.signal, history, live }); }
       catch (e) { out = { ok: false, error: e && e.name === 'AbortError' ? 'timeout' : 'network' }; } finally { t.done(); rel(); }
       if (!out.ok) { log('ai_voice_failed', { error: out.error }); throw aiFail(out.error); }
+      { const cr = tcCrisis(out.transcript || ''); if (cr.level === 'high') { await db.rpc('tutor_flag_add', {}).catch(() => null); log('tutor_crisis', { kind: cr.kind, via: 'voice' }); return json(200, { ok: true, transcript: aiGuardOutput(cleanText(out.transcript, 1200)), text: TC_CRISIS_REPLY, crisis: true }); } }
       return json(200, { ok: true, transcript: aiGuardOutput(cleanText(out.transcript, 1200)), text: aiGuardOutput(cleanText(brandSafe(out.answer), 1800)) });
     }
     /* ---- fast live voice (parts/56-voice-fast.mjs): raw audio up, streamed sentences + speech down ----
@@ -1388,6 +1393,7 @@ function createApp(deps = {}) {
         call: (u, init) => geminiFetchChain(env, fetchImpl, u, init), env, system, history: voiceHistory(meta.history),
         audio: { mime, b64: vfBytesToB64(audio) }, tts: meta.tts !== false, signal: t.signal,
         guard: (x) => aiGuardOutput(brandSafe(String(x || '')), system),
+        crisis: (tr) => { const cr = tcCrisis(tr); if (cr.level !== 'high') return null; log('tutor_crisis', { kind: cr.kind, via: 'voice_stream' }); db.rpc('tutor_flag_add', {}).catch(() => null); return TC_CRISIS_VOICE; },
         waitUntil: ctx && typeof ctx.waitUntil === 'function' ? (p) => ctx.waitUntil(p) : null,
         emit: (ev) => { started(); put(ev.t === 'audio' && ev.pcm ? vfAudioFrame(ev.i, ev.rate, ev.pcm) : vfJsonFrame(ev)); },
       }).catch(() => ({ ok: false, error: 'network' }));
@@ -1488,6 +1494,6 @@ export { vfCleanPcm, vfSplitter, vfSseText, vfTurn, vfTts, vfTtsModels, vfModel,
 export { BANK_SKILLS, BANK_GEN_PROPS, BANK_REVIEW_SCHEMA, bankFixFa, bankLint, bankKeyCheck, bankOptionNamed, bankSim, bankNearDup, bankPro, bankCompose, bankReview, bankPrepare, bankSolution, bankTutorFocus, bankAdaptTarget, bankChapterRef };
 export { curNorm, curCite, curTargetCite, curGroundingText, curGenerateBatch, curContext, createCurriculum, CUR_SUBJECT_FA, CUR_REPORT_REASONS, CUR_VERIFY_SCHEMA };
 export { LM_GRADES, LM_STREAMS, LM_TARGETS, LM_CUR_SUBJECTS, lmProfile, lmProfilePatch, lmApplyPatch, lmOnboarded, lmNeedsOnboarding, lmDefaultExamDate, lmGrades, lmScopeTopics, lmScopeSubjects, lmScopeBooks, lmLabel, lmSubjectLabel, lmMemText, lmMemItem, lmMemAdd, lmChatFacts, lmRows, lmAbility, lmForgetting, lmRetune, lmHabits, lmRankTopics, lmWeekPlan, lmNightly, lmAiEligible, lmValidConsolidation, lmConsolidatePrompt, lmConsolidateLine, lmParseConsolidation, lmPromptSummary, lmFileView, lmNightWindow, lmJalaliToGregorian, createProfile };
-export { tcNorm, tcCrisis, tcJustTell, tcDistress, tcPlaceNext, tcPlaceResult, tcPlaceTotal, tcWeekPlan, tcWeekAdjust, tcWeekStart, tcReviewQueue, tcInterleave, tcCoachPlan, tcPlanLines, tcLessonClean, tcLessonPrompt, TC_CRISIS_REPLY, TC_SOCRATIC_SYS, TC_REVEAL_SYS, TC_COUNSEL_SYS, tutorProfile, createTutor };
+export { createPlanner, PLANNER_MSG, wbPulses, wbAddPulse, wbAssess, wbBreathPlan, wbBreathText, wbExamText, wbWorryText, wbCalmMock, wbShareCard, kqGoal, kqBalance, kqIcs, kqReport, kqGoalIn, tcNorm, tcCrisis, tcJustTell, tcDistress, tcPlaceNext, tcPlaceResult, tcPlaceTotal, tcWeekPlan, tcWeekAdjust, tcWeekStart, tcReviewQueue, tcInterleave, tcCoachPlan, tcPlanLines, tcLessonClean, tcLessonPrompt, TC_CRISIS_REPLY, TC_CRISIS_VOICE, TC_SOCRATIC_SYS, TC_REVEAL_SYS, TC_COUNSEL_SYS, tutorProfile, createTutor };
 export { uiView, uiMerge, UI_MAX_DEV, UI_TOURS };
 export { chatsRoute, chatClean, chatView, CHAT_LIM, DbError, HttpError };

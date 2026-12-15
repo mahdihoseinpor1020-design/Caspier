@@ -25,7 +25,7 @@ BC_START = "// ==== BC_ENGINE (generated from _work/bc_engine.js; do not edit he
 BC_END = "// ==== /BC_ENGINE ===="
 
 bot_src = (W / "bot.src.js").read_text(encoding="utf-8")
-for extra in ("learn_port.js", "bot.pro.js", "coach.js", "curriculum_bot.js", "tutor_core.js", "tutor_bot.js", "chatfx.js", "live_relay.js", "gemini_egress.js", "infra.js", "feedback.js", "rtl_text.js", "maintenance.js", "captcha.js", "admin_overrides.js", "exams_bot.js", "reactions.js", "planner_core.js", "planner_bot.js", "stability.js"):
+for extra in ("learn_port.js", "bot.pro.js", "coach.js", "curriculum_bot.js", "tutor_core.js", "tutor_bot.js", "chatfx.js", "live_relay.js", "gemini_egress.js", "infra.js", "feedback.js", "rtl_text.js", "maintenance.js", "captcha.js", "admin_overrides.js", "exams_bot.js", "reactions.js", "wellbeing_core.js", "planner_plus.js", "planner_core.js", "planner_bot.js", "wellbeing_bot.js", "stability.js"):
     bot_src = bot_src.rstrip("\n") + "\n\n" + (W / extra).read_text(encoding="utf-8")
 bot_out_dir = R / "2_bot_worker"
 bot_out_dir.mkdir(parents=True, exist_ok=True)

@@ -77,7 +77,7 @@ test("registry safety: no user-id parameter, sensitive actions confirm, owner to
   assert.ok(own.some((t) => t.name === "admin"));
   assert.ok(JSON.stringify(stu).length < 6000, `student tool declarations ${JSON.stringify(stu).length} chars`);
   const map = R.agrProductMap(false);
-  assert.ok(map.length < 3300, `product map ${map.length} chars`); // +reactions.react (PR: react on request)
+  assert.ok(map.length < 3500, `product map ${map.length} chars`); // +reactions.react (PR: react on request) · +the five «آرامش» actions (mood, breathe, report, calendar, goal), kept to a few words each
   assert.ok(!/admin|maintenance/i.test(map), "a student's map never lists owner tools");
   assert.ok(!/gemini|google|openai|gpt|claude|جمینی|گوگل/i.test(map + R.AGR_SYS + JSON.stringify(stu)), "brand: only کاسپیر");
   for (const a of R.AGR_ACTIONS) assert.ok(map.includes(a.op) || a.perm === "owner", `map lists ${a.id}`);

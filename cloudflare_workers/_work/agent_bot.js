@@ -310,6 +310,11 @@ const AGB_H = {
   "learn.today_plan": (c) => coachTodayPlan(c.env, c.ctx, c.chatId, null, c.uid),
   "learn.medals": (c) => agbCmd(c, "/medals"),
   // Konkur study planner (planner_bot.js + the shared planner_core.js)
+  "calm.mood": (c) => wbbMoodAsk(c.env, c.chatId, null, c.uid),
+  "calm.breathe": (c) => wbbMenu(c.env, c.chatId, null, c.uid),
+  "calm.report": (c) => wbbReport(c.env, c.chatId, null, c.uid),
+  "calm.calendar": (c) => wbbCalendar(c.env, c.chatId, c.uid, null),
+  "calm.goal": (c) => wbbGoal(c.env, c.chatId, c.uid, ""),
   "plan.today": (c) => plannerBotShow(c.env, c.chatId, c.uid, "today"),
   "plan.week": (c) => plannerBotShow(c.env, c.chatId, c.uid, "week"),
   "plan.make": (c, p) => plannerBotApply(c.env, c.chatId, c.uid, plannerBotPatch(p, { on: true, restart: true }), "✅ برنامهٔ کنکورت ساخته شد."),

@@ -387,6 +387,26 @@ function infraAlertText(plan, problems, now = Date.now()) {
 
 // io: { kvGet, kvSet, tg(method, payload), checks: { ai(), webhook(), payments(), platform() }, usage() }
 // each check resolves to null (healthy) or a short detail string (problem); a throw counts as a problem.
+// the waits (ms) before look 1, 2 and 3; configuration problems (no key, wrong price) do not heal by waiting, so they are judged on the first look
+const INFRA_CONFIRM_WAITS = [0, 2000, 5000];
+const INFRA_DETERMINISTIC = new Set(["ai_config", "payments"]);
+async function infraConfirm(fn, sleep) {
+  let last = null, thrown = null, looks = 0;
+  for (let i = 0; i < INFRA_CONFIRM_WAITS.length; i++) {
+    if (INFRA_CONFIRM_WAITS[i]) await sleep(INFRA_CONFIRM_WAITS[i]);
+    looks++;
+    thrown = null;
+    try {
+      last = await fn();
+    } catch (e) {
+      thrown = String(e?.message || "خطا").slice(0, 120);
+      last = null;
+    }
+    if (!thrown && !last) return { ok: true, looks, flaky: i > 0 };
+    if (!thrown && last && typeof last === "object" && Object.keys(last).length && Object.keys(last).every((x) => INFRA_DETERMINISTIC.has(x))) break;
+  }
+  return { ok: false, last, thrown, looks };
+}
 async function infraWatchdog(env, io, now = Date.now()) {
   const problems = {};
   let prev = null;
@@ -398,14 +418,16 @@ async function infraWatchdog(env, io, now = Date.now()) {
     problems.db = "خواندن از پایگاه داده ناموفق بود";
     prev = infraWatchdogMem;
   }
+  const flaky = [];
+  const sleep = typeof io.sleep === "function" ? io.sleep : (ms) => new Promise((res) => setTimeout(res, ms));
   const runs = Object.entries(io.checks || {}).map(async ([k, fn]) => {
-    try {
-      const r = await fn();
-      if (r && typeof r === "object") Object.assign(problems, r);
-      else if (r) problems[k] = String(r);
-    } catch (e) {
-      problems[k] = String(e?.message || "خطا").slice(0, 120);
-    }
+    // nothing is reported on ONE failed look: a failing check is re-run (3 looks in all, with a short wait between) and only a problem that
+    // is still there on every look is real. A timeout / 5xx / network blip that heals on the next look is only noted (flaky), never alerted.
+    const c = await infraConfirm(fn, sleep);
+    if (c.ok) { if (c.flaky) flaky.push(k); return; }
+    if (c.thrown) problems[k] = c.thrown;
+    else if (c.last && typeof c.last === "object") Object.assign(problems, c.last);
+    else if (c.last) problems[k] = String(c.last);
   });
   await Promise.all(runs);
   if (io.usage) {
@@ -430,7 +452,7 @@ async function infraWatchdog(env, io, now = Date.now()) {
   plan.state.uptime = infraUptimeNote(prev && prev.uptime, !Object.keys(problems).length, now);
   infraWatchdogMem = plan.state;
   if (dbOk) await io.kvSet("infra_watchdog", JSON.stringify(plan.state)).catch(() => {});
-  return { ok: !Object.keys(problems).length, problems: Object.keys(problems), alerted: plan.alert, recovered: plan.recovered.map((r) => r.k), sent };
+  return { ok: !Object.keys(problems).length, problems: Object.keys(problems), flaky, alerted: plan.alert, recovered: plan.recovered.map((r) => r.k), sent };
 }
 let infraWatchdogMem = null;
 function infraUptimeNote(prev, ok, now = Date.now()) {
