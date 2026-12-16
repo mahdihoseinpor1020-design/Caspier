@@ -2474,19 +2474,41 @@ async function handleGroupMessage(message, env, text) {
   if (startCmd && (!startCmd[1] || startCmd[1].toLowerCase() === bot.toLowerCase())) {
     return sendGroupPrivateStart(env, message.chat.id, bot, message.message_id);
   }
-  const askCmd = /^\/ask@(\w+)\s+([\s\S]+)$/i.exec(text);
-  const addressedAsk = !!(askCmd && askCmd[1].toLowerCase() === bot.toLowerCase());
-  const mentioned = bot && new RegExp(`(?:^|\\s)@${bot}\\b`, "i").test(text);
+  const content = String(text || message.caption || "").trim();
+  const entities = [...(message.entities || []), ...(message.caption_entities || [])];
+  const entityMention = !!(bot && entities.some((e) => {
+    if (e.type === "mention") return new RegExp(`^@${bot}$`, "i").test(content.slice(Number(e.offset) || 0, (Number(e.offset) || 0) + (Number(e.length) || 0)));
+    return e.type === "text_mention" && String(e.user?.username || "").toLowerCase() === bot.toLowerCase();
+  }));
+  const mentioned = !!(bot && (entityMention || new RegExp(`(?:^|\\s)@${bot}(?=$|\\s|[.,!?؛:])`, "i").test(content)));
   const replied = !!(bot && message.reply_to_message?.from?.is_bot && String(message.reply_to_message.from?.username || "").toLowerCase() === bot.toLowerCase());
-  if (!addressedAsk && !mentioned && !replied) return;
+  const commandText = bot ? content.replace(new RegExp(`^@${bot}\\s+`, "i"), "") : content;
+  const commandMatch = /^\/(ask|explain|quiz|brainstorm|steps|summarize|translate|grouphelp)(?:@(\w+))?(?:\s+([\s\S]*))?$/i.exec(commandText);
+  const commandBotOk = !commandMatch?.[2] || commandMatch[2].toLowerCase() === bot.toLowerCase();
+  const addressedCommand = !!(commandMatch && commandBotOk && (commandMatch[2] || mentioned || replied));
+  if (!mentioned && !replied && !addressedCommand) return;
+
+  const mode = commandMatch && commandBotOk ? commandMatch[1].toLowerCase() : "ask";
+  if (mode === "grouphelp") {
+    return sendMessage(env, message.chat.id, "برای کمک عمومی، من را منشن کن یا به پاسخ من ریپلای بزن. فرمان‌ها: /ask@" + bot + " سؤال · /explain@" + bot + " موضوع · /quiz@" + bot + " موضوع · /brainstorm@" + bot + " موضوع · /steps@" + bot + " کارهای چندمرحله‌ای · /summarize@" + bot + " متن · /translate@" + bot + " متن\n🔒 فقط محتوای همین پیام؛ بدون حافظه یا اطلاعات شخصی.", { reply_parameters: { message_id: message.message_id } });
+  }
 
   const row = await dbGetUser(env, uid).catch(() => null);
   if (!row || row.status !== "verified") return sendGroupPrivateStart(env, message.chat.id, bot, message.message_id);
   const channel = await checkChannelMembership(env, uid, false).catch(() => ({ ok: false }));
   if (!channel?.ok) return; // Account/channel state is private and is never disclosed in the group.
-  let question = addressedAsk ? askCmd[2] : text;
-  if (bot) question = question.replace(new RegExp(`@${bot}\\b`, "ig"), "").trim();
-  question = question.replace(/^\/ask(?:@\w+)?\s*/i, "").trim().slice(0, 1200) || "لطفاً سوال عمومی‌ات را بنویس.";
+  let question = commandMatch && commandBotOk ? (commandMatch[3] || "") : content;
+  if (bot) question = question.replace(new RegExp(`@${bot}(?=$|\\s|[.,!?؛:])`, "ig"), "").trim();
+  question = question.replace(/^\/(?:ask|explain|quiz|brainstorm|steps|summarize|translate)(?:@\w+)?\s*/i, "").trim().slice(0, 1200);
+  const modeGuide = {
+    explain: "موضوع را ساده، مرحله‌ای و با یک مثال روزمره توضیح بده.",
+    quiz: "یک مینی‌آزمون کوتاه سه‌سؤالی درباره موضوع بساز؛ سؤال‌ها روشن و پاسخ‌نامه را در پایان جداگانه بیاور.",
+    brainstorm: "چند ایده متفاوت و کاربردی بده و بهترین ایده را با دلیل کوتاه مشخص کن.",
+    steps: "درخواست را به چک‌لیست گام‌به‌گام بشکن؛ اگر چند کار مستقل هست، آن‌ها را جدا کن، زمان‌های گفته‌شده را دقیق حفظ کن و فقط برنامه/متن پیشنهاد بده، هیچ کاری را واقعاً اجرا نکن.",
+    summarize: "محتوای داده‌شده را در چند نکتهٔ کوتاه و وفادار خلاصه کن؛ چیزی را که در متن نیست نساز.",
+    translate: "متن داده‌شده را به فارسی روان ترجمه کن؛ اگر زبان مقصد مشخص شده همان را رعایت کن.",
+  };
+  if (!question) question = mode === "ask" ? "لطفاً سوال عمومی‌ات را بنویس." : "موضوع یا متن را بعد از فرمان بنویس.";
   const linked = await platformUser(env, uid).catch(() => ({ ok: false }));
   const quotaError = await aiQuota(env, uid, linked?.ok ? linked.user_id : null, "chat");
   if (quotaError) {
@@ -2496,7 +2518,7 @@ async function handleGroupMessage(message, env, text) {
   const safe = aiGuardInput(cleanUserText(question, AI_GUARD_MAX));
   if (safe.blocked || !safe.text) return sendMessage(env, message.chat.id, "به این درخواست نمی‌توانم پاسخ بدهم.", { reply_parameters: { message_id: message.message_id } });
   const result = await geminiChat(env, {
-    system: "تو دستیار عمومی گروه کاسپیر هستی. فقط به پرسش عمومی همین پیام پاسخ بده. از اطلاعات شخصی، حافظه یا پروندهٔ هیچ کاربری استفاده نکن؛ هیچ ابزار، اکشن، وضعیت حساب، پرداخت، پروفایل یا اطلاعات مدیریتی ارائه یا اجرا نکن. پاسخ کوتاه و محترمانه به فارسی باشد.",
+    system: `تو دستیار عمومی گروه کاسپیر هستی. ${modeGuide[mode] || "فقط به پرسش عمومی همین پیام پاسخ بده."} فقط از متن همین پیام استفاده کن. از اطلاعات شخصی، حافظه یا پروندهٔ هیچ کاربری استفاده نکن؛ هیچ ابزار، اکشن، وضعیت حساب، پرداخت، پروفایل یا اطلاعات مدیریتی ارائه یا اجرا نکن. اگر کاربر چند کار خواسته، موارد را جدا و مرتب کن؛ زمان‌های فارسی و نیمه/دقیقه را دقیق حفظ کن و در نبود اطلاعات، فرض را شفاف بگو. پاسخ کوتاه، دقیق و محترمانه به فارسی باشد.`,
     history: [], message: safe.text, tools: false,
   });
   const answer = result?.ok && result.text ? cleanAiText(brandSafe(result.text)).slice(0, 1200) : "الان نتونستم پاسخ بدم؛ لطفاً کمی بعد دوباره بپرس.";
@@ -10612,14 +10634,22 @@ async function infraTgRecover(env, method, payload, res, io) {
 }
 
 // ------------------------------------------------------------------ platform host fallback (filtering)
+function infraHealthBase(raw) {
+  try {
+    const u = new URL(String(raw || "").trim());
+    if (u.protocol !== "https:") return "";
+    let path = u.pathname.replace(/\/+$/, "");
+    while (/(?:\/api)?\/health$/i.test(path)) path = path.replace(/(?:\/api)?\/health$/i, "").replace(/\/+$/, "");
+    return u.origin + path;
+  } catch { return ""; }
+}
 function infraUrlList(...lists) {
   const out = [];
   for (const l of lists) {
     for (const raw of String(l || "").split(/[\s,]+/)) {
       try {
-        const u = new URL(raw.trim());
-        if (u.protocol !== "https:") continue;
-        const v = (u.origin + u.pathname).replace(/\/+$/, "");
+        const v = infraHealthBase(raw);
+        if (!v) continue;
         if (!out.includes(v)) out.push(v);
       } catch {}
     }
@@ -10860,7 +10890,7 @@ async function infraPlatformUrl(env, primary) {
     }
   }
   const urls = infraUrlList(primary, alt);
-  if (urls.length <= 1) return primary;
+  if (urls.length <= 1) return urls[0] || "";
   return infraPickHost(urls, infraProbeHost);
 }
 let infraAltKv = { at: 0, v: "" };
@@ -10909,7 +10939,10 @@ function infraBotChecks(env) {
       const sig = fetchTimeoutSignal(8000);
       const r = await fetch(`${base}/api/health`, { method: "GET", ...(sig ? { signal: sig } : {}) });
       const j = await r.json().catch(() => null);
-      return r.ok && j && j.ok ? null : `HTTP ${r.status}`;
+      if (r.ok && j && j.ok) return null;
+      let target = "/api/health";
+      try { const u = new URL(`${base}/api/health`); target = `${u.host}${u.pathname}`; } catch {}
+      return `HTTP ${r.status} · ${target}`;
     },
   };
 }

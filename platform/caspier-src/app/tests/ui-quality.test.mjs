@@ -5,7 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 const app = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const read = (name) => fs.readFileSync(path.join(app, name), 'utf8');
-const tpl = read('index.template.html'), chat = read('modules/chat-char.js'), css = read('caspier-chat.css');
+const tpl = read('index.template.html'), chat = read('modules/chat-char.js'), css = read('caspier-chat.css'), main = read('modules/app-main.js');
 
 test('one shared status mark is created in the thread, never one avatar per AI message', () => {
   assert.match(chat, /S\.stage\s*=\s*el\('div',\s*'kc-stage'\)/);
@@ -21,6 +21,15 @@ test('thread content is transparent beneath the status mark and fades at its top
   assert.match(css, /#coachMessages::before\{[^}]*position:sticky/);
   assert.match(css, /linear-gradient\(to bottom,[^}]*transparent/);
   assert.match(css, /\.msg-ai\{[^}]*background:transparent!important/);
+});
+
+test('welcome, home and coach transitions plus fresh-message motion respect reduced-motion', () => {
+  assert.match(main, /welcome-home-enter/);
+  assert.match(main, /route-coach-enter/);
+  assert.match(main, /msg-enter-once/);
+  assert.match(css, /body\.welcome-home-enter \.view\[data-view="home"\]\.active\{animation:homeRouteEnter/);
+  assert.match(css, /body\.route-coach-enter \.view\[data-view="coach"\]\.active\{animation:coachRouteEnter/);
+  assert.match(css, /@media\(prefers-reduced-motion:reduce\)[\s\S]*msg-enter-once[\s\S]*animation:none!important/);
 });
 
 test('response reactions are accessible, actionable local feedback and do not claim server sync', () => {

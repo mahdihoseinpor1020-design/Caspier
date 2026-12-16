@@ -33,7 +33,10 @@ test("registry: every bot command (user + admin + the router's extra ones) maps 
   routed.delete("maintenance"); // /maintenance(_on|_off) — matched as one regex
   ["maintenance", "maintenance_on", "maintenance_off"].forEach((x) => routed.add(x));
   const have = cmdsOf(R.AGR_ACTIONS);
-  const missing = [...new Set([...listed, ...routed])].filter((c) => !have.has(c));
+  // Group-only assistant modes are deliberately not Agent Registry actions: the group lane
+  // is stateless and tools-disabled, so these names must never acquire account/action access.
+  const groupOnly = new Set(["explain", "quiz", "brainstorm", "steps", "summarize", "translate", "grouphelp"]);
+  const missing = [...new Set([...listed, ...routed])].filter((c) => !groupOnly.has(c) && !have.has(c));
   assert.deepEqual(missing, [], `bot commands with no registry action: ${missing.join(", ")}`);
 });
 

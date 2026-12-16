@@ -338,7 +338,14 @@ function finishOnboarding(){
   demoStore.setItem('coach_user_name', USER_NAME);
   demoStore.setItem('coach_onboarded', '1');
   if(nameInput && KSafe.text(nameInput.value, 40) && window.CaspierData && CaspierData.mode === 'online') api('/api/profile/name', { name: USER_NAME }).catch(() => {});
-  document.getElementById('onboarding').classList.remove('open');
+  const welcome = document.getElementById('onboarding');
+  if(welcome){
+    welcome.classList.add('is-leaving');
+    welcome.classList.remove('open');
+    setTimeout(() => welcome.classList.remove('is-leaving'), REDUCED ? 0 : 260);
+  }
+  document.body.classList.add('welcome-home-enter');
+  setTimeout(() => document.body.classList.remove('welcome-home-enter'), REDUCED ? 0 : 720);
   loadHome().then(renderProfile);
 }
 function showOnboarding(){
@@ -535,6 +542,13 @@ async function editProfileName(){
 
 /* ---------- nav ---------- */
 function goto(name){
+  const previous = document.body.dataset.view || '';
+  const routeClass = name === 'coach' && previous !== 'coach' ? 'route-coach-enter' : name === 'home' && previous !== 'home' ? 'route-home-enter' : '';
+  if(routeClass){
+    document.body.classList.remove('route-coach-enter', 'route-home-enter');
+    document.body.classList.add(routeClass);
+    setTimeout(() => document.body.classList.remove(routeClass), REDUCED ? 0 : 620);
+  }
   document.querySelectorAll('.view').forEach(v => v.classList.toggle('active', v.dataset.view === name));
   document.querySelectorAll('.nav-item').forEach(n => n.classList.toggle('active', n.dataset.nav === name));
   const title = document.getElementById('topbarTitle');
@@ -1019,8 +1033,10 @@ function renderSessionSummary(){
 function appendCoachMessage(html){
   document.getElementById('coachMessages').insertAdjacentHTML('beforeend', html);
   const box = document.getElementById('coachMessages');
+  const fresh = box.lastElementChild;
+  if(fresh && !REDUCED) fresh.classList.add('msg-enter-once');
   box.scrollTop = box.scrollHeight;
-  try{ if(window.CaspierChat) CaspierChat.afterAppend(box.lastElementChild); }catch(e){}     /* the character reacts to every message */
+  try{ if(window.CaspierChat) CaspierChat.afterAppend(fresh); }catch(e){}     /* the character reacts to every message */
 }
 function showCoachThinking(){
   try{ if(window.CaspierChat) CaspierChat.think(); }catch(e){}
