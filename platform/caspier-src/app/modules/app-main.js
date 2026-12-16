@@ -341,7 +341,8 @@ function finishOnboarding(){
   const welcome = document.getElementById('onboarding');
   if(welcome){
     welcome.classList.add('is-leaving');
-    setTimeout(() => { welcome.classList.remove('open', 'is-leaving'); }, REDUCED ? 0 : 260);
+    welcome.classList.remove('open');
+    setTimeout(() => welcome.classList.remove('is-leaving'), REDUCED ? 0 : 260);
   }
   document.body.classList.add('welcome-home-enter');
   setTimeout(() => document.body.classList.remove('welcome-home-enter'), REDUCED ? 0 : 720);
