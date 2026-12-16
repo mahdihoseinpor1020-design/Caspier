@@ -14,7 +14,7 @@ function loadInfra() {
   const src = fs.readFileSync(path.join(dir, "infra.js"), "utf8");
   const names = [
     "infraDay", "infraLimits", "infraCount", "infraFlush", "infraFlushDue", "infraUsage", "infraQuotaState", "aiqNorm", "aiqScope", "aiqEligible",
-    "aiqKey", "aiqGet", "aiqPut", "infraTgRecover", "infraUrlList", "infraPickHost", "infraAlertPlan", "infraAlertText", "infraWatchdog",
+    "aiqKey", "aiqGet", "aiqPut", "infraTgRecover", "infraHealthBase", "infraUrlList", "infraPickHost", "infraPlatformUrl", "infraAlertPlan", "infraAlertText", "infraWatchdog",
     "infraIsWatchdogMinute", "infraEngineerOk", "infraAdminIds", "INFRA_MSG", "infraConfirm", "INFRA_CONFIRM_WAITS", "INFRA_DETERMINISTIC",
   ];
   const ct = (a, b) => typeof a === "string" && typeof b === "string" && a.length === b.length && a === b;
@@ -171,6 +171,18 @@ test("platform host fallback: first reachable host, cached; one host → no prob
   assert.equal(await I.infraPickHost(["https://only.test"], async () => { throw new Error("never called"); }), "https://only.test");
 });
 
+test("platform health URLs: strip legacy health suffixes, retain app path, reject unsafe schemes", () => {
+  assert.equal(I.infraHealthBase("https://caspier-app.example/api/health"), "https://caspier-app.example");
+  assert.equal(I.infraHealthBase("https://caspier-app.example/health/"), "https://caspier-app.example");
+  assert.equal(I.infraHealthBase("https://app.example/learn/api/health?token=ignored"), "https://app.example/learn");
+  assert.equal(I.infraHealthBase("http://app.example/health"), "");
+  assert.deepEqual(I.infraUrlList("https://a.example/api/health,https://b.example/health", "https://a.example"), ["https://a.example", "https://b.example"]);
+});
+
+test("platform URL resolver returns canonical health base even when stored setting contains /health", async () => {
+  assert.equal(await I.infraPlatformUrl({ PLATFORM_ALT_URLS: "", __INFRA_NO_KV_ALT__: true }, "https://platform.example/api/health"), "https://platform.example");
+});
+
 test("broadcast: transient failures back off exponentially (capped, jittered) and get 6 attempts", () => {
   assert.equal(BC.BCX_MAX_ATTEMPTS, 6);
   assert.deepEqual([1, 2, 3, 4, 5].map((a) => BC.bcxBackoffMs(a, 0.5)), [15_000, 30_000, 60_000, 120_000, 240_000]);
@@ -231,6 +243,24 @@ test("bot: an identical general question is answered from the shared cache witho
   await w.settle();
   assert.equal(bodies.length, 2);
   assert.equal(cache.size, 1);
+});
+
+test("group lane: ignores unaddressed chatter and answers an opted-in quiz from caption mention without personal context", async () => {
+  const { w } = await world();
+  const bodies = [];
+  w.setGemini((body, J) => (bodies.push(body), J({ candidates: [{ content: { parts: [{ text: "۱) پرسش اول؟\n۲) پرسش دوم؟\n۳) پرسش سوم؟\nپاسخ‌نامه: الف، ب، ج" }] } }] })));
+  const base = { update_id: 991, message: { message_id: 77, chat: { id: -100555, type: "supergroup" }, from: { id: Number(UID), first_name: "T" }, date: Math.floor(Date.now() / 1000) } };
+  await w.webhook({ ...base, message: { ...base.message, message_id: 78, text: "سلام همگی" } });
+  await w.settle();
+  assert.equal(bodies.length, 0, "no response unless the bot is mentioned, commanded or replied to");
+  const caption = "@CaspierTestBot /quiz زیست یازدهم";
+  await w.webhook({ ...base, update_id: 992, message: { ...base.message, caption, caption_entities: [{ type: "mention", offset: 0, length: 15 }] } });
+  await w.settle();
+  assert.equal(bodies.length, 1);
+  assert.match(bodies[0].systemInstruction.parts[0].text, /مینی‌آزمون کوتاه سه‌سؤالی/);
+  assert.match(lastText(w), /پاسخ‌نامه/);
+  assert.ok(!bodies[0].tools, "group lane never enables tools");
+  assert.ok(!/حافظه|پرونده/.test(bodies[0].contents?.[0]?.parts?.[0]?.text || ""), "no personal history is loaded");
 });
 
 test("bot: close to the daily AI budget the assistant pauses with a friendly Persian note", async () => {

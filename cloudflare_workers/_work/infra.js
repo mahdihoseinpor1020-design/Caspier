@@ -278,14 +278,22 @@ async function infraTgRecover(env, method, payload, res, io) {
 }
 
 // ------------------------------------------------------------------ platform host fallback (filtering)
+function infraHealthBase(raw) {
+  try {
+    const u = new URL(String(raw || "").trim());
+    if (u.protocol !== "https:") return "";
+    let path = u.pathname.replace(/\/+$/, "");
+    while (/(?:\/api)?\/health$/i.test(path)) path = path.replace(/(?:\/api)?\/health$/i, "").replace(/\/+$/, "");
+    return u.origin + path;
+  } catch { return ""; }
+}
 function infraUrlList(...lists) {
   const out = [];
   for (const l of lists) {
     for (const raw of String(l || "").split(/[\s,]+/)) {
       try {
-        const u = new URL(raw.trim());
-        if (u.protocol !== "https:") continue;
-        const v = (u.origin + u.pathname).replace(/\/+$/, "");
+        const v = infraHealthBase(raw);
+        if (!v) continue;
         if (!out.includes(v)) out.push(v);
       } catch {}
     }
@@ -526,7 +534,7 @@ async function infraPlatformUrl(env, primary) {
     }
   }
   const urls = infraUrlList(primary, alt);
-  if (urls.length <= 1) return primary;
+  if (urls.length <= 1) return urls[0] || "";
   return infraPickHost(urls, infraProbeHost);
 }
 let infraAltKv = { at: 0, v: "" };
@@ -575,7 +583,10 @@ function infraBotChecks(env) {
       const sig = fetchTimeoutSignal(8000);
       const r = await fetch(`${base}/api/health`, { method: "GET", ...(sig ? { signal: sig } : {}) });
       const j = await r.json().catch(() => null);
-      return r.ok && j && j.ok ? null : `HTTP ${r.status}`;
+      if (r.ok && j && j.ok) return null;
+      let target = "/api/health";
+      try { const u = new URL(`${base}/api/health`); target = `${u.host}${u.pathname}`; } catch {}
+      return `HTTP ${r.status} · ${target}`;
     },
   };
 }
