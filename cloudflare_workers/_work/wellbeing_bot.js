@@ -7,7 +7,7 @@
 // The student is ALWAYS the caller's own account (platformUser of the verified Telegram id). Nothing here sends anything to anyone else.
 // ============================================================================
 
-const WBB_ACTIONS = new Set(["wm", "we", "wb", "wx", "wr", "wi", "wg", "wc"]);
+const WBB_ACTIONS = new Set(["wm", "we", "wb", "wx", "wr", "wi", "wg", "wc", "wt", "ws", "wk", "wh"]);
 const WBB_MSG = {
   menu: "🌿 آرامش و حال خوب\n\nیه چیزی رو انتخاب کن. هیچ‌کدوم تشخیص پزشکی نیست؛ فقط ابزار کمکی برای درس‌خوندن بدون فشار.",
   mood: "الان حالت چطوره؟",
@@ -24,6 +24,8 @@ async function wbbMenu(env, chatId, messageId, uid) {
     [{ t: "😊 نبض امروز", a: "wm", g: "" }, { t: "🫧 تنفس ۶۰ ثانیه", a: "wb", g: "box" }],
     [{ t: "🌙 شب قبل کنکور", a: "wx", g: "night" }, { t: "☀️ صبح کنکور", a: "wx", g: "morning" }],
     [{ t: "📝 سر جلسه", a: "wx", g: "during" }, { t: "🗒 وقت نگرانی", a: "wx", g: "worry" }],
+    [{ t: "🧠 فکر مزاحم", a: "wt" }, { t: "⏱ شروع ۵ دقیقه‌ای", a: "ws" }],
+    [{ t: "🔁 عقب افتادم", a: "wk" }, { t: "📚 چطور بخونم؟", a: "wh" }],
     [{ t: "📊 گزارش هفته", a: "wr" }, { t: "📅 فایل تقویم", a: "wi" }],
     [{ t: "🎯 هدف رتبه", a: "wg" }, { t: "🏠 منو", a: "h" }],
   ]));
@@ -147,10 +149,40 @@ async function wbbGoal(env, chatId, uid, args) {
   return sendMessage(env, chatId, WBB_MSG.busy);
 }
 
+/* «عقب افتادم»: the two top priorities of the student's own plan, or a generic recovery day if the plan is not reachable */
+async function wbbComeback(env, chatId, uid) {
+  let top = [];
+  try {
+    const pu = await platformUser(env, uid);
+    if (pu.ok) {
+      const cur = await plannerBotLoad(env, uid, pu.user_id);
+      top = kpBuild({ ...cur.inputs, settings: cur.raw, now: Date.now() }).priorities || [];
+    }
+  } catch (e) {
+    console.log(JSON.stringify({ evt: "comeback_plan_unavailable" }));
+  }
+  return sendMessage(env, chatId, csComebackText(top));
+}
+
+/* the thought check: the crisis lines come first, always, even for a user without Pro access; the text is never stored */
+async function wbbThought(env, chatId, text) {
+  if (tcCrisis(text).level === "high") {
+    lrpc(env, "tutor_flag_add", {}).catch(() => null);
+    console.log(JSON.stringify({ evt: "tutor_crisis", kind: "thought_tool" }));
+    return sendMessage(env, chatId, TC_CRISIS_REPLY);
+  }
+  return sendMessage(env, chatId, csThoughtText(text));
+}
+
 async function wbbCommand(env, ctx, message, name, args) {
   const chatId = message.chat.id, uid = String(message.from.id);
+  if (name === "thought" && tcCrisis(args).level === "high") return wbbThought(env, chatId, args);
   const a = await proAccess(env, uid);
   if (!a.ok) return sendMessage(env, chatId, PRO_NO_ACCESS);
+  if (name === "thought") return wbbThought(env, chatId, args);
+  if (name === "focus") return sendMessage(env, chatId, csFocusText(args));
+  if (name === "comeback") return wbbComeback(env, chatId, uid);
+  if (name === "howto") return sendMessage(env, chatId, csHowToText(args));
   if (name === "mood") return wbbMoodAsk(env, chatId, null, uid);
   if (name === "goal") return wbbGoal(env, chatId, uid, args);
   if (name === "report") return wbbReport(env, chatId, null, uid);
@@ -179,6 +211,10 @@ async function wbbCallback(env, ctx, cb, p, chatId, mid, uid) {
     return wbbSavePulse(env, chatId, mid, uid, pend.m, e);
   }
   await answerCallback(env, cb.id);
+  if (p.action === "wt") return sendMessage(env, chatId, CS_HELP_THOUGHT);
+  if (p.action === "ws") return sendMessage(env, chatId, csFocusText(""));
+  if (p.action === "wk") return wbbComeback(env, chatId, uid);
+  if (p.action === "wh") return sendMessage(env, chatId, csHowToText(""));
   if (p.action === "wb") return wbbBreathe(env, chatId, mid, uid, p.arg);
   if (p.action === "wx") return wbbExam(env, chatId, mid, uid, p.arg);
   if (p.action === "wr") return wbbReport(env, chatId, mid, uid);

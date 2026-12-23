@@ -269,3 +269,16 @@ test("LR-C2 live socket: an ordinary question is untouched by the gate", async (
   assert.ok(client.json().some((j) => j.t === "say"));
   assert.equal(client.closed, null, "the session is still open");
 });
+
+// ---- the transcript the crisis gate reads: pieces are appended, snapshots replace (never only the latest piece)
+test("LR-C3 transcript merge: split crisis phrase is caught, cumulative snapshots do not garble the text", () => {
+  const ctx = { String, Number };
+  vm.runInNewContext(src + "\n;globalThis.__m = liveMergeTranscript;", ctx);
+  const m = ctx.__m;
+  assert.equal(m("", "سلام "), "سلام ");
+  assert.equal(m("دوست دارم ", "بمیرم"), "دوست دارم بمیرم", "pieces are appended");
+  assert.equal(m("دوست دارم", "دوست دارم بمیرم"), "دوست دارم بمیرم", "a snapshot that extends what we have replaces it");
+  assert.equal(m("فتوسنتز چیه", "فتوسنتز چیه"), "فتوسنتز چیه", "the same snapshot twice is not doubled");
+  assert.equal(m("abc", ""), "abc");
+  assert.ok(m("x".repeat(1900), "y".repeat(300)).length <= 2000, "bounded");
+});

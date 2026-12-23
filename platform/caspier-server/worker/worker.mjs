@@ -7696,6 +7696,7 @@ const AGR_ACTIONS = Object.freeze([
   agrA('calm.report', 'گزارش هفتگی من', { cmd: ['report'] }),
   agrA('calm.calendar', 'فایل تقویم برنامه', { cmd: ['calendar'] }),
   agrA('calm.goal', 'هدف رتبه و درصد لازم', { cmd: ['goal'] }),
+  agrA('calm.skills', 'مهارت مطالعه', { cmd: ['thought', 'focus', 'comeback', 'howto'] }),
   /* ---- profile ---- */
   agrA('profile.show', 'پروندهٔ من: پایه، رشته، هدف و حافظه', { screen: 'profile' }),
   agrA('profile.onboarding', 'تنظیم پایه، رشته و هدف (قدم‌به‌قدم)', { screen: 'onboarding', kind: 'settings' }),

@@ -35,26 +35,29 @@ jobs:
           git diff --exit-code -- cloudflare_workers/2_bot_worker cloudflare_workers/3_admin_worker \
             || { echo "::error::Built bot files are out of date: run python3 cloudflare_workers/_work/build.py and commit."; exit 1; }
 
-      - name: Bot tests
+      - name: Bot tests (every *.test.mjs)
         run: |
-          node --test cloudflare_workers/_work/qa_commands.test.mjs
-          node --test cloudflare_workers/_work/worker.test.mjs
-          node --test cloudflare_workers/_work/pro.test.mjs
-          node --test cloudflare_workers/_work/stars.test.mjs
-          node --test cloudflare_workers/_work/maintenance.test.mjs
-          node --test cloudflare_workers/_work/captcha.test.mjs
-          node --test cloudflare_workers/_work/personal.test.mjs
-          node --test cloudflare_workers/_work/admin_pro.test.mjs
-          node --test cloudflare_workers/_work/exams_bot.test.mjs
-          node --test cloudflare_workers/_work/legal.test.mjs
-          node --test cloudflare_workers/_work/agent.test.mjs
-          node --test cloudflare_workers/_work/planner.test.mjs
-          node --test cloudflare_workers/_work/webhook_lock.test.mjs
-          node --test cloudflare_workers/_work/voice_reply.test.mjs
-          node --test cloudflare_workers/_work/reactions.test.mjs
-          node --test cloudflare_workers/_work/memory.test.mjs
-          node --test cloudflare_workers/_work/live_relay.test.mjs
-          node --test cloudflare_workers/_work/release_quality.test.mjs
+          set -e
+          for t in cloudflare_workers/_work/*.test.mjs; do
+            case "$t" in *browser*|*stability.test.mjs) continue ;; esac
+            node --test "$t"
+          done
+
+      - name: Undefined-identifier scan (bot, platform worker and Mini App)
+        run: |
+          set -e
+          node --expose-internals tools/qa/undef-scan.mjs cloudflare_workers/2_bot_worker/index.js cloudflare_workers/3_admin_worker/admin.js
+          (cd platform/caspier-server && node tools/build-worker.mjs >/dev/null)
+          node --expose-internals tools/qa/undef-scan.mjs platform/caspier-server/dist/_worker.js
+          node --expose-internals tools/qa/undef-scan.mjs --browser platform/caspier-src/caspier-v12-standalone.html
+
+      - name: Mini App unit tests and generated artifact check
+        run: |
+          set -e
+          cd platform/caspier-src
+          bash tools/sync.sh
+          git diff --exit-code -- src/caspierHtml.js src/csp.js caspier-v12-standalone.html || { echo "::error::run bash tools/sync.sh and commit"; exit 1; }
+          node --test app/tests/*.test.cjs app/tests/ui-quality.test.mjs
 
       - name: Stability suite (chaos — AI 503/timeout/hang, Durable Object down, database down, throwing handler, re-delivery; load smoke)
         run: node --test cloudflare_workers/_work/stability.test.mjs

@@ -18,6 +18,19 @@ const LIVE_MAX_MS = 90_000; // a turn never holds the object longer than this
 const LIVE_HELLO_WAIT_MS = 600; // the phone's history message: setup waits at most this long for it
 const LIVE_MAX_UP_BYTES = 16000 * 2 * 60; // ≤ 60 s of speech per turn
 const LIVE_TRANSCRIPT_WAIT_MS = 5000; // no model output is released unless the student's final transcript arrives
+
+// The provider streams the student's words in pieces («دوست دارم » then «بمیرم»); some builds resend the whole sentence so far.
+// Pieces are appended; a snapshot that starts with what we already have (or is identical to it) replaces it.
+// Keeping only the latest piece would let a crisis phrase split across two pieces slip through the safety gate.
+function liveMergeTranscript(prev, chunk) {
+  const c = String(chunk == null ? "" : chunk);
+  const p = String(prev == null ? "" : prev);
+  if (!c.trim()) return p;
+  if (!p.trim()) return c.slice(-2000);
+  const pt = p.trim(), ct = c.trim();
+  if (ct.length >= pt.length && ct.startsWith(pt)) return c.slice(-2000);
+  return (p + c).slice(-2000);
+}
 const LIVE_BRAND_RE = /(gemini|google\s*ai|google|deepmind|جمینای|جمنای|جِمینای|گوگل|دیپ‌?مایند)/gi;
 
 function liveB64(u8) {
@@ -218,7 +231,7 @@ function liveRelay(client, cfg, { connect, now = () => Date.now(), setTimer = (f
     if (sc.inputTranscription && sc.inputTranscription.text) {
       // inputTranscription is the provider's final transcript (interimInputTranscription is separate).
       // It can arrive before or after modelTurn; never let generated content pass before this gate.
-      heard = String(sc.inputTranscription.text).trim();
+      heard = liveMergeTranscript(heard, sc.inputTranscription.text);   // chunks are appended (the crisis gate must see the whole sentence); a cumulative snapshot replaces
       if (!ms.heard) ms.heard = now() - t0;
       sendC({ t: "heard", text: liveBrand(heard).replace(/\s+/g, " ").trim().slice(0, 600) });
       if (!crisisDone && typeof tcCrisis === "function") {

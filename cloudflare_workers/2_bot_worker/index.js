@@ -2334,8 +2334,8 @@ async function handleUpdateInner(update, env, ctx = null) {
     if (!a.ok) return sendMessage(env, message.chat.id, PRO_NO_ACCESS);
     return mbMemoryView(env, message.chat.id, null, userId);
   }
-  // «آرامش و حال خوب»: /mood /calm /breathe /goal /report /calendar (wellbeing_bot.js)
-  const wbbM = text.match(/^\/(mood|calm|breathe|goal|report|calendar)(?:@\w+)?(?:\s+([\s\S]*))?$/i);
+  // «آرامش و حال خوب»: /mood /calm /breathe /goal /report /calendar /thought /focus /comeback /howto (wellbeing_bot.js)
+  const wbbM = text.match(/^\/(mood|calm|breathe|goal|report|calendar|thought|focus|comeback|howto)(?:@\w+)?(?:\s+([\s\S]*))?$/i);
   if (wbbM) return wbbCommand(env, ctx, message, wbbM[1].toLowerCase(), wbbM[2] || "");
   const tutorCmd = (text.match(/^\/(tutor|mistakes|plan)(?:@\w+)?(?:\s|$)/i) || [])[1];
   if (tutorCmd) return tutorBotCommand(env, ctx, message, tutorCmd.toLowerCase());
@@ -3303,6 +3303,7 @@ async function sendHelpGuide(env, chatId, isAdmin = false) {
       "🎓 برای اعضای دارای دسترسی:\n" +
       "• تمرین هوشمند: /practice · آزمون کوتاه: /exam · پیشرفت من: /progress\n" +
       "• معلم خصوصی و مشاور: /tutor · مرور اشتباه‌ها: /mistakes · برنامه‌ی هفته: /plan · عکس سؤالت رو بفرست تا قدم‌به‌قدم حلش کنیم\n" +
+      "• استرس و انگیزه: /calm · فکر مزاحم: /thought · شروع ۵ دقیقه‌ای: /focus · عقب افتادم: /comeback · روش خواندن: /howto\n" +
       "• هر سؤال درسی را همین‌جا بنویس یا پیام صوتی بفرست؛ دستیار هوشمند جواب می‌دهد.\n" +
       "  می‌توانی کار هم بخواهی: «یه آزمون زیست ۱۰ سؤالی بگیر»، «پیشرفتم رو نشون بده»، «اپ رو باز کن»\n" +
       "• پلتفرم یادگیری: /platform · پرمیوم با ستاره‌ی تلگرام: /premium\n\n" +
@@ -9474,6 +9475,19 @@ const LIVE_MAX_MS = 90_000; // a turn never holds the object longer than this
 const LIVE_HELLO_WAIT_MS = 600; // the phone's history message: setup waits at most this long for it
 const LIVE_MAX_UP_BYTES = 16000 * 2 * 60; // ≤ 60 s of speech per turn
 const LIVE_TRANSCRIPT_WAIT_MS = 5000; // no model output is released unless the student's final transcript arrives
+
+// The provider streams the student's words in pieces («دوست دارم » then «بمیرم»); some builds resend the whole sentence so far.
+// Pieces are appended; a snapshot that starts with what we already have (or is identical to it) replaces it.
+// Keeping only the latest piece would let a crisis phrase split across two pieces slip through the safety gate.
+function liveMergeTranscript(prev, chunk) {
+  const c = String(chunk == null ? "" : chunk);
+  const p = String(prev == null ? "" : prev);
+  if (!c.trim()) return p;
+  if (!p.trim()) return c.slice(-2000);
+  const pt = p.trim(), ct = c.trim();
+  if (ct.length >= pt.length && ct.startsWith(pt)) return c.slice(-2000);
+  return (p + c).slice(-2000);
+}
 const LIVE_BRAND_RE = /(gemini|google\s*ai|google|deepmind|جمینای|جمنای|جِمینای|گوگل|دیپ‌?مایند)/gi;
 
 function liveB64(u8) {
@@ -9674,7 +9688,7 @@ function liveRelay(client, cfg, { connect, now = () => Date.now(), setTimer = (f
     if (sc.inputTranscription && sc.inputTranscription.text) {
       // inputTranscription is the provider's final transcript (interimInputTranscription is separate).
       // It can arrive before or after modelTurn; never let generated content pass before this gate.
-      heard = String(sc.inputTranscription.text).trim();
+      heard = liveMergeTranscript(heard, sc.inputTranscription.text);   // chunks are appended (the crisis gate must see the whole sentence); a cumulative snapshot replaces
       if (!ms.heard) ms.heard = now() - t0;
       sendC({ t: "heard", text: liveBrand(heard).replace(/\s+/g, " ").trim().slice(0, 600) });
       if (!crisisDone && typeof tcCrisis === "function") {
@@ -14378,6 +14392,122 @@ async function plannerBotApply(env, chatId, uid, patch, lead) {
   return sendMessage(env, chatId, PLANNER_BOT_MSG.busy);
 }
 
+
+// ============================================================================
+// Study-counseling skills (coach_skills.js): four short, evidence-based tools, no model call, no cost.
+//   /thought  – CBT thought check (name the thinking trap, two evidence questions, a fairer sentence)
+//   /focus    – beat procrastination: a 5-minute start with an if-then plan
+//   /comeback – «عقب افتادم»: a kind, small recovery day instead of doubling tomorrow
+//   /howto    – how to study THIS kind of subject (retrieval, spacing, interleaving, worked examples)
+// Pure text in, text out. Not a diagnosis, not therapy. The crisis check (tcCrisis) always runs BEFORE these.
+// ============================================================================
+const csNorm = (s) => tcNorm(s).replace(/\s+/g, " ").trim();
+
+// patterns are written the way tcNorm leaves text: no half-space, Persian ی/ک
+const CS_TRAPS = Object.freeze([
+  { key: "label", fa: "برچسب‌زدن به خودت", re: /(خنگ|احمق|کودن|بی ?استعداد|تنبلم|بی ?عرضه|به ?درد نمی ?خور)/,
+    why: "یک رفتار یا یک نتیجه رو به «کل خودت» تبدیل کرده.",
+    ask: ["کدوم کار مشخص خوب پیش نرفت؟ (فقط همون کار، نه خودت)", "یک چیز که قبلاً بلد نبودی و الان بلدی چیه؟"],
+    fair: "این یکی هنوز برام سخته؛ سخت بودنش یعنی باید روشم رو عوض کنم، نه اینکه من مشکل دارم." },
+  { key: "catastrophe", fa: "فاجعه‌سازی", re: /(بدبخت|نابود|فاجعه|آبروم|بیچاره می ?ش|همه ?چی(ز)? (خراب|تموم)|دیگه فایده ?ای? نداره|زندگیم خراب)/,
+    why: "بدترین سناریو رو قطعی و بزرگ‌تر از واقعیت می‌بینه.",
+    ask: ["واقع‌بینانه‌ترین اتفاق (نه بدترین) چیه؟", "اگه بدترینش هم بشه، قدم بعدی‌ت چیه؟"],
+    fair: "ممکنه نتیجه اون‌طور که می‌خوام نشه؛ سخته ولی راه بعدی دارم و هنوز می‌تونم روی امروز اثر بذارم." },
+  { key: "fortune", fa: "پیشگویی آینده", re: /(قبول نمی ?ش|رد می ?ش|خراب می ?کنم|نمی ?رسم|نمی ?تونم برسم|مطمئنم که? نمی|گند می ?زنم)/,
+    why: "چیزی که هنوز اتفاق نیفتاده رو انگار دیده.",
+    ask: ["چه شاهدی داری که حتماً همین می‌شه؟ و چه شاهدی خلافش؟", "دفعه‌ی قبل که همین حس رو داشتی، آخرش چی شد؟"],
+    fair: "نتیجه هنوز معلوم نیست. چیزی که دست منه، یک جلسه‌ی خوبِ امروزه." },
+  { key: "all_or_nothing", fa: "همه یا هیچ", re: /(همیشه|هیچ ?وقت|هیچی|هیچ چیز|اصلا|کلا|یا .{1,30} یا هیچ)/,
+    why: "بین «عالی» و «هیچ» چیزی نمی‌بینه.",
+    ask: ["از ۰ تا ۱۰۰ واقعاً چقدرش خوب پیش رفته؟ (صفرِ صفر نیست)", "یک استثنا پیدا کن: کی این‌طوری نبود؟"],
+    fair: "بعضی قسمت‌ها رو خوب پیش بردم و بعضی هنوز نه؛ امروز یکی از «هنوزها» رو برمی‌دارم." },
+  { key: "compare", fa: "مقایسه", re: /(بقیه|دوستام|همکلاسی|همه ازم|از من (بهتر|جلوتر)|جلوترن)/,
+    why: "پشت‌صحنه‌ی خودت رو با ویترین بقیه مقایسه می‌کنه.",
+    ask: ["از وضع واقعی اون‌ها (نه حرفشون) چقدر خبر داری؟", "نسبت به دو هفته پیشِ خودت چی تغییر کرده؟"],
+    fair: "مسیر اون‌ها مال خودشونه. معیار من نسخه‌ی دو هفته پیشِ خودمه." },
+  { key: "should", fa: "«باید»های سفت", re: /(باید|نباید)/,
+    why: "یک خواسته رو به قانون سخت تبدیل کرده و هر لغزشی رو شکست می‌کنه.",
+    ask: ["اگه دوستت همین «باید» رو داشت، بهش چی می‌گفتی؟", "نسخه‌ی «دوست دارم / بهتره» این جمله چیه؟"],
+    fair: "دوست دارم خوب پیش برم، و اگه یه روز نشد، فرداش ادامه می‌دم." },
+]);
+const CS_GENERIC = Object.freeze({
+  key: "other", fa: "یک فکرِ سنگین", why: "فکر، حقیقت قطعی نیست؛ می‌شه بررسیش کرد.",
+  ask: ["چه شاهدی موافق این فکره و چه شاهدی مخالفشه؟", "اگه دوست صمیمیت همین رو بگه، چی جوابش می‌دی؟"],
+  fair: "الان سخته، و من می‌تونم همین امروز یک قدم کوچیک بردارم.",
+});
+const CS_HELP_THOUGHT = "فکری که اذیتت می‌کنه رو بعد از دستور بنویس، مثلاً:\n/thought من هیچ‌وقت ریاضی یاد نمی‌گیرم\n\nچیزی ازش ذخیره نمی‌شه.";
+
+function csTrapOf(text) {
+  const t = csNorm(text);
+  return CS_TRAPS.find((x) => x.re.test(t)) || CS_GENERIC;
+}
+function csThoughtText(text) {
+  const t = csNorm(text);
+  if (t.length < 4) return CS_HELP_THOUGHT;
+  const x = csTrapOf(t);
+  const help = x.key === "label" || x.key === "catastrophe" ? "\n\n" + WB_HELP_LINE : "";
+  return "🧠 بیا این فکر رو با هم وارسی کنیم\n\n" +
+    "به نظر می‌رسه از جنس «" + x.fa + "» باشه: " + x.why + "\n\n" +
+    "دو سؤال (جوابشون رو روی کاغذ بنویس):\n۱) " + x.ask[0] + "\n۲) " + x.ask[1] + "\n\n" +
+    "یک جمله‌ی منصفانه‌تر:\n«" + x.fair + "»\n\n" +
+    "حالا یک قدم خیلی کوچیک: /focus" + help;
+}
+
+const csTopic = (s) => String(s == null ? "" : s).replace(/[\u0000-\u001f<>]/g, " ").replace(/\s+/g, " ").trim().slice(0, 60);
+function csFocusText(topic) {
+  const what = csTopic(topic) || "همون درسی که عقبش می‌ندازی";
+  return "⏱ شروع ۵ دقیقه‌ای\n\nموضوع: " + what + "\n\n" +
+    "۱) گوشی رو بذار بیرون از دسترس (نه فقط بی‌صدا).\n" +
+    "۲) فقط یک کار مشخص انتخاب کن: یک تست، یک تعریف از حفظ، یا حل یک مثال.\n" +
+    "۳) این جمله رو بلند بگو: «وقتی پشت میز نشستم، ۵ دقیقه فقط همین یک کار رو می‌کنم.»\n" +
+    "۴) تایمر ۵ دقیقه بذار و شروع کن.\n\n" +
+    "بعد از ۵ دقیقه آزادی که بس کنی. اگه ادامه دادی، ۲۵ دقیقه کار و ۵ دقیقه استراحت.\n" +
+    "شروع کردن سخت‌ترین قسمته، نه ادامه دادن.";
+}
+
+function csComebackText(priorities) {
+  const top = (Array.isArray(priorities) ? priorities : []).map((p) => csTopic(p && (p.title || p.name || p))).filter(Boolean).slice(0, 2);
+  const plan = top.length
+    ? top.map((t, i) => "• جلسه‌ی " + (i === 0 ? "اول" : "دوم") + " (۲۵ دقیقه): " + t).join("\n")
+    : "• جلسه‌ی اول (۲۵ دقیقه): درسی که امتحانش نزدیک‌تره\n• جلسه‌ی دوم (۲۵ دقیقه): غلط‌های آخرت";
+  return "🔁 عقب افتادن پایان برنامه نیست\n\n" +
+    "همه گاهی عقب می‌افتن. عقب‌مونده‌ها رو یک‌جا روی فردا نریز؛ این معمولاً دوباره زمینت می‌زنه.\n\n" +
+    "امروز فقط «حداقلِ خوب»:\n" + plan + "\n• ۵ دقیقه: از حفظ بنویس چی یادت موند\n\n" +
+    "فردا برنامه‌ی عادی. برای پخش کردن عقب‌مونده‌ها روی روزهای بعد: /plan";
+}
+
+const CS_FAMILIES = Object.freeze([
+  { key: "problem", re: /(ریاضی|حسابان|هندسه|آمار|گسسته|فیزیک|حساب)/, title: "درس‌های مسئله‌محور", steps: [
+    "یک مثال حل‌شده رو بخون، ببند، و خودت از اول حلش کن.",
+    "بعد دو تمرین مشابه، بدون نگاه به حل.",
+    "وقتی راه افتادی، تست‌های چند مبحث رو قاطی بزن تا «تشخیص روش» هم تمرین بشه.",
+    "هر غلط رو بنویس: مفهوم بود، محاسبه، یا عجله؟" ] },
+  { key: "memory", re: /(زیست|ادبیات|عربی|دینی|تاریخ|جغرافیا|لغت|قرآن|زمین)/, title: "درس‌های حفظی و مفهومی", steps: [
+    "یک بخش کوتاه بخون، کتاب رو ببند و هرچی یادته بنویس (مرور فعال).",
+    "بعد با کتاب مقایسه کن و فقط جاهای خالی رو دوباره بخون.",
+    "برای نکته‌ها سؤال بساز، نه خط‌کشی.",
+    "مرور فاصله‌دار: فردا، ۳ روز بعد، ۷ روز بعد، ۱۶ روز بعد." ] },
+  { key: "chem", re: /(شیمی)/, title: "شیمی (مفهوم + مسئله)", steps: [
+    "مفهوم رو با زبان خودت برای یک نفر خیالی توضیح بده؛ هرجا گیر کردی همون‌جا ضعفه.",
+    "مسئله‌ها رو اول با مثال حل‌شده، بعد بدون نگاه حل کن.",
+    "جدول‌ها و استثناها رو با کارت سؤال‌وجواب فاصله‌دار مرور کن." ] },
+  { key: "language", re: /(زبان|انگلیسی)/, title: "زبان", steps: [
+    "لغت رو داخل جمله یاد بگیر و از فارسی به انگلیسی هم خودت رو بپرس.",
+    "هر روز ده دقیقه بهتر از هفته‌ای یک بار دو ساعته.",
+    "درک مطلب رو زمان‌دار بزن و دلیل هر گزینه‌ی غلط رو پیدا کن." ] },
+]);
+const CS_GENERAL = Object.freeze({ key: "general", title: "روش‌های مؤثر برای هر درس", steps: [
+  "به‌جای دوباره‌خوانی، از خودت امتحان بگیر (مؤثرترین روش).",
+  "مطالعه رو چند روز پخش کن، نه یک‌شبه.",
+  "چند مبحث رو لابه‌لای هم تمرین کن.",
+  "خط‌کشی و رونویسی حس خوبی می‌ده ولی کم‌اثره." ] });
+function csHowToText(subject) {
+  const t = csNorm(subject);
+  const f = (t && CS_FAMILIES.find((x) => x.re.test(t))) || CS_GENERAL;
+  return "📚 " + f.title + "\n\n" + f.steps.map((s) => "• " + s).join("\n") +
+    (f.key === "general" ? "\n\nبرای یک درس مشخص بنویس، مثلاً: /howto زیست" : "");
+}
+
 // ============================================================================
 // «نبض روحی، آرامش و گزارش» in the bot (the shared engines are wellbeing_core.js and planner_plus.js, the platform's very same files)
 //   /mood      two taps: how I feel + my energy → today's plan follows it (only the two numbers are stored)
@@ -14387,7 +14517,7 @@ async function plannerBotApply(env, chatId, uid, patch, lead) {
 // The student is ALWAYS the caller's own account (platformUser of the verified Telegram id). Nothing here sends anything to anyone else.
 // ============================================================================
 
-const WBB_ACTIONS = new Set(["wm", "we", "wb", "wx", "wr", "wi", "wg", "wc"]);
+const WBB_ACTIONS = new Set(["wm", "we", "wb", "wx", "wr", "wi", "wg", "wc", "wt", "ws", "wk", "wh"]);
 const WBB_MSG = {
   menu: "🌿 آرامش و حال خوب\n\nیه چیزی رو انتخاب کن. هیچ‌کدوم تشخیص پزشکی نیست؛ فقط ابزار کمکی برای درس‌خوندن بدون فشار.",
   mood: "الان حالت چطوره؟",
@@ -14404,6 +14534,8 @@ async function wbbMenu(env, chatId, messageId, uid) {
     [{ t: "😊 نبض امروز", a: "wm", g: "" }, { t: "🫧 تنفس ۶۰ ثانیه", a: "wb", g: "box" }],
     [{ t: "🌙 شب قبل کنکور", a: "wx", g: "night" }, { t: "☀️ صبح کنکور", a: "wx", g: "morning" }],
     [{ t: "📝 سر جلسه", a: "wx", g: "during" }, { t: "🗒 وقت نگرانی", a: "wx", g: "worry" }],
+    [{ t: "🧠 فکر مزاحم", a: "wt" }, { t: "⏱ شروع ۵ دقیقه‌ای", a: "ws" }],
+    [{ t: "🔁 عقب افتادم", a: "wk" }, { t: "📚 چطور بخونم؟", a: "wh" }],
     [{ t: "📊 گزارش هفته", a: "wr" }, { t: "📅 فایل تقویم", a: "wi" }],
     [{ t: "🎯 هدف رتبه", a: "wg" }, { t: "🏠 منو", a: "h" }],
   ]));
@@ -14527,10 +14659,40 @@ async function wbbGoal(env, chatId, uid, args) {
   return sendMessage(env, chatId, WBB_MSG.busy);
 }
 
+/* «عقب افتادم»: the two top priorities of the student's own plan, or a generic recovery day if the plan is not reachable */
+async function wbbComeback(env, chatId, uid) {
+  let top = [];
+  try {
+    const pu = await platformUser(env, uid);
+    if (pu.ok) {
+      const cur = await plannerBotLoad(env, uid, pu.user_id);
+      top = kpBuild({ ...cur.inputs, settings: cur.raw, now: Date.now() }).priorities || [];
+    }
+  } catch (e) {
+    console.log(JSON.stringify({ evt: "comeback_plan_unavailable" }));
+  }
+  return sendMessage(env, chatId, csComebackText(top));
+}
+
+/* the thought check: the crisis lines come first, always, even for a user without Pro access; the text is never stored */
+async function wbbThought(env, chatId, text) {
+  if (tcCrisis(text).level === "high") {
+    lrpc(env, "tutor_flag_add", {}).catch(() => null);
+    console.log(JSON.stringify({ evt: "tutor_crisis", kind: "thought_tool" }));
+    return sendMessage(env, chatId, TC_CRISIS_REPLY);
+  }
+  return sendMessage(env, chatId, csThoughtText(text));
+}
+
 async function wbbCommand(env, ctx, message, name, args) {
   const chatId = message.chat.id, uid = String(message.from.id);
+  if (name === "thought" && tcCrisis(args).level === "high") return wbbThought(env, chatId, args);
   const a = await proAccess(env, uid);
   if (!a.ok) return sendMessage(env, chatId, PRO_NO_ACCESS);
+  if (name === "thought") return wbbThought(env, chatId, args);
+  if (name === "focus") return sendMessage(env, chatId, csFocusText(args));
+  if (name === "comeback") return wbbComeback(env, chatId, uid);
+  if (name === "howto") return sendMessage(env, chatId, csHowToText(args));
   if (name === "mood") return wbbMoodAsk(env, chatId, null, uid);
   if (name === "goal") return wbbGoal(env, chatId, uid, args);
   if (name === "report") return wbbReport(env, chatId, null, uid);
@@ -14559,6 +14721,10 @@ async function wbbCallback(env, ctx, cb, p, chatId, mid, uid) {
     return wbbSavePulse(env, chatId, mid, uid, pend.m, e);
   }
   await answerCallback(env, cb.id);
+  if (p.action === "wt") return sendMessage(env, chatId, CS_HELP_THOUGHT);
+  if (p.action === "ws") return sendMessage(env, chatId, csFocusText(""));
+  if (p.action === "wk") return wbbComeback(env, chatId, uid);
+  if (p.action === "wh") return sendMessage(env, chatId, csHowToText(""));
   if (p.action === "wb") return wbbBreathe(env, chatId, mid, uid, p.arg);
   if (p.action === "wx") return wbbExam(env, chatId, mid, uid, p.arg);
   if (p.action === "wr") return wbbReport(env, chatId, mid, uid);
@@ -16303,6 +16469,7 @@ const AGR_ACTIONS = Object.freeze([
   agrA('calm.report', 'گزارش هفتگی من', { cmd: ['report'] }),
   agrA('calm.calendar', 'فایل تقویم برنامه', { cmd: ['calendar'] }),
   agrA('calm.goal', 'هدف رتبه و درصد لازم', { cmd: ['goal'] }),
+  agrA('calm.skills', 'مهارت مطالعه', { cmd: ['thought', 'focus', 'comeback', 'howto'] }),
   /* ---- profile ---- */
   agrA('profile.show', 'پروندهٔ من: پایه، رشته، هدف و حافظه', { screen: 'profile' }),
   agrA('profile.onboarding', 'تنظیم پایه، رشته و هدف (قدم‌به‌قدم)', { screen: 'onboarding', kind: 'settings' }),
@@ -17185,6 +17352,7 @@ const AGB_H = {
   // Konkur study planner (planner_bot.js + the shared planner_core.js)
   "calm.mood": (c) => wbbMoodAsk(c.env, c.chatId, null, c.uid),
   "calm.breathe": (c) => wbbMenu(c.env, c.chatId, null, c.uid),
+  "calm.skills": (c) => wbbMenu(c.env, c.chatId, null, c.uid),
   "calm.report": (c) => wbbReport(c.env, c.chatId, null, c.uid),
   "calm.calendar": (c) => wbbCalendar(c.env, c.chatId, c.uid, null),
   "calm.goal": (c) => wbbGoal(c.env, c.chatId, c.uid, ""),

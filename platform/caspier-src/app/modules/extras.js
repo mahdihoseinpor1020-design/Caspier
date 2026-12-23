@@ -375,6 +375,10 @@ body.motion-still .rank-bar i{animation:none;}
       cells += '<div class="cal-d' + (n > 0 ? ' on' : '') + (back === 0 ? ' today' : '') + '" title="' + (n > 0 ? fa(n) + ' پاسخ' : 'بدون تمرین') + '">' + KSafe.esc(label) + '</div>';
     }
     var L = window.LocalAI ? LocalAI.learner() : {};
+    /* one badge line: the label + what it means on the right (the settings-row look; this helper was missing, so the whole tab stayed blank) */
+    function row(title, sub, control) {
+      return '<div class="set-row"><div class="set-label"><b>' + KSafe.esc(title) + '</b><span>' + KSafe.esc(sub) + '</span></div>' + control + '</div>';
+    }
     var badges = [
       ['پیوستگی ' + fa(streak) + ' روزه', streak >= 3],
       ['رکورد ' + fa(best) + ' روز', best >= 7],
