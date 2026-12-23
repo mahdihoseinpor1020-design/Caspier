@@ -58,7 +58,9 @@ html = html.replace('<!--@online-head-->', () => TARGET !== 'online' ? '' : [
 /* ---- security build steps: handler allowlist, CSP hashes, single-source CSP ---- */
 import crypto from 'node:crypto';
 import { buildCsp } from './csp.mjs';
-const handlerBodies = [...html.matchAll(/data-on-[a-z]+=\\?["']((?:(?!\\?["']).)*)\\?["']/g)].map(m => m[1].replace(/\\./g, ''));
+/* the handler ends at the SAME quote that opened it: a quoted argument inside («closeSheet('x'); premiumBuy()») must not cut it short,
+   or every call after it is missing from the allow list and the button silently does nothing */
+const handlerBodies = [...html.matchAll(/data-on-[a-z]+=(\\?["'])((?:(?!\1)[^\n])*)\1/g)].map(m => m[2].replace(/\\./g, ''));
 const actionNames = new Set();
 for (const body of handlerBodies) for (const m of body.replace(/(["'])(?:\\.|(?!\1).)*\1/g, '""').matchAll(/(?<![.\w$])([A-Za-z_$][\w$]*)\s*\(/g)) if (!['if', 'event', 'this'].includes(m[1])) actionNames.add(m[1]);
 html = html.replace(/\/\*@actions\*\/\[\]\/\*@end\*\//, JSON.stringify([...actionNames].sort()));

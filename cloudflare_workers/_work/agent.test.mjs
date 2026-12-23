@@ -26,7 +26,8 @@ test("registry: every bot command (user + admin + the router's extra ones) maps 
   const listed = [...pro.matchAll(/\{ command: "([a-z_]+)"/g)].map((m) => m[1]);
   assert.ok(listed.length >= 25, "BOT_COMMANDS + BOT_ADMIN_COMMANDS parsed");
   const routed = new Set();
-  const router = src.slice(src.indexOf("async function handleUpdate("), src.indexOf("async function handleBotScreeningAnswer("));
+  const routerEnd = [src.indexOf("async function handleBotScreeningAnswer("), src.indexOf("// Separate, stateless group lane")].filter((i) => i > 0).sort((a, b) => a - b)[0];
+  const router = src.slice(src.indexOf("async function handleUpdate("), routerEnd); // the stateless group lane (/ask@bot, /explain@bot …) has no agent actions on purpose
   for (const m of router.matchAll(/\^\\\/\(\?:?([a-z_|]+)\)/g)) m[1].split("|").forEach((x) => routed.add(x));
   for (const m of router.matchAll(/\^\\\/([a-z_]+)/g)) routed.add(m[1]);
   for (const m of router.matchAll(/\^\\\/\(([a-z_|]+)\)/g)) m[1].split("|").forEach((x) => routed.add(x));

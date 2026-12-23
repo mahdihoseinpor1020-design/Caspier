@@ -356,6 +356,7 @@ const AGB_H = {
   // Konkur study planner (planner_bot.js + the shared planner_core.js)
   "calm.mood": (c) => wbbMoodAsk(c.env, c.chatId, null, c.uid),
   "calm.breathe": (c) => wbbMenu(c.env, c.chatId, null, c.uid),
+  "calm.skills": (c) => wbbMenu(c.env, c.chatId, null, c.uid),
   "calm.report": (c) => wbbReport(c.env, c.chatId, null, c.uid),
   "calm.calendar": (c) => wbbCalendar(c.env, c.chatId, c.uid, null),
   "calm.goal": (c) => wbbGoal(c.env, c.chatId, c.uid, ""),

@@ -5,7 +5,7 @@
 .kc-char canvas{width:100%;height:100%;}
 .kc-cap{font-size:var(--t-caption,12px); color:var(--text-dim); line-height:1.4; text-align:center;}
 #coachMessages{position:relative; isolation:isolate; padding-top:0; scroll-padding-block-start:128px;}
-#coachMessages::before{content:"";display:block;position:sticky;z-index:2;top:0;height:124px;margin:0 0 4px;pointer-events:none;background:linear-gradient(to bottom,color-mix(in srgb,var(--bg) 92%,transparent) 0%,color-mix(in srgb,var(--bg) 68%,transparent) 58%,transparent 100%);backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);-webkit-mask-image:linear-gradient(to bottom,#000 0%,#000 48%,transparent 100%);mask-image:linear-gradient(to bottom,#000 0%,#000 48%,transparent 100%);}
+#coachMessages::before{content:"";display:block;position:sticky;z-index:2;top:0;height:124px;margin:0 0 4px;pointer-events:none;background:linear-gradient(to bottom,color-mix(in srgb,var(--surface) 92%,transparent) 0%,color-mix(in srgb,var(--surface) 68%,transparent) 58%,transparent 100%);backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);-webkit-mask-image:linear-gradient(to bottom,#000 0%,#000 48%,transparent 100%);mask-image:linear-gradient(to bottom,#000 0%,#000 48%,transparent 100%);}
 #coachMessages .msg-enter-once{animation:coachMessageArrive .42s cubic-bezier(.16,1,.3,1) both;}
 @keyframes coachMessageArrive{from{opacity:0;transform:translate3d(0,10px,0) scale(.985);filter:blur(2px)}to{opacity:1;transform:translate3d(0,0,0) scale(1);filter:blur(0)}}
 body.route-coach-enter .view[data-view="coach"].active{animation:coachRouteEnter .56s cubic-bezier(.16,1,.3,1) both;}

@@ -2334,8 +2334,8 @@ async function handleUpdateInner(update, env, ctx = null) {
     if (!a.ok) return sendMessage(env, message.chat.id, PRO_NO_ACCESS);
     return mbMemoryView(env, message.chat.id, null, userId);
   }
-  // «آرامش و حال خوب»: /mood /calm /breathe /goal /report /calendar (wellbeing_bot.js)
-  const wbbM = text.match(/^\/(mood|calm|breathe|goal|report|calendar)(?:@\w+)?(?:\s+([\s\S]*))?$/i);
+  // «آرامش و حال خوب»: /mood /calm /breathe /goal /report /calendar /thought /focus /comeback /howto (wellbeing_bot.js)
+  const wbbM = text.match(/^\/(mood|calm|breathe|goal|report|calendar|thought|focus|comeback|howto)(?:@\w+)?(?:\s+([\s\S]*))?$/i);
   if (wbbM) return wbbCommand(env, ctx, message, wbbM[1].toLowerCase(), wbbM[2] || "");
   const tutorCmd = (text.match(/^\/(tutor|mistakes|plan)(?:@\w+)?(?:\s|$)/i) || [])[1];
   if (tutorCmd) return tutorBotCommand(env, ctx, message, tutorCmd.toLowerCase());
@@ -3303,6 +3303,7 @@ async function sendHelpGuide(env, chatId, isAdmin = false) {
       "🎓 برای اعضای دارای دسترسی:\n" +
       "• تمرین هوشمند: /practice · آزمون کوتاه: /exam · پیشرفت من: /progress\n" +
       "• معلم خصوصی و مشاور: /tutor · مرور اشتباه‌ها: /mistakes · برنامه‌ی هفته: /plan · عکس سؤالت رو بفرست تا قدم‌به‌قدم حلش کنیم\n" +
+      "• استرس و انگیزه: /calm · فکر مزاحم: /thought · شروع ۵ دقیقه‌ای: /focus · عقب افتادم: /comeback · روش خواندن: /howto\n" +
       "• هر سؤال درسی را همین‌جا بنویس یا پیام صوتی بفرست؛ دستیار هوشمند جواب می‌دهد.\n" +
       "  می‌توانی کار هم بخواهی: «یه آزمون زیست ۱۰ سؤالی بگیر»، «پیشرفتم رو نشون بده»، «اپ رو باز کن»\n" +
       "• پلتفرم یادگیری: /platform · پرمیوم با ستاره‌ی تلگرام: /premium\n\n" +
