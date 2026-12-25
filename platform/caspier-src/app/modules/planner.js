@@ -112,7 +112,8 @@
       el('span', { class: 'kp-bi', 'aria-hidden': 'true', text: KIND[b.kind] || '•' }),
       el('div', { class: 'kp-bt' },
         el('div', { class: 'kp-bl' }, el('b', { text: fa(b.min) + ' دقیقه' }), ' — ' + label(b)),
-        b.why ? el('small', { class: 'kp-why', text: b.why }) : null));
+        b.why ? el('small', { class: 'kp-why', text: b.why }) : null,
+        b.how && !on ? el('small', { class: 'kp-how', text: 'روش: ' + b.how }) : null));
     if (tick && b.id) row.appendChild(el('button', { type: 'button', class: 'kp-tick', 'aria-pressed': on ? 'true' : 'false', 'aria-label': on ? 'برگرداندن' : 'انجام شد',
       on: { click: function () { post('/api/planner/done', { day: day.iso, id: b.id, undo: on }, on ? '' : 'آفرین 👏'); } } }, on ? '✓' : '○'));
     return row;

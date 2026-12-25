@@ -149,7 +149,7 @@ const of = (w, m) => w.T.calls.filter((c) => c.method === m);
 const lastOut = (w) => w.T.calls.filter((c) => c.method === "sendMessage" || c.method === "editMessageText").at(-1)?.body;
 const btns = (m) => (m?.reply_markup?.inline_keyboard || []).flat();
 
-test("F3 AI answer: 👀 reaction on the question, typing kept alive while the model thinks, stopped before the reply", async () => {
+test("F3 AI answer: 👀 reaction on the question, «Thinking…» draft with a Stop button, gone after the reply", async () => {
   const { w } = await world({ CHAT_ACTION_EVERY_MS: "30" });
   w.setGemini(async (body, J) => {
     await sleep(110);
@@ -160,14 +160,13 @@ test("F3 AI answer: 👀 reaction on the question, typing kept alive while the m
   const rs = of(w, "setMessageReaction");
   assert.deepEqual(rs[0].body, { chat_id: Number(UID), message_id: u.message.message_id, reaction: [{ type: "emoji", emoji: "👀" }] });
   assert.deepEqual(rs.at(-1).body.reaction, [], "a plain question: the 👀 is cleared after the answer");
-  const acts = of(w, "sendChatAction");
-  assert.ok(acts.length >= 2 && acts.length <= 6, `repeated, capped (${acts.length})`);
+  const drafts = of(w, "sendMessageDraft"); // Telegram's «Thinking…» with its Stop button (think.js)
+  assert.equal(drafts.length, 1);
+  assert.deepEqual([drafts[0].body.text, drafts[0].body.can_stop, drafts[0].body.draft_id > 0], ["", true, true]);
   const reply = w.T.calls.findIndex((c) => c.method === "sendMessage" && /کلروپلاست/.test(c.body.text));
-  assert.ok(reply > 0);
-  const n = acts.length;
+  assert.ok(reply > w.T.calls.findIndex((c) => c.method === "sendMessageDraft"));
   await sleep(150);
-  assert.equal(of(w, "sendChatAction").length, n, "loop cancelled on reply");
-  assert.ok(w.T.calls.slice(reply).every((c) => c.method !== "sendChatAction"));
+  assert.ok(w.T.calls.slice(reply).every((c) => c.method !== "sendMessageDraft"), "no draft after the reply");
 });
 
 test("F4 natural-language action: 👌 reaction; voice: 👀 + record_voice", async () => {

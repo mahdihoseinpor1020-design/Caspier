@@ -311,3 +311,53 @@ test("Q11 photo of a question: Socratic hint with the image, cached by hash, «�
   const n = await run(w, msg(NOACCESS, "", { photo: [{ file_id: "p1", file_size: 5000 }] }));
   assert.match(texts(n).join("\n"), /دسترسی پلتفرم/);
 });
+
+const systemOf = (b) => b.systemInstruction?.parts?.[0]?.text || "";
+
+test("Q14 a student is never stuck in counsellor/tutor mode: menu command, an exit sentence, and the exit button all leave it", async () => {
+  const w = await world({ env: { GEMINI_API_KEY: "k".repeat(30) } });
+  const seen = [];
+  w.setGemini((body, J) => { seen.push(body); return J({ candidates: [{ content: { parts: [{ text: "باشه." }] } }] }); });
+  const enter = async () => { const out = await run(w, msg(ACCESS, "/tutor")); await run(w, press(ACCESS, button(out, /حالت مشاور/))); };
+  await enter();
+  await run(w, msg(ACCESS, "خیلی استرس دارم"));
+  assert.match(systemOf(seen.at(-1)), /مشاور تحصیلی کاسپیر/);
+  await run(w, msg(ACCESS, "/menu"));
+  await run(w, msg(ACCESS, "یک نکته درباره‌ی مشتق تابع مرکب بگو لطفا"));
+  assert.doesNotMatch(systemOf(seen.at(-1)), /مشاور تحصیلی کاسپیر/, "after /menu the assistant answers");
+  await enter();
+  const out = await run(w, msg(ACCESS, "می‌خوام با دستیار حرف بزنم"));
+  assert.match(out.map((c) => c.body.text || "").join("\n"), /بیرون اومدی/);
+  await enter();
+  const ans = await run(w, msg(ACCESS, "امروز اصلاً تمرکز ندارم"));
+  assert.ok(button(ans, /خروج از حالت مشاور/), "the counsellor answer offers the way out");
+});
+
+test("Q15 Stop while the model is thinking: no answer is sent, the student is told, and nothing else runs", async () => {
+  const w = await world({ env: { GEMINI_API_KEY: "k".repeat(30) } });
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  w.setGemini(async (body, J) => { await gate; return J({ candidates: [{ content: { parts: [{ text: "پاسخ دیرهنگام" }] } }] }); });
+  const asking = w.webhook(msg(ACCESS, "درباره‌ی قانون دوم نیوتن مفصل توضیح بده"));
+  let draft;
+  for (let i = 0; i < 200 && !draft; i++) { await new Promise((r) => setTimeout(r, 5)); draft = w.T.calls.find((c) => c.method === "sendMessageDraft"); }
+  assert.ok(draft, "«Thinking…» is shown");
+  await w.webhook({ update_id: 990001, stopped_message_generation: { chat: { id: Number(ACCESS), type: "private" }, draft_id: String(draft.body.draft_id) } });
+  await asking;
+  release();
+  await w.settle();
+  const texts = w.T.calls.filter((c) => c.method === "sendMessage").map((c) => c.body.text);
+  assert.ok(texts.some((t) => t.includes("متوقف کردم")));
+  assert.ok(!texts.some((t) => t.includes("پاسخ دیرهنگام")));
+});
+
+test("Q16 a question in the middle of the admission questionnaire is not swallowed as an answer", async () => {
+  const w = await world();
+  w.db.members.set(NOACCESS, member(NOACCESS, { first_name: "نوید", screening_stage: "q_goal", policy_accepted_at: new Date().toISOString(), policy_signature: "s" }));
+  let out = await run(w, msg(NOACCESS, "میشه اول یه سؤال بپرسم؟"));
+  assert.match(out.map((c) => c.body.text || "").join("\n"), /جواب پرسش‌نامه بود/);
+  assert.equal(w.db.members.get(NOACCESS).screening_stage, "q_goal");
+  await run(w, { update_id: 990002, callback_query: { id: "c1", data: "scq:pause", from: { id: Number(NOACCESS) }, message: { message_id: 5, chat: { id: Number(NOACCESS), type: "private" } } } });
+  out = await run(w, msg(NOACCESS, "خب"));
+  assert.ok(!out.some((c) => /حداقل|پاسخ این بخش/.test(c.body.text || "")), "paused: not validated as an answer");
+});

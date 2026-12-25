@@ -1166,12 +1166,12 @@ async function proAiMessage(env, ctx, message, row, text) {
   if (guard && guard.degrade.ai) return sendMessage(env, chatId, `⚠️ ${INFRA_MSG.ai_busy}`);
 
   const seen = react(env, chatId, message.message_id, "seen"); // 👀 question received
-  const typing = chatAction(env, chatId, "typing"); // "typing…" kept alive while the model thinks, stopped before the reply
+  const think = thinkStart(env, chatId); // Telegram's «Thinking…» with a Stop button, kept alive until the reply (think.js)
   const pu = await platformUser(env, uid);
   const platformUid = pu.ok ? pu.user_id : null;
   const qErr = await aiQuota(env, uid, platformUid, "chat");
   if (qErr) {
-    await Promise.all([typing.stop(), seen]);
+    await Promise.all([think.stop(), seen]);
     return sendMessage(env, chatId, `⚠️ ${aiErrorText(qErr)}`, qErr === "rate_limited" ? { reply_markup: await kb(env, uid, [[{ t: "⭐ پرمیوم (سهمیه بیشتر)", a: "pm" }]]) } : {});
   }
   let brief = "";
@@ -1194,7 +1194,7 @@ async function proAiMessage(env, ctx, message, row, text) {
   const inGuard = aiGuardInput(cleanUserText(text, AI_GUARD_MAX));
   if (inGuard.blocked || !inGuard.text) {
     // asked for keys / the hidden instructions (or nothing left after the guard): fixed answer, no model call
-    await Promise.all([typing.stop(), seen]);
+    await Promise.all([think.stop(), seen]);
     return sendMessage(env, chatId, AI_GUARD_REFUSAL);
   }
   const msg = inGuard.text;
@@ -1207,14 +1207,19 @@ async function proAiMessage(env, ctx, message, row, text) {
     PRO_AI_SYS + "\n\n" + AI_GUARD_SYS + "\n\n" + agbSystem(env, uid, msg) + (brief ? `\n\nخلاصه‌ی داده‌ی واقعی دانش‌آموز:\n${brief}` : "") +
     (mem.lines ? `\n\n${MB_SYS}\n${mem.lines}` : "") + "\n\n" + RX_SYS + (rxLines ? `\n${rxLines}` : "") + (ask ? `\n${rxAskPrompt(ask)}` : "");
   const aiT0 = Date.now();
-  const out = await geminiChat(env, {
+  const out = await think.race(think.stopped() ? THINK_STOPPED : geminiChat(env, {
     toolDecls: agbToolDecls(env, uid),
     owner: agbIsOwner(env, uid),
     system: sysText,
     history: aiqK ? [] : mem.history, // a cacheable answer must not depend on this chat's earlier turns
     message: msg,
-  });
-  await Promise.all([typing.stop(), seen]);
+  }));
+  await Promise.all([think.stop(), seen]);
+  if (think.stopped()) {                                    // Stop pressed: no answer, no tool call; what was asked is remembered
+    await mbAppend(env, uid, [{ r: "u", t: msg, id: message.message_id }]).catch(() => null);
+    await rxReactLater(env, ctx, chatId, message.message_id, "").catch(() => null);
+    return sendMessage(env, chatId, THINK_STOP_TEXT);
+  }
   if (typeof pqObserve === "function") pqObserve((k, v) => console.log(JSON.stringify({ evt: k, ...v })), { route: "/bot/ai/chat", tier: "P1_INTERACTIVE", status: out.ok ? 200 : 502, ms: Date.now() - aiT0, tokensEst: Math.ceil((msg.length + (out.text || "").length) / 3) });
   const userEntry = { r: "u", t: msg, id: message.message_id, re: message.reply_to_message?.message_id };
   if (!out.ok) {
@@ -1510,6 +1515,7 @@ async function handleProCallback(cb, env, ctx) {
   await answerCallback(env, cb.id);
   switch (p.action) {
     case "h":
+      await flowEndModes(env, uid).catch(() => null); // «منو» leaves tutor / counsellor mode
       return proHome(env, chatId, mid, uid, nameOf(cb.from), ctx);
     case "st": {
       const u = await dbGetUser(env, uid);

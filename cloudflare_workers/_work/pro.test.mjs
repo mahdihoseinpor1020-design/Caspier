@@ -297,7 +297,7 @@ test("AI: Gemini tool calls are allow-listed and validated; answers use the shar
   await send(w, msg(UID, "می‌خوام خودمو محک بزنم"));
   assert.equal(L.exams.size, 1, "model asked for an exam → started (count clamped)");
   assert.deepEqual(bodies[0].tools[0].functionDeclarations.map((f) => f.name).sort(), ["app", "calm", "chat", "help", "learn", "plan", "premium", "profile", "reactions", "settings"], "the shared registry's group tools (incl. «calm»: mood, breathing, report, calendar, goal); no owner tool for a student");
-  assert.ok(w.T.calls.some((c) => c.method === "sendChatAction" && c.body.action === "typing"));
+  assert.ok(w.T.calls.some((c) => c.method === "sendMessageDraft" && c.body.can_stop === true)); // «Thinking…» + Stop (think.js)
   assert.ok(L.rate.get(`ai:u:${PUID}:d${TDAY()}`) === 1 && L.rate.get(`ai:all:d${TDAY()}`) === 1, "same counters as the platform");
 
   next = { candidates: [{ content: { parts: [{ text: "میتوز تقسیم برابر است." }, { functionCall: { name: "delete_all_users", args: {} } }] } }] };

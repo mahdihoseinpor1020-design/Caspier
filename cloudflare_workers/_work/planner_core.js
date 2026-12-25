@@ -532,6 +532,27 @@ function kpCatchup(ctx, today) {
 
 // ---------------------------------------------------------------------------- the whole plan
 // in = {S, settings (raw), topics, exams, placement, now, defaultExam, fallbackMins, days (week length, default 7)}
+/* HOW to work a block, not only what: retrieval first, worked examples for problem subjects, error analysis after tests.
+   One short line per block; the same text reaches the bot and the app. */
+const KP_METHOD = Object.freeze({
+  learn: Object.freeze({
+    biology: "بخون، کتاب رو ببند و از حفظ بنویس؛ بعد فقط جاهای خالی رو دوباره بخون.",
+    chemistry: "مفهوم رو با زبان خودت توضیح بده، یک مثال حل‌شده ببین و بعد بدون نگاه حل کن.",
+    physics: "یک مثال حل‌شده رو دنبال کن، ببندش و خودت از اول حل کن؛ بعد دو تمرین مشابه.",
+    math: "یک مثال حل‌شده رو دنبال کن، ببندش و خودت از اول حل کن؛ بعد دو تمرین مشابه.",
+  }),
+  test: "زمان بگیر؛ بعد برای هر غلط مشخص کن مفهوم بود، محاسبه یا عجله.",
+  review: "اول از حافظه جواب بده، بعد نگاه کن؛ فقط خطاها رو دوباره مرور کن.",
+  mock: "مثل روز آزمون: گوشی دور، بدون توقف، ترتیب درس‌ها رو از قبل بچین.",
+  analysis: "برای هر غلط یک جمله بنویس: چرا شد و دفعه‌ی بعد چه کار می‌کنی.",
+  catchup: "از ساده‌ترین شروع کن؛ هدف جلو رفتنه، نه بی‌نقص بودن.",
+});
+function kpMethod(b) {
+  if (!b) return "";
+  if (b.kind === "learn") return KP_METHOD.learn[b.subject || (b.topic && b.topic.subject)] || KP_METHOD.learn.biology;
+  return KP_METHOD[b.kind] || "";
+}
+
 function kpBuild(input) {
   const now = input.now || Date.now();
   const today = kpDayIso(now);
@@ -558,6 +579,7 @@ function kpBuild(input) {
     week.push(kpBuildDay(ctx, kpAddDays(today, i)));
   }
   ctx.st = st;
+  for (const d of week) for (const b of d.blocks) { const how = kpMethod(b); if (how) b.how = how; }
   const phase = kpPhaseOf(phases, today);
   // per-subject test volume for the week (tests + mocks + catch-up, by subject share for mixed blocks)
   const weekQ = {};
@@ -622,7 +644,8 @@ function kpBlockLine(b, withWhy) {
           ? `${KP_KIND_FA[b.kind]} (${kpFa(b.q)} سؤال)`
           : KP_KIND_FA[b.kind];
   const line = `${b.done ? "✅" : KP_KIND[b.kind] || "•"} ${kpFa(b.min)} دقیقه — ${what}`;
-  return withWhy && b.why ? `${line}\n   ↳ ${b.why}` : line;
+  if (!withWhy) return line;
+  return line + (b.why ? `\n   ↳ ${b.why}` : "") + (b.how ? `\n   ✳️ روش: ${b.how}` : "");
 }
 function kpDayText(day, withWhy) {
   if (day.off) return `🌿 ${day.why}`;

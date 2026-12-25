@@ -16,7 +16,9 @@ const WB_MOOD = Object.freeze({
   5: { fa: "عالی", e: "😄" },
 });
 const WB_ENERGY = Object.freeze({ 1: "بی‌جون", 2: "کم‌انرژی", 3: "معمولی", 4: "سرحال", 5: "پرانرژی" });
+// <shared:help>
 const WB_HELP_LINE = "اگه چند روزه حالت خوب نیست، با یه آدم مورد اعتمادت یا مشاور مدرسه حرف بزن؛ صدای مشاور ۱۴۸۰ هم رایگانه.";
+// </shared:help>
 const wbIso = (v) => typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v) && !isNaN(Date.parse(v + "T00:00:00Z"));
 const wbInt15 = (v) => {
   const n = typeof v === "string" && v.trim() !== "" ? Number(v) : v;

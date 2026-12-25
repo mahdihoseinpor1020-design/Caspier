@@ -153,11 +153,16 @@
     show();
     return true;
   }
-  function finish() {
-    if (!run) return;
-    var sec = run.sec; run = null;
+  /* take the overlay away without marking the section seen (the student navigated somewhere else: show it next time) */
+  function dismiss() {
+    var sec = run && run.sec; run = null;
     if (ui && ui.wrap.parentNode) ui.wrap.parentNode.removeChild(ui.wrap);
     doc.body.classList.remove('ctour-on');
+    return sec;
+  }
+  function finish() {
+    if (!run) return;
+    var sec = dismiss();
     markDone(sec);
     try { if (lastFocus && lastFocus.focus) lastFocus.focus({ preventScroll: true }); } catch (e) {}
   }
@@ -207,7 +212,7 @@
   function boot() {
     loadLocal(); addReplayEntry(); addMoreEntry(); setTimeout(addMoreEntry, 1500);
     doc.addEventListener('caspier:onboarding-closed', function () { if (!run) consider(); });
-    try { new root.MutationObserver(function () { addMoreEntry(); if (!run) consider(); else place(); }).observe(doc.body, { attributes: true, attributeFilter: ['data-view'] }); } catch (e) {}
+    try { new root.MutationObserver(function () { addMoreEntry(); if (run && current() !== run.sec) dismiss(); if (!run) consider(); else place(); }).observe(doc.body, { attributes: true, attributeFilter: ['data-view'] }); } catch (e) {}
     root.addEventListener('resize', place); root.addEventListener('scroll', place, true);
     try { if (root.CaspierAccount && root.CaspierAccount.onChange) root.CaspierAccount.onChange(function () { if (!run) consider(); }); } catch (e) {}
     consider();

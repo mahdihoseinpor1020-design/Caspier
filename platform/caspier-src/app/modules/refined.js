@@ -196,8 +196,6 @@
   function init(){
     initProfile();
     D.addEventListener('click',function(e){var b=e.target.closest('[data-atlas-start]');if(b)root.startSmartSession(b.dataset.atlasStart||null);});
-    var hero=D.querySelector('.home-suggest-row');
-    if(hero){var quick=D.createElement('div');quick.className='quick-tools';quick.innerHTML='<span>ابزارهای کوچک، تمرکز بیشتر</span>'+['breathing','note','checklist','counter','recap','route'].map(function(k){return '<button type="button" data-open-deck="'+k+'">'+esc(titles[k])+'</button>';}).join('');hero.after(quick);}
     D.addEventListener('click',function(e){var b=e.target.closest('[data-open-deck]');if(b)open(b.dataset.openDeck);});
     var avatarBtn=D.getElementById('avatarBtn');
     if(avatarBtn)new MutationObserver(function(){if(profile.avatar&&!avatarBtn.querySelector('img'))paintAvatar();}).observe(avatarBtn,{childList:true});
