@@ -162,7 +162,7 @@ test("F3 AI answer: 👀 reaction on the question, «Thinking…» draft with a 
   assert.deepEqual(rs.at(-1).body.reaction, [], "a plain question: the 👀 is cleared after the answer");
   const drafts = of(w, "sendMessageDraft"); // Telegram's «Thinking…» with its Stop button (think.js)
   assert.equal(drafts.length, 1);
-  assert.deepEqual([drafts[0].body.text, drafts[0].body.can_stop, drafts[0].body.draft_id > 0], ["", true, true]);
+  assert.deepEqual([drafts[0].body.text, drafts[0].body.can_stop, drafts[0].body.draft_id > 0], ["🤔 Thinking.", true, true]);
   const reply = w.T.calls.findIndex((c) => c.method === "sendMessage" && /کلروپلاست/.test(c.body.text));
   assert.ok(reply > w.T.calls.findIndex((c) => c.method === "sendMessageDraft"));
   await sleep(150);

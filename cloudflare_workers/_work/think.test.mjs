@@ -10,21 +10,27 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const read = (f) => fs.readFileSync(path.join(here, f), "utf8");
 
 function world() {
-  const calls = [];
-  const ctx = { console: { log() {} }, crypto: globalThis.crypto, setInterval, clearInterval, Promise, Map,
+  const calls = [], intervals = [];
+  const ctx = { console: { log() {} }, crypto: globalThis.crypto,
+    setInterval: (fn, ms) => { const id = intervals.length + 1; intervals.push({ id, fn, ms }); return id; },
+    clearInterval: (id) => { const timer = intervals.find((t) => t.id === id); if (timer) timer.cleared = true; }, Promise, Map,
     tgRaw: async (_e, method, body) => { calls.push({ method, body }); return { ok: true }; },
     chatAction: () => ({ stop: async () => {} }) };
   vm.createContext(ctx);
   vm.runInContext(read("think.js") + "\n;globalThis.K = { thinkStart, thinkCancel, thinkRuns, THINK_STOPPED };", ctx);
-  return { K: ctx.K, calls };
+  return { K: ctx.K, calls, intervals };
 }
 const never = () => new Promise(() => {});
 
 test("TH1 Stop ends the wait at once; the run is forgotten; a late model answer is ignored", async () => {
-  const { K, calls } = world();
+  const { K, calls, intervals } = world();
   const think = K.thinkStart({}, 42);
   const id = calls[0].body.draft_id;
   assert.equal(calls[0].method, "sendMessageDraft");
+  assert.deepEqual([calls[0].body.text, calls[0].body.can_stop, calls[0].body.draft_id > 0], ["🤔 Thinking.", true, true]);
+  assert.equal(intervals[0].ms, 1500, "refreshes the visible dots without chat-message spam");
+  await Promise.resolve(); intervals[0].fn(); await Promise.resolve(); intervals[0].fn();
+  assert.deepEqual(calls.slice(1).map((c) => c.body.text), ["🤔 Thinking..", "🤔 Thinking..."]);
   const waiting = think.race(never());
   assert.equal(K.thinkCancel({ chat: { id: 42 }, draft_id: String(id) }), true, "draft_id may arrive as a string");
   assert.equal(await waiting, K.THINK_STOPPED);

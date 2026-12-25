@@ -14561,16 +14561,16 @@ function csHowToText(subject) {
 }
 
 // ============================================================================
-// think.js — Telegram's native «Thinking…» draft with its Stop button (Bot API 10.3).
-//  • sendMessageDraft with empty text shows «Thinking…»; a draft lives ~30 s, so it is re-sent while the model works
+// think.js — Telegram's native visible «🤔 Thinking…» draft with its Stop button (Bot API 10.3).
+//  • draft text is updated with one/two/three dots so the state is visible in Telegram without posting temporary chat messages
 //  • can_stop: Telegram shows the Stop control; the press arrives as update.stopped_message_generation
 //  • the stop update must NOT wait in the user's serial queue behind the very answer it wants to stop (CasperUserActor)
 //  • a stopped answer is never sent and its tool calls are never run; the model request itself is left to finish
 //    (aborting it would look like a model failure to the health counters)
 //  • groups, or a server that refuses the draft: the old «typing…» action
 // ============================================================================
-const THINK_BEAT_MS = 9000;
-const THINK_MAX_BEATS = 30;                       // ≈ 4.5 minutes, far beyond any model timeout
+const THINK_BEAT_MS = 1500;
+const THINK_MAX_BEATS = 180;                      // ≈ 4.5 minutes, far beyond any model timeout
 const THINK_STOPPED = Object.freeze({ stopped: true });
 const THINK_STOP_TEXT = "⏹ متوقف کردم. هر وقت خواستی دوباره بپرس.";
 const thinkRuns = new Map();                      // "chat:draft" → abort()
@@ -14582,18 +14582,22 @@ function thinkStart(env, chatId) {
   }
   const draftId = 1 + (crypto.getRandomValues(new Uint32Array(1))[0] % 2147483646);
   const key = `${chatId}:${draftId}`;
-  let done = false, stopped = false, beats = 0, timer = 0, typing = null, wake;
+  let done = false, stopped = false, beats = 0, timer = 0, typing = null, sending = false, wake;
   const halted = new Promise((resolve) => { wake = resolve; });
   const inflight = [];
   const beat = () => {
-    if (done || beats++ >= THINK_MAX_BEATS) return;
-    inflight.push(tgRaw(env, "sendMessageDraft", { chat_id: chatId, draft_id: draftId, text: "", can_stop: true }, 4000)
+    if (done || sending) return;
+    if (beats >= THINK_MAX_BEATS) { clearInterval(timer); return; }
+    const text = `🤔 Thinking${".".repeat((beats++ % 3) + 1)}`;
+    sending = true;
+    inflight.push(tgRaw(env, "sendMessageDraft", { chat_id: chatId, draft_id: draftId, text, can_stop: true }, 4000)
       .then((r) => {
+        sending = false;
         if (r && r.ok) return;
         clearInterval(timer);
         if (!done && !typing) typing = chatAction(env, chatId, "typing");
       })
-      .catch(() => null));
+      .catch(() => { sending = false; }));
   };
   const end = async () => {
     if (done) return;
