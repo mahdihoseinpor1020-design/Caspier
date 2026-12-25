@@ -60,6 +60,8 @@ test('P6 static: DOM API only, no key, voice goes to the same-origin API; the te
   assert.ok(!/innerHTML|outerHTML|insertAdjacentHTML|document\.write|eval\(|new Function/.test(code));
   assert.ok(!/AIza[0-9A-Za-z_-]{10,}|sk-[A-Za-z0-9_-]{16,}|x-goog-api-key|generativelanguage/.test(src), 'no provider key or provider URL in the client');
   assert.match(src, /'\/api\/ai\/voice'/); assert.match(src, /'\/api\/premium\/invoice'/);
+  assert.match(src, /voiceStatus\('Listening', '🎙'\)/); assert.match(src, /voiceStatus\('Thinking', '🤔'\)/); assert.match(src, /setVoiceStatus\('Speaking', '🔊'\)/);
+  assert.match(src, /a\.addEventListener\('ended', finish\)/); assert.match(src, /a\.addEventListener\('error', finish\)/); assert.match(src, /clearVoiceStatus\(\)/);
   assert.match(tpl, /data-on-click="closeSheet\('premiumModal'\); premiumBuy\(\);"/); assert.ok(!/پرداخت واقعی بعداً وصل می‌شه/.test(tpl), 'the demo purchase toast is gone');
   assert.match(tpl, /aria-label="ورودی صوتی" data-on-click="voiceAsk\(\)"/);
   assert.match(tpl, /\/\*@inline premium\.js\*\//);

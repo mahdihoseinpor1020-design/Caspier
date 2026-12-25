@@ -48,3 +48,12 @@ test('Mini App layout respects safe-area variables, reduced motion, and a 390px 
   assert.match(css, /flex-wrap:\s*wrap/);
   assert.match(tpl, /viewport-fit=cover/);
 });
+
+test('thinking indicator is visible, animated with three dots, and honors reduced motion', () => {
+  assert.match(main, /ct-thinking-status[^]*Thinking/);
+  assert.match(main, /ct-thinking-dots[^]*<i><\/i><i><\/i><i><\/i>/);
+  assert.match(tpl, /@keyframes ct-dot-pulse/);
+  assert.match(tpl, /\.ct-thinking-dots i:nth-child\(2\)\{animation-delay:/);
+  assert.match(tpl, /\.ct-thinking-dots i:nth-child\(3\)\{animation-delay:/);
+  assert.match(tpl, /@media\(prefers-reduced-motion:reduce\)\{\.ct-thinking-dots i\{animation:none/);
+});

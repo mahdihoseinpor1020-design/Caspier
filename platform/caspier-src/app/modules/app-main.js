@@ -1040,7 +1040,7 @@ function appendCoachMessage(html){
 }
 function showCoachThinking(){
   try{ if(window.CaspierChat) CaspierChat.think(); }catch(e){}
-  appendCoachMessage('<div class="coach-thinking" id="coachThinkingRow"><div class="cs-loader is-sm" role="img" aria-label="کاسپیر در حال فکر کردن است">' + csArt() + '</div></div>');
+  appendCoachMessage('<div class="coach-thinking" id="coachThinkingRow"><div class="cs-loader is-sm" role="img" aria-label="کاسپیر در حال فکر کردن است">' + csArt() + '</div><span class="ct-thinking-status" role="status" aria-label="Thinking"><span class="ct-thinking-emoji" aria-hidden="true">🤔</span><span dir="ltr">Thinking</span><span class="ct-thinking-dots" aria-hidden="true"><i></i><i></i><i></i></span></span></div>');
 }
 /* a small caption next to the thinking mark, only when the answer is taking a network trip (it fades in after ~0.5 s, so quick answers never flash it) */
 function setCoachThinkingNote(msg){
