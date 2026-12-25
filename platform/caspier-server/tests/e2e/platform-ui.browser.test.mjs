@@ -754,11 +754,15 @@ test('E12 planner: the 10-minute day (the student chooses it) and back to the no
     const opened = await openPlanner(p, 'today');
     ({ ctx } = opened);
     const { page, errors } = opened;
+    const initialText = await page.locator('.kp-body').innerText();
+    const initialTotal = initialText.match(/جمع ([۰-۹]+) دقیقه/);
+    assert.ok(initialTotal, 'the normal plan shows its initial total');
     await page.getByRole('button', { name: /امروز فقط ۱۰ دقیقه/ }).click();
     await until(page, () => /جمع ۱۰ دقیقه/.test(document.querySelector('#plannerModal .kp-body').innerText), 15000);
     assert.match(await page.locator('.kp-body').innerText(), /جمع ۱۰ دقیقه/);
     await page.getByRole('button', { name: /برگردم به برنامهٔ عادی/ }).click();
-    await until(page, () => document.querySelectorAll('.kp-block').length > 2, 15000);
+    await page.getByRole('button', { name: /امروز فقط ۱۰ دقیقه/ }).waitFor({ state: 'visible', timeout: 15000 });
+    assert.match(await page.locator('.kp-body').innerText(), new RegExp('جمع ' + initialTotal[1] + ' دقیقه'));
     await screenChecks(page, 'planner micro');
     assert.deepEqual(errors, []);
   } finally {
