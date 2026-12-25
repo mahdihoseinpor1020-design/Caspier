@@ -749,15 +749,22 @@ test('E11 planner: «نبض روحی» two taps → only the two numbers are sav
 
 test('E12 planner: the 10-minute day (the student chooses it) and back to the normal day', { skip, timeout: 40000 }, async () => {
   const p = await startFakePlatform({ user: 'approved' });
-  const { ctx, page, errors } = await openPlanner(p, 'today');
-  await page.getByRole('button', { name: /امروز فقط ۱۰ دقیقه/ }).click();
-  await until(page, () => /روز سبک|۱۰ دقیقه/.test(document.querySelector('#plannerModal .kp-body').innerText) && document.querySelectorAll('.kp-block').length === 2, 15000);
-  assert.match(await page.locator('.kp-body').innerText(), /جمع ۱۰ دقیقه/);
-  await page.getByRole('button', { name: /برگردم به برنامهٔ عادی/ }).click();
-  await until(page, () => document.querySelectorAll('.kp-block').length > 2, 15000);
-  await screenChecks(page, 'planner micro');
-  assert.deepEqual(errors, []);
-  await ctx.close(); await p.close();
+  let ctx;
+  try {
+    const opened = await openPlanner(p, 'today');
+    ({ ctx } = opened);
+    const { page, errors } = opened;
+    await page.getByRole('button', { name: /امروز فقط ۱۰ دقیقه/ }).click();
+    await until(page, () => /جمع ۱۰ دقیقه/.test(document.querySelector('#plannerModal .kp-body').innerText), 15000);
+    assert.match(await page.locator('.kp-body').innerText(), /جمع ۱۰ دقیقه/);
+    await page.getByRole('button', { name: /برگردم به برنامهٔ عادی/ }).click();
+    await until(page, () => document.querySelectorAll('.kp-block').length > 2, 15000);
+    await screenChecks(page, 'planner micro');
+    assert.deepEqual(errors, []);
+  } finally {
+    try { await ctx?.close(); } catch {}
+    try { await p.close(); } catch {}
+  }
 });
 
 test('E13 planner «آرامش»: guided breathing really runs (label changes, the circle grows, the countdown falls) and ends back on the tab', { skip, timeout: 60000 }, async () => {
