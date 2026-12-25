@@ -319,7 +319,7 @@ async function tutorBotPhoto(env, ctx, message, fileId, reveal) {
     r = await geminiFetch(env, proGeminiUrl(env, proGeminiModel(env)), {
       method: "POST",
       headers: { "content-type": "application/json", "x-goog-api-key": proGeminiKey(env) },
-      body: JSON.stringify({ systemInstruction: { parts: [{ text: sys }] }, contents: [{ role: "user", parts: [{ inlineData: { mimeType: "image/jpeg", data: b64 } }, { text: reveal ? "راه‌حل کامل" : "کمکم کن" }] }],
+      body: JSON.stringify({ systemInstruction: { parts: [{ text: sys + MT_RULE }] }, contents: [{ role: "user", parts: [{ inlineData: { mimeType: "image/jpeg", data: b64 } }, { text: reveal ? "راه‌حل کامل" : "کمکم کن" }] }],
         generationConfig: { maxOutputTokens: 1024, temperature: 0.4, thinkingConfig: { thinkingBudget: 0 } } }),
       ...(sig ? { signal: sig } : {}),
     });
