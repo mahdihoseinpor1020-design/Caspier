@@ -188,6 +188,13 @@
   ],
   "app/modules/voice-orb.js": [
    "CaspierOrb"
+  ],
+  "app/modules/study.js": [
+   "closeSkill",
+   "openSkill"
+  ],
+  "app/modules/study-core.js": [
+   "CaspierSkillsCore"
   ]
  }
 }

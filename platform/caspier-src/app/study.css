@@ -1,0 +1,41 @@
+/* «وقتی گیر کردی»: one quiet surface, four situations in the student's own words */
+html body .sk-card{margin:var(--sp-5) 0 0; background:var(--surface); border:1px solid var(--border); border-radius:22px; overflow:hidden; text-align:start;}
+html body .sk-card h3{margin:0; padding:14px 16px 10px; font-size:var(--t-body,15px); font-weight:700; color:var(--text);}
+html body .sk-grid{display:grid; grid-template-columns:1fr 1fr;}
+html body .sk-tile{display:flex; flex-direction:column; align-items:flex-start; gap:6px; min-width:0; min-height:104px; padding:14px 16px; margin:0;
+  background:transparent; border:0; border-top:1px solid var(--border); border-radius:0; font:inherit; color:var(--text); text-align:start; cursor:pointer;}
+html body .sk-tile:nth-child(odd){border-inline-end:1px solid var(--border);}
+html body .sk-tile:active{background:var(--accent-dim);}
+html body .sk-tile:focus-visible{outline:2px solid var(--accent); outline-offset:-3px;}
+html body .sk-tile svg{width:22px; height:22px; fill:none; stroke:var(--sk-c,var(--accent)); stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round;}
+html body .sk-tile b{font-size:14px; font-weight:700; line-height:1.6;}
+html body .sk-tile small{font-size:12px; line-height:1.7; color:var(--text-dim);}
+
+html body #skillModal .modal-sheet{max-height:min(86vh,720px); overflow-y:auto;}
+html body #skillBody{display:flex; flex-direction:column; gap:12px; text-align:start;}
+html body #skillBody p{margin:0; line-height:1.95; color:var(--text);}
+html body #skillBody h4{margin:4px 0 0; font-size:15px; color:var(--text);}
+html body #skillBody .sk-lead, html body #skillBody .sk-note{color:var(--text-dim); font-size:14px;}
+html body .sk-input{width:100%; box-sizing:border-box; resize:vertical; min-height:92px; padding:12px 14px; border-radius:16px; border:1px solid var(--border);
+  background:var(--surface-2,var(--surface)); color:var(--text); font:inherit; line-height:1.9;}
+html body .sk-input:focus{outline:2px solid var(--accent); outline-offset:1px;}
+html body .sk-go{min-height:50px; border:0; border-radius:16px; background:var(--accent); color:#fff; font:inherit; font-weight:700; cursor:pointer;}
+html body .sk-next{min-height:44px; margin-top:6px; border:1px solid var(--border); border-radius:14px; background:transparent; color:var(--text); font:inherit; cursor:pointer;}
+html body .sk-out{display:flex; flex-direction:column; gap:10px;}
+html body .sk-out:empty{display:none;}
+html body .sk-steps{margin:0; padding-inline-start:1.3em; display:flex; flex-direction:column; gap:8px; line-height:1.95; color:var(--text); list-style:persian;}
+html body .sk-fair{padding:12px 14px; border-radius:16px; background:var(--accent-dim); font-weight:700;}
+html body .sk-chips{display:flex; flex-wrap:wrap; gap:8px;}
+html body .sk-chip{min-height:44px; min-width:64px; padding:0 14px; border-radius:999px; border:1px solid var(--border); background:transparent; color:var(--text); font:inherit; cursor:pointer;}
+html body .sk-chip[aria-pressed="true"]{background:var(--accent); border-color:var(--accent); color:#fff;}
+html body .sk-ring{position:relative; width:172px; height:172px; margin:4px auto;}
+html body .sk-ring svg{width:100%; height:100%; transform:rotate(-90deg);}
+html body .sk-ring circle{fill:none; stroke-width:8;}
+html body .sk-track{stroke:var(--border);}
+html body .sk-arc{stroke:var(--accent); stroke-linecap:round; transition:stroke-dashoffset .5s linear;}
+html body .sk-time{position:absolute; inset:0; display:flex; align-items:center; justify-content:center; font-size:34px; font-weight:700; color:var(--text); font-variant-numeric:tabular-nums; direction:ltr;}
+html body .sk-note:empty{display:none;}
+html body .sk-crisis{display:flex; flex-direction:column; gap:10px;}
+html body .sk-calls{display:flex; flex-direction:column; gap:8px;}
+html body .sk-call{display:flex; align-items:center; justify-content:center; min-height:50px; border-radius:16px; background:var(--accent); color:#fff; font-weight:700; text-decoration:none;}
+@media (prefers-reduced-motion: reduce){ html body .sk-arc{transition:none;} }

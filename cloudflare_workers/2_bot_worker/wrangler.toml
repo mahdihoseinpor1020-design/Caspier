@@ -2,6 +2,9 @@ name = "caspier"
 keep_vars = true
 main = "entry.js"
 compatibility_date = "2026-01-01"
+# The platform (and the admin panel's /health probes) live on the SAME account's *.workers.dev: without this flag Cloudflare
+# refuses a Worker→Worker fetch there (error 1042 → HTTP 404), which the watchdog reported every day as «پلتفرم در دسترس نیست».
+compatibility_flags = ["global_fetch_strictly_public"]
 
 [triggers]
 crons = ["* * * * *", "*/15 * * * *"]   # every minute: webhook watchdog + outbox · every 15 min: the study coach

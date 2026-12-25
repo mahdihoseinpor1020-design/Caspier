@@ -56,7 +56,8 @@ jobs:
           set -e
           cd platform/caspier-src
           bash tools/sync.sh
-          git diff --exit-code -- src/caspierHtml.js src/csp.js caspier-v12-standalone.html || { echo "::error::run bash tools/sync.sh and commit"; exit 1; }
+          git diff --exit-code -- src/caspierHtml.js src/csp.js caspier-v12-standalone.html app/modules/study-core.js || { echo "::error::run bash tools/sync.sh and commit"; exit 1; }
+          node tools/sec-scan.mjs
           node --test app/tests/*.test.cjs app/tests/ui-quality.test.mjs
 
       - name: Stability suite (chaos — AI 503/timeout/hang, Durable Object down, database down, throwing handler, re-delivery; load smoke)

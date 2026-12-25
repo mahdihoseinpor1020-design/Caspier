@@ -260,6 +260,7 @@ function updateUserId(update) {
     update?.inline_query?.from?.id ??
     update?.chat_join_request?.from?.id ??
     update?.message_reaction?.user?.id ??
+    update?.stopped_message_generation?.chat?.id ??
     update?.edited_message?.from?.id ??
     update?.message?.chat?.id;
   return id === undefined || id === null ? "" : String(id);
@@ -370,7 +371,7 @@ let webhookOkUntil = 0;
 // pre_checkout_query is required for Telegram Stars (premium); Telegram must deliver it to this webhook.
 // inline_query: only delivered when inline mode is enabled in BotFather (/setinline); harmless otherwise.
 // chat_join_request drives the join captcha (captcha.js); the bot must be a channel admin with the «invite users» right to get it.
-const BOT_ALLOWED_UPDATES = ["message", "callback_query", "pre_checkout_query", "inline_query", "chat_join_request", "message_reaction", "message_reaction_count"]; // reactions: reactions.js
+const BOT_ALLOWED_UPDATES = ["message", "callback_query", "pre_checkout_query", "inline_query", "chat_join_request", "message_reaction", "message_reaction_count", "stopped_message_generation"]; // reactions: reactions.js · stop: think.js
 const TG_SECRET_RE = /^[A-Za-z0-9_-]{1,256}$/;
 
 // «حالت اضطراری بدون وب‌هوک» (admin panel) keeps the bot on polling — slow: the 1-minute cron is the only reader.
@@ -502,6 +503,7 @@ export class CasperUserActor {
         update = JSON.parse(await request.text());
       } catch {}
       if (!update) return new Response("bad update", { status: 400 });
+      if (update.stopped_message_generation) { thinkCancel(update.stopped_message_generation); return new Response("ok"); } // outside the serial queue
       // Telegram re-delivers an update when the webhook was slow or failed: each update_id is answered once (stabSeen)
       if (await stabSeen(this, update.update_id)) return new Response("dup");
       try {
@@ -2228,6 +2230,7 @@ async function handleUpdate(update, env, ctx = null) {
 }
 
 async function handleUpdateInner(update, env, ctx = null) {
+  if (update.stopped_message_generation) return thinkCancel(update.stopped_message_generation); // polling / inline path
   if (update.chat_join_request) return captchaOnJoinRequest(update.chat_join_request, env); // join captcha (captcha.js)
   // a paid update is always recorded first — maintenance mode or not (maintenance.js)
   if (update.message?.successful_payment && update.message.chat?.id && update.message.from) return handleSuccessfulPayment(update.message, env);
@@ -2255,6 +2258,7 @@ async function handleUpdateInner(update, env, ctx = null) {
   if (update.callback_query) {
     if (String(update.callback_query.data || "").startsWith("mt:")) return mtCallback(update.callback_query, env); // maintenance buttons (admins)
     if (String(update.callback_query.data || "").startsWith("lg:")) return legalCallback(update.callback_query, env); // legal notice «accept» (legal.js)
+    if (String(update.callback_query.data || "").startsWith("scq:")) return flowScreenCallback(env, update.callback_query);
     if (String(update.callback_query.data || "").startsWith("x.")) return handleProCallback(update.callback_query, env, ctx);
     return handleCallback(update.callback_query, env, ctx);
   }
@@ -2272,6 +2276,11 @@ async function handleUpdateInner(update, env, ctx = null) {
 
   if (message.chat.type !== "private") {
     return handleGroupMessage(message, env, text);
+  }
+  // any command leaves tutor / counsellor mode, so the next plain message reaches the assistant again (flow_exit.js)
+  if (text.startsWith("/") && !cmd(/^\/tutor(?:@\w+)?(?:\s|$)/i)) { // /tutor is the mode's own menu
+    await flowEndModes(env, String(message.from?.id || "")).catch(() => null);
+    if (cmd(/^\/start(?:@\w+)?(?:\s|$)/i)) await ustore(env, String(message.from?.id || "")).del("screen_pause").catch(() => null);
   }
 
   if (cmd(/^\/stop(?:@\w+)?(?:\s|$)/i)) return handleStop(message, env, text);
@@ -2451,7 +2460,9 @@ async function handleUpdateInner(update, env, ctx = null) {
   if (existing?.status === "verified") {
     const access = await resolveAccessContext(env, existing);
     const currentStep = access.screeningOpen ? nextStepForStage(existing?.screening_stage) : null;
-    if (currentStep && text && !text.startsWith("/")) {
+    if (currentStep && text && !text.startsWith("/") && !(await flowScreenPaused(env, userId))) {
+      // a question or «later» is not an answer: ask what they meant instead of rejecting it as a short answer
+      if (flowLooksLikeQuestion(text)) return sendMessage(env, message.chat.id, "این پیام جواب پرسش‌نامه بود یا می‌خوای فعلاً حرف بزنی؟", { reply_markup: flowScreenButtons() });
       return handleBotScreeningAnswer(message, env, existing, currentStep, text, ctx);
     }
     if (text && !text.startsWith("/")) {
@@ -2541,7 +2552,7 @@ async function handleBotScreeningAnswer(message, env, row, step, text, ctx) {
 
   const val = validateScreeningAnswer(step, text, prevValues);
   if (!val.ok) {
-    return sendMessage(env, chatId, `✍️ ${val.error}\n\n${step.prompt}`);
+    return sendMessage(env, chatId, `✍️ ${val.error}\n\n${step.prompt}`, { reply_markup: flowScreenButtons() });
   }
 
   const stepIndex = SCREENING_STEPS.findIndex((s) => s.stage === step.stage);

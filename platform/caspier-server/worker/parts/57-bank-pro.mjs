@@ -49,6 +49,7 @@ function bankLint(q, pro) {
   if (BANK_BRAND_RE.test(all)) issues.push('lint_brand');
   if (BANK_COPY_RE.test(all)) issues.push('lint_copied_source');
   if ((q.options || []).some((o) => BANK_CATCHALL_RE.test(String(o).trim()))) issues.push('lint_catch_all');
+  if (bankLengthCue(q)) issues.push('lint_length_cue');
   const latin = (prose.match(/[A-Za-z]/g) || []).length, fa = (prose.match(/[\u0600-\u06ff]/g) || []).length;
   if (latin > 14 && latin > fa * 0.45) issues.push('lint_latin_heavy');
   if (BANK_EN_RE.test(prose.replace(/[A-Z][a-z]?\d*/g, ' '))) issues.push('lint_english');
@@ -145,6 +146,7 @@ function bankPro(raw, q, topic, cite) {
 }
 /* the steps ride inside explanation («گام ۱: …» lines) so every existing reader shows a full solution without the new table */
 function bankCompose(q, pro) {
+  ({ q, pro } = bankShuffle(q, pro));                                // storage time, after both solvers agreed on the generator's own order
   const summary = q.explanation;
   let steps = pro.steps_derived ? [] : pro.steps.slice();
   const build = () => summary + (steps.length ? '\n' + steps.map((s, i) => 'گام ' + learnFa(i + 1) + ': ' + s).join('\n') : '');
@@ -222,6 +224,32 @@ async function bankReview({ env, fetchImpl, log, items, ctx, t0 }) {
     keep.push({ ...x, reviewed: true });
   });
   return { keep, rejected, rescued };
+}
+
+/* a correct option far longer than every distractor gives itself away without any knowledge */
+function bankLengthCue(q) {
+  const o = q.options || [], ci = q.correct_index;
+  if (o.length !== 4 || !Number.isInteger(ci)) return false;
+  const right = String(o[ci] || '').length, other = Math.max(...o.filter((_, i) => i !== ci).map((x) => String(x).length));
+  return right >= 40 && right > other * 2;
+}
+/* models favour certain answer positions, so the stored order is re-drawn from the stem hash (same question → same order).
+   Skipped when any text points at an option by position («گزینهٔ ۲», «مورد اول»): moving it would break the explanation. */
+const BANK_POSITION_REF_RE = /(?:گزینه|مورد)\S{0,2}\s*(?:ی\s*)?(?:شماره\s*)?(?:[1-4۱-۴]|اول|دوم|سوم|چهارم|الف|ب|ج|د)(?![\u0600-\u06ff0-9])/;
+function bankShuffle(q, pro) {
+  const texts = [q.stem, q.explanation, q.why_tempting || ''].concat(q.options, (pro && pro.steps) || [], ((pro && pro.traps) || []).map((t) => t.why));
+  const hex = String(q.stem_hash || '');
+  if (hex.length < 8 || texts.some((t) => BANK_POSITION_REF_RE.test(String(t).replace(/\u200c/g, ' ')))) return { q, pro };
+  const order = [0, 1, 2, 3];                                        // order[new position] = old position
+  for (let i = 3; i > 0; i--) {
+    const j = (parseInt(hex.slice((3 - i) * 2, (3 - i) * 2 + 2), 16) || 0) % (i + 1);
+    const t = order[i]; order[i] = order[j]; order[j] = t;
+  }
+  const to = (old) => order.indexOf(old);
+  return {
+    q: { ...q, options: order.map((i) => q.options[i]), correct_index: to(q.correct_index) },
+    pro: pro && pro.traps ? { ...pro, traps: pro.traps.map((t) => ({ ...t, option: to(t.option) })) } : pro,
+  };
 }
 
 /* validate → pro fields → lint → key check → near-duplicates (batch + this chapter's bank). Shared by both generators. */

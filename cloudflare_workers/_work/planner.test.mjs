@@ -313,3 +313,15 @@ test("a planned day never exceeds the student's minutes (pomodoro never inflates
     }
   }
 });
+
+// every block says HOW to work it (retrieval, worked examples, error analysis); the long day text shows it, the short one does not
+test("KM1 plan blocks carry a study method and the detailed text prints it", () => {
+  const src = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), "planner_core.js"), "utf8");
+  const a = src.indexOf("const KP_METHOD"), b = src.indexOf("function kpBuild(input)");
+  const m = new Function(src.slice(a, b) + "; return { kpMethod, KP_METHOD };")();
+  assert.match(m.kpMethod({ kind: "learn", topic: { subject: "math" } }), /مثال حل‌شده/);
+  assert.match(m.kpMethod({ kind: "learn", subject: "biology" }), /از حفظ/);
+  for (const k of ["test", "review", "mock", "analysis", "catchup"]) assert.ok(m.kpMethod({ kind: k }).length > 20, k);
+  assert.equal(m.kpMethod({ kind: "unknown" }), "");
+  assert.ok(src.includes("b.how = how"), "attached to every day of the week view");
+});

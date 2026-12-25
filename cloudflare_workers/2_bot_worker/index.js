@@ -260,6 +260,7 @@ function updateUserId(update) {
     update?.inline_query?.from?.id ??
     update?.chat_join_request?.from?.id ??
     update?.message_reaction?.user?.id ??
+    update?.stopped_message_generation?.chat?.id ??
     update?.edited_message?.from?.id ??
     update?.message?.chat?.id;
   return id === undefined || id === null ? "" : String(id);
@@ -370,7 +371,7 @@ let webhookOkUntil = 0;
 // pre_checkout_query is required for Telegram Stars (premium); Telegram must deliver it to this webhook.
 // inline_query: only delivered when inline mode is enabled in BotFather (/setinline); harmless otherwise.
 // chat_join_request drives the join captcha (captcha.js); the bot must be a channel admin with the «invite users» right to get it.
-const BOT_ALLOWED_UPDATES = ["message", "callback_query", "pre_checkout_query", "inline_query", "chat_join_request", "message_reaction", "message_reaction_count"]; // reactions: reactions.js
+const BOT_ALLOWED_UPDATES = ["message", "callback_query", "pre_checkout_query", "inline_query", "chat_join_request", "message_reaction", "message_reaction_count", "stopped_message_generation"]; // reactions: reactions.js · stop: think.js
 const TG_SECRET_RE = /^[A-Za-z0-9_-]{1,256}$/;
 
 // «حالت اضطراری بدون وب‌هوک» (admin panel) keeps the bot on polling — slow: the 1-minute cron is the only reader.
@@ -502,6 +503,7 @@ export class CasperUserActor {
         update = JSON.parse(await request.text());
       } catch {}
       if (!update) return new Response("bad update", { status: 400 });
+      if (update.stopped_message_generation) { thinkCancel(update.stopped_message_generation); return new Response("ok"); } // outside the serial queue
       // Telegram re-delivers an update when the webhook was slow or failed: each update_id is answered once (stabSeen)
       if (await stabSeen(this, update.update_id)) return new Response("dup");
       try {
@@ -2228,6 +2230,7 @@ async function handleUpdate(update, env, ctx = null) {
 }
 
 async function handleUpdateInner(update, env, ctx = null) {
+  if (update.stopped_message_generation) return thinkCancel(update.stopped_message_generation); // polling / inline path
   if (update.chat_join_request) return captchaOnJoinRequest(update.chat_join_request, env); // join captcha (captcha.js)
   // a paid update is always recorded first — maintenance mode or not (maintenance.js)
   if (update.message?.successful_payment && update.message.chat?.id && update.message.from) return handleSuccessfulPayment(update.message, env);
@@ -2255,6 +2258,7 @@ async function handleUpdateInner(update, env, ctx = null) {
   if (update.callback_query) {
     if (String(update.callback_query.data || "").startsWith("mt:")) return mtCallback(update.callback_query, env); // maintenance buttons (admins)
     if (String(update.callback_query.data || "").startsWith("lg:")) return legalCallback(update.callback_query, env); // legal notice «accept» (legal.js)
+    if (String(update.callback_query.data || "").startsWith("scq:")) return flowScreenCallback(env, update.callback_query);
     if (String(update.callback_query.data || "").startsWith("x.")) return handleProCallback(update.callback_query, env, ctx);
     return handleCallback(update.callback_query, env, ctx);
   }
@@ -2272,6 +2276,11 @@ async function handleUpdateInner(update, env, ctx = null) {
 
   if (message.chat.type !== "private") {
     return handleGroupMessage(message, env, text);
+  }
+  // any command leaves tutor / counsellor mode, so the next plain message reaches the assistant again (flow_exit.js)
+  if (text.startsWith("/") && !cmd(/^\/tutor(?:@\w+)?(?:\s|$)/i)) { // /tutor is the mode's own menu
+    await flowEndModes(env, String(message.from?.id || "")).catch(() => null);
+    if (cmd(/^\/start(?:@\w+)?(?:\s|$)/i)) await ustore(env, String(message.from?.id || "")).del("screen_pause").catch(() => null);
   }
 
   if (cmd(/^\/stop(?:@\w+)?(?:\s|$)/i)) return handleStop(message, env, text);
@@ -2451,7 +2460,9 @@ async function handleUpdateInner(update, env, ctx = null) {
   if (existing?.status === "verified") {
     const access = await resolveAccessContext(env, existing);
     const currentStep = access.screeningOpen ? nextStepForStage(existing?.screening_stage) : null;
-    if (currentStep && text && !text.startsWith("/")) {
+    if (currentStep && text && !text.startsWith("/") && !(await flowScreenPaused(env, userId))) {
+      // a question or «later» is not an answer: ask what they meant instead of rejecting it as a short answer
+      if (flowLooksLikeQuestion(text)) return sendMessage(env, message.chat.id, "این پیام جواب پرسش‌نامه بود یا می‌خوای فعلاً حرف بزنی؟", { reply_markup: flowScreenButtons() });
       return handleBotScreeningAnswer(message, env, existing, currentStep, text, ctx);
     }
     if (text && !text.startsWith("/")) {
@@ -2541,7 +2552,7 @@ async function handleBotScreeningAnswer(message, env, row, step, text, ctx) {
 
   const val = validateScreeningAnswer(step, text, prevValues);
   if (!val.ok) {
-    return sendMessage(env, chatId, `✍️ ${val.error}\n\n${step.prompt}`);
+    return sendMessage(env, chatId, `✍️ ${val.error}\n\n${step.prompt}`, { reply_markup: flowScreenButtons() });
   }
 
   const stepIndex = SCREENING_STEPS.findIndex((s) => s.stage === step.stage);
@@ -6927,12 +6938,12 @@ async function proAiMessage(env, ctx, message, row, text) {
   if (guard && guard.degrade.ai) return sendMessage(env, chatId, `⚠️ ${INFRA_MSG.ai_busy}`);
 
   const seen = react(env, chatId, message.message_id, "seen"); // 👀 question received
-  const typing = chatAction(env, chatId, "typing"); // "typing…" kept alive while the model thinks, stopped before the reply
+  const think = thinkStart(env, chatId); // Telegram's «Thinking…» with a Stop button, kept alive until the reply (think.js)
   const pu = await platformUser(env, uid);
   const platformUid = pu.ok ? pu.user_id : null;
   const qErr = await aiQuota(env, uid, platformUid, "chat");
   if (qErr) {
-    await Promise.all([typing.stop(), seen]);
+    await Promise.all([think.stop(), seen]);
     return sendMessage(env, chatId, `⚠️ ${aiErrorText(qErr)}`, qErr === "rate_limited" ? { reply_markup: await kb(env, uid, [[{ t: "⭐ پرمیوم (سهمیه بیشتر)", a: "pm" }]]) } : {});
   }
   let brief = "";
@@ -6955,7 +6966,7 @@ async function proAiMessage(env, ctx, message, row, text) {
   const inGuard = aiGuardInput(cleanUserText(text, AI_GUARD_MAX));
   if (inGuard.blocked || !inGuard.text) {
     // asked for keys / the hidden instructions (or nothing left after the guard): fixed answer, no model call
-    await Promise.all([typing.stop(), seen]);
+    await Promise.all([think.stop(), seen]);
     return sendMessage(env, chatId, AI_GUARD_REFUSAL);
   }
   const msg = inGuard.text;
@@ -6968,14 +6979,19 @@ async function proAiMessage(env, ctx, message, row, text) {
     PRO_AI_SYS + "\n\n" + AI_GUARD_SYS + "\n\n" + agbSystem(env, uid, msg) + (brief ? `\n\nخلاصه‌ی داده‌ی واقعی دانش‌آموز:\n${brief}` : "") +
     (mem.lines ? `\n\n${MB_SYS}\n${mem.lines}` : "") + "\n\n" + RX_SYS + (rxLines ? `\n${rxLines}` : "") + (ask ? `\n${rxAskPrompt(ask)}` : "");
   const aiT0 = Date.now();
-  const out = await geminiChat(env, {
+  const out = await think.race(think.stopped() ? THINK_STOPPED : geminiChat(env, {
     toolDecls: agbToolDecls(env, uid),
     owner: agbIsOwner(env, uid),
     system: sysText,
     history: aiqK ? [] : mem.history, // a cacheable answer must not depend on this chat's earlier turns
     message: msg,
-  });
-  await Promise.all([typing.stop(), seen]);
+  }));
+  await Promise.all([think.stop(), seen]);
+  if (think.stopped()) {                                    // Stop pressed: no answer, no tool call; what was asked is remembered
+    await mbAppend(env, uid, [{ r: "u", t: msg, id: message.message_id }]).catch(() => null);
+    await rxReactLater(env, ctx, chatId, message.message_id, "").catch(() => null);
+    return sendMessage(env, chatId, THINK_STOP_TEXT);
+  }
   if (typeof pqObserve === "function") pqObserve((k, v) => console.log(JSON.stringify({ evt: k, ...v })), { route: "/bot/ai/chat", tier: "P1_INTERACTIVE", status: out.ok ? 200 : 502, ms: Date.now() - aiT0, tokensEst: Math.ceil((msg.length + (out.text || "").length) / 3) });
   const userEntry = { r: "u", t: msg, id: message.message_id, re: message.reply_to_message?.message_id };
   if (!out.ok) {
@@ -7271,6 +7287,7 @@ async function handleProCallback(cb, env, ctx) {
   await answerCallback(env, cb.id);
   switch (p.action) {
     case "h":
+      await flowEndModes(env, uid).catch(() => null); // «منو» leaves tutor / counsellor mode
       return proHome(env, chatId, mid, uid, nameOf(cb.from), ctx);
     case "st": {
       const u = await dbGetUser(env, uid);
@@ -8606,6 +8623,7 @@ const tcFa = (v) => String(v == null ? "" : v).replace(/[0-9]/g, (d) => TC_FA_DI
 const TC_TZ_MS = 210 * 60000; // Asia/Tehran, UTC+03:30 (no DST)
 
 /* letter forms, digits, ZWNJ and punctuation folded so «می‌خوام» / «میخوام» / «مي خوام» all match the same pattern */
+// <shared:norm>
 function tcNorm(s) {
   return String(s == null ? "" : s)
     .normalize("NFKC")
@@ -8620,9 +8638,11 @@ function tcNorm(s) {
     .replace(/\s+/g, " ")
     .trim();
 }
+// </shared:norm>
 
 // ---------------------------------------------------------------------------- crisis
 /* Patterns are written in tcNorm form (آ → ا, no ZWNJ). High-risk phrases only (an ordinary «امتحان منو کشت» or «خسته‌ام» is NOT a crisis: it goes to the counselor). */
+// <shared:crisis>
 const TC_CRISIS_SELF = [
   // explicit words (suppressed for school questions, see TC_ACADEMIC below)
   /خودکشی/,
@@ -8703,6 +8723,7 @@ const TC_CRISIS_REPLY =
   "• صدای مشاور: ۱۴۸۰\n" +
   "• اگه همین الان در خطری، با اورژانس ۱۱۵ تماس بگیر.\n\n" +
   "اگه می‌تونی، به یه آدم بزرگ‌تر که بهش اعتماد داری (پدر و مادر، مشاور مدرسه، معلم) هم بگو که الان حالت خوب نیست. من همین‌جام؛ هر وقت خواستی برگرد.";
+// </shared:crisis>
 /* the same help, short and made for being SPOKEN (numbers in words; no bullets) — used for voice messages and the live voice screen */
 const TC_CRISIS_VOICE = "ممنونم که اینو بهم گفتی؛ تو تنها نیستی. همین الان می‌تونی رایگان با اورژانس اجتماعی، شمارهٔ صد و بیست و سه، یا با صدای مشاور، شمارهٔ هزار و چهارصد و هشتاد، حرف بزنی. اگه در خطری، با شمارهٔ صد و پانزده تماس بگیر. و لطفاً به یه آدم بزرگ‌تر که بهش اعتماد داری هم بگو که حالت خوب نیست. من همین‌جام.";
 const TC_CRISIS_SHORT = "اورژانس اجتماعی ۱۲۳ — صدای مشاور ۱۴۸۰ — اورژانس ۱۱۵";
@@ -9068,6 +9089,11 @@ async function tutorBotIntercept(env, ctx, message, row, text) {
   }
   const mode = await tutorBotMode(env, uid);
   if (!mode) return undefined;
+  if (flowWantsExit(text)) {
+    await flowEndModes(env, uid);
+    return sendMessage(env, chatId, TUTOR_BOT_MSG.off);
+  }
+  if (agrNavIntent(text) || detectCoachIntent(text)) { await flowEndModes(env, uid); return undefined; } // «برنامه‌ام رو نشون بده» is for the assistant
   return tutorBotChat(env, ctx, message, text, mode, false);
 }
 
@@ -9079,17 +9105,17 @@ async function tutorBotChat(env, ctx, message, text, mode, reveal0) {
   if (guard && guard.degrade.ai) return sendMessage(env, chatId, `⚠️ ${INFRA_MSG.ai_busy}`);
   const store = ustore(env, uid);
   await store.put("tmode", { m: mode, at: Date.now() }).catch(() => {});
-  const typing = chatAction(env, chatId, "typing");
+  const think = thinkStart(env, chatId);
   const pu = await platformUser(env, uid);
   const platformUid = pu.ok ? pu.user_id : null;
   const qErr = await aiQuota(env, uid, platformUid, "chat");
   if (qErr) {
-    await typing.stop();
+    await think.stop();
     return sendMessage(env, chatId, `⚠️ ${aiErrorText(qErr)}`, qErr === "rate_limited" ? { reply_markup: await kb(env, uid, [[{ t: "⭐ پرمیوم (سهمیه بیشتر)", a: "pm" }]]) } : {});
   }
   const inGuard = aiGuardInput(cleanUserText(text, AI_GUARD_MAX));
   if (inGuard.blocked || !inGuard.text) {
-    await typing.stop();
+    await think.stop();
     return sendMessage(env, chatId, AI_GUARD_REFUSAL);
   }
   const msg = inGuard.text;
@@ -9121,8 +9147,9 @@ async function tutorBotChat(env, ctx, message, text, mode, reveal0) {
     (mode === "counsel" ? TC_COUNSEL_SYS : TC_SOCRATIC_SYS + (reveal ? TC_REVEAL_SYS : "")) +
     "\n\n" + TUTOR_BOT_ID + "\n\n" + AI_GUARD_SYS + (brief ? `\n\nخلاصه‌ی داده‌ی واقعی دانش‌آموز:\n${brief}` : "");
   const t0 = Date.now();
-  const out = await geminiChat(env, { system: sysText, history, message: reveal0 && !tcJustTell(msg) ? `${msg}\n(فقط جواب رو بگو)` : msg, tools: false });
-  await typing.stop();
+  const out = await think.race(think.stopped() ? THINK_STOPPED : geminiChat(env, { system: sysText, history, message: reveal0 && !tcJustTell(msg) ? `${msg}\n(فقط جواب رو بگو)` : msg, tools: false }));
+  await think.stop();
+  if (think.stopped()) return sendMessage(env, chatId, THINK_STOP_TEXT);
   if (typeof pqObserve === "function") pqObserve((k, v) => console.log(JSON.stringify({ evt: k, ...v })), { route: "/bot/tutor/chat", tier: "P1_INTERACTIVE", status: out.ok ? 200 : 502, ms: Date.now() - t0, tokensEst: Math.ceil((msg.length + (out.text || "").length) / 3) });
   if (!out.ok) return sendMessage(env, chatId, `⚠️ ${aiErrorText(out.error)}`);
   const answer = cleanAiText(brandSafe(aiGuardOutput(out.text || "", sysText)));
@@ -13006,7 +13033,9 @@ const WB_MOOD = Object.freeze({
   5: { fa: "عالی", e: "😄" },
 });
 const WB_ENERGY = Object.freeze({ 1: "بی‌جون", 2: "کم‌انرژی", 3: "معمولی", 4: "سرحال", 5: "پرانرژی" });
+// <shared:help>
 const WB_HELP_LINE = "اگه چند روزه حالت خوب نیست، با یه آدم مورد اعتمادت یا مشاور مدرسه حرف بزن؛ صدای مشاور ۱۴۸۰ هم رایگانه.";
+// </shared:help>
 const wbIso = (v) => typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v) && !isNaN(Date.parse(v + "T00:00:00Z"));
 const wbInt15 = (v) => {
   const n = typeof v === "string" && v.trim() !== "" ? Number(v) : v;
@@ -14126,6 +14155,27 @@ function kpCatchup(ctx, today) {
 
 // ---------------------------------------------------------------------------- the whole plan
 // in = {S, settings (raw), topics, exams, placement, now, defaultExam, fallbackMins, days (week length, default 7)}
+/* HOW to work a block, not only what: retrieval first, worked examples for problem subjects, error analysis after tests.
+   One short line per block; the same text reaches the bot and the app. */
+const KP_METHOD = Object.freeze({
+  learn: Object.freeze({
+    biology: "بخون، کتاب رو ببند و از حفظ بنویس؛ بعد فقط جاهای خالی رو دوباره بخون.",
+    chemistry: "مفهوم رو با زبان خودت توضیح بده، یک مثال حل‌شده ببین و بعد بدون نگاه حل کن.",
+    physics: "یک مثال حل‌شده رو دنبال کن، ببندش و خودت از اول حل کن؛ بعد دو تمرین مشابه.",
+    math: "یک مثال حل‌شده رو دنبال کن، ببندش و خودت از اول حل کن؛ بعد دو تمرین مشابه.",
+  }),
+  test: "زمان بگیر؛ بعد برای هر غلط مشخص کن مفهوم بود، محاسبه یا عجله.",
+  review: "اول از حافظه جواب بده، بعد نگاه کن؛ فقط خطاها رو دوباره مرور کن.",
+  mock: "مثل روز آزمون: گوشی دور، بدون توقف، ترتیب درس‌ها رو از قبل بچین.",
+  analysis: "برای هر غلط یک جمله بنویس: چرا شد و دفعه‌ی بعد چه کار می‌کنی.",
+  catchup: "از ساده‌ترین شروع کن؛ هدف جلو رفتنه، نه بی‌نقص بودن.",
+});
+function kpMethod(b) {
+  if (!b) return "";
+  if (b.kind === "learn") return KP_METHOD.learn[b.subject || (b.topic && b.topic.subject)] || KP_METHOD.learn.biology;
+  return KP_METHOD[b.kind] || "";
+}
+
 function kpBuild(input) {
   const now = input.now || Date.now();
   const today = kpDayIso(now);
@@ -14152,6 +14202,7 @@ function kpBuild(input) {
     week.push(kpBuildDay(ctx, kpAddDays(today, i)));
   }
   ctx.st = st;
+  for (const d of week) for (const b of d.blocks) { const how = kpMethod(b); if (how) b.how = how; }
   const phase = kpPhaseOf(phases, today);
   // per-subject test volume for the week (tests + mocks + catch-up, by subject share for mixed blocks)
   const weekQ = {};
@@ -14216,7 +14267,8 @@ function kpBlockLine(b, withWhy) {
           ? `${KP_KIND_FA[b.kind]} (${kpFa(b.q)} سؤال)`
           : KP_KIND_FA[b.kind];
   const line = `${b.done ? "✅" : KP_KIND[b.kind] || "•"} ${kpFa(b.min)} دقیقه — ${what}`;
-  return withWhy && b.why ? `${line}\n   ↳ ${b.why}` : line;
+  if (!withWhy) return line;
+  return line + (b.why ? `\n   ↳ ${b.why}` : "") + (b.how ? `\n   ✳️ روش: ${b.how}` : "");
 }
 function kpDayText(day, withWhy) {
   if (day.off) return `🌿 ${day.why}`;
@@ -14506,6 +14558,113 @@ function csHowToText(subject) {
   const f = (t && CS_FAMILIES.find((x) => x.re.test(t))) || CS_GENERAL;
   return "📚 " + f.title + "\n\n" + f.steps.map((s) => "• " + s).join("\n") +
     (f.key === "general" ? "\n\nبرای یک درس مشخص بنویس، مثلاً: /howto زیست" : "");
+}
+
+// ============================================================================
+// think.js — Telegram's native «Thinking…» draft with its Stop button (Bot API 10.3).
+//  • sendMessageDraft with empty text shows «Thinking…»; a draft lives ~30 s, so it is re-sent while the model works
+//  • can_stop: Telegram shows the Stop control; the press arrives as update.stopped_message_generation
+//  • the stop update must NOT wait in the user's serial queue behind the very answer it wants to stop (CasperUserActor)
+//  • a stopped answer is never sent and its tool calls are never run; the model request itself is left to finish
+//    (aborting it would look like a model failure to the health counters)
+//  • groups, or a server that refuses the draft: the old «typing…» action
+// ============================================================================
+const THINK_BEAT_MS = 9000;
+const THINK_MAX_BEATS = 30;                       // ≈ 4.5 minutes, far beyond any model timeout
+const THINK_STOPPED = Object.freeze({ stopped: true });
+const THINK_STOP_TEXT = "⏹ متوقف کردم. هر وقت خواستی دوباره بپرس.";
+const thinkRuns = new Map();                      // "chat:draft" → abort()
+
+function thinkStart(env, chatId) {
+  if (!(Number(chatId) > 0)) {
+    const typing = chatAction(env, chatId, "typing");
+    return { stopped: () => false, race: (p) => p, stop: () => typing.stop() };
+  }
+  const draftId = 1 + (crypto.getRandomValues(new Uint32Array(1))[0] % 2147483646);
+  const key = `${chatId}:${draftId}`;
+  let done = false, stopped = false, beats = 0, timer = 0, typing = null, wake;
+  const halted = new Promise((resolve) => { wake = resolve; });
+  const inflight = [];
+  const beat = () => {
+    if (done || beats++ >= THINK_MAX_BEATS) return;
+    inflight.push(tgRaw(env, "sendMessageDraft", { chat_id: chatId, draft_id: draftId, text: "", can_stop: true }, 4000)
+      .then((r) => {
+        if (r && r.ok) return;
+        clearInterval(timer);
+        if (!done && !typing) typing = chatAction(env, chatId, "typing");
+      })
+      .catch(() => null));
+  };
+  const end = async () => {
+    if (done) return;
+    done = true;
+    clearInterval(timer);
+    thinkRuns.delete(key);
+    await Promise.allSettled(inflight);
+    if (typing) await typing.stop();
+  };
+  thinkRuns.set(key, () => { stopped = true; clearInterval(timer); wake(THINK_STOPPED); });
+  beat();
+  timer = setInterval(beat, THINK_BEAT_MS);
+  return {
+    stopped: () => stopped,
+    race: (p) => { const q = Promise.resolve(p); q.catch(() => null); return stopped ? Promise.resolve(THINK_STOPPED) : Promise.race([q, halted]); },
+    stop: end,
+  };
+}
+
+// update.stopped_message_generation → stop that run. Some server builds send draft_id as a string; a private chat has
+// one run at a time, so an unknown id still stops whatever is running for that chat.
+function thinkCancel(info) {
+  const chat = String(info?.chat?.id ?? "");
+  if (!chat) return false;
+  const exact = thinkRuns.get(`${chat}:${String(info.draft_id)}`);
+  if (exact) { exact(); return true; }
+  let hit = false;
+  for (const [k, stop] of thinkRuns) if (k.startsWith(`${chat}:`)) { stop(); hit = true; }
+  return hit;
+}
+
+// ============================================================================
+// flow_exit.js — the student can always get out of a mode and talk to the assistant.
+//  • tutor / counsellor mode: ends on any command, on «menu», on an exit sentence or an app-navigation sentence
+//  • admission questionnaire: a question or «later» is not taken as an answer; it offers a pause (24 h)
+// ============================================================================
+const FLOW_SCREEN_PAUSE_MS = 24 * 3600e3;
+const FLOW_EXIT_RE = /^(?:خروج|بیا بیرون|برو بیرون|برگرد|بسه|بسه دیگه|تمومش کن|تموم شد|بی ?خیال|لغو|کنسل|منو|دستیار|exit|cancel|stop)[\s!.،؟?]*$/i;
+const FLOW_EXIT_ANY_RE = /(با (?:خود )?دستیار (?:حرف|صحبت)|از (?:این )?(?:حالت|بخش) ?(?:معلم|مشاور|سوال\S*)? ?(?:بیا |برو )?(?:خارج|بیرون)|(?:می ?خوام|میخوام) (?:خارج|بیرون) (?:بشم|برم|شم))/;
+const FLOW_ASK_RE = /^(?:سلام|چطور|چجوری|چه ?طور|چرا|آیا|میشه|می ?شه|می ?تونی|میتونی|کمک|راهنمایی|دستیار|بعدا|فعلا نه|الان نه)(?:\s|$)/;
+
+const flowNorm = (t) => tcNorm(t).replace(/\s+/g, " ").trim();
+const flowWantsExit = (text) => { const t = flowNorm(text); return (t.length <= 40 && FLOW_EXIT_RE.test(t)) || FLOW_EXIT_ANY_RE.test(t); };
+const flowLooksLikeQuestion = (text) => { const t = flowNorm(text); return t.length <= 160 && (/[؟?]\s*$/.test(String(text)) || FLOW_ASK_RE.test(t) || flowWantsExit(text)); }; // tcNorm drops «؟», so the raw text is checked for it
+
+async function flowEndModes(env, uid) {
+  const store = ustore(env, uid);
+  if (!(await tutorBotMode(env, uid))) return false;
+  await store.del("tmode").catch(() => {});
+  await store.del("tchat").catch(() => {});
+  return true;
+}
+
+async function flowScreenPaused(env, uid) {
+  const p = await ustore(env, uid).get("screen_pause").catch(() => null);
+  return !!(p && Date.now() - (p.at || 0) < FLOW_SCREEN_PAUSE_MS);
+}
+const flowScreenButtons = () => ({ inline_keyboard: [[{ text: "✍️ ادامهٔ پرسش‌نامه", callback_data: "scq:go" }], [{ text: "💬 فعلاً می‌خوام حرف بزنم", callback_data: "scq:pause" }]] });
+
+async function flowScreenCallback(env, cb) {
+  const uid = String(cb.from?.id || "");
+  const chatId = cb.message?.chat?.id;
+  const pause = String(cb.data) === "scq:pause";
+  const store = ustore(env, uid);
+  if (pause) await store.put("screen_pause", { at: Date.now() }).catch(() => {});
+  else await store.del("screen_pause").catch(() => {});
+  await answerCallback(env, cb.id, pause ? "باشه" : "ادامه می‌دیم", false);
+  if (!chatId) return null;
+  return sendMessage(env, chatId, pause
+    ? "پرسش‌نامه تا فردا کنار رفت. هرچی می‌خوای بنویس. هر وقت خواستی ادامه‌اش بدی، /start رو بزن."
+    : "ادامه می‌دیم. جواب سؤال آخر رو بنویس.");
 }
 
 // ============================================================================

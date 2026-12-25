@@ -16,6 +16,7 @@ const tcFa = (v) => String(v == null ? "" : v).replace(/[0-9]/g, (d) => TC_FA_DI
 const TC_TZ_MS = 210 * 60000; // Asia/Tehran, UTC+03:30 (no DST)
 
 /* letter forms, digits, ZWNJ and punctuation folded so «می‌خوام» / «میخوام» / «مي خوام» all match the same pattern */
+// <shared:norm>
 function tcNorm(s) {
   return String(s == null ? "" : s)
     .normalize("NFKC")
@@ -30,9 +31,11 @@ function tcNorm(s) {
     .replace(/\s+/g, " ")
     .trim();
 }
+// </shared:norm>
 
 // ---------------------------------------------------------------------------- crisis
 /* Patterns are written in tcNorm form (آ → ا, no ZWNJ). High-risk phrases only (an ordinary «امتحان منو کشت» or «خسته‌ام» is NOT a crisis: it goes to the counselor). */
+// <shared:crisis>
 const TC_CRISIS_SELF = [
   // explicit words (suppressed for school questions, see TC_ACADEMIC below)
   /خودکشی/,
@@ -113,6 +116,7 @@ const TC_CRISIS_REPLY =
   "• صدای مشاور: ۱۴۸۰\n" +
   "• اگه همین الان در خطری، با اورژانس ۱۱۵ تماس بگیر.\n\n" +
   "اگه می‌تونی، به یه آدم بزرگ‌تر که بهش اعتماد داری (پدر و مادر، مشاور مدرسه، معلم) هم بگو که الان حالت خوب نیست. من همین‌جام؛ هر وقت خواستی برگرد.";
+// </shared:crisis>
 /* the same help, short and made for being SPOKEN (numbers in words; no bullets) — used for voice messages and the live voice screen */
 const TC_CRISIS_VOICE = "ممنونم که اینو بهم گفتی؛ تو تنها نیستی. همین الان می‌تونی رایگان با اورژانس اجتماعی، شمارهٔ صد و بیست و سه، یا با صدای مشاور، شمارهٔ هزار و چهارصد و هشتاد، حرف بزنی. اگه در خطری، با شمارهٔ صد و پانزده تماس بگیر. و لطفاً به یه آدم بزرگ‌تر که بهش اعتماد داری هم بگو که حالت خوب نیست. من همین‌جام.";
 const TC_CRISIS_SHORT = "اورژانس اجتماعی ۱۲۳ — صدای مشاور ۱۴۸۰ — اورژانس ۱۱۵";

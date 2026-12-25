@@ -2550,6 +2550,7 @@ function bankLint(q, pro) {
   if (BANK_BRAND_RE.test(all)) issues.push('lint_brand');
   if (BANK_COPY_RE.test(all)) issues.push('lint_copied_source');
   if ((q.options || []).some((o) => BANK_CATCHALL_RE.test(String(o).trim()))) issues.push('lint_catch_all');
+  if (bankLengthCue(q)) issues.push('lint_length_cue');
   const latin = (prose.match(/[A-Za-z]/g) || []).length, fa = (prose.match(/[\u0600-\u06ff]/g) || []).length;
   if (latin > 14 && latin > fa * 0.45) issues.push('lint_latin_heavy');
   if (BANK_EN_RE.test(prose.replace(/[A-Z][a-z]?\d*/g, ' '))) issues.push('lint_english');
@@ -2646,6 +2647,7 @@ function bankPro(raw, q, topic, cite) {
 }
 /* the steps ride inside explanation («گام ۱: …» lines) so every existing reader shows a full solution without the new table */
 function bankCompose(q, pro) {
+  ({ q, pro } = bankShuffle(q, pro));                                // storage time, after both solvers agreed on the generator's own order
   const summary = q.explanation;
   let steps = pro.steps_derived ? [] : pro.steps.slice();
   const build = () => summary + (steps.length ? '\n' + steps.map((s, i) => 'گام ' + learnFa(i + 1) + ': ' + s).join('\n') : '');
@@ -2723,6 +2725,32 @@ async function bankReview({ env, fetchImpl, log, items, ctx, t0 }) {
     keep.push({ ...x, reviewed: true });
   });
   return { keep, rejected, rescued };
+}
+
+/* a correct option far longer than every distractor gives itself away without any knowledge */
+function bankLengthCue(q) {
+  const o = q.options || [], ci = q.correct_index;
+  if (o.length !== 4 || !Number.isInteger(ci)) return false;
+  const right = String(o[ci] || '').length, other = Math.max(...o.filter((_, i) => i !== ci).map((x) => String(x).length));
+  return right >= 40 && right > other * 2;
+}
+/* models favour certain answer positions, so the stored order is re-drawn from the stem hash (same question → same order).
+   Skipped when any text points at an option by position («گزینهٔ ۲», «مورد اول»): moving it would break the explanation. */
+const BANK_POSITION_REF_RE = /(?:گزینه|مورد)\S{0,2}\s*(?:ی\s*)?(?:شماره\s*)?(?:[1-4۱-۴]|اول|دوم|سوم|چهارم|الف|ب|ج|د)(?![\u0600-\u06ff0-9])/;
+function bankShuffle(q, pro) {
+  const texts = [q.stem, q.explanation, q.why_tempting || ''].concat(q.options, (pro && pro.steps) || [], ((pro && pro.traps) || []).map((t) => t.why));
+  const hex = String(q.stem_hash || '');
+  if (hex.length < 8 || texts.some((t) => BANK_POSITION_REF_RE.test(String(t).replace(/\u200c/g, ' ')))) return { q, pro };
+  const order = [0, 1, 2, 3];                                        // order[new position] = old position
+  for (let i = 3; i > 0; i--) {
+    const j = (parseInt(hex.slice((3 - i) * 2, (3 - i) * 2 + 2), 16) || 0) % (i + 1);
+    const t = order[i]; order[i] = order[j]; order[j] = t;
+  }
+  const to = (old) => order.indexOf(old);
+  return {
+    q: { ...q, options: order.map((i) => q.options[i]), correct_index: to(q.correct_index) },
+    pro: pro && pro.traps ? { ...pro, traps: pro.traps.map((t) => ({ ...t, option: to(t.option) })) } : pro,
+  };
 }
 
 /* validate → pro fields → lint → key check → near-duplicates (batch + this chapter's bank). Shared by both generators. */
@@ -5743,6 +5771,7 @@ const tcFa = (v) => String(v == null ? "" : v).replace(/[0-9]/g, (d) => TC_FA_DI
 const TC_TZ_MS = 210 * 60000; // Asia/Tehran, UTC+03:30 (no DST)
 
 /* letter forms, digits, ZWNJ and punctuation folded so «می‌خوام» / «میخوام» / «مي خوام» all match the same pattern */
+// <shared:norm>
 function tcNorm(s) {
   return String(s == null ? "" : s)
     .normalize("NFKC")
@@ -5757,9 +5786,11 @@ function tcNorm(s) {
     .replace(/\s+/g, " ")
     .trim();
 }
+// </shared:norm>
 
 // ---------------------------------------------------------------------------- crisis
 /* Patterns are written in tcNorm form (آ → ا, no ZWNJ). High-risk phrases only (an ordinary «امتحان منو کشت» or «خسته‌ام» is NOT a crisis: it goes to the counselor). */
+// <shared:crisis>
 const TC_CRISIS_SELF = [
   // explicit words (suppressed for school questions, see TC_ACADEMIC below)
   /خودکشی/,
@@ -5840,6 +5871,7 @@ const TC_CRISIS_REPLY =
   "• صدای مشاور: ۱۴۸۰\n" +
   "• اگه همین الان در خطری، با اورژانس ۱۱۵ تماس بگیر.\n\n" +
   "اگه می‌تونی، به یه آدم بزرگ‌تر که بهش اعتماد داری (پدر و مادر، مشاور مدرسه، معلم) هم بگو که الان حالت خوب نیست. من همین‌جام؛ هر وقت خواستی برگرد.";
+// </shared:crisis>
 /* the same help, short and made for being SPOKEN (numbers in words; no bullets) — used for voice messages and the live voice screen */
 const TC_CRISIS_VOICE = "ممنونم که اینو بهم گفتی؛ تو تنها نیستی. همین الان می‌تونی رایگان با اورژانس اجتماعی، شمارهٔ صد و بیست و سه، یا با صدای مشاور، شمارهٔ هزار و چهارصد و هشتاد، حرف بزنی. اگه در خطری، با شمارهٔ صد و پانزده تماس بگیر. و لطفاً به یه آدم بزرگ‌تر که بهش اعتماد داری هم بگو که حالت خوب نیست. من همین‌جام.";
 const TC_CRISIS_SHORT = "اورژانس اجتماعی ۱۲۳ — صدای مشاور ۱۴۸۰ — اورژانس ۱۱۵";
@@ -7923,7 +7955,9 @@ const WB_MOOD = Object.freeze({
   5: { fa: "عالی", e: "😄" },
 });
 const WB_ENERGY = Object.freeze({ 1: "بی‌جون", 2: "کم‌انرژی", 3: "معمولی", 4: "سرحال", 5: "پرانرژی" });
+// <shared:help>
 const WB_HELP_LINE = "اگه چند روزه حالت خوب نیست، با یه آدم مورد اعتمادت یا مشاور مدرسه حرف بزن؛ صدای مشاور ۱۴۸۰ هم رایگانه.";
+// </shared:help>
 const wbIso = (v) => typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v) && !isNaN(Date.parse(v + "T00:00:00Z"));
 const wbInt15 = (v) => {
   const n = typeof v === "string" && v.trim() !== "" ? Number(v) : v;
@@ -9045,6 +9079,27 @@ function kpCatchup(ctx, today) {
 
 // ---------------------------------------------------------------------------- the whole plan
 // in = {S, settings (raw), topics, exams, placement, now, defaultExam, fallbackMins, days (week length, default 7)}
+/* HOW to work a block, not only what: retrieval first, worked examples for problem subjects, error analysis after tests.
+   One short line per block; the same text reaches the bot and the app. */
+const KP_METHOD = Object.freeze({
+  learn: Object.freeze({
+    biology: "بخون، کتاب رو ببند و از حفظ بنویس؛ بعد فقط جاهای خالی رو دوباره بخون.",
+    chemistry: "مفهوم رو با زبان خودت توضیح بده، یک مثال حل‌شده ببین و بعد بدون نگاه حل کن.",
+    physics: "یک مثال حل‌شده رو دنبال کن، ببندش و خودت از اول حل کن؛ بعد دو تمرین مشابه.",
+    math: "یک مثال حل‌شده رو دنبال کن، ببندش و خودت از اول حل کن؛ بعد دو تمرین مشابه.",
+  }),
+  test: "زمان بگیر؛ بعد برای هر غلط مشخص کن مفهوم بود، محاسبه یا عجله.",
+  review: "اول از حافظه جواب بده، بعد نگاه کن؛ فقط خطاها رو دوباره مرور کن.",
+  mock: "مثل روز آزمون: گوشی دور، بدون توقف، ترتیب درس‌ها رو از قبل بچین.",
+  analysis: "برای هر غلط یک جمله بنویس: چرا شد و دفعه‌ی بعد چه کار می‌کنی.",
+  catchup: "از ساده‌ترین شروع کن؛ هدف جلو رفتنه، نه بی‌نقص بودن.",
+});
+function kpMethod(b) {
+  if (!b) return "";
+  if (b.kind === "learn") return KP_METHOD.learn[b.subject || (b.topic && b.topic.subject)] || KP_METHOD.learn.biology;
+  return KP_METHOD[b.kind] || "";
+}
+
 function kpBuild(input) {
   const now = input.now || Date.now();
   const today = kpDayIso(now);
@@ -9071,6 +9126,7 @@ function kpBuild(input) {
     week.push(kpBuildDay(ctx, kpAddDays(today, i)));
   }
   ctx.st = st;
+  for (const d of week) for (const b of d.blocks) { const how = kpMethod(b); if (how) b.how = how; }
   const phase = kpPhaseOf(phases, today);
   // per-subject test volume for the week (tests + mocks + catch-up, by subject share for mixed blocks)
   const weekQ = {};
@@ -9135,7 +9191,8 @@ function kpBlockLine(b, withWhy) {
           ? `${KP_KIND_FA[b.kind]} (${kpFa(b.q)} سؤال)`
           : KP_KIND_FA[b.kind];
   const line = `${b.done ? "✅" : KP_KIND[b.kind] || "•"} ${kpFa(b.min)} دقیقه — ${what}`;
-  return withWhy && b.why ? `${line}\n   ↳ ${b.why}` : line;
+  if (!withWhy) return line;
+  return line + (b.why ? `\n   ↳ ${b.why}` : "") + (b.how ? `\n   ✳️ روش: ${b.how}` : "");
 }
 function kpDayText(day, withWhy) {
   if (day.off) return `🌿 ${day.why}`;

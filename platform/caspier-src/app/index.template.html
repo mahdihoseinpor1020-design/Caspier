@@ -1962,6 +1962,7 @@ details.q-why > summary:focus-visible{outline:2px solid var(--accent); outline-o
 <style id="v17-ux">/*@inline-css ux17.css*/</style>
 <style id="v18-unify">/*@inline-css unify18.css*/</style>
 <style id="v19-step-reveal">/*@inline-css step-reveal.css*/</style>
+<style id="caspier-study">/*@inline-css study.css*/</style>
 </head>
 <body>
 
@@ -2067,6 +2068,15 @@ details.q-why > summary:focus-visible{outline:2px solid var(--accent); outline-o
                   <button class="composer-send" id="homeSendBtn" type="button" aria-label="ارسال" data-on-click="sendHomeComposer()" disabled><svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M6 11l6-6 6 6"/></svg></button>
                 </div>
                 <div class="home-suggest-row" id="homeSuggestRow"></div>
+        <section class="sk-card" aria-labelledby="skCardTitle">
+          <h3 id="skCardTitle">وقتی گیر کردی</h3>
+          <div class="sk-grid">
+          <button type="button" class="sk-tile" style="--sk-c:var(--accent)" data-on-click="openSkill('thought')" aria-haspopup="dialog"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a7 7 0 0 0-4 12.7V18h8v-2.3A7 7 0 0 0 12 3z"/><path d="M10 21h4"/></svg><b>یه فکر اذیتم می‌کنه</b><small>با دو سؤال وارسیش کن</small></button>
+          <button type="button" class="sk-tile" style="--sk-c:var(--good)" data-on-click="openSkill('focus')" aria-haspopup="dialog"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 7v5l3 2"/><path d="M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0"/></svg><b>نمی‌تونم شروع کنم</b><small>فقط ۵ دقیقه، با تایمر</small></button>
+          <button type="button" class="sk-tile" style="--sk-c:var(--bad)" data-on-click="openSkill('comeback')" aria-haspopup="dialog"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12a8 8 0 1 0 2.5-5.8"/><path d="M4 4v4h4"/></svg><b>عقب افتادم</b><small>یک روز برگشتِ سبک</small></button>
+          <button type="button" class="sk-tile" style="--sk-c:#c98a10" data-on-click="openSkill('howto')" aria-haspopup="dialog"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5.5C4 4.7 4.7 4 5.5 4H11v15H5.5c-.8 0-1.5.7-1.5 1.5z"/><path d="M20 5.5c0-.8-.7-1.5-1.5-1.5H13v15h5.5c.8 0 1.5.7 1.5 1.5z"/></svg><b>چطور بخونمش؟</b><small>روشِ مناسبِ هر درس</small></button>
+          </div>
+        </section>
               </div>
 
               <div class="starter-label">می‌تونی از این گزینه‌ها شروع کنی</div>
@@ -2465,6 +2475,14 @@ details.q-why > summary:focus-visible{outline:2px solid var(--accent); outline-o
     <div class="modal-sheet" id="memoryBody"></div>
   </div>
 
+  <!-- STUDY SKILLS SHEET -->
+  <div class="modal-overlay" id="skillModal" role="dialog" aria-modal="true" aria-labelledby="skillTitle">
+    <div class="modal-sheet">
+      <div class="modal-head"><div class="sheet-title" id="skillTitle"></div><button type="button" class="close-x" data-on-click="closeSkill()" aria-label="بستن">✕</button></div>
+      <div id="skillBody"></div>
+    </div>
+  </div>
+
   <!-- PREMIUM SHEET -->
   <div class="modal-overlay" id="premiumModal" role="dialog" aria-modal="true">
     <div class="modal-sheet">
@@ -2706,6 +2724,8 @@ var demoStore = window.CaspierStore ? window.CaspierStore.kv : (function(){
 </script>
 <script data-inlined-from="step-reveal.js">/*@inline step-reveal.js*/</script>
 <script data-inlined-from="app-main.js">/*@inline app-main.js*/</script>
+<script data-inlined-from="study-core.js">/*@inline study-core.js*/</script>
+<script data-inlined-from="study.js">/*@inline study.js*/</script>
 <script data-inlined-from="reasoning-plus.js">/*@inline reasoning-plus.js*/</script>
 <script data-inlined-from="refined.js">/*@inline refined.js*/</script>
 <script data-inlined-from="perf-governor.js">/*@inline perf-governor.js*/</script>

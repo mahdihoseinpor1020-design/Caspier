@@ -59,3 +59,5 @@
 .kp-orb{width:96px; height:96px; border-radius:50%; background:var(--accent); opacity:.85; transform:scale(1); box-shadow:0 0 0 10px var(--accent-dim, rgba(22,87,245,.08));}
 .kp-orb-label{font-size:var(--t-body, 15px); font-weight:700; color:var(--text);}
 .kp-orb-left{color:var(--text-dim); font-size:var(--t-small, 14px);}
+/* how to work the block: set apart from the «why» by the accent rule on its start edge */
+.kp-how{display:block; margin-top:6px; padding-inline-start:10px; border-inline-start:2px solid var(--accent); font-size:12.5px; line-height:1.8; color:var(--text);}

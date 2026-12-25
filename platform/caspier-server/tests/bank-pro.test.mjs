@@ -193,3 +193,28 @@ test('BP14 the blind judge: a cheap "disagree" gets ONE second opinion from the 
   o = await run([gen([good()]), { answers: [{ n: 0, index: 1, sure: true }] }, rv({})]);
   assert.equal(o.calls.length, 3); assert.equal(o.r.inserted, 1); assert.equal(o.r.rescued, 0);
 });
+
+test('BP-S1 a correct option far longer than every distractor is rejected (it gives itself away)', () => {
+  const q = { subject: 'physics', stem: 'کدام گزینه قانون دوم نیوتون را درست بیان می‌کند؟', explanation: 'شتاب با نیروی خالص متناسب است.',
+    options: ['شتاب جسم با نیروی خالص متناسب و با جرم آن نسبت وارون دارد و هم‌جهت نیرو است', 'سرعت ثابت', 'نیرو صفر', 'جرم متغیر'], correct_index: 0 };
+  assert.ok(bankLint(q, null).issues.includes('lint_length_cue'));
+  assert.ok(!bankLint({ ...q, correct_index: 1 }, null).issues.includes('lint_length_cue'), 'a long distractor is fine');
+});
+
+test('BP-S2 the stored answer position is re-drawn, traps follow their option, and positional wording is left alone', async () => {
+  const plain = { steps: ['قانون دوم نیوتون: a = F/m', 'جای‌گذاری: a = 10/2 و جواب ۵ است'], traps: [{ option: 3, why: 'ضرب به جای تقسیم، ۲۰ می‌دهد.' }] };
+  const seen = new Set();
+  for (let n = 0; n < 40; n++) {
+    const stem = 'جسمی به جرم ۲ کیلوگرم با نیروی خالص ' + (10 + n * 2) + ' نیوتون کشیده می‌شود؛ شتاب آن چقدر است؟ نمونهٔ ' + 'الف'.repeat(n % 3) + n;
+    const r = await bankPrepare({ items: [good({ stem, ...plain })], topic: T, db: memDb() });
+    if (!r.valid.length) continue;
+    const q = bankCompose(r.valid[0].q, r.valid[0].pro);
+    assert.equal(q.options[q.correct_index], '۵', 'the key still points at the right text');
+    const at = ['اول', 'دوم', 'سوم', 'چهارم'][q.options.indexOf('۲۰')];
+    assert.ok(q.why_tempting.startsWith('گزینهٔ ' + at + ':'), 'the trap still names the same option: ' + q.why_tempting);
+    seen.add(q.correct_index);
+  }
+  assert.ok(seen.size >= 3, 'positions vary: ' + [...seen]);
+  const ref = await bankPrepare({ items: [good()], topic: T, db: memDb() });
+  assert.deepEqual(bankCompose(ref.valid[0].q, ref.valid[0].pro).options, ['۲', '۵', '۱۰', '۲۰'], '«گزینهٔ دوم» in a step keeps the order');
+});

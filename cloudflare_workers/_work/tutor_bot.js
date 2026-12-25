@@ -51,6 +51,11 @@ async function tutorBotIntercept(env, ctx, message, row, text) {
   }
   const mode = await tutorBotMode(env, uid);
   if (!mode) return undefined;
+  if (flowWantsExit(text)) {
+    await flowEndModes(env, uid);
+    return sendMessage(env, chatId, TUTOR_BOT_MSG.off);
+  }
+  if (agrNavIntent(text) || detectCoachIntent(text)) { await flowEndModes(env, uid); return undefined; } // «برنامه‌ام رو نشون بده» is for the assistant
   return tutorBotChat(env, ctx, message, text, mode, false);
 }
 
@@ -62,17 +67,17 @@ async function tutorBotChat(env, ctx, message, text, mode, reveal0) {
   if (guard && guard.degrade.ai) return sendMessage(env, chatId, `⚠️ ${INFRA_MSG.ai_busy}`);
   const store = ustore(env, uid);
   await store.put("tmode", { m: mode, at: Date.now() }).catch(() => {});
-  const typing = chatAction(env, chatId, "typing");
+  const think = thinkStart(env, chatId);
   const pu = await platformUser(env, uid);
   const platformUid = pu.ok ? pu.user_id : null;
   const qErr = await aiQuota(env, uid, platformUid, "chat");
   if (qErr) {
-    await typing.stop();
+    await think.stop();
     return sendMessage(env, chatId, `⚠️ ${aiErrorText(qErr)}`, qErr === "rate_limited" ? { reply_markup: await kb(env, uid, [[{ t: "⭐ پرمیوم (سهمیه بیشتر)", a: "pm" }]]) } : {});
   }
   const inGuard = aiGuardInput(cleanUserText(text, AI_GUARD_MAX));
   if (inGuard.blocked || !inGuard.text) {
-    await typing.stop();
+    await think.stop();
     return sendMessage(env, chatId, AI_GUARD_REFUSAL);
   }
   const msg = inGuard.text;
@@ -104,8 +109,9 @@ async function tutorBotChat(env, ctx, message, text, mode, reveal0) {
     (mode === "counsel" ? TC_COUNSEL_SYS : TC_SOCRATIC_SYS + (reveal ? TC_REVEAL_SYS : "")) +
     "\n\n" + TUTOR_BOT_ID + "\n\n" + AI_GUARD_SYS + (brief ? `\n\nخلاصه‌ی داده‌ی واقعی دانش‌آموز:\n${brief}` : "");
   const t0 = Date.now();
-  const out = await geminiChat(env, { system: sysText, history, message: reveal0 && !tcJustTell(msg) ? `${msg}\n(فقط جواب رو بگو)` : msg, tools: false });
-  await typing.stop();
+  const out = await think.race(think.stopped() ? THINK_STOPPED : geminiChat(env, { system: sysText, history, message: reveal0 && !tcJustTell(msg) ? `${msg}\n(فقط جواب رو بگو)` : msg, tools: false }));
+  await think.stop();
+  if (think.stopped()) return sendMessage(env, chatId, THINK_STOP_TEXT);
   if (typeof pqObserve === "function") pqObserve((k, v) => console.log(JSON.stringify({ evt: k, ...v })), { route: "/bot/tutor/chat", tier: "P1_INTERACTIVE", status: out.ok ? 200 : 502, ms: Date.now() - t0, tokensEst: Math.ceil((msg.length + (out.text || "").length) / 3) });
   if (!out.ok) return sendMessage(env, chatId, `⚠️ ${aiErrorText(out.error)}`);
   const answer = cleanAiText(brandSafe(aiGuardOutput(out.text || "", sysText)));
