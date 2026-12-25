@@ -795,25 +795,32 @@ test('E13 planner «آرامش»: guided breathing really runs (label changes, t
 
 test('E14 planner «آرامش»: exam routines, worry time, the weekly report and the card for a parent (nothing is sent anywhere)', { skip, timeout: 50000 }, async () => {
   const p = await startFakePlatform({ user: 'approved' });
-  const { ctx, page, errors } = await openPlanner(p, 'calm');
-  await page.getByRole('button', { name: /شب قبل/ }).click();
-  await until(page, () => /شب قبل|کارت ورود/.test(document.querySelector('.kp-share') ? document.querySelector('.kp-share').innerText : ''), 12000);
-  assert.match(await page.locator('.kp-share').innerText(), /کارت ورود/);
-  await page.getByRole('button', { name: 'برگشت' }).click();
-  await page.getByRole('button', { name: /وقت نگرانی/ }).click();
-  await until(page, () => /دست خودمه/.test(document.querySelector('.kp-share') ? document.querySelector('.kp-share').innerText : ''), 12000);
-  await page.getByRole('button', { name: 'برگشت' }).click();
-  await page.getByRole('button', { name: 'گزارش هفته' }).click();
-  await until(page, () => /گزارش هفتهٔ تو/.test(document.body.innerText), 12000);
-  await page.getByRole('button', { name: 'برگشت' }).click();
-  await page.getByRole('button', { name: /کارت برای والد/ }).click();
-  await until(page, () => /تشخیص پزشکی یا روان‌شناسی نیست/.test(document.querySelector('.kp-share') ? document.querySelector('.kp-share').innerText : ''), 12000);
-  assert.match(await page.locator('.kp-share').innerText(), /به هیچ‌کس فرستاده نمی‌شه/);
-  const sent = p.calls.filter((c) => c.method !== 'GET' && /planner/.test(c.path));
-  assert.deepEqual(sent, [], 'viewing a card or a routine never writes anything');
-  await screenChecks(page, 'planner share');
-  assert.deepEqual(errors, []);
-  await ctx.close(); await p.close();
+  let ctx;
+  try {
+    const opened = await openPlanner(p, 'calm');
+    ({ ctx } = opened);
+    const { page, errors } = opened;
+    await page.getByRole('button', { name: /شب قبل/ }).click();
+    await until(page, () => /شب قبل|کارت ورود/.test(document.querySelector('.kp-share') ? document.querySelector('.kp-share').innerText : ''), 12000);
+    assert.match(await page.locator('.kp-share').innerText(), /کارت ورود/);
+    await page.locator('.kp-share + .btn-row button', { hasText: 'برگشت' }).click();
+    await page.getByRole('button', { name: /وقت نگرانی/ }).click();
+    await until(page, () => /دست خودمه/.test(document.querySelector('.kp-share') ? document.querySelector('.kp-share').innerText : ''), 12000);
+    await page.locator('.kp-share + .btn-row button', { hasText: 'برگشت' }).click();
+    await page.getByRole('button', { name: 'گزارش هفته' }).click();
+    await until(page, () => /گزارش هفتهٔ تو/.test(document.body.innerText), 12000);
+    await page.locator('.kp-share + .btn-row button', { hasText: 'برگشت' }).click();
+    await page.getByRole('button', { name: /کارت برای والد/ }).click();
+    await until(page, () => /تشخیص پزشکی یا روان‌شناسی نیست/.test(document.querySelector('.kp-share') ? document.querySelector('.kp-share').innerText : ''), 12000);
+    assert.match(await page.locator('.kp-share').innerText(), /به هیچ‌کس فرستاده نمی‌شه/);
+    const sent = p.calls.filter((c) => c.method !== 'GET' && /planner/.test(c.path));
+    assert.deepEqual(sent, [], 'viewing a card or a routine never writes anything');
+    await screenChecks(page, 'planner share');
+    assert.deepEqual(errors, []);
+  } finally {
+    try { await ctx?.close(); } catch {}
+    try { await p.close(); } catch {}
+  }
 });
 
 test('E15 planner: the rank goal → percent range, per-subject numbers, caveats; a bad rank is refused with a Persian message; the week has the calendar link', { skip, timeout: 50000 }, async () => {
