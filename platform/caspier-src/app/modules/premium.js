@@ -150,6 +150,23 @@
   function show(parts) { var s = sheet(); clear(s.body); parts.forEach(function (p) { if (p) s.body.appendChild(p); }); s.host.classList.add('open'); orbMount(); }
   function hide() { stopRec(true); try { if (V.audio) V.audio.pause(); } catch (e) {} V.audio = null; orbOff(); if (V.sheet) V.sheet.host.classList.remove('open'); }
   function btn(label, cls, fn) { return el('button', { type: 'button', class: 'btn ' + (cls || 'btn-ghost'), on: { click: fn } }, label); }
+  function voiceStatus(label, emoji) {
+    var s = el('div', { class: 'ct-thinking-status cs-voice-status', role: 'status', 'aria-label': label });
+    s.appendChild(el('span', { class: 'ct-thinking-emoji', 'aria-hidden': 'true', text: emoji }));
+    s.appendChild(el('span', { class: 'ct-thinking-label', dir: 'ltr', text: label }));
+    s.appendChild(el('span', { class: 'ct-thinking-dots', 'aria-hidden': 'true' }, el('i'), el('i'), el('i')));
+    return s;
+  }
+  function setVoiceStatus(label, emoji) {
+    if (!V.sheet || !V.sheet.body) return;
+    var s = V.sheet.body.querySelector('.cs-voice-status');
+    if (!s) { V.sheet.body.insertBefore(voiceStatus(label, emoji), V.sheet.body.firstChild); return; }
+    s.setAttribute('aria-label', label);
+    var icon = s.querySelector('.ct-thinking-emoji'), word = s.querySelector('.ct-thinking-label');
+    if (icon) icon.textContent = emoji;
+    if (word) word.textContent = label;
+  }
+  function clearVoiceStatus() { var s = V.sheet && V.sheet.body && V.sheet.body.querySelector('.cs-voice-status'); if (s) s.remove(); }
   function stopRec(discard) {
     clearTimeout(V.timer);
     if (V.rec && V.rec.state !== 'inactive') { V.discard = !!discard; try { V.rec.stop(); } catch (e) {} }
@@ -158,21 +175,31 @@
   function speak(text) {
     var d = P.data;
     if (d && d.ai && d.ai.tts) {
+      setVoiceStatus('Thinking', '🤔');
       return ACC.request('POST', '/api/ai/tts', { text: text.slice(0, 900) }, 30000).then(function (r) {
-        if (!r.ok || !r.body.audio) { toast(msgOf(r, 'پخش صوتی انجام نشد.'), 3000); return; }
+        if (!r.ok || !r.body.audio) { clearVoiceStatus(); toast(msgOf(r, 'پخش صوتی انجام نشد.'), 3000); return; }
         try {
           var bin = root.atob(r.body.audio), u8 = new Uint8Array(bin.length); for (var i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
           var url = root.URL.createObjectURL(new root.Blob([u8], { type: 'audio/wav' })), a = new root.Audio(url); V.audio = a;
           if (V.orb) { try { V.orb.attachElement(a, 'ai'); V.orb.setMode('speaking'); } catch (e) {} }   // the reply's real amplitude drives the orb
-          a.addEventListener('ended', function () { root.URL.revokeObjectURL(url); if (V.orb) V.orb.setMode('idle'); }); a.play().catch(function () {});
-        } catch (e) { toast('پخش صوتی انجام نشد.', 2600); }
-      });
+          setVoiceStatus('Speaking', '🔊');
+          var finish = function () { root.URL.revokeObjectURL(url); if (V.orb) V.orb.setMode('idle'); clearVoiceStatus(); };
+          a.addEventListener('ended', finish); a.addEventListener('error', finish);
+          a.play().catch(function () { finish(); toast('پخش صوتی انجام نشد.', 2600); });
+        } catch (e) { clearVoiceStatus(); toast('پخش صوتی انجام نشد.', 2600); }
+      }).catch(function () { clearVoiceStatus(); toast('پخش صوتی انجام نشد.', 2600); });
     }
-    try { var u = new root.SpeechSynthesisUtterance(text); u.lang = 'fa-IR'; root.speechSynthesis.cancel(); root.speechSynthesis.speak(u); } catch (e) { toast('این دستگاه پخش صوتی ندارد.', 2600); }
+    try {
+      var u = new root.SpeechSynthesisUtterance(text); u.lang = 'fa-IR';
+      if (V.orb) V.orb.setMode('speaking');
+      setVoiceStatus('Speaking', '🔊');
+      u.onend = u.onerror = function () { if (V.orb) V.orb.setMode('idle'); clearVoiceStatus(); };
+      root.speechSynthesis.cancel(); root.speechSynthesis.speak(u);
+    } catch (e) { clearVoiceStatus(); toast('این دستگاه پخش صوتی ندارد.', 2600); }
   }
   function send(blob, mime) {
     if (V.orb) { V.orb.detach('user'); V.orb.setMode('thinking'); }
-    show([orbOn('thinking'), el('p', { class: 'cs-note', text: 'در حال فکر کردن…' })]);
+    show([orbOn('thinking'), voiceStatus('Thinking', '🤔')]);
     var fr = new root.FileReader();
     fr.onload = function () {
       var b64 = String(fr.result || '').split(',')[1] || '';
@@ -205,7 +232,7 @@
       };
       rec.start();
       var host = orbOn('listening');
-      show([host, el('p', { class: 'cs-note', text: '🎙 در حال ضبط… سؤالت را بپرس (حداکثر ۵۵ ثانیه).' }), el('div', { class: 'btn-row' }, btn('ارسال', 'btn-primary', function () { stopRec(false); }), btn('لغو', 'btn-ghost', hide))]);
+      show([host, voiceStatus('Listening', '🎙'), el('p', { class: 'cs-note', text: 'سؤالت را بپرس (حداکثر ۵۵ ثانیه).' }), el('div', { class: 'btn-row' }, btn('ارسال', 'btn-primary', function () { stopRec(false); }), btn('لغو', 'btn-ghost', hide))]);
       if (V.orb) { try { V.orb.attachStream(stream, 'user'); V.orb.setMode('listening'); } catch (e) {} }   // the student's real voice drives the orb
       V.timer = setTimeout(function () { stopRec(false); }, 55000);
     }, function () { toast('اجازهٔ میکروفون داده نشد.', 3000); });
